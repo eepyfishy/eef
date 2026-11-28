@@ -308,3 +308,46 @@ This is operational regression evidence, not automatic setup-to-inference
 acceptance, interpreter semantic quality/default approval, physical memory/quota
 measurement or physical two-PC acceptance. No installed node, shared Ollama model,
 version, release asset or update-feed policy changed.
+
+## Distinct-input-node real CPU workflow (2026-11-29)
+
+Frozen source `3877f46` passes an isolated two-logical-node command workflow using
+the applications from [build 46171264084](https://github.com/eepyfishy/eef/actions/runs/46171264084)
+and its separately accepted [four-configuration source matrix](https://github.com/eepyfishy/eef/actions/runs/46167808003).
+The input node has no model. Independently enrolled nodes use pinned TLS and
+explicit directional discovery. A concrete finite text request from the input
+node remains idle through review and separate eef-owner approval, then executes
+on the selected model node. The input node retrieves the completed text and the
+executor's retained report through commands, with no dashboard running.
+
+The test reuses the existing 1,280,835,840-byte `qwen3.5-2b` GGUF and trusted
+llama.cpp build 10621, with zero downloads or model copies. The cached artifact
+SHA-256 remains
+`aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`.
+The fixture configures two CPU threads, zero GPU layers, 1,024 context tokens,
+disabled thinking and 24 output tokens. Runtime files match their retained
+inventory and pass a fresh normal Defender scan with definitions `1.463.512.0`.
+
+One approved grant completes with nonempty text. From execution submission
+through result retrieval, exact receipt reuse and post-run integrity checks, the
+fixture measures **2,937 ms**; this excludes model startup and is not an inference
+latency benchmark. Reusing the same execution command returns the retained
+receipt, leaving the complete plan, single attempt and executor's last-workload
+observation unchanged. A separate offline executor read after fixture shutdown
+matches the complete report retrieved through the origin. An independent audit
+checks five retained evidence files, unchanged application/runtime/model hashes,
+and the clean exact-source checkout. Fixture application and model-server
+processes are observed gone afterward.
+
+Two earlier CPU fixture observers stopped before job submission: one treated
+temporary restart unavailability as a failure; the next read the readiness field
+at the wrong JSON level. Both failed fixtures remain retained. Correcting the
+read-only observers did not change application code, deadlines or assertions
+about execution. The separate [cold Ollama timeout](INFERENCE-TIMING.md#real-finite-grant-observation-2026-11-29)
+also remains failed; the successful CPU workflow does not replace that evidence.
+
+This establishes one real generation workflow on one PC. It does not establish
+interpreter quality, automatic model/bootstrap choice, physical two-PC behavior,
+aggregate resource bounds or stable-release acceptance. These applications also
+predate the separately verified `a864a7e` legacy job-ID correction. Installed
+profiles, shared Ollama, public packages and update feeds are unchanged.

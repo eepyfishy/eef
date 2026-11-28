@@ -3,6 +3,26 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Real model workflow: distinct model-free input and CPU executor
+
+Frozen source `3877f46`, core run `46167808003`, and application build
+`46171264084` pass an isolated real-generation workflow through two independently
+enrolled logical nodes on one PC. Model-free input, directional discovery,
+pinned TLS, concrete request review, separate owner approval, generation on the
+selected executor and retained output retrieval all use commands without a UI.
+The existing small GGUF/runtime are reused without downloads or model copies.
+
+One grant completes. Exact execution receipt reuse leaves the plan, attempt and
+last-workload observation unchanged. A separate offline executor read matches the
+origin's retained report after shutdown. Independent evidence and integrity
+checks pass, and no fixture application/model-server processes remain observed.
+Earlier observer failures and the separate cold Ollama failure below remain
+retained. See [test settings, timing and limits](MODEL-LIFECYCLE.md#distinct-input-node-real-cpu-workflow-2026-11-29).
+
+This does not validate semantic interpretation, automatic model setup, physical
+two-PC behavior or the newer job-ID correction. No installed profile, public
+package, update feed or stable-release status changed.
+
 ## Real model workflow: cold finite-grant failure retained
 
 Frozen source `3877f46` applications from build `46171264084` ran an isolated
