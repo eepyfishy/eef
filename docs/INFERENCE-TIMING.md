@@ -75,6 +75,32 @@ two-PC acceptance or a stable v0.4.0 release. The full two-backend quality
 comparison remains required. Model loading can be separated explicitly using
 [Ollama preparation](OLLAMA-PREPARATION.md).
 
+## Real finite-grant observation: 2026-11-29
+
+An isolated command-path test used frozen source `3877f46`, accepted core run
+`46167808003`, and hosted application build `46171264084`. A model-free input
+node and a separate executor enrolled with independent credentials over pinned
+TLS on one PC. An explicit concrete text request stayed idle through review and
+separate owner approval. Execution issued one real Ollama chat request using the
+already installed `gemma4:latest` model, 64 output tokens, 1,024 context tokens,
+disabled thinking and zero retention. There were no model downloads or copies.
+
+The cold call did **not** complete within the grant's maximum 30,000 ms. The job
+became `interrupted`, its attempt stayed `unknown`, and resume was unavailable.
+After stopping only the fixture's application processes, explicit offline result
+inspection returned `retained_final_report`, `grant_deadline_exceeded`,
+`success:false`, and no result data. No automatic retry or second inference was
+sent. This is failure evidence, not a successful inference or quality result.
+
+The interpreter timing option above does not extend finite execution grants.
+Timeout is not proof that the shared provider stopped; this test did not force
+unload or stop Ollama. A later empty resident inventory does not establish when
+the request ended. Installed application profiles, model selections, release
+assets and automatic feeds were unchanged. Reliable cold-start handling remains
+open; explicit preparation and smaller eligible models need separate acceptance
+without silently extending leases or replaying uncertain work. Physical two-PC
+and stable-release acceptance remain outstanding.
+
 ## Verification: 2026-10-17
 
 Both locked/offline workspace/all-target suites pass **732 tests plus one ignored

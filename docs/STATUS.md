@@ -3,6 +3,22 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Real model workflow: cold finite-grant failure retained
+
+Frozen source `3877f46` applications from build `46171264084` ran an isolated
+two-logical-node text workflow with the existing local Ollama model. Independent
+pinned connections, a model-free origin, explicit review and separate owner
+approval reached one real inference. The cold call exceeded the finite grant's
+30-second bound. The job was retained as interrupted with an unknown attempt,
+no resume, and an independently readable `grant_deadline_exceeded` final report
+with no result data. No retry or successful inference is claimed.
+
+This exposes a remaining cold-start usability gap. Interpreter timing overrides
+do not extend finite grants; the test changed no limits, installed profiles,
+models, releases or update feeds. Fixture application processes were observed
+gone, while the existing shared provider was left running. See
+[evidence scope](INFERENCE-TIMING.md#real-finite-grant-observation-2026-11-29).
+
 ## Unreleased development: retained job-ID compatibility
 
 Generic pause, Stop, its human-readable acknowledgement, and removal now reuse
