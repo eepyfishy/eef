@@ -150,6 +150,26 @@ Matching packages and physical acceptance are pending. This increment is not in
 the published alpha.9 installers. Creation, resume and other synchronous callers
 still require their own integration; this is not general journal responsiveness.
 
+## Execution refusals before storage (development, verification pending)
+
+Shipping task engines require reviewed execution grants. Legacy `jobs.create`
+and `jobs.resume` now check that existing boundary before parsing or reading job
+history. In particular, a resume request no longer waits for SQLite just to
+return `ExecutionGrantRequired`. Unknown job operations are also refused before
+lookup. The production engine does not gain a legacy execution path.
+
+The actual public-handler contention regression now holds the journal while
+checking owner create/resume refusals for existing, missing and empty IDs, the
+authenticated-origin engine entrypoint, and unknown operations. It checks elapsed
+wall time as well as worker counters, then retains its existing bounded reads,
+pause/removal cancellation and zero-write checks. Tokio timeouts alone would not
+detect synchronous blocking when the inner future returns ready after the wait.
+
+Hosted verification is pending. Legacy runners remain available only to existing
+test fixtures. This is early rejection, not a new native writer, support for
+resuming uncertain grants, or general journal responsiveness. Reviewed creation,
+approval, issuance and remaining synchronous callers retain their separate gates.
+
 ## Retained job identifiers (development)
 
 The existing node job-command contract accepts 1-128 ASCII letters, digits,

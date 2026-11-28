@@ -1049,6 +1049,55 @@ mod job_inspection_tests {
             })
         });
         held.await.unwrap();
+        // Refusals must stay independent of journal access, including missing
+        // IDs and malformed execution payloads. Tokio timeouts alone cannot
+        // detect synchronous blocking when a handler returns Ready afterward.
+        let rejecting = std::time::Instant::now();
+        let denied = jobs_create(State(runtime.clone()), Json(json!({})))
+            .await
+            .unwrap_err();
+        assert!(
+            denied
+                .0
+                .is::<eefn::execution_boundary::ExecutionGrantRequired>()
+        );
+        for job_id in [id.as_str(), "missing", ""] {
+            let denied = jobs_control(
+                State(runtime.clone()),
+                Path((job_id.to_owned(), "resume".into())),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                denied
+                    .0
+                    .is::<eefn::execution_boundary::ExecutionGrantRequired>()
+            );
+        }
+        let origin = eefn::context::RequestContext::new(
+            uuid::Uuid::new_v4().to_string(),
+            "authenticated-origin".into(),
+            vec![],
+        )
+        .unwrap();
+        for kind in ["jobs.create", "jobs.resume"] {
+            let denied = runtime
+                .engine
+                .job_request(kind, json!({"id":id}), Some(origin.clone()))
+                .unwrap_err();
+            assert!(denied.is::<eefn::execution_boundary::ExecutionGrantRequired>());
+        }
+        let unknown = runtime
+            .engine
+            .job_request("jobs.unsupported", json!({"id":id}), Some(origin))
+            .unwrap_err();
+        assert_eq!(unknown.to_string(), "Unknown job operation");
+        assert!(
+            rejecting.elapsed() < Duration::from_secs(1),
+            "Execution/unknown-operation refusal waited for the held journal"
+        );
+        assert_eq!(store.journal_reads_started(), 0);
+        assert_eq!(store.history_control_started(), 0);
         let getter = tokio::spawn(jobs_get(State(runtime.clone()), Path(id.clone())));
         let listing = tokio::spawn(jobs_list(State(runtime.clone())));
         let task_listing = tokio::spawn(tasks(State(runtime.clone())));

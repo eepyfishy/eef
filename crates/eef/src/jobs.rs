@@ -1191,6 +1191,14 @@ impl crate::task::TaskEngine {
         origin: Option<eefn::context::RequestContext>,
     ) -> Result<serde_json::Value> {
         use serde_json::json;
+        // Shipping engines reject legacy execution before looking up history.
+        // A journal stall must not block a request that cannot be admitted.
+        match kind {
+            "jobs.create" | "jobs.resume" => self.require_legacy_execution()?,
+            "jobs.list" | "jobs.find" | "jobs.get" | "jobs.output" | "jobs.pause" | "jobs.stop"
+            | "jobs.remove" => {}
+            _ => bail!("Unknown job operation"),
+        }
         let owns = |plan: &Plan| {
             origin.as_ref().is_none_or(|node| {
                 plan.goal
@@ -1228,7 +1236,6 @@ impl crate::task::TaskEngine {
             );
         }
         if kind == "jobs.create" {
-            self.require_legacy_execution()?;
             let mut goal: crate::task::Goal = serde_json::from_value(payload)?;
             goal.request_context = origin;
             let plan = crate::task::TaskPlanner.plan(goal)?;
