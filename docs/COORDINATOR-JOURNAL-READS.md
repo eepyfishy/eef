@@ -150,7 +150,7 @@ Matching packages and physical acceptance are pending. This increment is not in
 the published alpha.9 installers. Creation, resume and other synchronous callers
 still require their own integration; this is not general journal responsiveness.
 
-## Retained job identifiers (development, verification pending)
+## Retained job identifiers (development)
 
 The existing node job-command contract accepts 1-128 ASCII letters, digits,
 hyphens or underscores. Retained legacy jobs can use these identifiers even
@@ -162,6 +162,13 @@ These generic job controls now share the existing job-ID validator with the node
 command encoder. Draft/review, grant and receipt validation keep their separate
 rules. A regression inserts valid non-draft jobs, including a maximum-length ID,
 then exercises public command encoding, native pause, Stop, its human-readable
-acknowledgement and removal. This
-correction has not yet completed hosted verification. It changes no serialized
-command fields, origin ownership rule or execution authority.
+acknowledgement and removal. Frozen source `a864a7e` passes
+[all four hosted configurations](https://github.com/eepyfishy/eef/actions/runs/46172924563):
+Windows/headless has 1,999 passing Rust tests and all 41 native suites;
+Windows/dashboard has 1,970 and both Linux jobs have 1,898, each with three
+ignored tests across 20 groups. The earlier source's run was cancelled when the
+human-output correction was added; it is not accepted as a passing run.
+
+This changes no serialized command fields, origin ownership rule or execution
+authority. Matching application builds, packages and physical acceptance remain
+separate; published alpha.9 does not contain this correction.

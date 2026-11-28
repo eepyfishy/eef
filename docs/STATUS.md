@@ -3,6 +3,25 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Unreleased development: retained job-ID compatibility
+
+Generic pause, Stop, its human-readable acknowledgement, and removal now reuse
+the existing node command contract for 1-128 ASCII letters, digits, hyphens and
+underscores. The stricter compact-UUID rules still apply to draft/review records,
+grants and receipts. A regression exercises real retained non-draft jobs,
+including a maximum-length ID, through encoding and the native controls.
+
+Frozen source `a864a7e` passes [all four hosted configurations](https://github.com/eepyfishy/eef/actions/runs/46172924563):
+Windows/headless has 1,999 passing Rust tests and all 41 native suites;
+Windows/dashboard has 1,970 and both Linux jobs have 1,898. Each configuration
+has three ignored tests across 20 groups. Raw logs and the exact native suite
+list were audited. The earlier source's cancelled run is retained separately.
+
+Matching application builds, packages and physical acceptance remain pending.
+This correction adds no execution authority or stronger remote Stop guarantee
+and is absent from the published alpha.9 installers. See
+[scope](COORDINATOR-JOURNAL-READS.md#retained-job-identifiers-development).
+
 ## Unreleased development: bounded job pause and removal
 
 Owner HTTP and authenticated origin-node pause/removal now share a separate
