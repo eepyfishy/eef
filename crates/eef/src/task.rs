@@ -977,6 +977,30 @@ impl TaskEngine {
         crate::request_intent::validate(&plan)?;
         self.store.admit_request(plan)
     }
+    pub(crate) fn admit_input_current(
+        &self,
+        plan: Plan,
+        current: impl Fn() -> bool,
+    ) -> Result<crate::jobs::JobAdmission> {
+        crate::request_intent::validate(&plan)?;
+        self.store.admit_request_checked(plan, || {
+            anyhow::ensure!(
+                current(),
+                "Input admission abandoned while waiting for storage"
+            );
+            // Never wait for another active -> journal operation while owning
+            // the journal. This short gate contains no disk or executor work.
+            let active = self.active.try_lock().map_err(|_| {
+                anyhow::anyhow!(
+                    "Coordinator admission busy; inspect the input receipt before another command"
+                )
+            })?;
+            if active.closing {
+                bail!("Coordinator is stopping; no new input is accepted")
+            }
+            Ok(())
+        })
+    }
     pub(crate) fn transition_input_interpretation(
         &self,
         id: &str,

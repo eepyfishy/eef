@@ -24,6 +24,8 @@ mod grant_stop;
 pub(crate) use grant_stop::GrantStopCheckpoint;
 #[path = "job_history_controls.rs"]
 mod history_controls;
+#[path = "job_input_admissions.rs"]
+mod input_admissions;
 #[path = "job_stop_intent.rs"]
 mod stop_intent;
 #[path = "job_workload_issuance.rs"]
@@ -86,6 +88,10 @@ impl Queue {
     }
     pub(super) fn for_history_controls() -> Self {
         // Ordinary history controls cannot consume Stop's reserved admission.
+        Self::with_capacity(2)
+    }
+    pub(super) fn for_input_admissions() -> Self {
+        // Raw input persistence cannot consume reserved Stop or history capacity.
         Self::with_capacity(2)
     }
     pub(super) fn new(max_count: usize, max_bytes: usize) -> Self {

@@ -107,6 +107,7 @@ pub struct JobStore {
     workload_writes: job_finalizations::Queue,
     stop_intents: job_finalizations::Queue,
     history_controls: job_finalizations::Queue,
+    input_admissions: job_finalizations::Queue,
     // Must remain after connection and file lock: field drop order releases
     // both before announcing retirement. The receiver owns no journal/lease.
     retired: RetirementSignal,
@@ -295,6 +296,7 @@ impl JobStore {
             workload_writes: job_finalizations::Queue::for_workload_writes(max_count, max_bytes),
             stop_intents: job_finalizations::Queue::for_stop_intents(),
             history_controls: job_finalizations::Queue::for_history_controls(),
+            input_admissions: job_finalizations::Queue::for_input_admissions(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         });
         store.validate_automations()?;
@@ -388,6 +390,14 @@ impl JobStore {
     /// journal lock covers lookup and insertion; no separate receipt can commit
     /// without its job. Legacy ambiguous receipts fail closed, never pick one.
     pub(crate) fn admit_request(&self, plan: Plan) -> Result<JobAdmission> {
+        self.admit_request_checked(plan, || Ok(()))
+    }
+
+    pub(crate) fn admit_request_checked(
+        &self,
+        plan: Plan,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<JobAdmission> {
         validate(&plan)?;
         let origin = plan
             .goal
@@ -395,11 +405,13 @@ impl JobStore {
             .as_ref()
             .context("Node origin is required")?;
         let connection = self.connection.lock().expect("job journal");
+        check()?;
         automation_occurrences::refuse_archived_request(&connection, origin)?;
         let mut statement = connection.prepare("SELECT plan_json FROM durable_jobs")?;
         let mut rows = statement.query([])?;
         let mut existing: Option<Plan> = None;
         while let Some(row) = rows.next()? {
+            check()?;
             let raw: String = row.get(0)?;
             let saved: Plan =
                 serde_json::from_str(&raw).context("Damaged job record; admission refused")?;
@@ -418,6 +430,7 @@ impl JobStore {
         }
         drop(rows);
         drop(statement);
+        check()?;
         if let Some(saved) = existing {
             // Retain the original origin/area snapshot, even after a node moves.
             // Compare input, not generated task IDs, attempts or mutable results.
@@ -440,14 +453,23 @@ impl JobStore {
                 reused: true,
             });
         }
-        let plan = self.insert_locked(&connection, plan)?;
+        let plan = self.insert_locked_checked(&connection, plan, check)?;
         Ok(JobAdmission {
             plan,
             reused: false,
         })
     }
 
-    fn insert_locked(&self, connection: &Connection, mut plan: Plan) -> Result<Plan> {
+    fn insert_locked(&self, connection: &Connection, plan: Plan) -> Result<Plan> {
+        self.insert_locked_checked(connection, plan, || Ok(()))
+    }
+
+    fn insert_locked_checked(
+        &self,
+        connection: &Connection,
+        mut plan: Plan,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<Plan> {
         validate(&plan)?;
         if let Some(context) = &plan.goal.request_context {
             automation_schedules::source_authority(connection, context)?;
@@ -470,6 +492,7 @@ impl JobStore {
         stamp(&mut plan, event)?;
         let encoded = serde_json::to_string(&plan)?;
         self.check_size(connection, &plan.plan_id, encoded.len(), reserve(&plan))?;
+        check()?;
         connection.execute(
             "INSERT INTO durable_jobs(job_id,plan_json,updated_ms,reserved_bytes) VALUES (?1,?2,?3,?4)",
             params![plan.plan_id, encoded, i64::try_from(plan.updated_at_ms)?, i64::try_from(reserve(&plan))?],

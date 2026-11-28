@@ -787,7 +787,12 @@ impl Runtime {
                 "Legacy message execution is retired. Interpret through the running node and save a reviewed request; no keyword, model or workload fallback."
             )),
             "requests.intent" => {
-                crate::request_intent::save(&self.engine, message["payload"].clone(), &context)
+                crate::request_intent::save_bounded(
+                    &self.engine,
+                    message["payload"].clone(),
+                    &context,
+                )
+                .await
             }
             "requests.interpreter" => {
                 match serde_json::from_value::<eefn::interpreter_command::WireRequest>(

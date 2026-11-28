@@ -150,6 +150,37 @@ Matching packages and physical acceptance are pending. This increment is not in
 the published alpha.9 installers. Creation, resume and other synchronous callers
 still require their own integration; this is not general journal responsiveness.
 
+## Raw input persistence (development, verification pending)
+
+The authenticated `requests.intent` submission now saves raw input through a
+separate two-slot native admission worker. It preserves the original job store,
+owner quotas, origin/operation deduplication, saved origin/area snapshot, source
+digest and response schema. This stage records input only; it does not interpret
+text, discover a model, create a proposal, approve work or dispatch execution.
+
+The five-second observation deadline is captured before input construction.
+Full capacity refuses without retry or synchronous fallback. A cancelled caller
+does not release an actual native operation's slot or journal ownership. Abandoned
+queued inputs are discarded. After obtaining the journal, the operation checks
+currency and closing state before reads and immediately before its first write,
+without holding the engine's admission mutex over disk I/O. A busy admission
+mutex refuses instead of waiting under the opposite lock order. Shutdown can
+close admission while storage is blocked. Stop, history-control and historical
+read admission remain separate.
+
+A write already entered may finish after observation or shutdown; it retains
+the original journal until it ends. Inspect the original operation with
+`jobs.find` before another submission. The saved raw input still provides no
+execution authority. There is no new principal, isolation or strong Stop claim.
+
+Four regressions cover native receipt reuse and immutable origin snapshots,
+conflicting receipts, independent origins, cancellation/expired queued work,
+capacity retention, timer progress, shutdown during contention, invalid/expired
+input refusal and a final pre-write currency fence with zero writes. Hosted
+verification is pending. Review/proposal creation, compilation, approval and
+other synchronous journal users remain separate unfinished integration work;
+this is not a claim of general request responsiveness.
+
 ## Execution refusals before storage (development, verification pending)
 
 Shipping task engines require reviewed execution grants. Legacy `jobs.create`

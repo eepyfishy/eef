@@ -33,9 +33,26 @@ pub(crate) fn validate(plan: &Plan) -> Result<Input> {
     Ok(input)
 }
 pub(crate) fn save(engine: &TaskEngine, payload: Value, context: &RequestContext) -> Result<Value> {
+    saved(engine.store_input_intent(input_plan(payload, context)?)?)
+}
+
+pub(crate) async fn save_bounded(
+    engine: &TaskEngine,
+    payload: Value,
+    context: &RequestContext,
+) -> Result<Value> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    saved(
+        engine
+            .admit_input_before(input_plan(payload, context)?, deadline)
+            .await?,
+    )
+}
+
+pub(crate) fn input_plan(payload: Value, context: &RequestContext) -> Result<Plan> {
     let input: Input = serde_json::from_value(payload)?;
     input.validate()?;
-    let admission = engine.store_input_intent(Plan {
+    Ok(Plan {
         interpreter_recoveries: vec![],
         input_interpretation: None,
         execution: None,
@@ -56,7 +73,10 @@ pub(crate) fn save(engine: &TaskEngine, payload: Value, context: &RequestContext
         revision: 0,
         updated_at_ms: 0,
         history: vec![],
-    })?;
+    })
+}
+
+fn saved(admission: crate::jobs::JobAdmission) -> Result<Value> {
     let plan = admission.plan;
     ensure!(
         plan.input_interpretation.is_none(),
