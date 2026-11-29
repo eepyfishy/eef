@@ -43,11 +43,17 @@ pub(crate) async fn save_bounded(
     context: &RequestContext,
 ) -> Result<Value> {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    saved(
-        engine
-            .admit_input_before(input_plan(payload, context)?, deadline)
-            .await?,
-    )
+    let admission = engine
+        .admit_input_before(input_plan(payload, context)?, deadline)
+        .await?;
+    let created = !admission.reused;
+    saved(admission).map_err(|error| {
+        if created {
+            crate::jobs::InputAdmissionUnconfirmed.into()
+        } else {
+            error
+        }
+    })
 }
 
 pub(crate) fn input_plan(payload: Value, context: &RequestContext) -> Result<Plan> {

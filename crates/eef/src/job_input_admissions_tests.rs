@@ -7,6 +7,93 @@ use std::{
     time::Duration,
 };
 
+#[tokio::test(flavor = "current_thread")]
+async fn sqlite_write_outliving_observation_is_unknown_and_can_commit_once_later() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("input.db");
+    std::fs::File::create(&path).unwrap();
+    let store = JobStore::open(&path, 20, 1024 * 1024).unwrap();
+    let changes = store.with_test_journal_lock(|db| db.total_changes());
+    // A separate SQLite writer permits the admission's reads but blocks its
+    // first INSERT. This is actual native I/O, not a delayed test callback.
+    let blocker = rusqlite::Connection::open(&path).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let engine = TaskEngine::with_store(EventBus::new(10), store.clone());
+    let origin = context();
+    let input = plan(&origin);
+    let id = input.plan_id.clone();
+    let fence = Arc::new(WriteFence::default());
+    let writing = engine.clone();
+    let native_fence = fence.clone();
+    let observation = tokio::spawn(async move {
+        writing
+            .admit_input_before_fenced(input, Instant::now() + Duration::from_secs(2), native_fence)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while fence.0.load(Ordering::Acquire) != WriteFence::ENTERED {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Input never entered its SQLite write");
+    let error = tokio::time::timeout(Duration::from_secs(3), observation)
+        .await
+        .expect("Native write blocked current-thread observation timers")
+        .unwrap()
+        .err()
+        .unwrap();
+    assert!(error.is::<InputAdmissionUnconfirmed>());
+    assert!(crate::runtime::origin_submission_reply("late-input", Err(error)).is_none());
+    assert_eq!(store.input_admissions.slots.available_permits(), 1);
+    assert_eq!(
+        blocker
+            .query_row("SELECT count(*) FROM durable_jobs", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    blocker.execute_batch("ROLLBACK").unwrap();
+    available(&store).await;
+    let saved = store.get(&id).unwrap();
+    assert_eq!(saved.goal.request_context, Some(origin));
+    assert_eq!(saved.status, crate::task::PlanStatus::Review);
+    assert!(saved.tasks.is_empty() && saved.execution.is_none() && saved.approval.is_none());
+    assert_eq!(store.list().unwrap().len(), 1);
+    assert_eq!(
+        store.with_test_journal_lock(|db| db.total_changes()),
+        changes + 1
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn closing_observation_fences_the_write_even_after_a_stale_currency_read() {
+    let store = JobStore::in_memory().unwrap();
+    let changes = store.with_test_journal_lock(|db| db.total_changes());
+    let locked = hold(store.clone()).await;
+    let fence = Arc::new(WriteFence::default());
+    let observation = Observation(fence.clone());
+    let native_store = store.clone();
+    let native_fence = fence.clone();
+    let input = plan(&context());
+    let (ready, started) = oneshot::channel();
+    let worker = std::thread::spawn(move || {
+        ready.send(()).unwrap();
+        native_store.admit_request_fenced(input, || Ok(()), || native_fence.enter())
+    });
+    started.await.unwrap();
+    drop(observation);
+    assert!(!fence.close());
+    drop(locked);
+    let error = worker.join().unwrap().err().unwrap();
+    assert!(error.to_string().contains("closed before its first write"));
+    assert!(store.list().unwrap().is_empty());
+    assert_eq!(
+        store.with_test_journal_lock(|db| db.total_changes()),
+        changes
+    );
+}
+
 fn context() -> RequestContext {
     RequestContext::new(
         uuid::Uuid::new_v4().to_string(),

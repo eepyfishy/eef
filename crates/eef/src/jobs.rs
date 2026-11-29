@@ -26,6 +26,7 @@ mod job_finalizations;
 mod job_reads;
 pub(crate) use job_finalizations::CommittedIssue;
 pub(crate) use job_finalizations::GrantStopCheckpoint;
+pub(crate) use job_finalizations::InputAdmissionUnconfirmed;
 pub(crate) use job_finalizations::Slot as WorkloadFinalSlot;
 pub(crate) use job_finalizations::StopCheckpoint as WorkloadStopCheckpoint;
 #[path = "interpreter_allowance_store.rs"]
@@ -400,6 +401,15 @@ impl JobStore {
         plan: Plan,
         check: impl Fn() -> Result<()>,
     ) -> Result<JobAdmission> {
+        self.admit_request_fenced(plan, check, || Ok(()))
+    }
+
+    pub(crate) fn admit_request_fenced(
+        &self,
+        plan: Plan,
+        check: impl Fn() -> Result<()>,
+        before_write: impl Fn() -> Result<()>,
+    ) -> Result<JobAdmission> {
         validate(&plan)?;
         let origin = plan
             .goal
@@ -455,7 +465,10 @@ impl JobStore {
                 reused: true,
             });
         }
-        let plan = self.insert_locked_checked(&connection, plan, check)?;
+        let plan = self.insert_locked_checked(&connection, plan, || {
+            check()?;
+            before_write()
+        })?;
         Ok(JobAdmission {
             plan,
             reused: false,

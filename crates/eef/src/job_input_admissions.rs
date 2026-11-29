@@ -4,7 +4,61 @@ use crate::{
     task::{Plan, TaskEngine},
 };
 use anyhow::{Context, Result, ensure};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
 use tokio::{sync::oneshot, time::Instant};
+
+/// Not a refusal: an entered native operation may already have persisted input.
+#[derive(Debug)]
+pub(crate) struct InputAdmissionUnconfirmed;
+impl std::fmt::Display for InputAdmissionUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Input admission unconfirmed; inspect the original operation receipt before another command")
+    }
+}
+impl std::error::Error for InputAdmissionUnconfirmed {}
+
+#[derive(Default)]
+struct WriteFence(AtomicU8);
+impl WriteFence {
+    const OPEN: u8 = 0;
+    const ENTERED: u8 = 1;
+    const CLOSED: u8 = 2;
+
+    fn enter(&self) -> Result<()> {
+        self.0
+            .compare_exchange(
+                Self::OPEN,
+                Self::ENTERED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map(|_| ())
+            .map_err(|_| anyhow::anyhow!("Input observation closed before its first write"))
+    }
+    /// Closing before entry prohibits a later write. Entry wins irrevocably;
+    /// after it wins, an observation failure must remain uncertain.
+    fn close(&self) -> bool {
+        match self.0.compare_exchange(
+            Self::OPEN,
+            Self::CLOSED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) | Err(Self::CLOSED) => false,
+            Err(Self::ENTERED) => true,
+            Err(_) => unreachable!("input write fence state"),
+        }
+    }
+}
+struct Observation(Arc<WriteFence>);
+impl Drop for Observation {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
 
 impl TaskEngine {
     pub(crate) async fn admit_input_before(
@@ -12,6 +66,17 @@ impl TaskEngine {
         plan: Plan,
         deadline: Instant,
     ) -> Result<JobAdmission> {
+        self.admit_input_before_fenced(plan, deadline, Arc::new(WriteFence::default()))
+            .await
+    }
+
+    async fn admit_input_before_fenced(
+        &self,
+        plan: Plan,
+        deadline: Instant,
+        fence: Arc<WriteFence>,
+    ) -> Result<JobAdmission> {
+        let _observation = Observation(fence.clone());
         crate::request_intent::validate(&plan)?;
         ensure!(
             plan.status == crate::task::PlanStatus::Review
@@ -36,6 +101,7 @@ impl TaskEngine {
         let (reply, receiver) = oneshot::channel();
         let engine = self.clone();
         let end = deadline.into_std();
+        let native_fence = fence.clone();
         self.store.input_admissions.submit(Box::new(move || {
             let current = || !reply.is_closed() && std::time::Instant::now() < end;
             let outcome = if current() {
@@ -46,7 +112,7 @@ impl TaskEngine {
                     .started
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    engine.admit_input_current(plan, current)
+                    engine.admit_input_current(plan, current, || native_fence.enter())
                 }))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Input admission worker failed")))
             } else {
@@ -58,14 +124,22 @@ impl TaskEngine {
             drop(slot);
             let _ = reply.send(outcome);
         }))?;
-        let result = tokio::time::timeout_at(deadline, receiver).await
-            .context("Input admission deadline elapsed. Inspect the original input receipt before another command")?
-            .context("Input admission worker unavailable. Inspect the original input receipt before another command")?;
-        ensure!(
-            Instant::now() < deadline,
-            "Input admission observed after deadline; inspect the original receipt"
-        );
-        result
+        let observed = tokio::time::timeout_at(deadline, receiver).await;
+        let entered = fence.close();
+        let result = observed
+            .context("Input admission deadline elapsed before a write")
+            .and_then(|reply| reply.context("Input admission worker unavailable before a write"))
+            .and_then(|result| result);
+        match result {
+            Ok(admission) if Instant::now() < deadline => Ok(admission),
+            _ if entered => Err(InputAdmissionUnconfirmed.into()),
+            // Closing won before entry: no native operation can subsequently
+            // write, even if its last ordinary currency check was already read.
+            Err(error) => Err(error),
+            Ok(_) => Err(anyhow::anyhow!(
+                "Input admission observed after deadline before a write"
+            )),
+        }
     }
 }
 

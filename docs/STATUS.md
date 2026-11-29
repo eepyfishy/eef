@@ -3,7 +3,31 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
-## Combined review writes and provider startup: verification pending
+## Raw-input uncertainty: source verification pending
+
+Source review found that a native input INSERT can outlive its coordinator
+observation deadline while the resulting generic negative reply tells the node
+the save was definitely refused. Earlier passing matrices and the real workflow
+do not cover this ordering. They remain evidence for their tested cases, not
+proof that this failure path is safe.
+
+The candidate now arbitrates observation closure and first-write entry under the
+original journal with one atomic gate. Closure before entry prohibits a later
+write. Failure after entry stays unconfirmed. A new persisted input whose report
+cannot be constructed also stays unconfirmed. The coordinator sends no negative
+reply in that case: legacy raw-input clients interpret every negative result as
+a definite refusal. Their existing bounded observation therefore reports an
+unknown result and receipt-inspection guidance without replay or a wire change.
+Known pre-write refusals and timely complete saves keep their existing replies.
+
+Four added regressions cover an actual blocked SQLite INSERT committing after
+observation, closure despite a stale currency check, compatible reply semantics,
+and the node's existing silent-reply timeout with no reconnect replay. Hosted
+verification is pending. No installed profile, model workload, public package,
+feed or stable-release status changes. See
+[the uncertainty contract](COORDINATOR-JOURNAL-READS.md#raw-input-save-uncertainty-development-verification-pending).
+
+## Combined review writes and provider startup: prior matrix passed
 
 This candidate combines the independently audited `e3a356c` review writer with
 `082be69`'s explicit-provider startup fix and current documentation history.
@@ -15,10 +39,17 @@ required before this combination can replace accepted development.
 The startup fix skips the unrelated Ollama inventory request for explicit
 llama.cpp while preserving the bounded `auto`/Ollama probe. Its real loopback TCP
 regression covers zero requests, both query modes and an unavailable response.
-The separate startup candidate's full matrix is still pending. No matching
-combined application, package, installed-profile, physical-node or stable-release
-acceptance is claimed. The `daf5d8a` real workflow below covers that earlier
-source only; no model workload is repeated for this integration.
+Frozen `d8d935f` passes [all four configurations](https://github.com/eepyfishy/eef/actions/runs/46237944675):
+Windows/headless has 2,012 passing Rust tests and all 41 native suites;
+Windows/dashboard has 1,983 and each Linux job has 1,911, with three ignored
+tests across 20 groups. Complete logs and retained extra gates are audited. The
+separate startup source `082be69` also passes its full
+[matrix](https://github.com/eepyfishy/eef/actions/runs/46236449745).
+These results do not cover the newly identified raw-input failure ordering
+above or its fix. No matching combined application, package, installed-profile,
+physical-node or stable-release acceptance is claimed. The `daf5d8a` real
+workflow below covers that earlier source only; no model workload is repeated
+for this integration.
 
 ## Review writer: full source acceptance, integration pending
 

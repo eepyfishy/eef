@@ -527,4 +527,42 @@ mod tests {
         assert!(report["result"].is_null());
         assert!(rx.try_recv().is_err());
     }
+
+    #[tokio::test]
+    async fn silent_coordinator_preserves_bounded_unknown_outcome_without_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = crate::NodeService::new(dir.path().join("node.json"), "input-node".into());
+        let request = request();
+        let engine = Arc::new(crate::NodeEngine::new(false, vec![], dir.path().into()).unwrap());
+        let _guard = service.attach_preview_runtime(&engine, request.expected_runtime_id.clone());
+        let mut rx = service.submissions.connect();
+        let local = service.clone();
+        let command = request.clone();
+        let task = tokio::spawn(async move { local.save_input(command).await });
+        let message = rx.recv().await.unwrap();
+        assert_eq!(
+            message.operation_id.as_deref(),
+            Some(request.command.operation_id.as_str())
+        );
+        // Hold the reply open: existing nodes need no new wire frame to
+        // preserve uncertainty when no conclusive acknowledgement exists.
+        let report = tokio::time::timeout(std::time::Duration::from_secs(18), task)
+            .await
+            .expect("Input correlation exceeded its existing observation bound")
+            .unwrap()
+            .unwrap();
+        assert!(confirmed(&report, &request));
+        assert_eq!(report["success"], false);
+        assert_eq!(report["error_code"], "unconfirmed");
+        assert_eq!(report["outcome_unknown"], true);
+        assert_eq!(report["automatically_retried"], false);
+        assert!(report["result"].is_null());
+        let rendered = render(&report).unwrap();
+        assert!(rendered.contains("jobs find --operation-id"));
+        assert!(!rendered.contains(&request.command.original_text));
+        assert!(message.reply.is_closed());
+        assert!(rx.try_recv().is_err());
+        let mut reconnected = service.submissions.connect();
+        assert!(reconnected.try_recv().is_err());
+    }
 }

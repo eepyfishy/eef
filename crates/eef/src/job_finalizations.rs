@@ -26,6 +26,7 @@ pub(crate) use grant_stop::GrantStopCheckpoint;
 mod history_controls;
 #[path = "job_input_admissions.rs"]
 mod input_admissions;
+pub(crate) use input_admissions::InputAdmissionUnconfirmed;
 #[path = "job_review_writes.rs"]
 mod review_writes;
 #[path = "job_stop_intent.rs"]

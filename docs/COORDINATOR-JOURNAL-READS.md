@@ -272,6 +272,43 @@ Review opening/edits are covered by the separate writer above. Compilation,
 approval and other synchronous journal users remain unfinished integration work;
 this is not a claim of general request responsiveness.
 
+## Raw input save uncertainty (development, verification pending)
+
+An entered native INSERT can continue after its five-second observation ends.
+The earlier implementation returned a generic submission error on timeout. Raw
+input clients treat that negative reply as proof of refusal and set
+`outcome_unknown: false`, even though the original write may still commit. The
+earlier passing source matrices and real workflow do not cover that ordering.
+
+The candidate adds an atomic choice immediately before the first INSERT, under
+the original journal: either observation closes before entry, prohibiting any
+later write, or native entry wins and remains irrevocably marked. Observation
+drop/cancellation also closes the gate. There is no second store or replacement
+worker. Native work still retains its actual admission slot and journal until
+it ends. Ordinary origin, receipt, quota, closing and currency checks remain.
+
+An unsuccessful or late observation after entry is a typed internal unconfirmed
+outcome, not a refusal. Failure to construct a fresh persisted input's report
+also remains unconfirmed. The coordinator withholds a conclusive submission
+reply for these cases. This preserves legacy compatibility: existing clients
+would interpret any negative submission result as a definite refusal. The raw
+node command keeps its existing 15-second observation bound, reports unknown
+status, preserves the operation ID and directs users to `jobs find` before any
+new command. There is no new wire frame, fake saved report, automatic retry,
+model call or execution permission. Timely complete saves and definite
+pre-write refusals keep their original reply shapes and behavior.
+
+Four added regressions cover a real second SQLite connection holding the write
+lock while the native INSERT outlives observation, later committing exactly
+once; observation closure despite a stale ordinary currency check; known versus
+unconfirmed response behavior, including wrapped errors; and the actual node's
+silent-reply timeout with no reconnect replay. The SQLite case uses the original
+five-second busy timeout and a shorter injected observation deadline; production
+deadlines are unchanged. Hosted verification is pending. This is not rollback,
+cancelled physical I/O, general mutation-error classification or stable release
+acceptance. Read/review, other mutations, packages and physical gates retain
+their separate evidence and limits.
+
 ## Execution refusals before storage (development)
 
 Shipping task engines require reviewed execution grants. Legacy `jobs.create`

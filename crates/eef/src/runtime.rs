@@ -30,6 +30,18 @@ mod interpreter_broker;
 #[path = "interpreter_recovery_command.rs"]
 mod interpreter_recovery_command;
 
+pub(crate) fn origin_submission_reply(id: &str, result: Result<Value>) -> Option<Value> {
+    match result {
+        Ok(data) => Some(json!({"type":"submission_result","id":id,"success":true,"data":data})),
+        // Legacy raw-input clients interpret negative results as definite
+        // refusals. Silence retains their existing bounded uncertain outcome;
+        // never send a false refusal for a native write that may have committed.
+        Err(error) if error.is::<crate::jobs::InputAdmissionUnconfirmed>() => None,
+        Err(error) => Some(json!({"type":"submission_result","id":id,"success":false,
+            "error":error.to_string(),"error_type":"SubmissionError"})),
+    }
+}
+
 pub struct Runtime {
     pub config: Config,
     pub bus: EventBus,
@@ -1100,14 +1112,9 @@ impl Runtime {
             }
             kind => Err(anyhow::anyhow!("unsupported submission kind '{kind}'")),
         };
-        let response = match result {
-            Ok(data) => {
-                json!({"type": "submission_result", "id": id, "success": true, "data": data})
-            }
-            Err(error) => json!({
-                "type": "submission_result", "id": id, "success": false,
-                "error": error.to_string(), "error_type": "SubmissionError"
-            }),
+        let Some(response) = origin_submission_reply(&id, result) else {
+            warn!(%node_id, %id, "Input persistence outcome unconfirmed; origin must inspect its original receipt; no refusal or replay sent");
+            return;
         };
         if let Err(error) = self
             .node_server
@@ -1326,6 +1333,30 @@ fn default_rules() -> Vec<ResponseRule> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn submission_replies_never_turn_uncertain_input_into_a_definite_refusal() {
+        for error in [
+            anyhow::Error::from(crate::jobs::InputAdmissionUnconfirmed),
+            anyhow::Error::from(crate::jobs::InputAdmissionUnconfirmed)
+                .context("observation ended"),
+        ] {
+            assert!(super::origin_submission_reply("receipt", Err(error)).is_none());
+        }
+        let refused =
+            super::origin_submission_reply("receipt", Err(anyhow::anyhow!("No write admitted")))
+                .unwrap();
+        assert_eq!(
+            refused,
+            serde_json::json!({"type":"submission_result","id":"receipt",
+            "success":false,"error":"No write admitted","error_type":"SubmissionError"})
+        );
+        let saved = serde_json::json!({"schema_version":1,"persisted":true});
+        assert_eq!(
+            super::origin_submission_reply("receipt", Ok(saved.clone())).unwrap(),
+            serde_json::json!({"type":"submission_result","id":"receipt","success":true,"data":saved})
+        );
+    }
+
     #[test]
     fn managed_stock_firmware_setting_uses_installation_but_custom_paths_are_preserved() {
         let dir = tempfile::tempdir().unwrap();
