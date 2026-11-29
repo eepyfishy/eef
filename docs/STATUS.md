@@ -3,6 +3,29 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Review writer: full source acceptance, integration pending
+
+Frozen source `e3a356c` passes
+[all four hosted configurations](https://github.com/eepyfishy/eef/actions/runs/46234967581):
+Windows/headless has 2,011 passing Rust tests and all 41 native suites;
+Windows/dashboard has 1,982 and both Linux jobs have 1,910. Each configuration
+has three ignored tests across 20 Rust groups. Complete raw logs, exact native
+suite dispatch and retained extra gates are independently audited.
+
+Origin opening, answers, revisions and clarification resolution share a separate
+two-slot native writer on the original journal. Caller currency and shutdown
+checks occur under journal ownership and immediately before writing or returning
+an unchanged receipt. Abandoned queued work cannot write; entered work retains
+its actual capacity and can still finish after observation. The five regressions
+cover the complete review flow, all four contended mutations, receipt/origin
+rules, expiry/cancellation, responsive shutdown and the final zero-write fence.
+
+This accepts that source component. Combining it with the separate explicit
+provider startup fix requires a new full run; matching applications/packages,
+physical behavior and the remaining stable gates are separate. No installed
+profile or public package/feed change occurs. See
+[the writer contract](COORDINATOR-JOURNAL-READS.md#origin-review-writes-development).
+
 ## Matching applications: real raw-input and draft-inspection workflow
 
 Accepted source `daf5d8a` and [application build 46235468602](https://github.com/eepyfishy/eef/actions/runs/46235468602)

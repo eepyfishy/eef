@@ -871,32 +871,39 @@ impl Runtime {
             | "requests.draft_answer"
             | "requests.draft_revise"
             | "requests.draft_resolve" => {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
                 // Answers do not need currently available executors.
                 // Only a new/revised proposal needs a fresh network vocabulary.
                 let capabilities = if matches!(
                     kind,
                     "requests.open" | "requests.draft_revise" | "requests.draft_resolve"
                 ) {
-                    self.discovery
-                        .interpretation_capabilities(context.origin_node(), &self.node_server)
-                        .await
+                    tokio::time::timeout_at(
+                        deadline,
+                        self.discovery
+                            .interpretation_capabilities(context.origin_node(), &self.node_server),
+                    )
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(anyhow::anyhow!(
+                            "Review vocabulary deadline elapsed; no review write admitted"
+                        ))
+                    })
                 } else {
                     Ok(Vec::new())
                 };
                 match capabilities {
-                    Ok(capabilities) if kind == "requests.open" => crate::request_drafts::open(
-                        &self.engine,
-                        message["payload"].clone(),
-                        &context,
-                        &capabilities,
-                    ),
-                    Ok(capabilities) => crate::request_drafts::command(
-                        &self.engine,
-                        kind,
-                        message["payload"].clone(),
-                        &context,
-                        &capabilities,
-                    ),
+                    Ok(capabilities) => {
+                        self.engine
+                            .mutate_request_draft_before(
+                                kind,
+                                message["payload"].clone(),
+                                context,
+                                capabilities,
+                                deadline,
+                            )
+                            .await
+                    }
                     Err(error) => Err(error),
                 }
             }

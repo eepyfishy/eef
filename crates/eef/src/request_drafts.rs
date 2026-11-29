@@ -37,6 +37,16 @@ pub fn open(
     context: &RequestContext,
     capabilities: &[String],
 ) -> Result<Value> {
+    open_current(engine, payload, context, capabilities, None)
+}
+
+pub(crate) fn open_current(
+    engine: &TaskEngine,
+    payload: Value,
+    context: &RequestContext,
+    capabilities: &[String],
+    current: Option<&dyn Fn() -> bool>,
+) -> Result<Value> {
     eefn::job_commands::validate_operation_id(context.request_id())?;
     crate::request_review::review(payload.clone(), context, capabilities)?;
     let input: Opening = serde_json::from_value(payload)?;
@@ -60,7 +70,12 @@ pub fn open(
         }],
         answers: vec![],
     };
-    let admission = store_review(engine, draft, context)?;
+    let plan = review_plan(draft, context)?;
+    let admission = if let Some(current) = current {
+        engine.store_review_current(plan, current)?
+    } else {
+        engine.store_review_request(plan)?
+    };
     report(&admission.plan, context.request_id(), admission.reused)
 }
 
@@ -69,9 +84,13 @@ pub(crate) fn store_review(
     draft: DraftRecord,
     context: &RequestContext,
 ) -> Result<crate::jobs::JobAdmission> {
+    engine.store_review_request(review_plan(draft, context)?)
+}
+
+fn review_plan(draft: DraftRecord, context: &RequestContext) -> Result<Plan> {
     draft.validate()?;
     let description = draft.proposals[0].proposal.goal.clone();
-    let plan = Plan {
+    Ok(Plan {
         interpreter_recoveries: vec![],
         input_interpretation: None,
         execution: None,
@@ -92,15 +111,25 @@ pub(crate) fn store_review(
         revision: 0,
         updated_at_ms: 0,
         history: vec![],
-    };
-    engine.store_review_request(plan)
+    })
 }
 pub fn command(
+    engine: &TaskEngine,
+    kind: &str,
+    payload: Value,
+    context: &RequestContext,
+    capabilities: &[String],
+) -> Result<Value> {
+    command_current(engine, kind, payload, context, capabilities, &|| Ok(()))
+}
+
+pub(crate) fn command_current(
     engine: &TaskEngine,
     kind: &str,
     mut payload: Value,
     context: &RequestContext,
     capabilities: &[String],
+    current: &dyn Fn() -> Result<()>,
 ) -> Result<Value> {
     eefn::job_commands::validate_operation_id(context.request_id())?;
     if !payload.is_object()
@@ -132,9 +161,11 @@ pub fn command(
         }
         plan
     } else {
-        engine
-            .store
-            .edit(command.id(), "Origin updated request review", |plan| {
+        engine.store.edit_current(
+            command.id(),
+            "Origin updated request review",
+            current,
+            |plan| {
                 if !owns(plan) {
                     bail!("Draft not found for this node")
                 }
@@ -229,7 +260,8 @@ pub fn command(
                 }
                 draft.validate()?;
                 Ok(true)
-            })?
+            },
+        )?
     };
     report(&saved, context.request_id(), reused)
 }

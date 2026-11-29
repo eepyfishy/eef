@@ -26,6 +26,8 @@ pub(crate) use grant_stop::GrantStopCheckpoint;
 mod history_controls;
 #[path = "job_input_admissions.rs"]
 mod input_admissions;
+#[path = "job_review_writes.rs"]
+mod review_writes;
 #[path = "job_stop_intent.rs"]
 mod stop_intent;
 #[path = "job_workload_issuance.rs"]
@@ -92,6 +94,10 @@ impl Queue {
     }
     pub(super) fn for_input_admissions() -> Self {
         // Raw input persistence cannot consume reserved Stop or history capacity.
+        Self::with_capacity(2)
+    }
+    pub(super) fn for_review_writes() -> Self {
+        // Review metadata cannot consume input, history or reserved Stop slots.
         Self::with_capacity(2)
     }
     pub(super) fn new(max_count: usize, max_bytes: usize) -> Self {

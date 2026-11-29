@@ -174,9 +174,52 @@ Windows/dashboard has 1,977 and both Linux jobs have 1,905, each with three
 ignored tests across 20 groups. Complete raw logs, exact native dispatch and
 retained extra gates are audited. This source includes raw-input persistence;
 the earlier camera failure below remains unexplained. Matching packages and
-physical acceptance are separate. Draft opening, answers, revisions, resolution and other
-synchronous journal callers still need separate integration. This is not a
+physical acceptance are separate. This frozen inspection checkpoint predates
+the separate review-writer increment below. Other synchronous journal callers
+still need separate integration. This is not a
 claim of general command responsiveness or new principal isolation.
+
+## Origin review writes (development)
+
+Authenticated `requests.open`, `requests.draft_answer`, `requests.draft_revise`
+and `requests.draft_resolve` now share a separate two-slot native review writer
+on the original journal. Its strict operation list excludes inspection, planning,
+approval and execution. Existing payload limits, immutable origin/area snapshots,
+opening deduplication, answer/proposal receipts, expected revisions, capability
+vocabulary checks and source-bound resolution evidence remain in force. Neither
+a model nor an available executor is required to save an answer.
+
+The original five-second observation window includes vocabulary discovery for
+new or revised proposals. Full capacity refuses without retry or synchronous
+fallback. Cancelled/expired queued work is discarded; a native operation already
+waiting for storage retains its actual slot and journal. After acquiring the
+journal, opening checks caller currency and shutdown state during admission and
+before insertion. Edits check them before reading, before returning an unchanged
+receipt and immediately before the final update. The short engine admission
+check never waits on the opposite lock order or holds its mutex over disk I/O.
+
+A write already entered can still finish after observation or shutdown. Inspect
+the original draft or `jobs.find` receipt before another command. This is bounded
+observation, not cancellable SQLite, atomic shutdown with an entered write,
+principal verification, execution authority or general journal responsiveness.
+The worker reserves no reader, input, history-control or Stop admission slots.
+It starts lazily and owns no journal when idle.
+
+Five regressions cover opening through answers/resolution/revision without an
+executor, exact receipt reuse, origin denial and unchanged authority; contention
+and expired/cancelled work across all four operations; responsive shutdown for
+opening and editing; operation/payload/expiry refusal before worker creation;
+and the final write/unchanged-receipt currency fence with zero durable changes.
+Frozen source `e3a356c` passes
+[all four hosted configurations](https://github.com/eepyfishy/eef/actions/runs/46234967581):
+Windows/headless has 2,011 passing Rust tests and all 41 native suites;
+Windows/dashboard has 1,982 and both Linux jobs have 1,910, each with three
+ignored tests across 20 groups. Complete raw logs, native dispatch and extra
+gates are audited. The combined candidate with the separate startup-provider
+fix requires its own full acceptance. This source result is not matching
+application/package or physical acceptance. Other synchronous callers, including planning,
+approval and interpreter transitions, still need separate integration. Published
+alpha.9, installed profiles and update feeds are unchanged.
 
 ## Raw input persistence (development)
 
@@ -225,8 +268,8 @@ runs do not establish the earlier failure's cause. Its successful application
 build remains unexecuted; it is not execution or release acceptance. Matching
 successor application builds, packages and physical acceptance remain separate.
 
-Review/proposal creation, compilation, approval and
-other synchronous journal users remain separate unfinished integration work;
+Review opening/edits are covered by the separate writer above. Compilation,
+approval and other synchronous journal users remain unfinished integration work;
 this is not a claim of general request responsiveness.
 
 ## Execution refusals before storage (development)
