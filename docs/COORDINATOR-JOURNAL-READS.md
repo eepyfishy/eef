@@ -150,7 +150,7 @@ Matching packages and physical acceptance are pending. This increment is not in
 the published alpha.9 installers. Creation, resume and other synchronous callers
 still require their own integration; this is not general journal responsiveness.
 
-## Origin draft inspection (development, verification pending)
+## Origin draft inspection (development)
 
 The authenticated `requests.draft_get` path now shares the existing four-slot
 historical reader and a five-second observation deadline. The reader invokes
@@ -167,13 +167,18 @@ of the historical reader share its existing capacity.
 Three regressions compare the exact inspection response and unchanged journal,
 deny another origin, verify timers and capacity ownership under contention,
 refuse expired reads, and reject injected answer/revise/resolve operations while
-the journal is held. Hosted verification is pending. The raw-input increment
-below is included in this candidate and retains its own unaccepted camera
-failure history. Draft opening, answers, revisions, resolution and other
+the journal is held. Frozen source `daf5d8a` passes
+[all four hosted configurations](https://github.com/eepyfishy/eef/actions/runs/46232875902):
+Windows/headless has 2,006 passing Rust tests and all 41 native suites;
+Windows/dashboard has 1,977 and both Linux jobs have 1,905, each with three
+ignored tests across 20 groups. Complete raw logs, exact native dispatch and
+retained extra gates are audited. This source includes raw-input persistence;
+the earlier camera failure below remains unexplained. Matching packages and
+physical acceptance are separate. Draft opening, answers, revisions, resolution and other
 synchronous journal callers still need separate integration. This is not a
 claim of general command responsiveness or new principal isolation.
 
-## Raw input persistence (development, verification pending)
+## Raw input persistence (development)
 
 The authenticated `requests.intent` submission now saves raw input through a
 separate two-slot native admission worker. It preserves the original job store,
@@ -199,8 +204,14 @@ execution authority. There is no new principal, isolation or strong Stop claim.
 Four regressions cover native receipt reuse and immutable origin snapshots,
 conflicting receipts, independent origins, cancellation/expired queued work,
 capacity retention, timer progress, shutdown during contention, invalid/expired
-input refusal and a final pre-write currency fence with zero writes. Hosted
-verification is pending. Source `70b7531` passes both Linux configurations
+input refusal and a final pre-write currency fence with zero writes. Successor
+source `13d52ca` passes [all four configurations](https://github.com/eepyfishy/eef/actions/runs/46231477069):
+Windows/headless has 2,003 passing Rust tests and all 41 native suites;
+Windows/dashboard has 1,974 and each Linux job has 1,902, with three ignored
+tests across 20 groups. The complete source and native/extra gates are audited.
+The combined `daf5d8a` inspection source is independently accepted above.
+
+Earlier source `70b7531` passes both Linux configurations
 (1,902 tests each) and Windows/dashboard (1,974 tests), with three ignored tests
 in each completed configuration. Windows/headless fails an existing native
 continuous-camera test: five events are retained, followed by an interrupted
@@ -209,9 +220,10 @@ override the failed full matrix. The cause is unproven. Failure-only fixture
 diagnostics now also inspect the original receipt and markers after interruption
 and enable the existing driver warning target. Deadlines, required completion
 evidence, event counts and no-retry rules are unchanged. The unused synchronous
-raw-input setup helpers are restricted to unit-test builds. Fresh hosted
-acceptance is required; the successful application build is not execution or
-release acceptance.
+raw-input setup helpers are restricted to unit-test builds. The passing successor
+runs do not establish the earlier failure's cause. Its successful application
+build remains unexecuted; it is not execution or release acceptance. Matching
+successor application builds, packages and physical acceptance remain separate.
 
 Review/proposal creation, compilation, approval and
 other synchronous journal users remain separate unfinished integration work;

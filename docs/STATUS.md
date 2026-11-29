@@ -3,7 +3,32 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
-## Raw-input persistence: full source acceptance remains pending
+## Unreleased development: raw input and origin draft inspection
+
+Frozen source `daf5d8a` passes
+[all four hosted configurations](https://github.com/eepyfishy/eef/actions/runs/46232875902):
+Windows/headless has 2,006 passing Rust tests and all 41 native suites;
+Windows/dashboard has 1,977 and both Linux jobs have 1,905. Each configuration
+has three ignored tests across 20 groups. Complete raw logs, exact native-suite
+order and retained extra gates pass the independent audit. The preceding
+`13d52ca` raw-input source also passes its
+[separate full matrix](https://github.com/eepyfishy/eef/actions/runs/46231477069).
+
+Authenticated raw-input persistence uses a separate two-slot native worker;
+origin `requests.draft_get` shares the four-slot historical reader. Original
+journal, origin/area snapshots, receipt deduplication and response schemas
+remain. Currency, cancellation, queue capacity, shutdown and no-write checks
+are covered. Neither operation interprets input, approves work or dispatches
+execution. Late entered writes still require receipt inspection.
+
+The earlier continuous-camera failure below remains unexplained; green
+successors do not establish its cause. Matching applications/packages, physical
+behavior, remaining synchronous journal users and stable release acceptance
+remain separate gates. Published alpha.9 and installed profiles are unchanged.
+See [raw-input scope](COORDINATOR-JOURNAL-READS.md#raw-input-persistence-development)
+and [inspection scope](COORDINATOR-JOURNAL-READS.md#origin-draft-inspection-development).
+
+## Raw-input first source: camera failure retained
 
 Source `70b7531` moves authenticated raw-input persistence to a separate bounded
 native journal worker. Four regressions cover receipt/origin preservation,
@@ -23,10 +48,10 @@ Failure-only camera observations now cover interrupted outcomes as well as
 timeouts, using the exact original receipt and fixture markers, and enable the
 existing driver warning target. No deadline, event count, completion requirement
 or no-retry rule is relaxed. The unused synchronous raw-input setup helpers are
-restricted to test builds. Fresh source verification is required. Application
+restricted to test builds. Successor source acceptance is recorded above. Application
 build `46194092737` succeeds for `70b7531`, but its artifact remains unexecuted
 because full core acceptance failed. No installed profile, package or feed changes.
-See [scope](COORDINATOR-JOURNAL-READS.md#raw-input-persistence-development-verification-pending).
+See [scope](COORDINATOR-JOURNAL-READS.md#raw-input-persistence-development).
 
 ## Unreleased development: execution refusals before storage
 
