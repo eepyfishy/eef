@@ -1,6 +1,6 @@
 //! Owner-only conditional session approval in the existing durable job journal.
 use crate::{task::Plan, workload_jobs::ApprovalCommand};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -77,17 +77,37 @@ impl crate::Runtime {
     // Only the existing loopback owner API calls this operation. Node-origin
     // planning messages have no approval variant and cannot reach this path.
     pub async fn workload_approval(&self, request: Request) -> Result<Value> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        tokio::time::timeout_at(deadline, self.workload_approval_before(request, deadline))
+            .await
+            .context(
+                "Session approval unconfirmed; inspect the original receipt before another command",
+            )?
+    }
+    async fn workload_approval_before(
+        &self,
+        request: Request,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value> {
         ensure!(
             request.schema_version == 2 && request.expected_runtime_id == self.instance_id,
             "Session approval schema/runtime changed; inspect before retrying"
         );
         request.command.validate()?;
-        let saved = self.engine.store.get(&request.command.id)?;
+        let saved = self
+            .engine
+            .store
+            .get_before(&request.command.id, deadline)
+            .await?;
         if let Some(a) = &saved.approval {
             // Exact retries inspect retained authority, even offline, expired or
             // cancelled. They never refresh source pins or approval timestamps.
-            let plan = crate::workload_jobs::approve(&self.engine, &request.command, &a.issuer_id)?;
-            return Ok(report(plan, &request.command, &self.instance_id, true));
+            ensure!(
+                crate::workload_jobs::prepare_approval(&saved, &request.command, &a.issuer_id)?
+                    .is_none(),
+                "Retained session approval unavailable"
+            );
+            return Ok(report(saved, &request.command, &self.instance_id, true));
         }
         let template =
             eefn::workload_leases::definition::Template::from_params(&saved.goal.params)?;
@@ -111,7 +131,18 @@ impl crate::Runtime {
         let issuer = after["issuer_id"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Missing grant issuer"))?;
-        let plan = crate::workload_jobs::approve(&self.engine, &request.command, issuer)?;
-        Ok(report(plan, &request.command, &self.instance_id, false))
+        let (plan, reused) = crate::workload_jobs::approve_before(
+            &self.engine,
+            saved,
+            request.command.clone(),
+            issuer.to_owned(),
+            deadline,
+        )
+        .await?;
+        Ok(report(plan, &request.command, &self.instance_id, reused))
     }
 }
+
+#[cfg(test)]
+#[path = "workload_approval_tests.rs"]
+mod tests;

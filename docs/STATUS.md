@@ -3,6 +3,25 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Owner session approval: source verification pending
+
+The existing owner-only session approval API now reads through the historical
+reader and checkpoints through the same bounded planning worker as finite
+approval. One five-second observation includes its snapshot, fresh authenticated
+before/source/after inspections and checkpoint. Exact retained receipts inspect
+one validated historical snapshot offline; they do not refresh timestamps or
+source pins. Concurrent exact approval reuse is reported as reuse.
+
+The final checkpoint preserves source identity/context, revision, digest,
+review, issuer, template and original approval times, and now refuses an original
+validity window that elapsed before persistence. No approval becomes a grant or
+dispatch. Five regressions cover native checkpoint/reuse/conflicts, cancellation
+and retained capacity, final validity, offline cancelled receipts, and the owner
+entrypoint under journal contention with early schema/runtime refusal. Hosted
+verification is pending. No node-origin approval API, report-schema migration,
+automatic retry, package or stable-release change occurs. See
+[session approval scope](COORDINATOR-JOURNAL-READS.md#owner-session-approval-development-verification-pending).
+
 ## Timer shutdown observation: source verification pending
 
 Runtime shutdown closes engine admission before its first await, then observes

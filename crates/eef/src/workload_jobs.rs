@@ -414,20 +414,23 @@ pub(crate) fn compile(
     )?;
     Ok((result, reused))
 }
-pub(crate) fn approve(
-    engine: &crate::task::TaskEngine,
+pub(crate) fn prepare_approval(
+    saved: &Plan,
     command: &ApprovalCommand,
     issuer: &str,
-) -> Result<Plan> {
+) -> Result<Option<ApprovalRecord>> {
     command.validate()?;
-    let saved = engine.store.get(&command.id)?;
-    let w = template(&saved)?;
+    ensure!(
+        saved.plan_id == command.id,
+        "Session approval source identity changed"
+    );
+    let w = template(saved)?;
     if let Some(a) = &saved.approval {
         ensure!(
             command.confirms(a) && a.issuer_id == issuer,
             "Conflicting workload approval; no implicit renewal"
         );
-        return Ok(saved);
+        return Ok(None);
     }
     saved
         .planning
@@ -435,7 +438,7 @@ pub(crate) fn approve(
         .context("Workload planning missing")?
         .input
         .validate_for_new_work()?;
-    unique_operation(&saved, &command.operation_id)?;
+    unique_operation(saved, &command.operation_id)?;
     ensure!(
         hex(issuer)
             && saved.status == PlanStatus::AwaitingApproval
@@ -466,24 +469,85 @@ pub(crate) fn approve(
         workload: Some(w),
     };
     a.approval_sha256 = crate::request_approval::digest(&a)?;
+    Ok(Some(a))
+}
+
+pub(crate) fn checkpoint_approval(
+    plan: &mut Plan,
+    saved: &Plan,
+    command: &ApprovalCommand,
+    record: ApprovalRecord,
+    now: u64,
+) -> Result<bool> {
+    command.validate()?;
+    ensure!(
+        plan.plan_id == command.id
+            && saved.plan_id == command.id
+            && plan.goal.request_context == saved.goal.request_context,
+        "Workload approval source identity/context changed"
+    );
+    if let Some(retained) = &plan.approval {
+        ensure!(
+            command.confirms(retained) && retained.issuer_id == record.issuer_id,
+            "Conflicting workload approval; no implicit renewal"
+        );
+        return Ok(false);
+    }
+    ensure!(
+        plan.status == PlanStatus::AwaitingApproval
+            && plan.revision == command.expected_revision
+            && plan
+                .planning
+                .as_ref()
+                .is_some_and(|p| p.plan_sha256 == command.plan_sha256)
+            && json!(plan.request_review) == json!(saved.request_review)
+            && command.confirms(&record)
+            && record.workload.as_ref() == Some(&template(plan)?)
+            && now >= record.approved_at_ms
+            && now < record.expires_at_ms,
+        "Workload approval source or validity changed before checkpoint"
+    );
+    plan.approval = Some(record);
+    plan.status = PlanStatus::Approved;
+    Ok(true)
+}
+
+pub(crate) async fn approve_before(
+    engine: &crate::task::TaskEngine,
+    saved: Plan,
+    command: ApprovalCommand,
+    issuer: String,
+    deadline: tokio::time::Instant,
+) -> Result<(Plan, bool)> {
+    let Some(record) = prepare_approval(&saved, &command, &issuer)? else {
+        return Ok((saved, true));
+    };
+    engine
+        .planning_checkpoint_before(
+            command.id.clone(),
+            "Explicit workload session approval saved; no issuance",
+            deadline,
+            move |plan| {
+                checkpoint_approval(plan, &saved, &command, record, eefn::protocol::now_ms())
+            },
+        )
+        .await
+}
+
+#[cfg(test)]
+pub(crate) fn approve(
+    engine: &crate::task::TaskEngine,
+    command: &ApprovalCommand,
+    issuer: &str,
+) -> Result<Plan> {
+    let saved = engine.store.get(&command.id)?;
+    let Some(record) = prepare_approval(&saved, command, issuer)? else {
+        return Ok(saved);
+    };
     engine.edit_review_checkpoint(
         &command.id,
         "Explicit workload session approval saved; no issuance",
-        |plan| {
-            ensure!(
-                plan.status == PlanStatus::AwaitingApproval
-                    && plan.revision == command.expected_revision
-                    && plan
-                        .planning
-                        .as_ref()
-                        .is_some_and(|p| p.plan_sha256 == command.plan_sha256)
-                    && plan.approval.is_none(),
-                "Workload approval source changed"
-            );
-            plan.approval = Some(a);
-            plan.status = PlanStatus::Approved;
-            Ok(true)
-        },
+        |plan| checkpoint_approval(plan, &saved, command, record, eefn::protocol::now_ms()),
     )
 }
 

@@ -272,6 +272,42 @@ Review opening/edits are covered by the separate writer above. Compilation,
 approval and other synchronous journal users remain unfinished integration work;
 this is not a claim of general request responsiveness.
 
+## Owner session approval (development, verification pending)
+
+The version-two session approval command keeps its existing owner-only entrypoint
+and response schema. It uses the four-slot historical reader and two-slot native
+planning checkpoint worker on the original journal. One absolute five-second
+observation covers snapshot lookup, fresh grant-session/source inspection and
+the final checkpoint; waits cannot renew it. The existing authenticated
+before/source/after equality check remains necessary for new approval. Execution
+still independently revalidates and requires a separate explicit command.
+
+Exact retained receipt inspection uses one validated historical snapshot, with
+the original issuer and exact command. It works offline after expiry or
+cancellation and does not reread merely to refresh pins, renew timestamps or
+claim a newer state. It is a historical view, not an execution authorization.
+A concurrent identical checkpoint returns unchanged data with reuse reported;
+conflicting receipts or issuers cannot replace the retained record.
+
+Prepared approval metadata keeps its original timestamps. Under journal ownership,
+the final checkpoint rechecks source identity/context, immutable review, revision,
+plan digest, issuer, template and receipt, including that the original approval
+validity has not elapsed. An expired prepared record is refused without renewing
+its deadline. The ordinary final journal currency/closing gate also remains.
+Abandoned queued work cannot write; entered SQLite work may finish after an
+observer leaves, so uncertain responses require receipt inspection without replay.
+No node-origin approval variant, signing authority, grant, lease, dispatch,
+unbounded queue or new wire/report schema is introduced.
+
+Five regressions cover native approval and exact concurrent reuse without renewal
+or dispatch; cancelled/expired observers retaining real capacity with no later
+write; invalid original approval times rejected before persistence; the actual
+owner API inspecting an offline cancelled receipt while fresh offline approval
+is refused; and responsive owner snapshot reads with schema/runtime refusal
+before journal admission. Hosted verification is pending. Interpreter transitions,
+other journal users, matching applications/packages, physical timing and the full
+stable-release requirements remain separate.
+
 ## Planning snapshots and checkpoints (development, verification pending)
 
 The private owner planning command and authenticated origin planning commands

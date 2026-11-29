@@ -135,6 +135,171 @@ async fn available(store: &JobStore) {
     .unwrap();
 }
 
+fn session_command(plan: &Plan) -> crate::workload_jobs::ApprovalCommand {
+    crate::workload_jobs::ApprovalCommand {
+        id: plan.plan_id.clone(),
+        expected_revision: plan.revision,
+        operation_id: uuid::Uuid::new_v4().to_string(),
+        plan_sha256: plan.planning.as_ref().unwrap().plan_sha256.clone(),
+        valid_for_ms: 120000,
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn session_approval_uses_the_native_checkpoint_and_reuses_without_renewal_or_dispatch() {
+    let engine = engine();
+    let (saved, _) = crate::workload_jobs::tests::planned(&engine);
+    let command = session_command(&saved);
+    let issuer = "a".repeat(64);
+    let (approved, reused) = crate::workload_jobs::approve_before(
+        &engine,
+        saved.clone(),
+        command.clone(),
+        issuer.clone(),
+        deadline(),
+    )
+    .await
+    .unwrap();
+    assert!(!reused);
+    assert_eq!(approved.status, PlanStatus::Approved);
+    assert_eq!(approved.revision, saved.revision + 1);
+    assert!(approved.execution.is_none() && approved.results.is_empty());
+    let changes = engine.store.with_test_journal_lock(|db| db.total_changes());
+    // This source predates the first checkpoint, exercising a concurrent exact
+    // approval rather than merely reading an already-approved snapshot.
+    let (same, reused) = crate::workload_jobs::approve_before(
+        &engine,
+        saved.clone(),
+        command.clone(),
+        issuer.clone(),
+        deadline(),
+    )
+    .await
+    .unwrap();
+    assert!(reused);
+    assert_eq!(json!(same), json!(approved));
+    let mut conflict = command.clone();
+    conflict.valid_for_ms += 1;
+    assert!(
+        crate::workload_jobs::approve_before(&engine, saved.clone(), conflict, issuer, deadline())
+            .await
+            .is_err()
+    );
+    assert!(
+        crate::workload_jobs::approve_before(&engine, saved, command, "b".repeat(64), deadline())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        engine.store.with_test_journal_lock(|db| db.total_changes()),
+        changes
+    );
+    assert_eq!(
+        json!(engine.store.get(&approved.plan_id).unwrap()),
+        json!(approved)
+    );
+    assert!(engine.run_plan(approved).await.is_err());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn session_approval_abandoned_and_expired_waiters_keep_capacity_without_a_late_checkpoint() {
+    let engine = engine();
+    let (saved, _) = crate::workload_jobs::tests::planned(&engine);
+    let command = session_command(&saved);
+    let before = json!(saved);
+    let changes = engine.store.with_test_journal_lock(|db| db.total_changes());
+    let locked = hold(engine.store.clone()).await;
+    let writing = engine.clone();
+    let source = saved.clone();
+    let operation = command.clone();
+    let first = tokio::spawn(async move {
+        crate::workload_jobs::approve_before(
+            &writing,
+            source,
+            operation,
+            "a".repeat(64),
+            deadline(),
+        )
+        .await
+    });
+    started(&engine.store).await;
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    assert_eq!(engine.store.planning_writes.slots.available_permits(), 1);
+    let began = std::time::Instant::now();
+    let second = crate::workload_jobs::approve_before(
+        &engine,
+        saved.clone(),
+        command.clone(),
+        "a".repeat(64),
+        Instant::now() + Duration::from_millis(20),
+    )
+    .await
+    .unwrap_err();
+    assert!(second.to_string().contains("unconfirmed"));
+    assert!(began.elapsed() < Duration::from_secs(1));
+    assert_eq!(engine.store.planning_writes.slots.available_permits(), 0);
+    let busy = crate::workload_jobs::approve_before(
+        &engine,
+        saved.clone(),
+        command,
+        "a".repeat(64),
+        deadline(),
+    )
+    .await
+    .unwrap_err();
+    assert!(busy.to_string().contains("capacity unavailable"));
+    assert_eq!(engine.store.stop_intents.slots.available_permits(), 2);
+    assert_eq!(engine.store.input_admissions.slots.available_permits(), 2);
+    assert_eq!(engine.store.review_writes.slots.available_permits(), 2);
+    drop(locked);
+    available(&engine.store).await;
+    assert_eq!(json!(engine.store.get(&saved.plan_id).unwrap()), before);
+    assert_eq!(
+        engine.store.with_test_journal_lock(|db| db.total_changes()),
+        changes
+    );
+}
+
+#[test]
+fn session_approval_rechecks_its_original_validity_under_the_journal_without_renewal() {
+    let engine = engine();
+    let (saved, _) = crate::workload_jobs::tests::planned(&engine);
+    let command = session_command(&saved);
+    let record = crate::workload_jobs::prepare_approval(&saved, &command, &"a".repeat(64))
+        .unwrap()
+        .unwrap();
+    let before = json!(saved);
+    let changes = engine.store.with_test_journal_lock(|db| db.total_changes());
+    for now in [record.approved_at_ms - 1, record.expires_at_ms] {
+        let outcome = engine.store.edit_current(
+            &saved.plan_id,
+            "Invalid session approval time",
+            || Ok(()),
+            |plan| {
+                crate::workload_jobs::checkpoint_approval(
+                    plan,
+                    &saved,
+                    &command,
+                    record.clone(),
+                    now,
+                )
+            },
+        );
+        assert!(
+            outcome
+                .unwrap_err()
+                .to_string()
+                .contains("validity changed")
+        );
+        assert_eq!(json!(engine.store.get(&saved.plan_id).unwrap()), before);
+        assert_eq!(
+            engine.store.with_test_journal_lock(|db| db.total_changes()),
+            changes
+        );
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn planning_compilation_and_owner_approval_keep_exact_receipts_without_execution() {
     let engine = engine();
