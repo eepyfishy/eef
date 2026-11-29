@@ -1037,6 +1037,17 @@ impl Runtime {
                     Err(_) => Err(anyhow::anyhow!("Invalid receipt query")),
                 }
             }
+            "requests.stored_result" => {
+                match serde_json::from_value::<eefn::request_stored_result::Command>(
+                    message["payload"].clone(),
+                ) {
+                    Ok(command) => {
+                        self.inspect_stored_result(command, Some(context.origin_node()))
+                            .await
+                    }
+                    Err(_) => Err(anyhow::anyhow!("Invalid stored result query")),
+                }
+            }
             "requests.result" => {
                 match serde_json::from_value::<eefn::request_result::ResultCommand>(
                     message["payload"].clone(),

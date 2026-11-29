@@ -4,6 +4,67 @@ use serde_json::json;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+#[tokio::test(flavor = "current_thread")]
+async fn stored_result_entrypoint_keeps_timers_responsive_and_cancelled_reads_accounted() {
+    let (_dir, runtime, _, _, _) = concrete_receipt_fixture(true).await;
+    let (plan, grant, _) = crate::request_execution::tests::issued(&runtime.engine);
+    let before = json!(runtime.engine.store.get(&plan.plan_id).unwrap());
+    let prior_reads = runtime.engine.store.journal_reads_started();
+    let (held, ready) = hold(runtime.engine.store.clone());
+    ready.await.unwrap();
+    let worker = runtime.clone();
+    let task = tokio::spawn(async move {
+        worker
+            .inspect_stored_result(
+                eefn::request_stored_result::Command {
+                    id: plan.plan_id,
+                    grant_id: grant.grant_id,
+                },
+                Some(grant.request_context.origin_node()),
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while runtime.engine.store.journal_reads_started() == prior_reads {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        tokio::time::sleep(Duration::from_millis(20)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(runtime.engine.store.journal_read_capacity_available(), 3);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        runtime.engine.store.journal_read_capacity_available(),
+        3,
+        "Only the actual native read can retire its slot"
+    );
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while runtime.engine.store.journal_read_capacity_available() != 4 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        json!(
+            runtime
+                .engine
+                .store
+                .get(before["plan_id"].as_str().unwrap())
+                .unwrap()
+        ),
+        before
+    );
+}
+
 struct HeldLock {
     release: Option<mpsc::SyncSender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,

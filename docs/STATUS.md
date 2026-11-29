@@ -3,6 +3,32 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Saved finite result inspection: development verification pending
+
+The exact `987d70a` parent passes [all four source jobs](https://github.com/eepyfishy/eef/actions/runs/46269501807),
+including 2,035 Windows/headless Rust tests and 41 native suites. Its matching
+Windows applications also build and pass local Defender scans. An actual
+model-free command experiment on two independently paired logical nodes confirms
+receipt reuse, separate approval, one system.info grant and retained state across
+restart. Its offline-origin finite-result step fails: existing `requests result`
+requires the executor online. Direct offline executor-ledger inspection succeeds.
+This is qualified component evidence, not full workflow or physical acceptance.
+
+Development now adds explicit `requests stored-result` commands for node and
+owner. They inspect the original validated finite grant/report in the coordinator
+journal, including with its executor offline. A distinct report identifies this
+source and says the executor ledger was not independently verified. Scope,
+original result bounds, null missing output and unsuccessful/unknown outcomes
+remain; no receipt is invented. Existing executor inspection stays unchanged.
+Snapshot, validation and output assembly use the same bounded native reader.
+
+Five Rust regressions and an additional native public-command fixture cover
+scope/refusals, malformed reports, no mutation or replay, native reader lifetime,
+offline execution-node inspection, plain commands and coordinator restart.
+Their hosted verification is pending; the new source has no matching application,
+package, physical two-PC or stable-release acceptance yet. No installed profiles,
+update feed, model, UI or public release changes. See [the read contract](RETAINED-RESULTS.md#saved-finite-results-on-the-coordinator-development-verification-pending).
+
 ## Retained concrete receipts: source verification pending
 
 Frozen planning source `8042483` passes all Rust groups and three complete jobs,

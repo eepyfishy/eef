@@ -3322,9 +3322,15 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
                 eefn::request_preview::PlanningAction::Result { id, grant_id },
             )
             | eefn::request_preview::RequestAction::Planning(
+                eefn::request_preview::PlanningAction::StoredResult { id, grant_id },
+            )
+            | eefn::request_preview::RequestAction::Planning(
                 eefn::request_preview::PlanningAction::StopReceipt { id, grant_id },
             ) => {
                 let query = match command {
+                    eefn::request_preview::RequestAction::Planning(
+                        eefn::request_preview::PlanningAction::StoredResult { .. },
+                    ) => eefn::request_receipt::QueryKind::StoredResult,
                     eefn::request_preview::RequestAction::Planning(
                         eefn::request_preview::PlanningAction::Result { .. },
                     ) => eefn::request_receipt::QueryKind::Result,
@@ -3881,6 +3887,23 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
                     }
                 } else if matches!(command, Commands::Setup { .. }) {
                     print!("{}", eefn::setup_check::render(&value)?);
+                } else if let Commands::Requests {
+                    command:
+                        eefn::request_preview::RequestAction::Planning(
+                            eefn::request_preview::PlanningAction::StoredResult { id, grant_id },
+                        ),
+                } = command
+                {
+                    print!(
+                        "{}",
+                        eefn::request_stored_result::render(
+                            &value,
+                            &eefn::request_stored_result::Command {
+                                id: id.clone(),
+                                grant_id: grant_id.clone()
+                            }
+                        )?
+                    );
                 } else if matches!(
                     command,
                     Commands::Requests {

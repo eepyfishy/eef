@@ -210,6 +210,7 @@ jobs:
             'test-listening-commands.mjs',
             'test-permission-commands.mjs',
             'test-node-commands.mjs',
+              'test-stored-results.mjs',
             'test-node-credentials.mjs',
             'test-model-downloads.mjs'
           )

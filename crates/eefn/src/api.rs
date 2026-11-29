@@ -230,6 +230,10 @@ impl NodeService {
             )
             .route("/api/commands/requests/result", post(request_result))
             .route(
+                "/api/commands/requests/stored-result",
+                post(request_stored_result),
+            )
+            .route(
                 "/api/commands/requests/stop-receipt",
                 post(request_stop_receipt).layer(axum::extract::DefaultBodyLimit::max(8192)),
             )
@@ -495,6 +499,12 @@ async fn request_result(
     Json(request): Json<crate::request_result::ResultRequest>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(state.request_result(request).await?))
+}
+async fn request_stored_result(
+    State(state): State<Arc<NodeService>>,
+    Json(request): Json<crate::request_stored_result::Request>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.request_stored_result(request).await?))
 }
 async fn request_recovery(
     State(state): State<Arc<NodeService>>,

@@ -102,6 +102,7 @@ impl SubmissionMailbox {
                 | "requests.receipt"
                 | "requests.stop_receipt"
                 | "requests.result"
+                | "requests.stored_result"
                 | "requests.recover_result"
                 | "requests.abandon"
                 | "network.peers"

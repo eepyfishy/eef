@@ -197,6 +197,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         .route("/api/commands/requests/receipt", post(request_receipt))
         .route("/api/commands/requests/result", post(request_result))
         .route(
+            "/api/commands/requests/stored-result",
+            post(request_stored_result),
+        )
+        .route(
             "/api/commands/jobs/stop-status",
             post(process_stop_status).layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
@@ -450,6 +454,12 @@ async fn request_result(
     Json(request): Json<crate::request_execution::ReceiptInspectionRequest>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(runtime.request_result_command(request).await?))
+}
+async fn request_stored_result(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<crate::request_execution::ReceiptInspectionRequest>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(runtime.request_stored_result_command(request).await?))
 }
 async fn request_recovery(
     State(runtime): State<Arc<Runtime>>,

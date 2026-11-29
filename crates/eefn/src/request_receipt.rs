@@ -145,6 +145,7 @@ pub enum QueryKind {
     Receipt,
     Result,
     Stop,
+    StoredResult,
 }
 impl QueryKind {
     pub fn path(self) -> &'static str {
@@ -152,6 +153,7 @@ impl QueryKind {
             Self::Receipt => "receipt",
             Self::Result => "result",
             Self::Stop => "stop-receipt",
+            Self::StoredResult => "stored-result",
         }
     }
     pub fn report_type(self) -> &'static str {
@@ -159,6 +161,7 @@ impl QueryKind {
             Self::Receipt => "request_receipt",
             Self::Result => "request_result",
             Self::Stop => "request_stop_receipt",
+            Self::StoredResult => "request_stored_result",
         }
     }
     pub fn error_code(self) -> &'static str {
@@ -166,6 +169,7 @@ impl QueryKind {
             Self::Receipt => "receipt_unavailable",
             Self::Result => "result_unavailable",
             Self::Stop => "stop_receipt_unavailable",
+            Self::StoredResult => "stored_result_unavailable",
         }
     }
     pub fn confirmed(
@@ -179,6 +183,9 @@ impl QueryKind {
             Self::Receipt => confirmed(value, cmd, origin, runtime),
             Self::Result => crate::request_result::confirmed(value, cmd, origin, runtime),
             Self::Stop => crate::request_stop_receipt::confirmed(value, cmd, origin, runtime),
+            Self::StoredResult => {
+                crate::request_stored_result::confirmed(value, cmd, origin, runtime)
+            }
         }
     }
     pub fn confirmed_node(
@@ -192,6 +199,9 @@ impl QueryKind {
             Self::Receipt => confirmed_node(value, cmd, node, request),
             Self::Result => crate::request_result::confirmed_node(value, cmd, node, request),
             Self::Stop => crate::request_stop_receipt::confirmed_node(value, cmd, node, request),
+            Self::StoredResult => {
+                crate::request_stored_result::confirmed_node(value, cmd, node, request)
+            }
         }
     }
 }

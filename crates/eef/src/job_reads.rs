@@ -77,6 +77,32 @@ impl JobStore {
             .await
     }
 
+    pub(crate) async fn stored_result_before(
+        self: &Arc<Self>,
+        command: eefn::request_stored_result::Command,
+        origin: Option<String>,
+        runtime_id: String,
+        deadline: Instant,
+    ) -> Result<serde_json::Value> {
+        command.validate()?;
+        self.read_before(deadline, move |store, current| {
+            let plan = store.get(&command.id)?;
+            anyhow::ensure!(
+                current(),
+                "Stored result observation ended before validation"
+            );
+            let result = crate::request_stored_result::view(
+                &plan,
+                &command,
+                origin.as_deref(),
+                &runtime_id,
+            )?;
+            anyhow::ensure!(current(), "Stored result observation ended during assembly");
+            Ok(result)
+        })
+        .await
+    }
+
     /// Existing journal reader shared by strictly historical views. The check
     /// also lets a reader refuse a query after acquiring a contended lock.
     pub(super) async fn read_before<T, F>(self: &Arc<Self>, deadline: Instant, read: F) -> Result<T>

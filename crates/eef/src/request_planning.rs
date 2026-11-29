@@ -495,6 +495,12 @@ pub enum PlanningAction {
         #[arg(long)]
         grant_id: String,
     },
+    /// Read a saved finite result without contacting its executor or changing tracking.
+    StoredResult {
+        id: String,
+        #[arg(long)]
+        grant_id: String,
+    },
     /// Explicitly request execution of one exact owner-approved plan; never replay.
     Execute {
         id: String,

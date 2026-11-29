@@ -199,6 +199,12 @@ pub enum PlanningAction {
         #[arg(long)]
         grant_id: String,
     },
+    /// Read the coordinator's saved finite result, including with its executor offline.
+    StoredResult {
+        id: String,
+        #[arg(long)]
+        grant_id: String,
+    },
     /// Ask eef to execute one exact owner-approved request from this running node.
     Execute {
         id: String,

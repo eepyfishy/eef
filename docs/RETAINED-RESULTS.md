@@ -82,6 +82,50 @@ and damaged reports reject. Reads use consistent SQLite snapshots and check stor
 size before materializing/parsing report text. Missing evidence never proves no
 effects and never authorizes inference, grant renewal or automatic recovery.
 
+## Saved finite results on the coordinator (development; verification pending)
+
+When the executor is offline, explicitly inspect an existing finite grant's
+coordinator checkpoint:
+
+```powershell
+eefn requests stored-result JOB_ID --grant-id GRANT_UUID
+eef requests stored-result JOB_ID --grant-id GRANT_UUID --json
+```
+
+This is a separate read. `requests result` continues to query the exact executor;
+it does not silently substitute coordinator history. The new command requires
+support in the running node and coordinator. Older implementations refuse it;
+there is no legacy query or execution fallback.
+
+The coordinator validates the original origin, issuance, approval, full grant,
+task/result consistency and original result bound in one journal snapshot. Local
+owners can inspect their journal; other nodes cannot read another origin's
+result. It returns `source: "coordinator_job_journal"`,
+`executor_ledger_verified: false` and a distinct `coordinator_stored_result`
+report. It neither manufactures consumed-receipt timestamps nor independently
+checks the executor's current ledger. Report checksums detect changed bytes;
+they are not signatures or attestations.
+
+`availability` is `saved_report` or `no_saved_report`. Top-level `success`
+confirms the read; inspect the saved report's own state/success/error. Missing or
+unknown evidence is not success or proof that no effects occurred. Reads do not
+reconcile, replay, renew, migrate, contact an executor or start a model. Saved
+finite failures remain failures. Continuous workloads keep their existing typed
+result commands. Existing plaintext storage and local trust limits still apply.
+
+Snapshot loading, validation and output assembly share the existing four-slot
+native reader and one five-second observation. Cancelled observers retain actual
+native capacity/journal ownership until work ends; no replacement work is queued.
+The original journal is unchanged. This is not general scheduler or storage
+responsiveness, instantaneous revocation, or a new principal/isolation guarantee.
+
+Node and owner API adapters use `POST /api/commands/requests/stored-result` with
+the same respective request identity fields and `{id, grant_id}` command as
+result inspection. The authenticated submission operation is
+`requests.stored_result`; existing local-owner and cross-site guards apply.
+Five Rust regressions and a public-command native fixture are added; hosted
+execution and matching application acceptance are pending.
+
 ## Continuous workload results (development)
 
 Completed workloads use the same `requests result` command to read the

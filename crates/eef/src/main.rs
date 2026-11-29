@@ -2695,9 +2695,13 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             }
             if let eef::request_planning::PlanningAction::Receipt { id, grant_id }
             | eef::request_planning::PlanningAction::Result { id, grant_id }
+            | eef::request_planning::PlanningAction::StoredResult { id, grant_id }
             | eef::request_planning::PlanningAction::StopReceipt { id, grant_id } = command
             {
                 let query = match command {
+                    eef::request_planning::PlanningAction::StoredResult { .. } => {
+                        eefn::request_receipt::QueryKind::StoredResult
+                    }
                     eef::request_planning::PlanningAction::Result { .. } => {
                         eefn::request_receipt::QueryKind::Result
                     }
@@ -2759,6 +2763,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 eef::request_planning::PlanningAction::Abandon { .. } => unreachable!(),
                 eef::request_planning::PlanningAction::Receipt { .. } => unreachable!(),
                 eef::request_planning::PlanningAction::Result { .. } => unreachable!(),
+                eef::request_planning::PlanningAction::StoredResult { .. } => unreachable!(),
                 eef::request_planning::PlanningAction::StopReceipt { .. } => unreachable!(),
                 eef::request_planning::PlanningAction::StopStatus { .. } => unreachable!(),
                 eef::request_planning::PlanningAction::Execute { .. } => unreachable!(),
@@ -3484,6 +3489,31 @@ async fn run_application(
                     )
                 {
                     print!("{}", eef::setup_model_check::render(&value));
+                } else if !args.json
+                    && matches!(
+                        command,
+                        Command::Requests {
+                            command: eef::request_planning::PlanningAction::StoredResult { .. }
+                        }
+                    )
+                {
+                    let Command::Requests {
+                        command:
+                            eef::request_planning::PlanningAction::StoredResult { id, grant_id },
+                    } = command
+                    else {
+                        unreachable!()
+                    };
+                    print!(
+                        "{}",
+                        eefn::request_stored_result::render(
+                            &value,
+                            &eefn::request_stored_result::Command {
+                                id: id.clone(),
+                                grant_id: grant_id.clone()
+                            }
+                        )?
+                    );
                 } else if !args.json
                     && matches!(
                         command,
