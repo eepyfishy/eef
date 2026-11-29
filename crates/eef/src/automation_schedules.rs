@@ -1660,6 +1660,7 @@ mod tests {
             history_controls: super::job_finalizations::Queue::for_history_controls(),
             input_admissions: super::job_finalizations::Queue::for_input_admissions(),
             review_writes: super::job_finalizations::Queue::for_review_writes(),
+            planning_writes: super::job_finalizations::Queue::for_planning_writes(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         };
         for _ in 0..3 {

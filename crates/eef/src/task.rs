@@ -1075,6 +1075,7 @@ impl TaskEngine {
     pub(crate) fn shutdown_receiver(&self) -> tokio::sync::watch::Receiver<bool> {
         self.stopping.subscribe()
     }
+    #[cfg(test)]
     pub(crate) fn edit_review_plan(
         &self,
         id: &str,
