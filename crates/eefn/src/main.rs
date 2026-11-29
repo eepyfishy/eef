@@ -4476,12 +4476,10 @@ async fn run_node(
     if !matches!(provider.as_str(), "auto" | "ollama" | "llamacpp") {
         bail!("models.provider must be auto, ollama, or llamacpp")
     }
-    let ollama_available = eefn::installed_ollama_models(&reqwest::Client::new(), &ollama_url)
-        .await
-        .is_ok();
+    let ollama_available = startup_ollama_available(&provider, &ollama_url).await;
     let use_ollama = provider == "ollama" || (provider == "auto" && ollama_available);
     let use_llamacpp = provider == "llamacpp" || (provider == "auto" && !ollama_available);
-    info!(%provider, ollama_available, use_ollama, use_llamacpp, "model provider selected");
+    info!(%provider, ollama_probed = provider != "llamacpp", ollama_available, use_ollama, use_llamacpp, "model provider selected");
 
     let model_server = if use_llamacpp {
         file.models
@@ -5027,8 +5025,58 @@ fn parse_selected_model(value: &str) -> Result<SelectedModel> {
     })
 }
 
+async fn startup_ollama_available(provider: &str, url: &str) -> bool {
+    // An explicit GGUF selection must not query an unrelated provider during
+    // startup. Automatic selection keeps the existing bounded inventory probe.
+    provider != "llamacpp"
+        && eefn::installed_ollama_models(&reqwest::Client::new(), url)
+            .await
+            .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn explicit_gguf_startup_skips_inventory_while_auto_and_ollama_still_probe() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (seen, mut observations) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            for success in [true, true, false] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let mut filled = 0;
+                while !request[..filled].windows(4).any(|part| part == b"\r\n\r\n") {
+                    assert!(filled < request.len());
+                    let bytes = socket.read(&mut request[filled..]).await.unwrap();
+                    assert!(bytes > 0);
+                    filled += bytes;
+                }
+                assert!(request[..filled].starts_with(b"GET /api/tags HTTP/1.1\r\n"));
+                seen.send(()).unwrap();
+                let response: &[u8] = if success {
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"models\":[]}"
+                } else {
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                socket.write_all(response).await.unwrap();
+            }
+        });
+        assert!(!super::startup_ollama_available("llamacpp", &url).await);
+        assert!(matches!(
+            observations.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        for provider in ["auto", "ollama"] {
+            assert!(super::startup_ollama_available(provider, &url).await);
+            observations.recv().await.unwrap();
+        }
+        assert!(!super::startup_ollama_available("auto", &url).await);
+        observations.recv().await.unwrap();
+        server.await.unwrap();
+    }
+
     #[test]
     fn explicit_camera_source_requests_python_without_a_discovered_webcam_plugin() {
         let mut metadata: eefn::context::NodeMetadata = serde_json::from_value(serde_json::json!({

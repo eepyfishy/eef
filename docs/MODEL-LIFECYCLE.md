@@ -351,3 +351,24 @@ interpreter quality, automatic model/bootstrap choice, physical two-PC behavior,
 aggregate resource bounds or stable-release acceptance. These applications also
 predate the separately verified `a864a7e` legacy job-ID correction. Installed
 profiles, shared Ollama, public packages and update feeds are unchanged.
+
+### Startup provider probe qualification
+
+At the tested `3877f46` source, node startup probes the configured Ollama
+inventory (`GET /api/tags`) even when `models.provider` explicitly selects
+`llamacpp`. The CPU fixture retained the default shared loopback URL. Its
+`shared_provider_contacted: false` field therefore cannot establish zero network
+contact. The owned llama.cpp generation, retained results and unchanged shared
+model selections remain valid; no shared-provider inference, unloading or
+termination was requested by that fixture. Original evidence is retained with a
+separate qualification rather than rewritten.
+
+A development fix skips this startup probe for an explicit llama.cpp choice.
+Automatic and explicit Ollama selection retain the existing two-second bounded
+inventory query and existing failure behavior. This changes neither model
+selection, downloads, inference authority nor the `auto` preference for an
+available Ollama installation. One loopback TCP regression checks zero requests
+for explicit llama.cpp, real inventory requests for `auto` and `ollama`, and a
+failed inventory response. Hosted verification and matching applications remain
+pending. The next isolated CPU fixture uses its own inventory-only endpoint so
+older application startup cannot contact the owner's shared provider.

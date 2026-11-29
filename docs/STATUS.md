@@ -3,6 +3,19 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Explicit llama.cpp startup: source verification pending
+
+Node startup now skips Ollama inventory when the owner explicitly selected
+llama.cpp. Automatic selection and an explicit Ollama choice keep their existing
+bounded probe and failure behavior. A loopback TCP regression checks both
+selection paths, zero requests for llama.cpp and an unavailable inventory reply.
+Hosted verification is pending; no installed node or package changes.
+
+Source review also qualifies the earlier CPU fixture's
+`shared_provider_contacted: false`: the old startup still attempts its configured
+inventory query. Its owned inference/result evidence remains; this field cannot
+prove zero network contact. See [the qualification](MODEL-LIFECYCLE.md#startup-provider-probe-qualification).
+
 ## Unreleased development: raw input and origin draft inspection
 
 Frozen source `daf5d8a` passes
