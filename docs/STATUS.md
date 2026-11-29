@@ -3,6 +3,23 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Unreleased development: execution refusals before storage
+
+Shipping engines now return the existing `ExecutionGrantRequired` refusal for
+legacy create/resume before consulting job history. Unknown operations also
+fail before lookup. The actual owner-handler contention regression includes
+existing/missing/empty IDs and the origin-scoped engine entrypoint, checks wall
+time as well as worker admission, and retains zero-write assertions.
+
+Frozen source `42e7c92` passes [all four hosted configurations](https://github.com/eepyfishy/eef/actions/runs/46192061069).
+Windows/headless has 1,999 passing Rust tests and all 41 native suites;
+Windows/dashboard has 1,970 and both Linux jobs have 1,898. Each configuration
+has three ignored tests across 20 groups. Raw logs and native suite/gate markers
+are audited. Newer raw-input application code needs its own acceptance; this
+source result does not cover it. Matching packages, physical behavior and general
+journal responsiveness remain open. See
+[scope](COORDINATOR-JOURNAL-READS.md#execution-refusals-before-storage-development).
+
 ## Real model workflow: distinct model-free input and CPU executor
 
 Frozen source `3877f46`, core run `46167808003`, and application build

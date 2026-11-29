@@ -150,7 +150,7 @@ Matching packages and physical acceptance are pending. This increment is not in
 the published alpha.9 installers. Creation, resume and other synchronous callers
 still require their own integration; this is not general journal responsiveness.
 
-## Execution refusals before storage (development, verification pending)
+## Execution refusals before storage (development)
 
 Shipping task engines require reviewed execution grants. Legacy `jobs.create`
 and `jobs.resume` now check that existing boundary before parsing or reading job
@@ -165,8 +165,13 @@ wall time as well as worker counters, then retains its existing bounded reads,
 pause/removal cancellation and zero-write checks. Tokio timeouts alone would not
 detect synchronous blocking when the inner future returns ready after the wait.
 
-Hosted verification is pending. Legacy runners remain available only to existing
-test fixtures. This is early rejection, not a new native writer, support for
+Frozen source `42e7c92` passes
+[all four hosted configurations](https://github.com/eepyfishy/eef/actions/runs/46192061069):
+Windows/headless has 1,999 passing Rust tests and all 41 native suites;
+Windows/dashboard has 1,970 and both Linux jobs have 1,898, each with three ignored
+tests across 20 groups. Matching packages and physical acceptance remain pending.
+Legacy runners remain available only to existing test fixtures. This is early
+rejection, not a new native writer, support for
 resuming uncertain grants, or general journal responsiveness. Reviewed creation,
 approval, issuance and remaining synchronous callers retain their separate gates.
 
