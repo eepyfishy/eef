@@ -1026,6 +1026,32 @@ impl TaskEngine {
         }
         self.store.admit_request(plan)
     }
+    pub(crate) fn review_write_current(&self, current: &dyn Fn() -> bool) -> Result<()> {
+        anyhow::ensure!(
+            current(),
+            "Review write abandoned while waiting for storage"
+        );
+        // A journal-owning worker must not wait for active -> journal callers.
+        // No disk I/O or executor call occurs while this short gate is held.
+        let active = self.active.try_lock().map_err(|_| {
+            anyhow::anyhow!("Coordinator admission busy; inspect the review before another command")
+        })?;
+        if active.closing {
+            bail!("Coordinator is stopping; no review write is accepted")
+        }
+        Ok(())
+    }
+    pub(crate) fn store_review_current(
+        &self,
+        plan: Plan,
+        current: &dyn Fn() -> bool,
+    ) -> Result<crate::jobs::JobAdmission> {
+        if plan.status != PlanStatus::Review || plan.request_review.is_none() {
+            bail!("Expected a review-only request")
+        }
+        self.store
+            .admit_request_checked(plan, || self.review_write_current(current))
+    }
     pub async fn shutdown(&self) {
         // Close admission before notifying runners. Every successfully admitted
         // job is already tracked, including tasks that have not been polled yet.

@@ -173,6 +173,41 @@ failure history. Draft opening, answers, revisions, resolution and other
 synchronous journal callers still need separate integration. This is not a
 claim of general command responsiveness or new principal isolation.
 
+## Origin review writes (development, verification pending)
+
+Authenticated `requests.open`, `requests.draft_answer`, `requests.draft_revise`
+and `requests.draft_resolve` now share a separate two-slot native review writer
+on the original journal. Its strict operation list excludes inspection, planning,
+approval and execution. Existing payload limits, immutable origin/area snapshots,
+opening deduplication, answer/proposal receipts, expected revisions, capability
+vocabulary checks and source-bound resolution evidence remain in force. Neither
+a model nor an available executor is required to save an answer.
+
+The original five-second observation window includes vocabulary discovery for
+new or revised proposals. Full capacity refuses without retry or synchronous
+fallback. Cancelled/expired queued work is discarded; a native operation already
+waiting for storage retains its actual slot and journal. After acquiring the
+journal, opening checks caller currency and shutdown state during admission and
+before insertion. Edits check them before reading, before returning an unchanged
+receipt and immediately before the final update. The short engine admission
+check never waits on the opposite lock order or holds its mutex over disk I/O.
+
+A write already entered can still finish after observation or shutdown. Inspect
+the original draft or `jobs.find` receipt before another command. This is bounded
+observation, not cancellable SQLite, atomic shutdown with an entered write,
+principal verification, execution authority or general journal responsiveness.
+The worker reserves no reader, input, history-control or Stop admission slots.
+It starts lazily and owns no journal when idle.
+
+Five regressions cover opening through answers/resolution/revision without an
+executor, exact receipt reuse, origin denial and unchanged authority; contention
+and expired/cancelled work across all four operations; responsive shutdown for
+opening and editing; operation/payload/expiry refusal before worker creation;
+and the final write/unchanged-receipt currency fence with zero durable changes.
+Hosted verification is pending. Other synchronous callers, including planning,
+approval and interpreter transitions, still need separate integration. Published
+alpha.9, installed profiles and update feeds are unchanged.
+
 ## Raw input persistence (development, verification pending)
 
 The authenticated `requests.intent` submission now saves raw input through a

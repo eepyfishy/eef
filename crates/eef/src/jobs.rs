@@ -108,6 +108,7 @@ pub struct JobStore {
     stop_intents: job_finalizations::Queue,
     history_controls: job_finalizations::Queue,
     input_admissions: job_finalizations::Queue,
+    review_writes: job_finalizations::Queue,
     // Must remain after connection and file lock: field drop order releases
     // both before announcing retirement. The receiver owns no journal/lease.
     retired: RetirementSignal,
@@ -297,6 +298,7 @@ impl JobStore {
             stop_intents: job_finalizations::Queue::for_stop_intents(),
             history_controls: job_finalizations::Queue::for_history_controls(),
             input_admissions: job_finalizations::Queue::for_input_admissions(),
+            review_writes: job_finalizations::Queue::for_review_writes(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         });
         store.validate_automations()?;
@@ -528,6 +530,24 @@ impl JobStore {
     ) -> Result<Plan> {
         self.edit_with_gate(id, event, Some((runtime, issuer)), false, edit)
     }
+    pub(crate) fn edit_current(
+        &self,
+        id: &str,
+        event: &str,
+        current: impl Fn() -> Result<()>,
+        edit: impl FnOnce(&mut Plan) -> Result<bool>,
+    ) -> Result<Plan> {
+        self.edit_with_precondition_current(
+            id,
+            event,
+            None,
+            false,
+            false,
+            |_, _| Ok(()),
+            edit,
+            current,
+        )
+    }
     pub(crate) fn input_interpretation_transition(
         &self,
         id: &str,
@@ -583,7 +603,30 @@ impl JobStore {
         check: impl FnOnce(&Connection, &Plan) -> Result<()>,
         edit: impl FnOnce(&mut Plan) -> Result<bool>,
     ) -> Result<Plan> {
+        self.edit_with_precondition_current(
+            id,
+            event,
+            fence,
+            input_transition,
+            interpreter_recovery,
+            check,
+            edit,
+            || Ok(()),
+        )
+    }
+    fn edit_with_precondition_current(
+        &self,
+        id: &str,
+        event: &str,
+        fence: Option<(&str, &str)>,
+        input_transition: bool,
+        interpreter_recovery: bool,
+        check: impl FnOnce(&Connection, &Plan) -> Result<()>,
+        edit: impl FnOnce(&mut Plan) -> Result<bool>,
+        current: impl Fn() -> Result<()>,
+    ) -> Result<Plan> {
         let connection = self.connection.lock().expect("job journal");
+        current()?;
         let mut plan = read(&connection, id)?;
         // Preconditions and the source write share the journal gate. In
         // particular, a policy cannot be revoked between checking and saving.
@@ -614,6 +657,7 @@ impl JobStore {
             )?;
         }
         if !edit(&mut plan)? {
+            current()?;
             return Ok(plan);
         }
         if !input_transition && old_interpretation != json!(plan.input_interpretation) {
@@ -649,6 +693,7 @@ impl JobStore {
         automation_occurrences::validate_job(&connection, &plan)?;
         let encoded = serde_json::to_string(&plan)?;
         self.check_size(&connection, id, encoded.len(), reserve(&plan))?;
+        current()?;
         connection.execute(
             "UPDATE durable_jobs SET plan_json=?2,updated_ms=?3,reserved_bytes=?4 WHERE job_id=?1",
             params![

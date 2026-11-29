@@ -3,6 +3,25 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Origin review writes: source verification pending
+
+Origin opening, clarification answers, proposal revisions and clarification
+resolution now share a two-slot native writer on the existing journal. The
+five-second observation window includes vocabulary discovery. Currency/shutdown
+checks occur under journal ownership and immediately before the durable write;
+actual native work keeps its capacity after caller cancellation. Existing
+origin, revision, source-evidence and receipt rules remain. No planning,
+approval or execution is admitted by this writer.
+
+Five added regressions cover the complete review flow, origin/receipt checks,
+contention across all four operations, cancellation/expiry, responsive shutdown,
+reserved admission separation and the final currency fence with zero writes.
+Local formatting, naming and backend source checks pass; Rust compilation and
+the full hosted matrix are pending. This candidate also includes the earlier
+raw-input and draft-inspection increments. No package, installed profile,
+update feed or stable acceptance status changes. See
+[scope](COORDINATOR-JOURNAL-READS.md#origin-review-writes-development-verification-pending).
+
 ## Raw-input persistence: full source acceptance remains pending
 
 Source `70b7531` moves authenticated raw-input persistence to a separate bounded
