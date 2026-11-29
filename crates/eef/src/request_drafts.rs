@@ -312,6 +312,187 @@ mod tests {
     fn draft(engine: &TaskEngine, ctx: &RequestContext) -> Value {
         open(engine, input(), ctx, &caps()).unwrap()
     }
+    struct HeldJournal {
+        release: Option<std::sync::mpsc::Sender<()>>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+    impl Drop for HeldJournal {
+        fn drop(&mut self) {
+            if let Some(release) = self.release.take() {
+                let _ = release.send(());
+            }
+            if let Some(thread) = self.thread.take() {
+                thread.join().unwrap();
+            }
+        }
+    }
+    async fn hold_journal(store: std::sync::Arc<crate::jobs::JobStore>) -> HeldJournal {
+        let (ready, observed) = tokio::sync::oneshot::channel();
+        let (release, waiting) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            store.with_test_journal_lock(|_| {
+                ready.send(()).unwrap();
+                let _ = waiting.recv_timeout(std::time::Duration::from_secs(10));
+            })
+        });
+        observed.await.unwrap();
+        HeldJournal {
+            release: Some(release),
+            thread: Some(thread),
+        }
+    }
+    async fn read_capacity(store: &crate::jobs::JobStore, capacity: usize) {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while store.journal_read_capacity_available() != capacity {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn bounded_draft_get_preserves_exact_snapshot_and_origin_without_executors() {
+        let engine = engine();
+        let created = draft(&engine, &context("owner"));
+        let id = created["id"].as_str().unwrap();
+        let inspector = context("owner");
+        let payload = json!({"id":id});
+        let before = json!(engine.store.get(id).unwrap());
+        let changes = engine.store.with_test_journal_lock(|db| db.total_changes());
+        let expected = command(
+            &engine,
+            "requests.draft_get",
+            payload.clone(),
+            &inspector,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            engine
+                .inspect_request_draft(payload.clone(), inspector)
+                .await
+                .unwrap(),
+            expected
+        );
+        assert_eq!(expected["execution_authorized"], false);
+        assert_eq!(expected["dispatched"], false);
+        assert!(
+            engine
+                .inspect_request_draft(payload, context("other"))
+                .await
+                .is_err()
+        );
+        assert_eq!(json!(engine.store.get(id).unwrap()), before);
+        assert_eq!(
+            engine.store.with_test_journal_lock(|db| db.total_changes()),
+            changes
+        );
+        assert!(!engine.has_executor());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn blocked_draft_get_keeps_read_capacity_after_cancellation_and_timers_live() {
+        use std::time::Duration;
+        use tokio::time::Instant;
+        let engine = engine();
+        let created = draft(&engine, &context("owner"));
+        let payload = json!({"id":created["id"]});
+        let changes = engine.store.with_test_journal_lock(|db| db.total_changes());
+        let held = hold_journal(engine.store.clone()).await;
+        let reading = engine.clone();
+        let first_payload = payload.clone();
+        let first = tokio::spawn(async move {
+            reading
+                .inspect_request_draft(first_payload, context("owner"))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while engine.store.journal_reads_started() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        assert_eq!(engine.store.journal_read_capacity_available(), 3);
+        for _ in 0..3 {
+            let error = tokio::time::timeout(
+                Duration::from_secs(2),
+                engine.inspect_request_draft_before(
+                    payload.clone(),
+                    context("owner"),
+                    Instant::now() + Duration::from_millis(20),
+                ),
+            )
+            .await
+            .expect("Draft history blocked current-thread timers")
+            .unwrap_err();
+            assert!(error.to_string().contains("deadline elapsed"));
+        }
+        assert_eq!(engine.store.journal_read_capacity_available(), 0);
+        let error = engine
+            .inspect_request_draft(payload, context("owner"))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("capacity unavailable"));
+        assert!(
+            engine
+                .inspect_job_request("jobs.list", json!({}), None)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("capacity unavailable")
+        );
+        drop(held);
+        read_capacity(&engine.store, 4).await;
+        assert_eq!(engine.store.journal_reads_started(), 1);
+        assert_eq!(
+            engine.store.with_test_journal_lock(|db| db.total_changes()),
+            changes
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn draft_inspection_refuses_expired_reads_and_injected_operations_without_writes() {
+        let engine = engine();
+        let created = draft(&engine, &context("owner"));
+        let id = created["id"].as_str().unwrap();
+        let before = json!(engine.store.get(id).unwrap());
+        let changes = engine.store.with_test_journal_lock(|db| db.total_changes());
+        assert!(
+            engine
+                .inspect_request_draft_before(
+                    json!({"id":id}),
+                    context("owner"),
+                    tokio::time::Instant::now()
+                )
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("before admission")
+        );
+        assert_eq!(engine.store.journal_reads_started(), 0);
+        let held = hold_journal(engine.store.clone()).await;
+        let started = std::time::Instant::now();
+        for operation in ["answer", "revise", "resolve", "get"] {
+            let error = engine
+                .inspect_request_draft(json!({"id":id,"operation":operation}), context("owner"))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("Invalid draft command payload"));
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        drop(held);
+        read_capacity(&engine.store, 4).await;
+        assert_eq!(json!(engine.store.get(id).unwrap()), before);
+        assert_eq!(
+            engine.store.with_test_journal_lock(|db| db.total_changes()),
+            changes
+        );
+    }
+
     #[tokio::test]
     async fn resolution_pins_full_answer_history_atomically_and_is_non_executable_after_reopen() {
         use eefn::request_resolution::ResolutionEvidence;

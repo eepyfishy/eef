@@ -150,6 +150,29 @@ Matching packages and physical acceptance are pending. This increment is not in
 the published alpha.9 installers. Creation, resume and other synchronous callers
 still require their own integration; this is not general journal responsiveness.
 
+## Origin draft inspection (development, verification pending)
+
+The authenticated `requests.draft_get` path now shares the existing four-slot
+historical reader and a five-second observation deadline. The reader invokes
+only the fixed inspection operation. It preserves the original payload/schema
+checks, origin ownership, retained draft/context and response shape. Inspection
+does not require a currently available executor, interpreter or browser.
+
+This introduces no queue, store, model call or execution authority. Actual
+native work retains its slot and journal after caller cancellation. Abandoned
+queued reads are discarded, full capacity refuses without retry or synchronous
+fallback, and late results cannot be presented as timely evidence. Other users
+of the historical reader share its existing capacity.
+
+Three regressions compare the exact inspection response and unchanged journal,
+deny another origin, verify timers and capacity ownership under contention,
+refuse expired reads, and reject injected answer/revise/resolve operations while
+the journal is held. Hosted verification is pending. The raw-input increment
+below is included in this candidate and retains its own unaccepted camera
+failure history. Draft opening, answers, revisions, resolution and other
+synchronous journal callers still need separate integration. This is not a
+claim of general command responsiveness or new principal isolation.
+
 ## Raw input persistence (development, verification pending)
 
 The authenticated `requests.intent` submission now saves raw input through a

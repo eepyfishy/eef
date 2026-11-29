@@ -1198,6 +1198,41 @@ impl crate::task::TaskEngine {
             .await
     }
 
+    pub(crate) async fn inspect_request_draft(
+        self: &Arc<Self>,
+        payload: serde_json::Value,
+        context: RequestContext,
+    ) -> Result<serde_json::Value> {
+        self.inspect_request_draft_before(
+            payload,
+            context,
+            tokio::time::Instant::now() + Duration::from_secs(5),
+        )
+        .await
+    }
+
+    pub(crate) async fn inspect_request_draft_before(
+        self: &Arc<Self>,
+        payload: serde_json::Value,
+        context: RequestContext,
+        deadline: tokio::time::Instant,
+    ) -> Result<serde_json::Value> {
+        let engine = self.clone();
+        self.store
+            .read_before(deadline, move |_store, _current| {
+                // Only the fixed inspection operation can enter this reader.
+                // The command retains payload validation and origin ownership.
+                crate::request_drafts::command(
+                    &engine,
+                    "requests.draft_get",
+                    payload,
+                    &context,
+                    &[],
+                )
+            })
+            .await
+    }
+
     pub(crate) fn job_view(&self, plan: &Plan, details: bool) -> serde_json::Value {
         let mut value = view(plan, details);
         if self.require_legacy_execution().is_err() {

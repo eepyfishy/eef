@@ -862,12 +862,16 @@ impl Runtime {
                     Err(error) => Err(error),
                 }
             }
+            "requests.draft_get" => {
+                self.engine
+                    .inspect_request_draft(message["payload"].clone(), context)
+                    .await
+            }
             "requests.open"
-            | "requests.draft_get"
             | "requests.draft_answer"
             | "requests.draft_revise"
             | "requests.draft_resolve" => {
-                // Inspection/answers do not need currently available executors.
+                // Answers do not need currently available executors.
                 // Only a new/revised proposal needs a fresh network vocabulary.
                 let capabilities = if matches!(
                     kind,
