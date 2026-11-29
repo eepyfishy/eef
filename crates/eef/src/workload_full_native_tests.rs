@@ -376,10 +376,9 @@ async fn full_source_finish(
             if current.status == PlanStatus::Completed {
                 break anyhow::Ok(current);
             }
-            assert_ne!(
-                current.status,
-                PlanStatus::Interrupted,
-                "Source became uncertain: {last_checkpoint}",
+            anyhow::ensure!(
+                current.status != PlanStatus::Interrupted,
+                "Source became uncertain"
             );
             changes.changed().await?;
         }
@@ -387,12 +386,16 @@ async fn full_source_finish(
     .await;
     let done = match observed {
         Ok(Ok(plan)) => plan,
-        Ok(Err(error)) => {
-            panic!("Source completion checkpoint read failed ({error:#}): {last_checkpoint}")
-        }
-        Err(_) => {
+        failed => {
             // The completion wait has already failed. Gather only an observation
             // of the original source and its fixture markers for the test log.
+            // Interrupted outcomes need the same evidence as wait expiration;
+            // later completed evidence never turns the original failure green.
+            let failure = match failed {
+                Ok(Err(error)) => format!("Source completion checkpoint failed ({error:#})"),
+                Err(_) => "Source completion checkpoint was not observed within 15 seconds".into(),
+                Ok(Ok(_)) => unreachable!(),
+            };
             let source = if let Some(definition) = last_definition {
                 match tokio::time::timeout(
                     Duration::from_secs(2),
@@ -401,7 +404,10 @@ async fn full_source_finish(
                 .await
                 {
                     Ok(Ok(value)) => {
-                        json!({"state":value.receipt.state,"completion_present":value.completion.is_some()})
+                        json!({"state":value.receipt.state,"completion_present":value.completion.is_some(),
+                            "completion_events":value.completion.as_ref().map(|c|c.event_count),
+                            "completion_lease_sequence":value.completion.as_ref().map(|c|c.lease_sequence),
+                            "owned_process_exit_observed":value.completion.as_ref().map(|c|c.owned_process_exit_observed)})
                     }
                     Ok(Err(_)) => json!("receipt_unavailable"),
                     Err(_) => json!("receipt_observation_timed_out"),
@@ -417,9 +423,7 @@ async fn full_source_finish(
             let observation = json!({"plan":last_checkpoint,"node_receipt":source,
                 "acknowledged_frames":markers("ack"),"returned_frames":kind.camera().then(|| markers("returned")),
                 "camera_released":kind.camera().then(|| trace.join("released").is_file())});
-            panic!(
-                "Source completion checkpoint was not observed within 15 seconds: {observation}"
-            );
+            panic!("{failure}: {observation}");
         }
     };
     let w = done.execution.as_ref().unwrap().workload.as_ref().unwrap();
@@ -462,7 +466,7 @@ async fn real_camera_commands_origin_tls_completion_stop_and_reconnect_share_dur
 fn trace_workload_controls() -> tracing::subscriber::DefaultGuard {
     tracing::subscriber::set_default(
         tracing_subscriber::fmt()
-            .with_env_filter("off,eef::workload_authoring=warn,eef::workload_stop=warn")
+            .with_env_filter("off,eef::workload_authoring=warn,eef::workload_stop=warn,eef::workload_driver=warn")
             .with_test_writer()
             .finish(),
     )

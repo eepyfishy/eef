@@ -32,6 +32,7 @@ pub(crate) fn validate(plan: &Plan) -> Result<Input> {
     );
     Ok(input)
 }
+#[cfg(test)]
 pub(crate) fn save(engine: &TaskEngine, payload: Value, context: &RequestContext) -> Result<Value> {
     saved(engine.store_input_intent(input_plan(payload, context)?)?)
 }

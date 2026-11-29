@@ -969,6 +969,7 @@ impl TaskEngine {
         let guard = self.admit_new(plan)?;
         self.drive(&id, guard).await
     }
+    #[cfg(test)]
     pub(crate) fn store_input_intent(&self, plan: Plan) -> Result<crate::jobs::JobAdmission> {
         let active = self.active.lock().expect("active jobs");
         if active.closing {

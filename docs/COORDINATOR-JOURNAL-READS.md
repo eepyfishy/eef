@@ -177,11 +177,24 @@ Four regressions cover native receipt reuse and immutable origin snapshots,
 conflicting receipts, independent origins, cancellation/expired queued work,
 capacity retention, timer progress, shutdown during contention, invalid/expired
 input refusal and a final pre-write currency fence with zero writes. Hosted
-verification is pending. Review/proposal creation, compilation, approval and
+verification is pending. Source `70b7531` passes both Linux configurations
+(1,902 tests each) and Windows/dashboard (1,974 tests), with three ignored tests
+in each completed configuration. Windows/headless fails an existing native
+continuous-camera test: five events are retained, followed by an interrupted
+coordinator record. All four new raw-input regressions pass, but this does not
+override the failed full matrix. The cause is unproven. Failure-only fixture
+diagnostics now also inspect the original receipt and markers after interruption
+and enable the existing driver warning target. Deadlines, required completion
+evidence, event counts and no-retry rules are unchanged. The unused synchronous
+raw-input setup helpers are restricted to unit-test builds. Fresh hosted
+acceptance is required; the successful application build is not execution or
+release acceptance.
+
+Review/proposal creation, compilation, approval and
 other synchronous journal users remain separate unfinished integration work;
 this is not a claim of general request responsiveness.
 
-## Execution refusals before storage (development, verification pending)
+## Execution refusals before storage (development)
 
 Shipping task engines require reviewed execution grants. Legacy `jobs.create`
 and `jobs.resume` now check that existing boundary before parsing or reading job
@@ -196,8 +209,13 @@ wall time as well as worker counters, then retains its existing bounded reads,
 pause/removal cancellation and zero-write checks. Tokio timeouts alone would not
 detect synchronous blocking when the inner future returns ready after the wait.
 
-Hosted verification is pending. Legacy runners remain available only to existing
-test fixtures. This is early rejection, not a new native writer, support for
+Frozen source `42e7c92` passes
+[all four hosted configurations](https://github.com/eepyfishy/eef/actions/runs/46192061069):
+Windows/headless has 1,999 passing Rust tests and all 41 native suites;
+Windows/dashboard has 1,970 and both Linux jobs have 1,898, each with three ignored
+tests across 20 groups. Matching packages and physical acceptance remain pending.
+Legacy runners remain available only to existing test fixtures. This is early
+rejection, not a new native writer, support for
 resuming uncertain grants, or general journal responsiveness. Reviewed creation,
 approval, issuance and remaining synchronous callers retain their separate gates.
 

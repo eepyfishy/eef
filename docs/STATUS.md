@@ -3,6 +3,48 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Raw-input persistence: full source acceptance remains pending
+
+Source `70b7531` moves authenticated raw-input persistence to a separate bounded
+native journal worker. Four regressions cover receipt/origin preservation,
+cancellation and expired queued work, capacity retention, shutdown during
+contention, and the final pre-write fence. No interpretation or execution starts
+at this stage. Formatting, naming and backend dependency checks pass locally
+without Rust compilation.
+
+[The full source run](https://github.com/eepyfishy/eef/actions/runs/46193030361)
+fails Windows/headless in the existing native continuous-camera integration:
+five events are retained before the coordinator becomes interrupted/unknown.
+The cause is unproven. Both Linux configurations pass 1,902 tests and
+Windows/dashboard passes 1,974, with three ignored tests in each. All four new
+raw-input regressions pass; this does not override the failed full matrix.
+
+Failure-only camera observations now cover interrupted outcomes as well as
+timeouts, using the exact original receipt and fixture markers, and enable the
+existing driver warning target. No deadline, event count, completion requirement
+or no-retry rule is relaxed. The unused synchronous raw-input setup helpers are
+restricted to test builds. Fresh source verification is required. Application
+build `46194092737` succeeds for `70b7531`, but its artifact remains unexecuted
+because full core acceptance failed. No installed profile, package or feed changes.
+See [scope](COORDINATOR-JOURNAL-READS.md#raw-input-persistence-development-verification-pending).
+
+## Unreleased development: execution refusals before storage
+
+Shipping engines now return the existing `ExecutionGrantRequired` refusal for
+legacy create/resume before consulting job history. Unknown operations also
+fail before lookup. The actual owner-handler contention regression includes
+existing/missing/empty IDs and the origin-scoped engine entrypoint, checks wall
+time as well as worker admission, and retains zero-write assertions.
+
+Frozen source `42e7c92` passes [all four hosted configurations](https://github.com/eepyfishy/eef/actions/runs/46192061069).
+Windows/headless has 1,999 passing Rust tests and all 41 native suites;
+Windows/dashboard has 1,970 and both Linux jobs have 1,898. Each configuration
+has three ignored tests across 20 groups. Raw logs and native suite/gate markers
+are audited. Newer raw-input application code needs its own acceptance; this
+source result does not cover it. Matching packages, physical behavior and general
+journal responsiveness remain open. See
+[scope](COORDINATOR-JOURNAL-READS.md#execution-refusals-before-storage-development).
+
 ## Real model workflow: distinct model-free input and CPU executor
 
 Frozen source `3877f46`, core run `46167808003`, and application build
