@@ -362,13 +362,26 @@ fn runtime_drop_retains_the_actual_planning_journal_until_native_work_ends() {
         .enable_all()
         .build()
         .unwrap();
-    let locked = runtime.block_on(async {
-        let locked = hold(store.clone()).await;
+    let (ready, entered) = oneshot::channel();
+    let (release, waiting) = mpsc::channel();
+    runtime.block_on(async {
         let writing = engine.clone();
         let job = id.clone();
-        tokio::spawn(async move { write(&writing, job, edit, deadline()).await });
-        started(&store).await;
-        locked
+        tokio::spawn(async move {
+            writing
+                .planning_checkpoint_before(
+                    job,
+                    "Owned native planning lifetime",
+                    deadline(),
+                    move |plan| {
+                        ready.send(()).unwrap();
+                        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+                        edit.apply(plan)
+                    },
+                )
+                .await
+        });
+        entered.await.unwrap();
     });
     let began = std::time::Instant::now();
     drop(runtime);
@@ -376,8 +389,10 @@ fn runtime_drop_retains_the_actual_planning_journal_until_native_work_ends() {
     assert_eq!(store.planning_writes.slots.available_permits(), 1);
     drop(engine);
     drop(store);
+    // The native checkpoint is now the only owner. No lock-holder fixture
+    // retains another Arc<JobStore> that could explain the failed reopen.
     assert!(JobStore::open(&path, 500, 64 * 1024 * 1024).is_err());
-    drop(locked);
+    release.send(()).unwrap();
     let observer = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
