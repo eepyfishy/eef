@@ -302,7 +302,13 @@ async fn full_vision_commands() {
         .await
         .unwrap()
         .unwrap();
-    let pending = full_source_wait_plan(&runtime, id, "vision observations", |p| {
+    let observation = FullSourceObservation {
+        service: &service,
+        trace: &trace,
+        kind: FullSourceKind::Camera,
+        scenario: "vision",
+    };
+    let pending = full_source_wait_plan(&runtime, id, "vision observations", observation, |p| {
         p.execution
             .as_ref()
             .and_then(|e| e.workload.as_ref())
@@ -322,7 +328,7 @@ async fn full_vision_commands() {
     );
     tokio::time::sleep(Duration::from_millis(3600)).await;
     release.send(()).unwrap();
-    let done = full_source_wait_plan(&runtime, id, "vision completion", |p| {
+    let done = full_source_wait_plan(&runtime, id, "vision completion", observation, |p| {
         p.status == PlanStatus::Completed
     })
     .await;
