@@ -27,6 +27,8 @@ mod history_controls;
 #[path = "job_input_admissions.rs"]
 mod input_admissions;
 pub(crate) use input_admissions::InputAdmissionUnconfirmed;
+#[path = "job_planning_writes.rs"]
+mod planning_writes;
 #[path = "job_review_writes.rs"]
 mod review_writes;
 #[path = "job_stop_intent.rs"]
@@ -99,6 +101,10 @@ impl Queue {
     }
     pub(super) fn for_review_writes() -> Self {
         // Review metadata cannot consume input, history or reserved Stop slots.
+        Self::with_capacity(2)
+    }
+    pub(super) fn for_planning_writes() -> Self {
+        // Planning/approval metadata cannot consume input, review or Stop slots.
         Self::with_capacity(2)
     }
     pub(super) fn new(max_count: usize, max_bytes: usize) -> Self {

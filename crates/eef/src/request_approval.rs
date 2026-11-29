@@ -178,7 +178,7 @@ pub(crate) fn validate_retained(plan: &Plan) -> Result<()> {
 }
 
 /// Pure checkpoint mutation, called under the journal/engine admission gates.
-fn checkpoint(
+pub(crate) fn checkpoint(
     plan: &mut Plan,
     command: &PlanningCommand,
     record: ApprovalRecord,
@@ -214,6 +214,7 @@ pub(crate) async fn approve(
     runtime: &crate::Runtime,
     saved: Plan,
     command: &PlanningCommand,
+    deadline: tokio::time::Instant,
 ) -> Result<(Plan, bool)> {
     if saved.goal.template == eefn::workload_leases::definition::TEMPLATE {
         bail!("Continuous sessions require explicit version-two workload approval")
@@ -293,17 +294,16 @@ pub(crate) async fn approve(
         .checked_add(1)
         .context("Revision exhausted")?;
     crate::request_planning::validate_retained(&candidate)?;
-    let mut reused = false;
-    let result = runtime.engine.edit_review_checkpoint(
-        &saved.plan_id,
-        "Owner approval saved; no grant issued or work dispatched",
-        |plan| {
-            let changed = checkpoint(plan, command, record, eefn::protocol::now_ms())?;
-            reused = !changed;
-            Ok(changed)
-        },
-    )?;
-    Ok((result, reused))
+    let command = command.clone();
+    runtime
+        .engine
+        .planning_checkpoint_before(
+            saved.plan_id,
+            "Owner approval saved; no grant issued or work dispatched",
+            deadline,
+            move |plan| checkpoint(plan, &command, record, eefn::protocol::now_ms()),
+        )
+        .await
 }
 
 #[cfg(test)]

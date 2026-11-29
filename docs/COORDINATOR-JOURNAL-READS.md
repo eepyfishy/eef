@@ -272,6 +272,51 @@ Review opening/edits are covered by the separate writer above. Compilation,
 approval and other synchronous journal users remain unfinished integration work;
 this is not a claim of general request responsiveness.
 
+## Planning snapshots and checkpoints (development, verification pending)
+
+The private owner planning command and authenticated origin planning commands
+read the existing journal through its four-slot historical reader. This includes
+the origin's first saved-input lookup; the ordinary compiler still rereads and
+checks current state rather than trusting client-recreated JSON. One absolute
+five-second observation covers source reads, live preparation and checkpointing;
+neither another lookup nor the native queue renews it. Source preparation can be
+cancelled at that boundary without starting execution.
+
+Finite compilation, continuous-source compilation and finite owner approval use
+a separate lazy native checkpoint worker with two admissions. Actual native work
+retains the slot and exact journal until it ends, including after caller timeout,
+cancellation or runtime drop. The idle receiver owns neither the journal nor a
+runtime. This queue carries prepared metadata and no issuer/lease/execution
+driver. Input, review, historical controls and reserved Stop slots stay separate.
+
+The existing edit operation rechecks currency under journal ownership, before
+returning an unchanged receipt and immediately before UPDATE. A brief nonblocking
+engine-admission check detects closing without holding that lock across disk
+I/O or waiting for a caller that owns admission while waiting on the journal.
+Source/context, revision, immutable review, plan digest, preparation evidence,
+approval expiry and receipt reuse checks are preserved. Continuous compilation
+still requires the original fresh disclosed source inspection; it creates no
+session approval. Finite approval still checks the selected executors and their
+advertised grant bounds before preparing its metadata, and dispatch is separate.
+
+Abandoned queued work cannot make a checkpoint. Once the final check passes,
+SQLite can still finish a write after observation ends; timeout/cancellation is
+not rollback. Inspect the original plan and operation receipt before any new
+mutation. There is no automatic retry, new wire schema or execution authority.
+
+Six regressions cover compile/approval receipt reuse and no dispatch; blocked
+compilation/approval with cancelled and expired observers and retained capacity;
+responsive engine closing with queued writes refused; final currency before
+changed or unchanged results; runtime drop retaining native journal ownership;
+and real owner/origin planning entrypoints keeping single-thread timers and
+engine closing responsive during contention. Hosted verification is pending.
+Existing full command fixtures cover continuous compilation separately. Local
+formatting and source checks are not a native run. Continuous-session approval,
+interpreter transitions, policy/issuance and other synchronous users remain
+separate. Full runtime shutdown also writes automation-timer metadata; this
+increment does not establish its general responsiveness. Matching applications,
+packages, physical workloads and stable release acceptance remain open.
+
 ## Raw input save uncertainty (development, verification pending)
 
 An entered native INSERT can continue after its five-second observation ends.

@@ -17,6 +17,53 @@ pub(crate) fn apply_compilation(plan: &mut Plan, compiled: Plan) {
     plan.planning = compiled.planning;
     plan.status = PlanStatus::AwaitingApproval;
 }
+/// Recheck the exact source under journal ownership; compilation itself does
+/// not grant execution authority or replace an already retained definition.
+pub(crate) fn checkpoint_compilation(
+    plan: &mut Plan,
+    saved: &Plan,
+    command: &PlanningCommand,
+    compiled: Plan,
+    preparation: Option<&eefn::request_preparation::PreparationSource>,
+) -> Result<bool> {
+    let PlanningCommand::Compile {
+        expected_revision,
+        operation_id,
+        input,
+        ..
+    } = command
+    else {
+        bail!("Expected a concrete compilation checkpoint")
+    };
+    command.validate()?;
+    if plan.plan_id != saved.plan_id
+        || saved.plan_id != command.id()
+        || plan.goal.request_context != saved.goal.request_context
+    {
+        bail!("Request source/context changed before checkpoint")
+    }
+    if let Some(record) = &plan.planning {
+        if record.operation_id == *operation_id
+            && record.source_revision == *expected_revision
+            && record.input == *input
+            && record.preparation.as_ref() == preparation
+        {
+            return Ok(false);
+        }
+        bail!("Concurrent concrete plan retained; inspect before retrying")
+    }
+    if plan.status != PlanStatus::Review || plan.revision != *expected_revision {
+        bail!("Request state/revision changed before checkpoint")
+    }
+    if json!(plan.request_review) != json!(saved.request_review) {
+        bail!("Request source/context changed before checkpoint")
+    }
+    if let Some(source) = preparation {
+        validate_preparation(plan, input, source)?;
+    }
+    apply_compilation(plan, compiled);
+    Ok(true)
+}
 fn identifier(value: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > 64
@@ -650,11 +697,46 @@ impl crate::Runtime {
         origin: Option<&str>,
         preparation: Option<&eefn::request_preparation::PreparationSource>,
     ) -> Result<Value> {
+        self.planning_command_before(
+            request,
+            origin,
+            preparation,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        )
+        .await
+    }
+    async fn planning_command_before(
+        &self,
+        request: PlanningRequest,
+        origin: Option<&str>,
+        preparation: Option<&eefn::request_preparation::PreparationSource>,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value> {
+        tokio::time::timeout_at(
+            deadline,
+            self.planning_command_inner(request, origin, preparation, deadline),
+        )
+        .await
+        .context(
+            "Planning observation ended; inspect the original receipt before another command",
+        )?
+    }
+    async fn planning_command_inner(
+        &self,
+        request: PlanningRequest,
+        origin: Option<&str>,
+        preparation: Option<&eefn::request_preparation::PreparationSource>,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value> {
         if request.schema_version != 1 || request.expected_runtime_id != self.instance_id {
             bail!("Planning schema/runtime changed; inspect before retrying")
         }
         request.command.validate()?;
-        let saved = self.engine.store.get(request.command.id())?;
+        let saved = self
+            .engine
+            .store
+            .get_before(request.command.id(), deadline)
+            .await?;
         if origin.is_some_and(|node| {
             saved
                 .goal
@@ -672,7 +754,7 @@ impl crate::Runtime {
                 bail!("Only the coordinator owner may approve work")
             }
             let (plan, reused) =
-                crate::request_approval::approve(self, saved, &request.command).await?;
+                crate::request_approval::approve(self, saved, &request.command, deadline).await?;
             return Ok(report(plan, &request.command, &self.instance_id, reused));
         }
         let PlanningCommand::Compile {
@@ -714,8 +796,9 @@ impl crate::Runtime {
                 bail!("Continuous planning requires its exact reviewed template")
             }
             let template = eefn::workload_leases::definition::Template::from_params(&input.params)?;
+            let failed_job = saved.plan_id.clone();
             let failed = |phase| {
-                tracing::warn!(target: "eef::workload_authoring", job_id = %saved.plan_id, phase,
+                tracing::warn!(target: "eef::workload_authoring", job_id = %failed_job, phase,
                     "Workload compilation could not confirm the retained review");
             };
             if let Some(origin) = origin {
@@ -738,9 +821,20 @@ impl crate::Runtime {
                         phase = "source_check", ?failure,
                         "Workload compilation could not confirm the retained review");
                 })?;
-            let (plan, reused) =
-                crate::workload_jobs::compile(&self.engine, &saved, &request.command)
-                    .inspect_err(|_| failed("compile_checkpoint"))?;
+            let compiled = crate::workload_jobs::compilation(&saved, &request.command)
+                .inspect_err(|_| failed("compile_checkpoint"))?;
+            let command = request.command.clone();
+            let id = saved.plan_id.clone();
+            let (plan, reused) = self
+                .engine
+                .planning_checkpoint_before(
+                    id,
+                    "Exact continuous source plan retained; no approval or dispatch",
+                    deadline,
+                    move |plan| checkpoint_compilation(plan, &saved, &command, compiled, None),
+                )
+                .await
+                .inspect_err(|_| failed("compile_checkpoint"))?;
             return Ok(report(plan, &request.command, &self.instance_id, reused));
         }
         if draft.current().workload != eefn::interpretation::Workload::OneShot {
@@ -749,33 +843,19 @@ impl crate::Runtime {
         let compiled = self
             .prepare_compilation(&saved, input, operation_id, origin, preparation)
             .await?;
-        let mut reused = false;
-        let result = self.engine.edit_review_plan(&saved.plan_id, |plan| {
-            if let Some(record) = &plan.planning {
-                if record.operation_id == *operation_id
-                    && record.source_revision == *expected_revision
-                    && record.input == *input
-                    && record.preparation.as_ref() == preparation
-                {
-                    reused = true;
-                    return Ok(false);
-                }
-                bail!("Concurrent concrete plan retained; inspect before retrying")
-            }
-            if plan.status != PlanStatus::Review || plan.revision != *expected_revision {
-                bail!("Request state/revision changed before checkpoint")
-            }
-            if plan.goal.request_context != saved.goal.request_context
-                || json!(plan.request_review) != json!(saved.request_review)
-            {
-                bail!("Request source/context changed before checkpoint")
-            }
-            if let Some(source) = preparation {
-                validate_preparation(plan, input, source)?;
-            }
-            apply_compilation(plan, compiled);
-            Ok(true)
-        })?;
+        let command = request.command.clone();
+        let preparation = preparation.cloned();
+        let (result, reused) = self
+            .engine
+            .planning_checkpoint_before(
+                saved.plan_id.clone(),
+                "Concrete plan saved; awaiting approval and execution grants",
+                deadline,
+                move |plan| {
+                    checkpoint_compilation(plan, &saved, &command, compiled, preparation.as_ref())
+                },
+            )
+            .await?;
         Ok(report(result, &request.command, &self.instance_id, reused))
     }
 
@@ -851,6 +931,7 @@ impl crate::Runtime {
     ) -> Result<Value> {
         use eefn::request_planning::PlanningCommand as NodeCommand;
         command.validate()?;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         let owner_command = match &command {
             NodeCommand::Inspect { id } => PlanningCommand::Inspect { id: id.clone() },
             NodeCommand::CompileSaved {
@@ -859,7 +940,7 @@ impl crate::Runtime {
             } => {
                 // Resolve on the coordinator, never from a client's recreated
                 // JSON. The ordinary scoped compiler rechecks current state.
-                let saved = self.engine.store.get(id)?;
+                let saved = self.engine.store.get_before(id, deadline).await?;
                 crate::jobs::validate_retained_review(&saved)?;
                 let source = saved
                     .goal
@@ -910,7 +991,7 @@ impl crate::Runtime {
             }
         };
         let result = self
-            .planning_command_scoped(
+            .planning_command_before(
                 PlanningRequest {
                     schema_version: 1,
                     expected_runtime_id: self.instance_id.clone(),
@@ -918,6 +999,7 @@ impl crate::Runtime {
                 },
                 Some(context.origin_node()),
                 None,
+                deadline,
             )
             .await?;
         let plan: Plan = serde_json::from_value(result["plan"].clone())?;

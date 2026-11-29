@@ -110,6 +110,7 @@ pub struct JobStore {
     history_controls: job_finalizations::Queue,
     input_admissions: job_finalizations::Queue,
     review_writes: job_finalizations::Queue,
+    planning_writes: job_finalizations::Queue,
     // Must remain after connection and file lock: field drop order releases
     // both before announcing retirement. The receiver owns no journal/lease.
     retired: RetirementSignal,
@@ -300,6 +301,7 @@ impl JobStore {
             history_controls: job_finalizations::Queue::for_history_controls(),
             input_admissions: job_finalizations::Queue::for_input_admissions(),
             review_writes: job_finalizations::Queue::for_review_writes(),
+            planning_writes: job_finalizations::Queue::for_planning_writes(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         });
         store.validate_automations()?;

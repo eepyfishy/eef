@@ -332,11 +332,10 @@ pub(crate) fn validate_execution(plan: &Plan) -> Result<()> {
 
 /// Internal review compiler only. Actual runtime compilation must additionally
 /// verify disclosed, fresh authenticated node/resource metadata before using it.
-pub(crate) fn compile(
-    engine: &crate::task::TaskEngine,
+pub(crate) fn compilation(
     saved: &Plan,
     command: &crate::request_planning::PlanningCommand,
-) -> Result<(Plan, bool)> {
+) -> Result<Plan> {
     use crate::request_planning::{PlannedBinding, PlanningCommand, PlanningRecord};
     let PlanningCommand::Compile {
         id,
@@ -391,35 +390,26 @@ pub(crate) fn compile(
     };
     record.plan_sha256 = crate::request_planning::digest(&compiled, &record)?;
     compiled.planning = Some(record);
+    Ok(compiled)
+}
+
+#[cfg(test)]
+pub(crate) fn compile(
+    engine: &crate::task::TaskEngine,
+    saved: &Plan,
+    command: &crate::request_planning::PlanningCommand,
+) -> Result<(Plan, bool)> {
+    let compiled = compilation(saved, command)?;
     let mut reused = false;
     let result = engine.edit_review_checkpoint(
-        id,
+        &saved.plan_id,
         "Exact continuous source plan retained; no approval or dispatch",
         |plan| {
-            if let Some(record) = &plan.planning {
-                ensure!(
-                    plan.goal.request_context == saved.goal.request_context
-                        && record.operation_id == *operation_id
-                        && record.source_revision == *expected_revision
-                        && record.input == *input
-                        && record.preparation.is_none(),
-                    "Concurrent concrete plan retained; inspect before retrying"
-                );
-                reused = true;
-                return Ok(false);
-            }
-            ensure!(
-                plan.revision == *expected_revision
-                    && plan.status == PlanStatus::Review
-                    && plan.goal.request_context == saved.goal.request_context
-                    && json!(plan.request_review) == json!(saved.request_review),
-                "Workload review changed before checkpoint"
-            );
-            plan.goal = compiled.goal;
-            plan.tasks = compiled.tasks;
-            plan.planning = compiled.planning;
-            plan.status = PlanStatus::AwaitingApproval;
-            Ok(true)
+            let changed = crate::request_planning::checkpoint_compilation(
+                plan, saved, command, compiled, None,
+            )?;
+            reused = !changed;
+            Ok(changed)
         },
     )?;
     Ok((result, reused))

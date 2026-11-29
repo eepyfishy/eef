@@ -3,6 +3,29 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Planning checkpoints: source verification pending
+
+Owner and origin planning snapshots, including saved-input compilation, now use
+the existing bounded historical reader. One five-second observation includes
+source resolution, live preparation and the final checkpoint. Finite and
+continuous-source compilation and finite owner approval persist on a separate
+two-slot native queue, retaining the original journal and leaving input, review,
+history and reserved Stop admissions separate. The native final currency check
+uses brief nonblocking engine admission; it holds no engine lock during disk I/O.
+
+Exact source/context, revision, digest, preparation, receipt reuse and approval
+expiry checks remain. No grant is issued or work dispatched. Abandoned queued
+checkpoints cannot write; an entered SQLite write may still finish after the
+caller stops observing, requiring original-receipt inspection without replay.
+Six new regressions cover compile/approval receipts, contention and capacity,
+closing, final currency, native journal lifetime, and actual owner/origin planning
+entrypoints on a single-thread runtime. Hosted verification is pending; local
+formatting/source checks do not establish native acceptance. Continuous-session
+approval, interpreter transitions, other journal users and full runtime shutdown
+(including synchronous timer checkpoints) retain separate work and evidence.
+No package, profile, feed, physical-node or stable-release change occurs. See
+[the planning contract](COORDINATOR-JOURNAL-READS.md#planning-snapshots-and-checkpoints-development-verification-pending).
+
 ## Raw-input uncertainty: source verification pending
 
 Source review found that a native input INSERT can outlive its coordinator
