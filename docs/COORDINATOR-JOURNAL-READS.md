@@ -272,6 +272,49 @@ Review opening/edits are covered by the separate writer above. Compilation,
 approval and other synchronous journal users remain unfinished integration work;
 this is not a claim of general request responsiveness.
 
+## Retained concrete receipt inspection (development, verification pending)
+
+An already-compiled concrete creation receipt is historical inspection. It now
+uses one validated retained source snapshot for both the existing node planning
+view and job view, instead of entering planning again and rereading the store.
+There is no retained cache between calls or authority cached for later dispatch.
+The snapshot is historical; concurrent state changes are not promised to appear
+in a response already being constructed.
+
+Before serialization, explicit origin ownership, originating request ID,
+deterministic compilation receipt, source revision one, exact concrete input and
+absence of preparation must match. The existing planning-view validator confirms
+the response; that serializer alone is not an authorization check. Existing
+immutable original text, proposal, answers and typed source checks still apply.
+A manually compiled or conflicting receipt cannot be relabelled as authoring
+reuse. Fresh/uncompiled requests still enter the normal scoped compiler and
+source-bound checkpoint, with separate approval and execution. No queue capacity,
+deadline, schema, grant, lease, permission or dispatch rule is widened.
+
+The motivating planning run `46266387964` / `8042483` passes all Rust groups but
+fails its Windows/headless native model-metadata assertion: eight concurrent exact
+creation receipts did not all correlate and report reuse. The original responses
+were not retained in the job log, and there is no uploaded private fixture.
+Shared four-slot historical-read admission during redundant planning lookup is
+a source-traced mechanism to test, not an established explanation of that failure.
+The failed full run remains failed even if a successor turns green.
+
+Two new regressions require eight exact receipts to return unchanged inspection
+while all four reader slots are occupied by unrelated callbacks without holding
+SQLite; moved area metadata cannot rebind the original context. They also cover
+immutable source conflicts, foreign origins and non-authoring compilation
+receipts, with no source write, compilation, approval, dispatch or new read
+admission. Hosted verification is pending; no old-source native reproduction of
+this deterministic case is claimed. The unchanged eight-way native assertion
+gains failure-only diagnostics: complete replies stay in its private fixture,
+and public failure logs contain fixed error classifications and booleans without
+request text, IDs, parameters or result data.
+
+The first retained-source lookup remains synchronous and can still wait for its
+journal. This change avoids redundant receipt reads; it does not establish
+general authoring responsiveness, physical behavior, package or stable-release
+acceptance. Other pending source increments retain separate verification.
+
 ## Owner session approval (development, verification pending)
 
 The version-two session approval command keeps its existing owner-only entrypoint

@@ -3,6 +3,30 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Retained concrete receipts: source verification pending
+
+Frozen planning source `8042483` passes all Rust groups and three complete jobs,
+but its [Windows/headless native run](https://github.com/eepyfishy/eef/actions/runs/46266387964)
+fails the model-metadata test's eight concurrent duplicate creation receipts.
+Individual failing responses were not logged, so the original cause is unproven.
+That full source run remains failed; passing descendants alone do not erase it.
+
+Already-compiled concrete receipts now build their planning and job views from
+the same validated retained snapshot. Explicit origin, request/compilation
+receipt, original source revision, input, absence of preparation and protocol
+confirmation are required. Immutable source checks remain. This inspection does
+not consume another planning read, recompile, grant authority or dispatch work.
+Fresh/uncompiled requests retain the normal scoped compiler.
+
+Two regressions cover eight exact receipts with all historical-reader slots
+occupied while SQLite remains available, immutable origin areas, unchanged
+journal bytes and no dispatch; conflicting/foreign source and independently
+compiled receipts are refused. The native test retains its eight-way assertion,
+deadlines and no-extra-inference checks, with failure-only redacted diagnostics.
+Hosted verification is pending. The first retained lookup is still synchronous;
+this does not establish general authoring responsiveness or the original native
+failure's precise cause. See [receipt scope](COORDINATOR-JOURNAL-READS.md#retained-concrete-receipt-inspection-development-verification-pending).
+
 ## Owner session approval: source verification pending
 
 The existing owner-only session approval API now reads through the historical

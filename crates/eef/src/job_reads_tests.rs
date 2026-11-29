@@ -48,6 +48,208 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
 
+async fn concrete_receipt_fixture(
+    exact_receipt: bool,
+) -> (
+    tempfile::TempDir,
+    Arc<crate::Runtime>,
+    eefn::request_submission::ConcreteInput,
+    eefn::context::RequestContext,
+    crate::task::Plan,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owner.json");
+    std::fs::write(&path, serde_json::to_vec(&json!({
+        "node":{"host":"127.0.0.1","port":0,"authentication":{"allow_legacy":false}},
+        "update":{"policy":"off"},"python":{"plugins":[]},"firmware":{"repository":dir.path().join("firmware")}
+    })).unwrap()).unwrap();
+    let runtime = crate::Runtime::initialize(
+        crate::config::Config::load(Some(&path)).unwrap(),
+        dir.path().join("owner.db"),
+        false,
+    )
+    .await
+    .unwrap();
+    let (saved, input) = crate::workload_jobs::tests::review_input(
+        &runtime.engine,
+        crate::workload_jobs::tests::template_input(),
+    );
+    let draft = saved.request_review.as_ref().unwrap();
+    let concrete = eefn::request_submission::ConcreteInput {
+        schema_version: 1,
+        original_text: draft.original_text.clone(),
+        title: draft.current().goal.clone(),
+        input: input.clone(),
+    };
+    let context = saved.goal.request_context.clone().unwrap();
+    let operation = if exact_receipt {
+        eefn::request_submission::compilation_receipt(
+            context.origin_node(),
+            context.request_id(),
+            &saved.plan_id,
+        )
+        .unwrap()
+    } else {
+        uuid::Uuid::new_v4().to_string()
+    };
+    let command = crate::request_planning::PlanningCommand::Compile {
+        id: saved.plan_id.clone(),
+        expected_revision: saved.revision,
+        operation_id: operation,
+        input,
+    };
+    let compiled = crate::workload_jobs::compile(&runtime.engine, &saved, &command)
+        .unwrap()
+        .0;
+    (dir, runtime, concrete, context, compiled)
+}
+
+struct ReadRelease(Option<mpsc::Sender<()>>);
+impl Drop for ReadRelease {
+    fn drop(&mut self) {
+        if let Some(release) = self.0.take() {
+            let _ = release.send(());
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn eight_retained_concrete_receipts_inspect_one_snapshot_without_shared_reader_admission() {
+    let (_dir, runtime, input, context, saved) = concrete_receipt_fixture(true).await;
+    let store = runtime.engine.store.clone();
+    let before = json!(saved);
+    let changes = store.with_test_journal_lock(|db| db.total_changes());
+    // Saturate native read admissions without holding SQLite. Retained concrete
+    // receipt inspection already has its validated source snapshot and must not
+    // start another planning read merely to serialize the same retained record.
+    let (ready, entered) = oneshot::channel();
+    let (release, waiting) = mpsc::channel();
+    let release = ReadRelease(Some(release));
+    let reading = store.clone();
+    let first = tokio::spawn(async move {
+        reading
+            .read_before(
+                Instant::now() + Duration::from_secs(10),
+                move |_store, _current| {
+                    ready.send(()).unwrap();
+                    waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+                    Ok(())
+                },
+            )
+            .await
+    });
+    entered.await.unwrap();
+    let mut queued = Vec::new();
+    for _ in 1..CAPACITY {
+        let reading = store.clone();
+        queued.push(tokio::spawn(async move {
+            reading
+                .read_before(
+                    Instant::now() + Duration::from_secs(10),
+                    |_store, _current| Ok(()),
+                )
+                .await
+        }));
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while store.reads.slots.available_permits() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let began = std::time::Instant::now();
+    let replies = futures_util::future::join_all((0..8).map(|index| {
+        let owner = runtime.clone();
+        let input = input.clone();
+        let context = context.clone();
+        async move {
+            let context = if index % 2 == 0 {
+                context
+            } else {
+                eefn::context::RequestContext::new(
+                    context.request_id().into(),
+                    context.origin_node().into(),
+                    vec!["moved".into()],
+                )
+                .unwrap()
+            };
+            owner.origin_concrete_request(input, &context).await
+        }
+    }))
+    .await;
+    assert!(began.elapsed() < Duration::from_secs(2));
+    for reply in replies {
+        let report = reply.unwrap();
+        assert_eq!(report["creation_reused"], true);
+        assert_eq!(report["plan"]["reused"], true);
+        assert_eq!(report["plan"]["id"], saved.plan_id);
+        assert_eq!(
+            report["plan"]["request_context"],
+            json!(saved.goal.request_context)
+        );
+        assert_eq!(report["job"], crate::jobs::view(&saved, true));
+        assert_eq!(report["execution_authorized"], false);
+        assert_eq!(report["dispatched"], false);
+    }
+    assert_eq!(store.reads.slots.available_permits(), 0);
+    assert_eq!(store.reads.started.load(Ordering::SeqCst), 1);
+    assert_eq!(json!(store.get(&saved.plan_id).unwrap()), before);
+    assert_eq!(
+        store.with_test_journal_lock(|db| db.total_changes()),
+        changes
+    );
+    drop(release);
+    first.await.unwrap().unwrap();
+    for task in queued {
+        task.await.unwrap().unwrap();
+    }
+    assert_eq!(store.reads.slots.available_permits(), CAPACITY);
+    runtime.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn retained_concrete_receipts_reject_conflicting_sources_and_non_authoring_compilations() {
+    for exact_receipt in [true, false] {
+        let (_dir, runtime, input, context, saved) = concrete_receipt_fixture(exact_receipt).await;
+        let before = json!(saved);
+        let store = runtime.engine.store.clone();
+        let changes = store.with_test_journal_lock(|db| db.total_changes());
+        let supplied = if exact_receipt {
+            let mut conflict = input.clone();
+            conflict.original_text.push_str(" different intent");
+            conflict
+        } else {
+            input.clone()
+        };
+        let error = runtime
+            .origin_concrete_request(supplied, &context)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("conflicts"));
+        let foreign = eefn::context::RequestContext::new(
+            context.request_id().into(),
+            "foreign-origin".into(),
+            vec![],
+        )
+        .unwrap();
+        assert!(
+            runtime
+                .origin_concrete_request(input, &foreign)
+                .await
+                .is_err()
+        );
+        assert_eq!(json!(store.get(&saved.plan_id).unwrap()), before);
+        assert_eq!(
+            store.with_test_journal_lock(|db| db.total_changes()),
+            changes
+        );
+        assert_eq!(store.reads.started.load(Ordering::SeqCst), 0);
+        assert_eq!(store.list().unwrap().len(), 1);
+        runtime.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn job_inspection_preserves_origin_filtering_output_and_read_only_operations() {
     let store = JobStore::in_memory().unwrap();

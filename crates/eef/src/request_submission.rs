@@ -1,5 +1,5 @@
 //! Explicit one-step request admission and compilation in the existing journal.
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use eefn::{
     context::RequestContext,
     request_submission::{ConcreteCommand, ConcreteInput, ConcreteReport},
@@ -207,10 +207,41 @@ impl crate::Runtime {
                 context.origin_node().into(),
                 context.origin_area().to_vec(),
             )?;
-            let value = self
-                .origin_planning_command(command, &compile_context)
-                .await?;
-            let plan = self.engine.store.get(&saved.plan_id)?;
+            let (value, plan) = if let Some(record) = &saved.planning {
+                // Retained compilation is historical inspection, not another
+                // planning operation. Use one validated source snapshot for
+                // both views; unrelated read admission must not reject reuse.
+                crate::jobs::require_control_origin(&saved, Some(context.origin_node()))?;
+                ensure!(
+                    saved
+                        .goal
+                        .request_context
+                        .as_ref()
+                        .is_some_and(|source| source.request_id() == context.request_id())
+                        && record.operation_id == receipt
+                        && record.source_revision == 1
+                        && record.input == input.input
+                        && record.preparation.is_none(),
+                    "Retained concrete compilation receipt conflicts with this request"
+                );
+                let value = self.node_planning_view(&saved, &compile_context, true)?;
+                ensure!(
+                    eefn::request_planning::confirmed(
+                        &value,
+                        context.origin_node(),
+                        compile_context.request_id(),
+                        &command
+                    ),
+                    "Retained concrete compilation failed protocol confirmation"
+                );
+                (value, saved)
+            } else {
+                let value = self
+                    .origin_planning_command(command, &compile_context)
+                    .await?;
+                let plan = self.engine.store.get(&saved.plan_id)?;
+                (value, plan)
+            };
             matches_source(
                 &plan,
                 &input,

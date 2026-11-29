@@ -343,6 +343,21 @@ try{
     command:{operation:'generate_text',prompt,role:'request_interpreter',target_node:id}};
    const beforeDuplicates=requests.length;
    const duplicates=await Promise.all(Array.from({length:8},()=>json(node+'/api/commands/jobs',receiptRequest)));
+   if(!duplicates.every(r=>r.success&&r.creation_correlated&&r.data.id===jobId&&r.data.admission.reused)){
+    await writeFile(join(scratch,'PRIVATE-duplicate-creation-replies.json'),JSON.stringify(duplicates,null,2));
+    // Fixed classifications only: no request text, IDs, parameters or result data
+    // enters the public failure log. Keep the original assertion and load below.
+    console.error('Duplicate creation receipt observations: '+JSON.stringify(duplicates.map(r=>{
+     const encoded=JSON.stringify(r);
+     return {success:r.success===true,creation_correlated:r.creation_correlated===true,
+      job_matches:r.data?.id===jobId,reused:r.data?.admission?.reused===true,
+      outcome_unknown:r.outcome_unknown===true,
+      error_code:typeof r.error_code==='string'&&/^[a-z_]{1,64}$/.test(r.error_code)?r.error_code:null,
+      historical_read_busy:encoded.includes('Journal read capacity unavailable'),
+      planning_checkpoint_busy:encoded.includes('Planning checkpoint capacity unavailable'),
+      planning_observation_ended:encoded.includes('Planning observation ended')};
+    })));
+   }
    assert(duplicates.every(r=>r.success&&r.creation_correlated&&r.data.id===jobId&&r.data.admission.reused));
    assert.equal(requests.length,beforeDuplicates,'repeated receipt must not dispatch another inference');
    const conflict=await json(node+'/api/commands/jobs',{...receiptRequest,command:{...receiptRequest.command,prompt:'different work'}});
