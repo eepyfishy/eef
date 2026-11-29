@@ -3,6 +3,24 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Workload rejection diagnostics: source verification pending
+
+Stored-result candidate `c51ea93` has a completed
+[failed full source run](https://github.com/eepyfishy/eef/actions/runs/46298438405):
+Windows/headless fails the source-consumption checkpoint in the real workload
+lifecycle fixture; later Rust groups do not run. All 42 independent native suites
+and the three other configurations succeed. The exact rejection cause remains
+unproven, so none of those successes accepts the candidate as a whole.
+
+Development retains closed coordinator rejection categories and a typed local
+capture-unavailable reason. Failure-only fixture observations are scoped to the
+original grant, redact unknown fields, bound the retained-receipt read and avoid
+waiting on local status locks. Two new privacy tests and strengthened existing
+node tests accompany this diagnostic change. No success path, source permission,
+lease, retry, quarantine rule, event assertion or original checkpoint is relaxed.
+Fresh full hosted source verification is required. See
+[the workload checkpoint](WORKLOAD-FULL-COMMAND-ACCEPTANCE.md#current-regression-source-consumption-observation).
+
 ## Saved finite result inspection: development verification pending
 
 The exact `987d70a` parent passes [all four source jobs](https://github.com/eepyfishy/eef/actions/runs/46269501807),

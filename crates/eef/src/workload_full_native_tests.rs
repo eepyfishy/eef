@@ -6,6 +6,13 @@ enum FullSourceKind {
     Microphone,
     Camera,
 }
+#[derive(Clone, Copy)]
+struct FullSourceObservation<'a> {
+    service: &'a eefn::NodeService,
+    trace: &'a std::path::Path,
+    kind: FullSourceKind,
+    scenario: &'a str,
+}
 impl FullSourceKind {
     fn camera(self) -> bool {
         matches!(self, Self::Camera)
@@ -284,12 +291,14 @@ async fn full_source_wait_plan(
     runtime: &crate::Runtime,
     id: &str,
     phase: &str,
+    context: FullSourceObservation<'_>,
     condition: impl Fn(&Plan) -> bool,
 ) -> Plan {
     let store = &runtime.engine.store;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let mut changes = store.source_changes();
     let mut last = serde_json::Value::Null;
+    let mut definition = None;
     let outcome = tokio::time::timeout_at(deadline, async {
         loop {
             let plan = store.get_before(id, deadline).await?;
@@ -297,15 +306,106 @@ async fn full_source_wait_plan(
                 break anyhow::Ok(plan);
             }
             last = full_source_checkpoint(&plan);
+            if definition.is_none() {
+                definition = plan.execution.as_ref()
+                    .and_then(|e| e.workload.as_ref())
+                    .map(|w| w.definition.clone());
+            }
             changes.changed().await?;
         }
     })
     .await;
     match outcome {
         Ok(Ok(plan)) => plan,
-        Ok(Err(error)) => panic!("Workload {phase} checkpoint read failed ({error:#}): {last}"),
-        Err(_) => panic!("Workload {phase} checkpoint was not observed within 15 seconds: {last}"),
+        failed => {
+            let failure = match failed {
+                Ok(Err(error)) => format!("Workload {phase} checkpoint read failed ({error:#})"),
+                Err(_) => format!("Workload {phase} checkpoint was not observed within 15 seconds"),
+                Ok(Ok(_)) => unreachable!(),
+            };
+            let detail = full_source_failure_observation(
+                runtime, context, definition.as_ref(), &last,
+            ).await;
+            panic!("{failure}: {detail}");
+        }
     }
+}
+
+fn full_source_local_failure(value: &Value, grant_id: &str) -> Value {
+    if value["grant_id"] != grant_id {
+        return json!({"matches_original_grant":false});
+    }
+    let select = |key: &str, allowed: &[&str]| {
+        value[key].as_str().filter(|v| allowed.contains(v))
+            .unwrap_or("unrecognized").to_owned()
+    };
+    json!({"matches_original_grant":true,
+        "state":select("state",&["unconfirmed","consumed","completed"]),
+        "code":select("code",&["policy_denied","workload_busy","consumption_unconfirmed","source_unconfirmed"]),
+        "reason_code":select("reason_code",&["workload_unconfirmed","capture_busy_or_exit_unconfirmed",
+            "grant_owner_limits_exceeded","grant_receipt_quota_full","python_request_byte_limit","python_stdout_byte_limit",
+            "python_stderr_byte_limit","python_exchange_deadline","python_process_failed","python_invalid_reply","python_invalid_metadata"]),
+        "outcome_confirmed":value["outcome_confirmed"]==true})
+}
+
+async fn full_source_failure_observation(
+    runtime: &crate::Runtime,
+    context: FullSourceObservation<'_>,
+    definition: Option<&eefn::workload_leases::definition::Definition>,
+    checkpoint: &Value,
+) -> Value {
+    // Only after the original wait has failed. No source, lease, new request,
+    // retry or checkpoint is started to improve that failed outcome.
+    let local = if let Some(d) = definition {
+        // Observing a failure must not wait on or panic because of a local lock.
+        context.service.live.try_lock()
+            .map(|status| full_source_local_failure(&status["last_workload"], &d.grant_id))
+            .unwrap_or_else(|_| json!({"local_status_unavailable":true}))
+    } else {
+        json!({"definition_unavailable":true})
+    };
+    let node_receipt = if let Some(d) = definition {
+        match tokio::time::timeout(
+            Duration::from_secs(2), runtime.node_server.inspect_workload_receipt(d),
+        ).await {
+            Ok(Ok(r))=>json!({"state":match r.receipt.state.as_str(){"accepted"=>"accepted","unknown"=>"unknown","completed"=>"completed",_=>"unrecognized"},
+                "completion_present":r.completion.is_some(),"completion_events":r.completion.as_ref().map(|c|c.event_count),
+                "completion_lease_sequence":r.completion.as_ref().map(|c|c.lease_sequence),
+                "owned_process_exit_observed":r.completion.as_ref().map(|c|c.owned_process_exit_observed)}),
+            Ok(Err(_)) => json!("receipt_unavailable"),
+            Err(_) => json!("receipt_observation_timed_out"),
+        }
+    } else {
+        Value::Null
+    };
+    let markers = |prefix: &str| {
+        (1..=5).filter(|n| context.trace.join(format!("{prefix}-{n}")).is_file())
+            .collect::<Vec<_>>()
+    };
+    json!({"original_failure_retained":true,"source":if context.kind.camera(){"camera"}else{"microphone"},"scenario":context.scenario,
+        "plan":checkpoint,"node_local_status":local,"node_receipt":node_receipt,
+        "source_process_marker":context.trace.join("pids.json").is_file(),"consumption_observed_marker":context.trace.join("observed").is_file(),
+        "acknowledged_frames":markers("ack"),"returned_frames":context.kind.camera().then(||markers("returned")),
+        "camera_released":context.kind.camera().then(||context.trace.join("released").is_file())})
+}
+
+#[test]
+fn full_source_failure_projection_is_original_grant_scoped_and_never_echoes_private_fields() {
+    let original = "original";
+    let value=json!({"grant_id":original,"state":"unconfirmed","code":"policy_denied","reason_code":"capture_busy_or_exit_unconfirmed",
+        "source":"PRIVATE_DEVICE","error":"PRIVATE_PASSWORD","outcome_confirmed":false});
+    let result = full_source_local_failure(&value, original);
+    assert_eq!(result["reason_code"], "capture_busy_or_exit_unconfirmed");
+    assert_eq!(result["matches_original_grant"], true);
+    assert!(!result.to_string().contains("PRIVATE"));
+    let mut unknown = value.clone();
+    unknown["code"] = json!("PRIVATE_CODE");
+    unknown["reason_code"] = json!("PRIVATE_REASON");
+    let result = full_source_local_failure(&unknown, original);
+    assert_eq!(result["code"], "unrecognized");
+    assert_eq!(result["reason_code"], "unrecognized");
+    assert!(!result.to_string().contains("PRIVATE"));
+    assert_eq!(full_source_local_failure(&value, "other"), json!({"matches_original_grant":false}));
 }
 
 fn full_source_checkpoint(plan: &Plan) -> serde_json::Value {
@@ -329,10 +429,11 @@ fn full_source_checkpoint(plan: &Plan) -> serde_json::Value {
 async fn full_source_finish(
     runtime: &crate::Runtime,
     plan: &Plan,
-    trace: &std::path::Path,
-    kind: FullSourceKind,
+    context: FullSourceObservation<'_>,
 ) -> Plan {
-    full_source_wait_plan(runtime, &plan.plan_id, "source consumption", |p| {
+    let trace = context.trace;
+    let kind = context.kind;
+    full_source_wait_plan(runtime, &plan.plan_id, "source consumption", context, |p| {
         p.execution
             .as_ref()
             .and_then(|e| e.workload.as_ref())
@@ -396,33 +497,9 @@ async fn full_source_finish(
                 Err(_) => "Source completion checkpoint was not observed within 15 seconds".into(),
                 Ok(Ok(_)) => unreachable!(),
             };
-            let source = if let Some(definition) = last_definition {
-                match tokio::time::timeout(
-                    Duration::from_secs(2),
-                    runtime.node_server.inspect_workload_receipt(&definition),
-                )
-                .await
-                {
-                    Ok(Ok(value)) => {
-                        json!({"state":value.receipt.state,"completion_present":value.completion.is_some(),
-                            "completion_events":value.completion.as_ref().map(|c|c.event_count),
-                            "completion_lease_sequence":value.completion.as_ref().map(|c|c.lease_sequence),
-                            "owned_process_exit_observed":value.completion.as_ref().map(|c|c.owned_process_exit_observed)})
-                    }
-                    Ok(Err(_)) => json!("receipt_unavailable"),
-                    Err(_) => json!("receipt_observation_timed_out"),
-                }
-            } else {
-                serde_json::Value::Null
-            };
-            let markers = |prefix: &str| {
-                (1..=5)
-                    .filter(|number| trace.join(format!("{prefix}-{number}")).is_file())
-                    .collect::<Vec<_>>()
-            };
-            let observation = json!({"plan":last_checkpoint,"node_receipt":source,
-                "acknowledged_frames":markers("ack"),"returned_frames":kind.camera().then(|| markers("returned")),
-                "camera_released":kind.camera().then(|| trace.join("released").is_file())});
+            let observation = full_source_failure_observation(
+                runtime, context, last_definition.as_ref(), &last_checkpoint,
+            ).await;
             panic!("{failure}: {observation}");
         }
     };
@@ -633,9 +710,9 @@ async fn full_source_cases(kind: FullSourceKind) {
             Some(runtime.runtime_id())
         ));
         let done = if mode == "complete" {
-            full_source_finish(&runtime, &plan, &trace, kind).await
+            full_source_finish(&runtime, &plan, FullSourceObservation{service:&service,trace:&trace,kind,scenario:mode}).await
         } else {
-            full_source_wait_plan(&runtime, &plan.plan_id, "source consumption", |p| {
+            full_source_wait_plan(&runtime, &plan.plan_id, "source consumption", FullSourceObservation{service:&service,trace:&trace,kind,scenario:mode}, |p| {
                 p.execution
                     .as_ref()
                     .and_then(|e| e.workload.as_ref())
@@ -673,7 +750,7 @@ async fn full_source_cases(kind: FullSourceKind) {
                 connection.abort();
                 let _ = (&mut connection).await;
             }
-            let stopped = full_source_wait_plan(&runtime, &plan.plan_id, mode, |p| {
+            let stopped = full_source_wait_plan(&runtime, &plan.plan_id, mode, FullSourceObservation{service:&service,trace:&trace,kind,scenario:mode}, |p| {
                 p.status == PlanStatus::Interrupted
                     && (mode != "stop"
                         || p.execution
@@ -808,7 +885,7 @@ async fn full_source_cases(kind: FullSourceKind) {
             let next = full_source_plan(&runtime, &service, &http, &base, kind, phase).await;
             let next_command = execute(&next);
             full_source_post(&http,&base,"/api/commands/requests/execute",json!({"schema_version":1,"expected_runtime_id":runtime.runtime_id(),"command":next_command})).await;
-            let completed = full_source_finish(&runtime, &next, &next_trace, kind).await;
+            let completed = full_source_finish(&runtime, &next, FullSourceObservation{service:&service,trace:&next_trace,kind,scenario:phase}).await;
             assert_ne!(
                 completed
                     .execution

@@ -28,11 +28,16 @@ fn rejected(id: &str, code: &str) -> Value {
 }
 
 fn unconfirmed_status(id: &str, code: &str, error: &anyhow::Error) -> Value {
-    // Local diagnostics retain only closed bridge/owner-limit categories. Contexts can
+    // Local diagnostics retain only closed bridge/owner/capture categories. Contexts can
     // contain private source bindings, interpreter output or filesystem paths.
     let reason = error
         .downcast_ref::<crate::python::BridgeFailure>()
         .map(|failure| failure.code())
+        .or_else(|| {
+            error
+                .downcast_ref::<crate::capture_ownership::Unavailable>()
+                .map(|_| "capture_busy_or_exit_unconfirmed")
+        })
         .or_else(|| {
             error
                 .downcast_ref::<crate::grants::GrantDenied>()

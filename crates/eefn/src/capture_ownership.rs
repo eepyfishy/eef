@@ -6,6 +6,21 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 
 pub(crate) const EXIT_OBSERVATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// This reservation cannot distinguish an active source from a quarantined exit.
+/// Neither condition permits another capture or a claim that effects stopped.
+#[derive(Debug)]
+pub(crate) struct Unavailable(&'static str);
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} source is busy or its previous exit is unconfirmed",
+            self.0
+        )
+    }
+}
+impl std::error::Error for Unavailable {}
+
 #[derive(Clone)]
 pub(crate) struct Pool(Arc<Semaphore>, &'static str);
 impl Default for Pool {
@@ -21,12 +36,11 @@ impl Pool {
         Arc::ptr_eq(&self.0, &other.0)
     }
     pub(crate) fn reserve(&self) -> Result<Reservation> {
-        let permit = self.0.clone().try_acquire_owned().map_err(|_| {
-            anyhow::anyhow!(
-                "{} source is busy or its previous exit is unconfirmed",
-                self.1
-            )
-        })?;
+        let permit = self
+            .0
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Unavailable(self.1))?;
         Ok(Reservation(permit, None))
     }
 }
@@ -201,7 +215,14 @@ mod tests {
         assert!(pool.same(&alias));
         assert!(!pool.same(&Pool::default()));
         let reservation = pool.reserve().unwrap();
-        assert!(alias.reserve().is_err());
+        assert!(
+            alias
+                .reserve()
+                .err()
+                .unwrap()
+                .downcast_ref::<Unavailable>()
+                .is_some()
+        );
         drop(reservation);
         assert!(alias.reserve().is_ok());
     }

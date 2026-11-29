@@ -11,6 +11,16 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::Instant;
 
+fn rejection_reason(message: &Value) -> &'static str {
+    match message["code"].as_str() {
+        Some("policy_denied") => "policy_denied",
+        Some("workload_busy") => "workload_busy",
+        Some("consumption_unconfirmed") => "consumption_unconfirmed",
+        Some("source_unconfirmed") => "source_unconfirmed",
+        _ => "unrecognized",
+    }
+}
+
 impl Runtime {
     pub(crate) async fn execute_workload(
         &self,
@@ -260,10 +270,37 @@ impl Driver {
                     return Ok(());
                 }
                 Some("workload_rejected") => bail!(
-                    "Node stopped or rejected the original workload; inspect retained evidence"
+                    "Node stopped or rejected the original workload ({}); inspect retained evidence",
+                    rejection_reason(frame.message())
                 ),
                 _ => bail!("Unsupported workload control frame"),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod rejection_tests {
+    use super::*;
+    #[test]
+    fn rejection_diagnostics_use_closed_categories_without_echoing_node_text() {
+        for code in [
+            "policy_denied",
+            "workload_busy",
+            "consumption_unconfirmed",
+            "source_unconfirmed",
+        ] {
+            assert_eq!(
+                rejection_reason(&json!({"code":code,"detail":"PRIVATE_SOURCE"})),
+                code
+            );
+        }
+        for value in [
+            json!({"code":"PRIVATE_SOURCE"}),
+            json!({"code":{"error":"PRIVATE_DEVICE"}}),
+            json!({}),
+        ] {
+            assert_eq!(rejection_reason(&value), "unrecognized");
         }
     }
 }

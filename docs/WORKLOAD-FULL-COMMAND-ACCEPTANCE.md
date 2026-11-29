@@ -1,5 +1,34 @@
 # Combined workload command and source acceptance
 
+## Current regression: source consumption observation
+
+Stored-result candidate `c51ea93` fails
+[Windows/headless source regression](https://github.com/eepyfishy/eef/actions/runs/46298438405).
+The real owner/origin microphone/camera lifecycle test observes an
+interrupted/unknown workload, zero events and no consumption acknowledgement
+within its unchanged 15-second checkpoint. The node rejection's precise reason
+is absent from that log; an occupied capture source or unconfirmed earlier exit
+is a hypothesis, not an established cause. Later Rust groups did not run after
+the failing library binary. Three other configurations and all 42 separate
+native suites pass, including the stored-result command fixture; the complete
+candidate remains failed and unaccepted.
+
+Development adds closed rejection categories to coordinator errors and a typed
+capture-reservation reason to local node status. Unknown node strings are never
+echoed. Failure-only fixture observations include the source/scenario, the
+original grant's closed local status, its bounded retained-receipt observation,
+and synthetic producer markers. A busy or poisoned local status lock is reported
+as unavailable. The original failure remains a failure regardless of later
+observations; the observer creates no new job, source, lease or retry.
+
+The 15-second checkpoints, three-second owned-exit observation, five-second
+separately approved reuse wait, source/session leases and exact event assertions
+remain unchanged. Quarantined capture capacity stays unavailable without an
+owned-exit witness. Privacy regressions require exact-grant scope and prevent
+arbitrary error/source fields from entering diagnostics. This is diagnostic
+implementation awaiting fresh full hosted validation, not a proven root-cause
+fix, physical media acceptance or stable release acceptance.
+
 ## Accepted development source
 
 Exact source `cf07f93` passes
