@@ -3,6 +3,23 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Combined review writes and provider startup: verification pending
+
+This candidate combines the independently audited `e3a356c` review writer with
+`082be69`'s explicit-provider startup fix and current documentation history.
+Only the node startup file changes beyond the review-writer application source;
+it is byte-identical to the separate startup candidate. All other application
+files match the reviewed writer source. A fresh four-configuration matrix is
+required before this combination can replace accepted development.
+
+The startup fix skips the unrelated Ollama inventory request for explicit
+llama.cpp while preserving the bounded `auto`/Ollama probe. Its real loopback TCP
+regression covers zero requests, both query modes and an unavailable response.
+The separate startup candidate's full matrix is still pending. No matching
+combined application, package, installed-profile, physical-node or stable-release
+acceptance is claimed. The `daf5d8a` real workflow below covers that earlier
+source only; no model workload is repeated for this integration.
+
 ## Review writer: full source acceptance, integration pending
 
 Frozen source `e3a356c` passes
