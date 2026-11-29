@@ -276,3 +276,49 @@ human-output correction was added; it is not accepted as a passing run.
 This changes no serialized command fields, origin ownership rule or execution
 authority. Matching application builds, packages and physical acceptance remain
 separate; published alpha.9 does not contain this correction.
+
+## Matching real command workflow (2026-11-29)
+
+Accepted source `daf5d8a`, its [full core matrix](https://github.com/eepyfishy/eef/actions/runs/46232875902)
+and [matching unpackaged applications](https://github.com/eepyfishy/eef/actions/runs/46235468602)
+pass an isolated command workflow through two independently enrolled logical
+nodes on one PC. The input node has no model. Both use pinned TLS, separate
+credentials and explicit directional discovery, with no dashboard.
+
+Raw input saves through the new native worker without interpretation or
+execution. Exact receipt reuse retains the same record; conflicting text is
+refused and inspection confirms no change. A separately supplied declarative
+clarification proposal is saved and inspected through `requests.draft_get`.
+Another authenticated node cannot inspect that origin's draft. These operations
+leave the executor's last-workload observation empty.
+
+A separate concrete text request remains idle through review and owner approval,
+then executes exactly once on the selected model node using the existing cached
+CPU GGUF/runtime. The origin retrieves completed text and the retained executor
+report. Reusing the execution receipt changes neither the plan, attempt count
+nor last-workload observation. After shutdown, a direct offline executor read
+matches the complete retained report. Application/runtime/model inventories and
+five exact-source fixture inputs remain unchanged. Only the ordinary persistent
+installation ownership file is added beside the immutable application inventory.
+Native child exits and the original model process's PID/creation-time exit are
+independently observed; this is scoped cleanup evidence, not general strong Stop
+or physical memory-release acceptance.
+
+The first independent auditor incorrectly expected only manifest files in the
+execution directory and rejected the new zero-byte `.package-use.lock`. Its
+failure and original auditor remain retained. The correction permits only that
+exact regular empty ownership file and still checks every immutable byte. It
+rechecks the original offline result without rewriting it or repeating inference.
+
+Old startup still probes Ollama inventory despite an explicit llama.cpp choice;
+this fixture redirects those four inventory queries to its own inventory-only
+endpoint. Actual generation uses real owned llama.cpp, with no shared-provider
+inference, unload or stop. See the [older evidence qualification](MODEL-LIFECYCLE.md#startup-provider-probe-qualification).
+
+No model/runtime downloads or copies, second application deployment copy,
+installed-profile changes, remote-node changes, package publication or feed
+changes occur. This does not validate the later review-writer/startup-fix
+candidates, physical two-PC behavior, semantic interpretation, an approved
+default model, automatic onboarding, remaining journal users, resource/Stop
+guarantees or stable v0.4.0. The model fixture's resource limits and timing are
+recorded in [the model follow-up](MODEL-LIFECYCLE.md#matching-raw-input-and-inspection-follow-up-2026-11-29).

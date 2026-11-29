@@ -3,6 +3,29 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Matching applications: real raw-input and draft-inspection workflow
+
+Accepted source `daf5d8a` and [application build 46235468602](https://github.com/eepyfishy/eef/actions/runs/46235468602)
+pass a two-logical-node command workflow on one PC. Normal Defender scans pass
+with definitions `1.463.520.0`. A model-free origin saves raw input, reuses its
+receipt, refuses conflicting text and inspects the unchanged record. Declarative
+draft inspection preserves the origin and denies another authenticated node.
+Review/owner approval remain separate from one actual cached-CPU inference on
+the executor. Retained origin output and an offline executor result match;
+execution receipt reuse leaves one unchanged attempt.
+
+The independent audit verifies inventories and the owned model process's exit.
+Its first directory check incorrectly rejected the normal empty
+`.package-use.lock`; that failed auditor is retained, and its correction checks
+only the exact known control file without weakening immutable-file checks or
+repeating inference. Inventory-only probes use a fixture endpoint, isolating
+the owner's shared Ollama from older startup behavior. No model/application
+deployment copy, installed-profile update, public package or feed change occurs.
+This is matching unpackaged-application evidence, not matching physical nodes,
+semantic/default-model acceptance, the later review-writer/startup-fix candidates
+or stable release acceptance. See
+[full scope](COORDINATOR-JOURNAL-READS.md#matching-real-command-workflow-2026-11-29).
+
 ## Unreleased development: raw input and origin draft inspection
 
 Frozen source `daf5d8a` passes

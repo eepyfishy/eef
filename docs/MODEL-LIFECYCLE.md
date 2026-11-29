@@ -351,3 +351,40 @@ interpreter quality, automatic model/bootstrap choice, physical two-PC behavior,
 aggregate resource bounds or stable-release acceptance. These applications also
 predate the separately verified `a864a7e` legacy job-ID correction. Installed
 profiles, shared Ollama, public packages and update feeds are unchanged.
+
+### Startup provider probe qualification
+
+At the tested `3877f46` source, node startup probes the configured Ollama
+inventory (`GET /api/tags`) even when `models.provider` explicitly selects
+`llamacpp`. The CPU fixture retained the default shared loopback URL. Its
+`shared_provider_contacted: false` field therefore cannot establish zero network
+contact. The owned llama.cpp generation, retained results and unchanged shared
+model selections remain valid; no shared-provider inference, unloading or
+termination was requested by that fixture. Original evidence is retained with a
+separate qualification rather than rewritten.
+
+Separate candidate `082be69` skips that startup probe for explicit llama.cpp,
+while preserving the bounded `auto`/Ollama query. Its full source verification
+and matching applications remain pending; it is not in the accepted `daf5d8a`
+applications. The follow-up below isolates old inventory probes itself.
+
+### Matching raw-input and inspection follow-up (2026-11-29)
+
+Accepted `daf5d8a` applications from
+[build 46235468602](https://github.com/eepyfishy/eef/actions/runs/46235468602)
+pass the [expanded real command workflow](COORDINATOR-JOURNAL-READS.md#matching-real-command-workflow-2026-11-29).
+It reuses the same exact-hash cached model/runtime, with two CPU threads, zero
+GPU layers, 1,024 context tokens, disabled thinking and 24 output tokens. One
+reviewed grant completes with nonempty text. Execution submission through result
+checks, receipt reuse and post-run integrity checks takes **7,050 ms**, excluding
+model startup; this is not an inference latency benchmark.
+
+All four inventory-only requests go to the fixture endpoint. No shared-provider
+generation, model unloading, installed-profile change or model/runtime download
+or copy occurs. The import is also the execution directory, so there is no
+second application deployment copy or full source checkout. Five required
+fixture inputs are frozen from exact Git blobs. Independent offline-result,
+immutable-file and owned-process exit observations pass, with the first
+auditor's ownership-file mistake retained separately. This is one-PC evidence,
+not physical two-PC, semantic interpretation, an approved default or automatic
+onboarding, aggregate resource guarantees, broader Stop or stable acceptance.
