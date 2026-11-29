@@ -1234,7 +1234,17 @@ impl Runtime {
         if !self.initialized.swap(false, Ordering::SeqCst) {
             return;
         }
-        if let Err(error) = self.automation_timers.close(&self.engine.store) {
+        // Reject new engine work before yielding to the timer drain. Keeping
+        // the async executor responsive must not open a shutdown-admission gap.
+        self.engine.begin_shutdown();
+        if let Err(error) = self
+            .automation_timers
+            .close_before(
+                self.engine.store.clone(),
+                tokio::time::Instant::now() + Duration::from_secs(5),
+            )
+            .await
+        {
             warn!(%error,"Schedule shutdown checkpoint failed; no cancellation proof");
         }
         self.brain.stop().await;

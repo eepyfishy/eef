@@ -3,6 +3,24 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Timer shutdown observation: source verification pending
+
+Runtime shutdown closes engine admission before its first await, then observes
+one native timer drain for at most five seconds. The drain preserves the existing
+clock join, actual callback ownership and durable schedule-interruption writes.
+It retains the exact journal until completion after timeout, cancelled observers
+or runtime drop. Later observers share its result; another journal is rejected,
+and a cached error cannot silently launch replacement cleanup. Completed
+observation retains only a weak journal identity, allowing actual retirement.
+
+Six new regressions cover bounded observation and shared work, cancellation,
+native ownership after runtime drop, retained failure, the real Runtime shutdown
+entrypoint with immediate admission refusal, and an actual retained schedule
+interrupted after journal contention without launch or receipt replay. Hosted
+verification is pending. Existing timer callback implementation, other async
+shutdown phases, physical Stop/resource release, package and stable-release gates
+remain separate. See [timer shutdown scope](AUTOMATION-SCHEDULES.md#bounded-runtime-shutdown-observation-development).
+
 ## Planning checkpoints: source verification pending
 
 Owner and origin planning snapshots, including saved-input compilation, now use

@@ -1472,6 +1472,75 @@ mod tests {
     use eefn::automation_occurrence::OccurrenceCommand;
 
     #[tokio::test(flavor = "current_thread")]
+    async fn bounded_timer_close_retains_and_interrupts_the_original_schedule_after_contention() {
+        use std::time::Duration;
+        let store = JobStore::in_memory().unwrap();
+        let (_, source, _, schedule) = fixture(store.clone());
+        let manager =
+            crate::automation_timer::TimerManager::new(&crate::config::Config::load(None).unwrap())
+                .unwrap();
+        manager.active.lock().unwrap().insert(schedule.id.clone());
+        let before = json!(store.get(&source.plan_id).unwrap());
+        let changes = store.with_test_journal_lock(|db| db.total_changes());
+        let (ready, held) = tokio::sync::oneshot::channel();
+        let (release, waiting) = std::sync::mpsc::channel();
+        let locked = store.clone();
+        let holder = std::thread::spawn(move || {
+            locked.with_test_journal_lock(|_| {
+                ready.send(()).unwrap();
+                let _ = waiting.recv_timeout(Duration::from_secs(10));
+            })
+        });
+        held.await.unwrap();
+        let began = std::time::Instant::now();
+        let unconfirmed = manager
+            .close_before(
+                store.clone(),
+                tokio::time::Instant::now() + Duration::from_millis(20),
+            )
+            .await
+            .unwrap_err();
+        assert!(unconfirmed.to_string().contains("unconfirmed"));
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert!(manager.closing.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(manager.active.lock().unwrap().contains(&schedule.id));
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        manager
+            .close_before(
+                store.clone(),
+                tokio::time::Instant::now() + Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        let saved = store.schedule_get(&schedule.id).unwrap();
+        assert_eq!(saved.state, State::Interrupted);
+        assert_eq!(saved.reason.as_deref(), Some("shutdown"));
+        assert_eq!(saved.revision, schedule.revision + 1);
+        assert_eq!(saved.claimed_runs, schedule.claimed_runs);
+        assert!(saved.active_trigger.is_none());
+        assert!(manager.active.lock().unwrap().is_empty());
+        assert_eq!(json!(store.get(&source.plan_id).unwrap()), before);
+        assert_eq!(
+            store.with_test_journal_lock(|db| db.total_changes()),
+            changes + 1
+        );
+        let retained = json!(saved);
+        manager
+            .close_before(
+                store.clone(),
+                tokio::time::Instant::now() + Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        assert_eq!(json!(store.schedule_get(&schedule.id).unwrap()), retained);
+        assert_eq!(
+            store.with_test_journal_lock(|db| db.total_changes()),
+            changes + 1
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn public_schedule_stop_keeps_async_executor_live_while_storage_is_held() {
         use crate::automation_schedule::{ScheduleCommand, ScheduleRequest};
         use std::time::Duration;

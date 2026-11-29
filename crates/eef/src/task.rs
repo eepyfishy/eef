@@ -1057,7 +1057,7 @@ impl TaskEngine {
         self.store
             .admit_request_checked(plan, || self.review_write_current(current))
     }
-    pub async fn shutdown(&self) {
+    pub(crate) fn begin_shutdown(&self) {
         // Close admission before notifying runners. Every successfully admitted
         // job is already tracked, including tasks that have not been polled yet.
         {
@@ -1068,6 +1068,9 @@ impl TaskEngine {
             }
         }
         self.stopping.send_replace(true);
+    }
+    pub async fn shutdown(&self) {
+        self.begin_shutdown();
         while !self.active.lock().expect("active jobs").empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

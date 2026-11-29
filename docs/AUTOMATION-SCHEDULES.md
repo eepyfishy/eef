@@ -7,6 +7,41 @@ and execute through the existing reviewed grant driver. This is not general
 semantic automation, a second runner, continuous media or stable 0.4.0.
 Nothing activates merely by saving a definition/policy or starting eef.
 
+## Bounded runtime shutdown observation (development)
+
+Runtime shutdown closes engine admission before yielding, then observes one
+native timer drain for up to five seconds. The drain retains the existing clock
+monitor join, owned periodic/inspection/Stop callback drain and durable
+interruption of active schedules. Moving that wait off the async executor does
+not relax any schedule, policy, source, clock or grant checks, or authorize new
+work while shutdown waits. Explicit engine shutdown still waits for the existing
+tracked runners later in the ordinary shutdown sequence.
+
+Only one native drain can be started for that manager and original journal.
+Timeout or caller cancellation leaves it running with its actual journal
+ownership. Further observers share its outcome instead of restarting cleanup;
+another journal cannot replace the original. Launch failures and native errors
+are retained as errors, without a fabricated suspension confirmation or automatic
+retry. The result is published after native journal ownership is released.
+Cached observation holds only a weak journal identity. Existing exact journal
+retirement must still complete before any replacement runtime opens the store.
+
+The observer uses a dedicated native thread, not a task queued into Tokio's
+blocking pool. This does not change the timer's existing callback implementation
+or prove that every other runtime shutdown phase is bounded or free from joins.
+An unconfirmed timeout is not successful durable schedule suspension, physical
+execution cancellation, stopped remote effects or permission to resume work.
+Runtime shutdown retains its warning on an unconfirmed timer checkpoint. Existing
+restart reconciliation remains required; nothing reactivates a schedule here.
+
+Six added regressions cover bounded observation and shared results; observer
+cancellation; exact native journal ownership after runtime drop with no second
+fixture store owner; retained native errors; the real Runtime shutdown path with
+responsive single-thread timers and engine-admission refusal; and an actual
+retained schedule interrupted once after journal contention without new launch,
+source changes or replay. Hosted source verification is pending. Matching
+applications, loaded/physical shutdown and stable-release acceptance are separate.
+
 ## Owner schedule Stop worker (development)
 
 The complete owner schedule Stop command now runs on one separately admitted

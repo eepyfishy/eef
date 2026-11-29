@@ -14,6 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "automation_timer_close.rs"]
+mod close;
+
 pub(crate) struct TimerManager {
     pub(crate) active: Mutex<BTreeSet<String>>,
     pub(crate) closing: AtomicBool,
@@ -26,6 +29,9 @@ pub(crate) struct TimerManager {
     clock_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     journal_work: Mutex<JournalWorkState>,
     journal_idle: Condvar,
+    close_observation: Mutex<Option<close::Observation>>,
+    #[cfg(test)]
+    close_started: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Default)]
@@ -100,9 +106,14 @@ impl TimerManager {
             clock_thread: Mutex::new(None),
             journal_work: Mutex::new(JournalWorkState::default()),
             journal_idle: Condvar::new(),
+            close_observation: Mutex::new(None),
+            #[cfg(test)]
+            close_started: Default::default(),
         }))
     }
-    pub(crate) fn close(&self, store: &crate::jobs::JobStore) -> Result<()> {
+    /// Native drain body. Runtime callers observe close_before instead of
+    /// joining clock/journal work on an async executor thread.
+    fn close_native(&self, store: &crate::jobs::JobStore) -> Result<()> {
         self.closing.store(true, Ordering::SeqCst);
         if let Some(thread) = self.clock_thread.lock().expect("timer clock").take() {
             thread
@@ -123,6 +134,10 @@ impl TimerManager {
         }
         self.active.lock().expect("timer active").clear();
         Ok(())
+    }
+    #[cfg(test)]
+    pub(crate) fn close(&self, store: &crate::jobs::JobStore) -> Result<()> {
+        self.close_native(store)
     }
     fn begin_journal_work(self: &Arc<Self>) -> Result<Option<JournalWork>> {
         self.begin_work(WorkKind::Periodic)
