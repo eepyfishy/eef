@@ -557,6 +557,10 @@ struct ActiveJobs {
     ids: HashSet<String>,
     workloads: BTreeMap<String, Arc<workload::State>>,
     pending_stop_intents: HashSet<String>,
+    /// Runners whose interrupted checkpoint is being written. They still count
+    /// as active (no new claim, shutdown keeps waiting), but Stop refuses them
+    /// as busy instead of saving an intent no runner will settle.
+    retiring: HashSet<String>,
 }
 
 struct PendingStopIntent<'a> {
@@ -579,13 +583,22 @@ pub(crate) struct ActiveJob {
 }
 impl Drop for ActiveJob {
     fn drop(&mut self) {
-        // Retire under the same gate as admission and Stop. Otherwise Stop can
-        // save "stopping" after this checkpoint but before the runner disappears,
-        // leaving no runner to settle that request. Lock order is active -> store.
-        let mut active = self.engine.active.lock().expect("active jobs");
+        // Mark retirement under the admission gate, write the interrupted
+        // checkpoint without holding it, then unregister. Until then the ID
+        // still blocks claims and shutdown, while Stop refuses it as busy, so
+        // no "stopping" intent is saved after this checkpoint for a runner that
+        // is disappearing. Admission and Stop never wait for this journal write.
+        self.engine
+            .active
+            .lock()
+            .expect("active jobs")
+            .retiring
+            .insert(self.id.clone());
         if let Err(error) = self.engine.store.interrupt(&self.id) {
             tracing::error!(job_id=%self.id,%error,"Could not checkpoint interrupted job");
         }
+        let mut active = self.engine.active.lock().expect("active jobs");
+        active.retiring.remove(&self.id);
         active.ids.remove(&self.id);
     }
 }
@@ -766,6 +779,9 @@ impl TaskEngine {
         // Keep the runner-presence decision valid through its checkpoint.
         // No await, executor call or remote cancellation occurs under the gate.
         let active = self.active.lock().expect("active jobs");
+        if active.retiring.contains(id) {
+            bail!("Active job control is busy. Inspect the job before requesting stop again")
+        }
         let workload = active.workloads.get(id).filter(|state| state.active());
         let workload_stop = workload.is_some();
         if let Some(state) = workload {
@@ -814,6 +830,10 @@ impl TaskEngine {
                 anyhow::ensure!(
                     current(),
                     "Stop intent abandoned before changing job control"
+                );
+                anyhow::ensure!(
+                    !active.retiring.contains(id),
+                    "Active job control is busy. Inspect the job before requesting stop again"
                 );
                 anyhow::ensure!(
                     active.pending_stop_intents.insert(id.to_owned()),

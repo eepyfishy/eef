@@ -281,3 +281,71 @@ fn stop_and_control_delivery_have_one_in_memory_order_without_a_storage_lock() {
     );
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn runner_retirement_holds_no_admission_while_its_checkpoint_waits_for_the_journal() {
+    let engine = engine();
+    let (plan, _, _) = crate::request_execution::tests::issued(&engine);
+    let id = plan.plan_id.clone();
+    let owner = engine.claim(&id, || Ok(())).unwrap();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (locked, holding) = std::sync::mpsc::channel::<()>();
+    let holder = {
+        let store = engine.store.clone();
+        std::thread::spawn(move || {
+            store.with_test_journal_lock(|_| {
+                locked.send(()).unwrap();
+                let _ = released.recv_timeout(Duration::from_secs(15));
+            })
+        })
+    };
+    holding.recv().unwrap();
+    let retiring = std::thread::spawn(move || drop(owner));
+    let marked = std::time::Instant::now();
+    while !engine
+        .active
+        .try_lock()
+        .is_ok_and(|active| active.retiring.contains(&id))
+    {
+        assert!(
+            marked.elapsed() < Duration::from_secs(5),
+            "Retirement never started"
+        );
+        std::thread::yield_now();
+    }
+    // The runner's interrupted checkpoint waits for the journal without the
+    // admission gate: other admission proceeds, the retiring ID stays excluded
+    // and Stop refuses it as busy instead of saving an unsettled intent.
+    let (answered, answers) = std::sync::mpsc::channel();
+    let probe = {
+        let engine = engine.clone();
+        let id = id.clone();
+        std::thread::spawn(move || {
+            let unrelated = Uuid::new_v4().simple().to_string();
+            let admitted = engine.claim_workload(&unrelated).is_ok();
+            let duplicate = engine.claim(&id, || panic!("A retiring runner excludes admission"));
+            let stop = engine.cancel(&id);
+            answered
+                .send((
+                    admitted,
+                    duplicate.is_err(),
+                    stop.err().map(|e| e.to_string()),
+                ))
+                .unwrap();
+        })
+    };
+    let (admitted, excluded, stop) = answers
+        .recv_timeout(Duration::from_secs(3))
+        .expect("Admission waited for a retiring runner's journal checkpoint");
+    probe.join().unwrap();
+    assert!(admitted && excluded);
+    assert!(stop.is_some_and(|e| e.contains("busy")));
+    assert!(!engine.active.lock().unwrap().empty());
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    retiring.join().unwrap();
+    let retired = engine.store.get(&id).unwrap();
+    assert_eq!(retired.status, PlanStatus::Interrupted);
+    let active = engine.active.lock().unwrap();
+    assert!(!active.contains(&id) && active.retiring.is_empty());
+}

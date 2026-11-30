@@ -3,6 +3,23 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Finite runner retirement: source verification pending
+
+Development stops a finite runner's retirement from holding active admission
+while its interrupted checkpoint waits for the journal. Retirement marks the
+runner under the admission gate, writes the checkpoint without it, then
+unregisters. Until then the job still excludes new claims and keeps shutdown
+waiting, while both Stop paths refuse it as busy rather than save a stopping
+intent that no runner would settle. Other admission proceeds meanwhile.
+
+One contention regression requires fresh full hosted verification. The finite
+claim itself still holds active admission across its execution receipt write,
+and retirement still waits for the journal on the dropping task; both remain
+open finite execution admission work. This source also carries the bounded
+initial reviewed-execution snapshot from 849314d. This is an
+implemented development path, not accepted source, general runtime
+responsiveness, physical or release acceptance.
+
 ## Interpreter result admission: source verification pending
 
 Development also stops live interpreter result application and explicit
