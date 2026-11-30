@@ -1162,7 +1162,16 @@ impl crate::Runtime {
         origin: Option<&str>,
     ) -> Result<Value> {
         command.validate()?;
-        let p = self.engine.store.get(&command.id)?;
+        // Only the initial historical snapshot is bounded here. Later finite
+        // execution admission and runner retirement retain their own lifecycle.
+        let p = self
+            .engine
+            .store
+            .get_before(
+                &command.id,
+                tokio::time::Instant::now() + Duration::from_secs(5),
+            )
+            .await?;
         if origin.is_some_and(|node| {
             p.goal
                 .request_context

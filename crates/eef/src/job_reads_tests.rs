@@ -126,6 +126,150 @@ async fn stored_result_entrypoint_keeps_timers_responsive_and_cancelled_reads_ac
     );
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn reviewed_execution_initial_snapshot_bounds_observation_without_late_admission() {
+    for abandoned in [true, false] {
+        let (_dir, runtime, _, _, _) = concrete_receipt_fixture(true).await;
+        let store = runtime.engine.store.clone();
+        let (plan, _, _) = crate::request_execution::tests::issued(&runtime.engine);
+        let command = plan.execution.as_ref().unwrap().command.clone();
+        command
+            .validate()
+            .expect("Fixture must reach execution snapshot admission");
+        let before = json!(plan);
+        let changes = store.with_test_journal_lock(|db| db.total_changes());
+        let starts = store.journal_reads_started();
+        let queries = store.reads.snapshot_queries.load(Ordering::SeqCst);
+        let (held, ready) = hold(store.clone());
+        ready.await.unwrap();
+
+        let mut invalid = command.clone();
+        invalid.expected_revision = 0;
+        assert!(runtime.execute_reviewed(invalid, None).await.is_err());
+        assert_eq!(store.journal_reads_started(), starts);
+        assert_eq!(store.journal_read_capacity_available(), CAPACITY);
+
+        let owner = runtime.clone();
+        let origin = plan
+            .goal
+            .request_context
+            .as_ref()
+            .unwrap()
+            .origin_node()
+            .to_owned();
+        let waiting =
+            tokio::spawn(async move { owner.execute_reviewed(command, Some(&origin)).await });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while store.journal_reads_started() == starts {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("Initial execution snapshot did not enter its native worker");
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            tokio::time::sleep(Duration::from_millis(20)),
+        )
+        .await
+        .expect("Initial snapshot blocked the async runtime");
+        assert_eq!(store.journal_read_capacity_available(), CAPACITY - 1);
+        assert_eq!(store.reads.snapshot_queries.load(Ordering::SeqCst), queries);
+        // This read must not own the active gate while waiting on the journal.
+        runtime.engine.begin_shutdown();
+        if abandoned {
+            waiting.abort();
+            assert!(waiting.await.unwrap_err().is_cancelled());
+        } else {
+            let error = tokio::time::timeout(Duration::from_secs(6), waiting)
+                .await
+                .expect("Execution snapshot did not honor its original five-second bound")
+                .unwrap()
+                .unwrap_err();
+            assert!(error.to_string().contains("deadline"));
+        }
+        assert_eq!(
+            store.journal_read_capacity_available(),
+            CAPACITY - 1,
+            "The actual native reader still owns capacity after its observer leaves"
+        );
+        assert_eq!(store.reads.snapshot_queries.load(Ordering::SeqCst), queries);
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while store.journal_read_capacity_available() != CAPACITY {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            store.reads.snapshot_queries.load(Ordering::SeqCst),
+            queries,
+            "An abandoned initial snapshot cannot query after obtaining the journal"
+        );
+        assert_eq!(json!(store.get(&plan.plan_id).unwrap()), before);
+        assert_eq!(
+            store.with_test_journal_lock(|db| db.total_changes()),
+            changes
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn reviewed_execution_snapshot_preserves_origin_and_exact_offline_receipt_reuse() {
+    let (_dir, runtime, _, _, _) = concrete_receipt_fixture(true).await;
+    let store = runtime.engine.store.clone();
+    let (plan, _, _) = crate::request_execution::tests::issued(&runtime.engine);
+    let command = plan.execution.as_ref().unwrap().command.clone();
+    command.validate().unwrap();
+    let origin = plan
+        .goal
+        .request_context
+        .as_ref()
+        .unwrap()
+        .origin_node()
+        .to_owned();
+    let before = json!(plan);
+    let changes = store.with_test_journal_lock(|db| db.total_changes());
+    runtime.engine.begin_shutdown();
+    // Retained receipt reuse remains read-only, including after closing and
+    // without any connected provider session. It cannot restart a driver.
+    for actor in [None, Some(origin.as_str())] {
+        let reused = runtime
+            .execute_reviewed(command.clone(), actor)
+            .await
+            .unwrap();
+        assert_eq!(reused["reused"], true);
+        assert_eq!(reused["persisted"], true);
+        assert_eq!(reused["automatically_retried"], false);
+        assert!(eefn::request_execution::confirmed(
+            &reused,
+            &command,
+            actor,
+            Some(&runtime.instance_id)
+        ));
+    }
+    assert!(
+        runtime
+            .execute_reviewed(command.clone(), Some("other-origin"))
+            .await
+            .is_err()
+    );
+    let mut conflict = command.clone();
+    conflict.operation_id = uuid::Uuid::new_v4().to_string();
+    assert!(
+        runtime
+            .execute_reviewed(conflict, Some(&origin))
+            .await
+            .is_err()
+    );
+    assert_eq!(json!(store.get(&plan.plan_id).unwrap()), before);
+    assert_eq!(
+        store.with_test_journal_lock(|db| db.total_changes()),
+        changes
+    );
+    assert_eq!(store.journal_read_capacity_available(), CAPACITY);
+}
+
 struct HeldLock {
     release: Option<mpsc::SyncSender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
