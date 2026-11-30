@@ -204,3 +204,28 @@ approval and grant execution remain separate from interpretation. The shared
 workflows can perform bounded preparation/resolution under applied policies,
 but never approve or execute. Deterministic commands continue working without
 any model. See [command usage](COMMANDS.md#request-preview-development).
+
+### Claim and promotion journal phases (development)
+
+Development implementation; full changed-source verification is pending.
+Origin `requests.interpretation_claim` and `requests.interpretation_promote`
+commands run their journal transition on two dedicated native slots, separate
+from input, authoring, owner-policy and Stop capacity, with one five-second
+observation bound. Promotion first observes the disclosed capability vocabulary;
+the journal phase is bounded separately after that observation.
+
+Active admission is no longer held across a journal wait. The native transition
+acquires the journal first, then takes the short active-admission gate without
+blocking, refusing if it is busy, the coordinator is closing or the request has
+active execution. Caller currency and that gate are rechecked after contended
+acquisition, after an unchanged reuse and immediately before the write. Claim,
+revision, source digest, origin, runtime binding and disclosed capabilities are
+validated against the current retained record, not an earlier snapshot.
+
+An observer that leaves before the write prevents it. A write already entered
+into SQLite may still commit; the origin then receives no definite refusal and
+must inspect the original claim receipt. A claim or promotion remains ownership
+evidence only: it grants no inference, execution or recovery and never replays.
+Shutdown can begin while a transition waits for the journal; a transition that
+already passed its last gate may finish one SQLite write after closing begins,
+and a restart still retires an unfinished claim to unknown.

@@ -45,6 +45,9 @@ mod interpreter_retirement;
 #[path = "job_owner_policies.rs"]
 mod owner_policies;
 pub(crate) use owner_policies::OwnerPolicyAuthority;
+#[path = "job_interpretation_transitions.rs"]
+mod interpretation_transitions;
+pub(crate) use interpretation_transitions::InterpretationUnconfirmed;
 
 const MAX_FINALIZATIONS: usize = 64;
 type Job = Box<dyn FnOnce() + Send + 'static>;
@@ -124,6 +127,10 @@ impl Queue {
     }
     pub(super) fn for_owner_policies() -> Self {
         // Owner policy commands cannot consume authoring, input or Stop slots.
+        Self::with_capacity(2)
+    }
+    pub(super) fn for_interpretation_transitions() -> Self {
+        // Claim/promotion cannot consume input, authoring, policy or Stop slots.
         Self::with_capacity(2)
     }
     pub(super) fn new(max_count: usize, max_bytes: usize) -> Self {

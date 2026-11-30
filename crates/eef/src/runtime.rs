@@ -38,7 +38,8 @@ pub(crate) fn origin_submission_reply(id: &str, result: Result<Value>) -> Option
         // never send a false refusal for a native write that may have committed.
         Err(error)
             if error.is::<crate::jobs::InputAdmissionUnconfirmed>()
-                || error.is::<crate::jobs::AuthoringUnconfirmed>() =>
+                || error.is::<crate::jobs::AuthoringUnconfirmed>()
+                || error.is::<crate::jobs::InterpretationUnconfirmed>() =>
         {
             None
         }
@@ -845,23 +846,33 @@ impl Runtime {
                     )),
                 }
             }
-            "requests.interpretation_claim" => crate::request_interpretation::claim_command(
-                &self.engine,
-                message["payload"].clone(),
-                &context,
-            ),
+            "requests.interpretation_claim" => {
+                crate::request_interpretation::claim_command_before(
+                    &self.engine,
+                    message["payload"].clone(),
+                    &context,
+                    crate::request_submission::journal_deadline(),
+                )
+                .await
+            }
             "requests.interpretation_promote" => {
                 match self
                     .discovery
                     .interpretation_capabilities(context.origin_node(), &self.node_server)
                     .await
                 {
-                    Ok(capabilities) => crate::request_interpretation::promote_command(
-                        &self.engine,
-                        message["payload"].clone(),
-                        &context,
-                        &capabilities,
-                    ),
+                    // The journal phase gets its own bound after disclosure is
+                    // observed; currency is rechecked under the journal.
+                    Ok(capabilities) => {
+                        crate::request_interpretation::promote_command_before(
+                            &self.engine,
+                            message["payload"].clone(),
+                            &context,
+                            capabilities,
+                            crate::request_submission::journal_deadline(),
+                        )
+                        .await
+                    }
                     Err(error) => Err(error),
                 }
             }
@@ -1367,6 +1378,9 @@ mod tests {
                 .context("observation ended"),
             anyhow::Error::from(crate::jobs::AuthoringUnconfirmed),
             anyhow::Error::from(crate::jobs::AuthoringUnconfirmed).context("observation ended"),
+            anyhow::Error::from(crate::jobs::InterpretationUnconfirmed),
+            anyhow::Error::from(crate::jobs::InterpretationUnconfirmed)
+                .context("observation ended"),
         ] {
             assert!(super::origin_submission_reply("receipt", Err(error)).is_none());
         }

@@ -3,6 +3,24 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Interpretation claim and promotion: source verification pending
+
+Development moves origin interpretation claim and promotion off async workers
+and out of active admission. Each transition runs on two dedicated native
+journal slots with one five-second observation bound, acquires the journal
+first, then rechecks caller currency, closing and active execution through a
+short non-blocking gate before reading, after reuse and before writing. Exact
+claim, revision, source, origin, runtime binding and disclosed capabilities are
+validated against the current record. A possible late SQLite commit stays
+unconfirmed and silent to the origin; no inference, grant, execution or replay
+follows from a checkpoint.
+
+Four contention, conflict, cancellation and late-write regressions require fresh
+full hosted verification. Finite execution admission and other synchronous
+issuance paths remain open. This is an implemented development path, not
+accepted source, general runtime responsiveness, physical or release acceptance.
+See [claim and promotion journal phases](INTERPRETATION.md#claim-and-promotion-journal-phases-development).
+
 ## Owner interpreter policy commands: source verification pending
 
 Development moves the owner policy API (Show, List, Approve with its initial

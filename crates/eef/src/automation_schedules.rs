@@ -1733,6 +1733,8 @@ mod tests {
             authoring_reads: Default::default(),
             authoring_writes: super::job_finalizations::Queue::for_authoring_writes(),
             owner_policies: super::job_finalizations::Queue::for_owner_policies(),
+            interpretation_transitions:
+                super::job_finalizations::Queue::for_interpretation_transitions(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         };
         for _ in 0..3 {

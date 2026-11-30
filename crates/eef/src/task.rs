@@ -1007,6 +1007,7 @@ impl TaskEngine {
             before_write,
         )
     }
+    #[cfg(test)]
     pub(crate) fn transition_input_interpretation(
         &self,
         id: &str,
@@ -1014,12 +1015,50 @@ impl TaskEngine {
         origin: Option<&str>,
         capabilities: &[String],
     ) -> Result<(Plan, bool)> {
-        let active = self.active.lock().expect("active jobs");
-        if active.closing || active.contains(id) {
-            bail!("Coordinator is stopping or the request already has active execution")
-        }
-        self.store
-            .input_interpretation_transition(id, transition, origin, capabilities)
+        self.transition_input_interpretation_fenced(
+            id,
+            transition,
+            origin,
+            capabilities,
+            &|| true,
+            &|| Ok(()),
+        )
+    }
+    /// Journal first, then a short non-blocking admission gate. Active admission
+    /// is never held across a journal wait, and a journal owner never waits for
+    /// an active -> journal operation. Closing/active execution and caller
+    /// currency are rechecked after acquisition and again right before writing.
+    pub(crate) fn transition_input_interpretation_fenced(
+        &self,
+        id: &str,
+        transition: crate::request_interpretation::Transition,
+        origin: Option<&str>,
+        capabilities: &[String],
+        current: &dyn Fn() -> bool,
+        before_write: &dyn Fn() -> Result<()>,
+    ) -> Result<(Plan, bool)> {
+        self.store.input_interpretation_transition_fenced(
+            id,
+            transition,
+            origin,
+            capabilities,
+            || {
+                anyhow::ensure!(
+                    current(),
+                    "Interpretation checkpoint abandoned while waiting for storage"
+                );
+                let active = self.active.try_lock().map_err(|_| {
+                    anyhow::anyhow!(
+                        "Coordinator admission busy; inspect the interpretation receipt before another command"
+                    )
+                })?;
+                if active.closing || active.contains(id) {
+                    bail!("Coordinator is stopping or the request already has active execution")
+                }
+                Ok(())
+            },
+            before_write,
+        )
     }
     pub(crate) fn store_review_request(&self, plan: Plan) -> Result<crate::jobs::JobAdmission> {
         let active = self.active.lock().expect("active jobs");

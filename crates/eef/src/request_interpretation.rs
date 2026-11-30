@@ -64,43 +64,99 @@ fn local_binding(claim: &Claim, context: &eefn::context::RequestContext) -> Resu
     );
     Ok(())
 }
+fn claim_transition(
+    payload: serde_json::Value,
+    context: &eefn::context::RequestContext,
+) -> Result<(String, Transition)> {
+    let command: eefn::request_interpretation::ClaimCommand = serde_json::from_value(payload)?;
+    command.validate()?;
+    local_binding(&command.claim, context)?;
+    Ok((command.claim.id.clone(), Transition::Claim(command.claim)))
+}
+fn promote_transition(
+    payload: serde_json::Value,
+    context: &eefn::context::RequestContext,
+) -> Result<(String, Transition)> {
+    let command: eefn::request_interpretation::PromotionCommand = serde_json::from_value(payload)?;
+    command.validate()?;
+    local_binding(&command.claim, context)?;
+    Ok((
+        command.claim.id.clone(),
+        Transition::Promote {
+            claim: command.claim,
+            expected_revision: command.expected_revision,
+            proposal: command.proposal,
+        },
+    ))
+}
+#[cfg(test)]
 pub(crate) fn claim_command(
     engine: &crate::task::TaskEngine,
     payload: serde_json::Value,
     context: &eefn::context::RequestContext,
 ) -> Result<serde_json::Value> {
-    let command: eefn::request_interpretation::ClaimCommand = serde_json::from_value(payload)?;
-    command.validate()?;
-    local_binding(&command.claim, context)?;
-    let id = command.claim.id.clone();
+    let (id, transition) = claim_transition(payload, context)?;
     let (plan, changed) = engine.transition_input_interpretation(
         &id,
-        Transition::Claim(command.claim),
+        transition,
         Some(context.origin_node()),
         &[],
     )?;
     checkpoint(&plan, !changed)
 }
+#[cfg(test)]
 pub(crate) fn promote_command(
     engine: &crate::task::TaskEngine,
     payload: serde_json::Value,
     context: &eefn::context::RequestContext,
     capabilities: &[String],
 ) -> Result<serde_json::Value> {
-    let command: eefn::request_interpretation::PromotionCommand = serde_json::from_value(payload)?;
-    command.validate()?;
-    local_binding(&command.claim, context)?;
-    let id = command.claim.id.clone();
+    let (id, transition) = promote_transition(payload, context)?;
     let (plan, changed) = engine.transition_input_interpretation(
         &id,
-        Transition::Promote {
-            claim: command.claim,
-            expected_revision: command.expected_revision,
-            proposal: command.proposal,
-        },
+        transition,
         Some(context.origin_node()),
         capabilities,
     )?;
+    checkpoint(&plan, !changed)
+}
+/// Origin claim on bounded native journal work; ownership only, never a grant.
+pub(crate) async fn claim_command_before(
+    engine: &crate::task::TaskEngine,
+    payload: serde_json::Value,
+    context: &eefn::context::RequestContext,
+    deadline: tokio::time::Instant,
+) -> Result<serde_json::Value> {
+    let (id, transition) = claim_transition(payload, context)?;
+    let (plan, changed) = engine
+        .transition_input_interpretation_before(
+            id,
+            transition,
+            context.origin_node().to_owned(),
+            Vec::new(),
+            deadline,
+        )
+        .await?;
+    checkpoint(&plan, !changed)
+}
+/// Origin promotion with the disclosed capabilities observed before admission.
+pub(crate) async fn promote_command_before(
+    engine: &crate::task::TaskEngine,
+    payload: serde_json::Value,
+    context: &eefn::context::RequestContext,
+    capabilities: Vec<String>,
+    deadline: tokio::time::Instant,
+) -> Result<serde_json::Value> {
+    let (id, transition) = promote_transition(payload, context)?;
+    let (plan, changed) = engine
+        .transition_input_interpretation_before(
+            id,
+            transition,
+            context.origin_node().to_owned(),
+            capabilities,
+            deadline,
+        )
+        .await?;
     checkpoint(&plan, !changed)
 }
 
