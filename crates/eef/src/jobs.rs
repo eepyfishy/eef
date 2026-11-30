@@ -28,6 +28,7 @@ pub(crate) use job_finalizations::AuthoringUnconfirmed;
 pub(crate) use job_finalizations::CommittedIssue;
 pub(crate) use job_finalizations::GrantStopCheckpoint;
 pub(crate) use job_finalizations::InputAdmissionUnconfirmed;
+pub(crate) use job_finalizations::InterpretationUnconfirmed;
 pub(crate) use job_finalizations::OwnerPolicyAuthority;
 pub(crate) use job_finalizations::Slot as WorkloadFinalSlot;
 pub(crate) use job_finalizations::StopCheckpoint as WorkloadStopCheckpoint;
@@ -116,6 +117,7 @@ pub struct JobStore {
     authoring_reads: job_finalizations::AuthoringReads,
     authoring_writes: job_finalizations::Queue,
     owner_policies: job_finalizations::Queue,
+    interpretation_transitions: job_finalizations::Queue,
     // Must remain after connection and file lock: field drop order releases
     // both before announcing retirement. The receiver owns no journal/lease.
     retired: RetirementSignal,
@@ -310,6 +312,7 @@ impl JobStore {
             authoring_reads: Default::default(),
             authoring_writes: job_finalizations::Queue::for_authoring_writes(),
             owner_policies: job_finalizations::Queue::for_owner_policies(),
+            interpretation_transitions: job_finalizations::Queue::for_interpretation_transitions(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         });
         store.validate_automations()?;
@@ -608,17 +611,47 @@ impl JobStore {
         ) {
             bail!("Interpreter recovery requires its explicit journal operation")
         }
+        self.input_interpretation_transition_fenced(
+            id,
+            transition,
+            origin,
+            capabilities,
+            || Ok(()),
+            || Ok(()),
+        )
+    }
+    /// `current` runs after acquiring the journal, after an unchanged reuse and
+    /// before the write; `before_write` runs only once a write will be attempted.
+    pub(crate) fn input_interpretation_transition_fenced(
+        &self,
+        id: &str,
+        transition: crate::request_interpretation::Transition,
+        origin: Option<&str>,
+        capabilities: &[String],
+        current: impl Fn() -> Result<()>,
+        before_write: impl FnOnce() -> Result<()>,
+    ) -> Result<(Plan, bool)> {
+        if matches!(
+            &transition,
+            crate::request_interpretation::Transition::Recover { .. }
+        ) {
+            bail!("Interpreter recovery requires its explicit journal operation")
+        }
         let mut changed = false;
-        let plan = self.edit_with_gate(
+        let plan = self.edit_with_precondition_fenced(
             id,
             "Initial interpretation checkpoint; no execution authorized",
             None,
             true,
+            false,
+            |_, _| Ok(()),
             |plan| {
                 changed =
                     crate::request_interpretation::apply(plan, transition, origin, capabilities)?;
                 Ok(changed)
             },
+            current,
+            before_write,
         )?;
         Ok((plan, changed))
     }
@@ -671,6 +704,32 @@ impl JobStore {
         check: impl FnOnce(&Connection, &Plan) -> Result<()>,
         edit: impl FnOnce(&mut Plan) -> Result<bool>,
         current: impl Fn() -> Result<()>,
+    ) -> Result<Plan> {
+        self.edit_with_precondition_fenced(
+            id,
+            event,
+            fence,
+            input_transition,
+            interpreter_recovery,
+            check,
+            edit,
+            current,
+            || Ok(()),
+        )
+    }
+    /// `before_write` runs once, after the final currency check and immediately
+    /// before the durable update; a refusal there leaves the journal unchanged.
+    fn edit_with_precondition_fenced(
+        &self,
+        id: &str,
+        event: &str,
+        fence: Option<(&str, &str)>,
+        input_transition: bool,
+        interpreter_recovery: bool,
+        check: impl FnOnce(&Connection, &Plan) -> Result<()>,
+        edit: impl FnOnce(&mut Plan) -> Result<bool>,
+        current: impl Fn() -> Result<()>,
+        before_write: impl FnOnce() -> Result<()>,
     ) -> Result<Plan> {
         let connection = self.connection.lock().expect("job journal");
         current()?;
@@ -741,6 +800,7 @@ impl JobStore {
         let encoded = serde_json::to_string(&plan)?;
         self.check_size(&connection, id, encoded.len(), reserve(&plan))?;
         current()?;
+        before_write()?;
         connection.execute(
             "UPDATE durable_jobs SET plan_json=?2,updated_ms=?3,reserved_bytes=?4 WHERE job_id=?1",
             params![

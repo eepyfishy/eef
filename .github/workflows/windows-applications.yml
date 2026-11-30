@@ -46,6 +46,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & ./tools/test-ci-windows-applications.ps1 -ExpectedSourceCommit '${{ github.sha }}'
+      - name: Verify owner policy commands with normal Windows applications (hosted only)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tools/test-ci-windows-applications.ps1 -ExpectedSourceCommit '${{ github.sha }}' -FixtureKind interpreter-policies
       # Official actions/upload-artifact v6, resolved from its upstream tag.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:

@@ -23,6 +23,15 @@ allow only the persistent, empty package-use guard created by service startup.
 That guard is retained. A scoped process observation confirms owned applications
 exited. No copy or project application execution occurs on developer laptops.
 
+A second model-free fixture reuses the existing owner-policy CLI/API assertions
+against normal application builds, without native test helpers. It checks refusal
+before private credentials are applied, then pairs an isolated node and covers
+policy approval, revocation, receipt reuse, stale runtimes, cross-origin requests
+and request bounds. No model backend call or execution grant is requested. Each
+fixture runs its own disposable application copy and retains its ownership file;
+the uploaded build remains unchanged. The policy proof has a separate log marker
+and records one logical node, distinct from the stored-result workflow's two.
+
 This avoids downloading another binary copy onto a low-storage development PC.
 A bounded metadata proof is written to the job log; private pairing data and
 native output stay in runner-local files and are not application artifacts.

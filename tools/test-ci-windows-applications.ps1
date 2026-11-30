@@ -1,9 +1,11 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$ExpectedSourceCommit
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$ExpectedSourceCommit,
+    [ValidateSet('stored-results','interpreter-policies')][string]$FixtureKind='stored-results'
 )
 
 $ErrorActionPreference='Stop'
+$FixtureKind=$FixtureKind.ToLowerInvariant()
 # This integration consumes apps built on the disposable hosted runner. Never
 # turn it into an implicit download, local build, installer or model bootstrap.
 if ($env:GITHUB_ACTIONS -cne 'true') { throw 'Hosted application fixture requires GitHub Actions; no local app execution started' }
@@ -22,13 +24,35 @@ $manifestHash=(Get-FileHash -LiteralPath (Join-Path $binaryDir 'application-buil
 $nodeCommand=@(Get-Command node.exe -CommandType Application -ErrorAction Stop)[0]
 $node=$nodeCommand.Path
 if ($node -isnot [string] -or -not [IO.Path]::IsPathRooted($node) -or -not (Test-Path -LiteralPath $node -PathType Leaf)) { throw 'Hosted Node executable selection is unavailable' }
-$fixture=Join-Path $PSScriptRoot 'test-stored-results.mjs'
+$fixtureFile='test-stored-results.mjs'
+$fixtureDirectories='stored-results-*'
+$proofDirectory='hosted-application-fixture'
+$successMarker='Stored result command validation passed.'
+$allowedPhases=@('startup','one-explicit-grant','offline-executor','coordinator-restart')
+$sourcePaths=@('tools/test-stored-results.mjs','tools/local-test-network.mjs','config/default_identity.yaml','config/node.example.json')
+$logicalNodes=2
+$finiteGrant=$true
+$reportType='hosted_windows_application_fixture'
+$proofPrefix='eef hosted application fixture proof: '
+if ($FixtureKind -ceq 'interpreter-policies') {
+    $fixtureFile='test-interpreter-policy-commands.mjs'
+    $fixtureDirectories='interpreter-policy-commands-*'
+    $proofDirectory='hosted-policy-application-fixture'
+    $successMarker='Model-free interpreter policy command validation passed.'
+    $allowedPhases=@('startup','unprovisioned-policy','private-pairing','owner-policy-commands')
+    $sourcePaths=@('tools/test-interpreter-policy-commands.mjs','tools/interpreter-policy-checks.mjs','tools/interpreter-command-checks.mjs','tools/local-test-network.mjs','config/default_identity.yaml','config/node.example.json')
+    $logicalNodes=1
+    $finiteGrant=$false
+    $reportType='hosted_windows_policy_fixture'
+    $proofPrefix='eef hosted policy fixture proof: '
+}
+$fixture=Join-Path $PSScriptRoot $fixtureFile
 $fixtureHash=(Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant()
 $validation=Join-Path $workspace '.validation'
-$proofDir=Join-Path $validation 'hosted-application-fixture'
+$proofDir=Join-Path $validation $proofDirectory
 if (Test-Path -LiteralPath $proofDir) { throw 'Preserve the original hosted application fixture attempt; no replay started' }
 $before=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-foreach ($entry in Get-ChildItem -LiteralPath $validation -Directory -Filter 'stored-results-*') { [void]$before.Add($entry.FullName) }
+foreach ($entry in Get-ChildItem -LiteralPath $validation -Directory -Filter $fixtureDirectories) { [void]$before.Add($entry.FullName) }
 New-Item -ItemType Directory -Path $proofDir | Out-Null
 $attempt=[ordered]@{source_commit=$source;fixture_sha256=$fixtureHash;manifest_sha256=$manifestHash;admission_only=$true;files_executed=$false;observed_utc=[DateTime]::UtcNow.ToString('o')}
 [IO.File]::WriteAllText((Join-Path $proofDir 'attempt.json'),($attempt | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
@@ -68,14 +92,14 @@ try {
     $err=$stderr.GetAwaiter().GetResult()
 } finally { $process.Dispose() }
 [IO.File]::WriteAllText((Join-Path $proofDir 'PRIVATE-driver.json'),([ordered]@{exit_code=$exitCode;stdout=$out;stderr=$err} | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
-$created=@(Get-ChildItem -LiteralPath $validation -Directory -Filter 'stored-results-*' | Where-Object { -not $before.Contains($_.FullName) })
+$created=@(Get-ChildItem -LiteralPath $validation -Directory -Filter $fixtureDirectories | Where-Object { -not $before.Contains($_.FullName) })
 if ($created.Count -ne 1) { throw 'Hosted fixture evidence directory is ambiguous' }
 $resultFile=Join-Path $created[0].FullName 'results.json'
 $result=Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json
 if ($exitCode -ne 0) {
     $phase='unavailable'
-    if ($result.phase -cin @('startup','one-explicit-grant','offline-executor','coordinator-restart')) { $phase=$result.phase }
-    $failure=[ordered]@{passed=$false;source_commit=$source;fixture='tools/test-stored-results.mjs';phase=$phase;exit_code=$exitCode;stable_release_accepted=$false}
+    if ($result.phase -cin $allowedPhases) { $phase=$result.phase }
+    $failure=[ordered]@{passed=$false;source_commit=$source;fixture=('tools/'+$fixtureFile);phase=$phase;exit_code=$exitCode;stable_release_accepted=$false}
     [IO.File]::WriteAllText((Join-Path $proofDir 'results.json'),($failure | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
     Write-Output ('eef hosted application fixture failure: '+($failure | ConvertTo-Json -Compress))
     throw 'Hosted public-command fixture failed; private runner evidence retained'
@@ -83,7 +107,10 @@ if ($exitCode -ne 0) {
 if ($result.passed -isnot [bool] -or -not $result.passed -or
     $result.models_started -isnot [bool] -or $result.models_started -or
     $result.physical_two_pc -isnot [bool] -or $result.physical_two_pc -or
-    $result.fixture_inventory_requests -ne 0 -or $out -notmatch 'Stored result command validation passed\.') { throw 'Hosted fixture outcome is not the required model-free result' }
+    $result.fixture_inventory_requests -ne 0 -or $out -notmatch [regex]::Escape($successMarker)) { throw 'Hosted fixture outcome is not the required model-free result' }
+if ($FixtureKind -ceq 'interpreter-policies' -and (
+    $result.logical_nodes -ne 1 -or $result.policy_commands_verified -isnot [bool] -or -not $result.policy_commands_verified -or
+    $result.execution_grants_issued -isnot [bool] -or $result.execution_grants_issued)) { throw 'Hosted policy fixture outcome is incomplete' }
 
 $owned=[IO.Path]::GetFullPath($runtimeDir).TrimEnd('\')
 $observed=@(Get-CimInstance Win32_Process -Filter "Name='eef.exe' OR Name='eefn.exe' OR Name='eef-installer-stub.exe'")
@@ -117,15 +144,16 @@ $after=& $checker -ApplicationBuildDir $binaryDir -ExpectedSourceCommit $source 
 if ((Get-FileHash -LiteralPath (Join-Path $binaryDir 'application-build.json') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $manifestHash) { throw 'Application manifest changed during fixture' }
 $dirty=@(& git -C $workspace status --porcelain)
 if ($LASTEXITCODE -ne 0 -or $dirty.Count -or (& git -C $workspace rev-parse HEAD).Trim() -cne $source) { throw 'Source changed during hosted fixture' }
-$inputs=@(foreach ($path in 'tools/test-stored-results.mjs','tools/local-test-network.mjs','config/default_identity.yaml','config/node.example.json') {
+$inputs=@(foreach ($path in $sourcePaths) {
     [ordered]@{path=$path;sha256=(Get-FileHash -LiteralPath (Join-Path $workspace $path) -Algorithm SHA256).Hash.ToLowerInvariant()}
 })
 $proof=[ordered]@{
-    schema_version=1;report_type='hosted_windows_application_fixture';passed=$true;source_commit=$source
-    fixture='tools/test-stored-results.mjs';fixture_sha256=$fixtureHash;source_inputs=$inputs
+    schema_version=1;report_type=$reportType;passed=$true;source_commit=$source;fixture_kind=$FixtureKind
+    fixture=('tools/'+$fixtureFile);fixture_sha256=$fixtureHash;source_inputs=$inputs
     manifest_sha256=$manifestHash;files=$after.files;build_selection=$after.build_selection
     artifact_directory_unchanged=$true;runtime_package_use_guard_retained=$true
-    exact_checked_in_fixture=$true;logical_nodes=2;one_original_finite_grant=$true;model_free=$true
+    exact_checked_in_fixture=$true;logical_nodes=$logicalNodes;one_original_finite_grant=$finiteGrant;model_free=$true
+    policy_commands_verified=($FixtureKind -ceq 'interpreter-policies')
     models_started=$false;fixture_inventory_requests=0;owned_application_processes_remaining=0
     result_sha256=(Get-FileHash -LiteralPath $resultFile -Algorithm SHA256).Hash.ToLowerInvariant()
     local_binary_downloads_required=$false;normal_defender_scan_accepted=$false
@@ -134,4 +162,4 @@ $proof=[ordered]@{
 [IO.File]::WriteAllText((Join-Path $proofDir 'results.json'),($proof | ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
 # Publish only this bounded metadata. Credentials, private reports and native
 # command logs remain in runner-local files and are not application artifacts.
-Write-Output ('eef hosted application fixture proof: '+($proof | ConvertTo-Json -Depth 8 -Compress))
+Write-Output ($proofPrefix+($proof | ConvertTo-Json -Depth 8 -Compress))
