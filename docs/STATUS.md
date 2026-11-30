@@ -9,8 +9,10 @@ Development stops a finite runner's retirement from holding active admission
 while its interrupted checkpoint waits for the journal. Retirement marks the
 runner under the admission gate, writes the checkpoint without it, then
 unregisters. Until then the job still excludes new claims and keeps shutdown
-waiting, while both Stop paths refuse it as busy rather than save a stopping
-intent that no runner would settle. Other admission proceeds meanwhile.
+waiting, while both Stop paths treat it as having no runner, so no stopping
+intent is saved for a runner that is disappearing. Other admission proceeds
+meanwhile. A first candidate (5ac1814) that refused Stop as busy failed the
+existing retirement race regression and remains failed history.
 
 One contention regression requires fresh full hosted verification. The finite
 claim itself still holds active admission across its execution receipt write,

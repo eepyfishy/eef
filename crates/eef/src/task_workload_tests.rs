@@ -314,8 +314,8 @@ fn runner_retirement_holds_no_admission_while_its_checkpoint_waits_for_the_journ
         std::thread::yield_now();
     }
     // The runner's interrupted checkpoint waits for the journal without the
-    // admission gate: other admission proceeds, the retiring ID stays excluded
-    // and Stop refuses it as busy instead of saving an unsettled intent.
+    // admission gate: other admission proceeds and the retiring ID stays
+    // excluded from new claims.
     let (answered, answers) = std::sync::mpsc::channel();
     let probe = {
         let engine = engine.clone();
@@ -324,28 +324,41 @@ fn runner_retirement_holds_no_admission_while_its_checkpoint_waits_for_the_journ
             let unrelated = Uuid::new_v4().simple().to_string();
             let admitted = engine.claim_workload(&unrelated).is_ok();
             let duplicate = engine.claim(&id, || panic!("A retiring runner excludes admission"));
-            let stop = engine.cancel(&id);
-            answered
-                .send((
-                    admitted,
-                    duplicate.is_err(),
-                    stop.err().map(|e| e.to_string()),
-                ))
-                .unwrap();
+            answered.send((admitted, duplicate.is_err())).unwrap();
         })
     };
-    let (admitted, excluded, stop) = answers
+    let (admitted, excluded) = answers
         .recv_timeout(Duration::from_secs(3))
         .expect("Admission waited for a retiring runner's journal checkpoint");
     probe.join().unwrap();
     assert!(admitted && excluded);
-    assert!(stop.is_some_and(|e| e.contains("busy")));
     assert!(!engine.active.lock().unwrap().empty());
+    // Stop racing the held checkpoint treats the retiring runner as gone and
+    // never leaves a stopping job without a runner, whichever write lands first.
+    let stopping = {
+        let engine = engine.clone();
+        let id = id.clone();
+        std::thread::spawn(move || engine.cancel(&id).map(|plan| plan.status))
+    };
+    std::thread::sleep(Duration::from_millis(50));
     release.send(()).unwrap();
     holder.join().unwrap();
     retiring.join().unwrap();
+    // After the interrupt, uncertain issued work may refuse Stop; neither
+    // order may return a stopping job.
+    assert!(!matches!(
+        stopping.join().unwrap(),
+        Ok(PlanStatus::Stopping)
+    ));
     let retired = engine.store.get(&id).unwrap();
-    assert_eq!(retired.status, PlanStatus::Interrupted);
+    assert!(
+        matches!(
+            retired.status,
+            PlanStatus::Cancelled | PlanStatus::Interrupted
+        ),
+        "No runner remains to finish {:?}",
+        retired.status
+    );
     let active = engine.active.lock().unwrap();
     assert!(!active.contains(&id) && active.retiring.is_empty());
 }

@@ -558,8 +558,8 @@ struct ActiveJobs {
     workloads: BTreeMap<String, Arc<workload::State>>,
     pending_stop_intents: HashSet<String>,
     /// Runners whose interrupted checkpoint is being written. They still count
-    /// as active (no new claim, shutdown keeps waiting), but Stop refuses them
-    /// as busy instead of saving an intent no runner will settle.
+    /// as active (no new claim, shutdown keeps waiting), but Stop treats them
+    /// as having no runner, so it never saves an intent nobody will settle.
     retiring: HashSet<String>,
 }
 
@@ -585,9 +585,9 @@ impl Drop for ActiveJob {
     fn drop(&mut self) {
         // Mark retirement under the admission gate, write the interrupted
         // checkpoint without holding it, then unregister. Until then the ID
-        // still blocks claims and shutdown, while Stop refuses it as busy, so
-        // no "stopping" intent is saved after this checkpoint for a runner that
-        // is disappearing. Admission and Stop never wait for this journal write.
+        // still blocks claims and shutdown, while Stop treats it as having no
+        // runner, so no "stopping" intent is saved for a runner that is
+        // disappearing. Admission and Stop never wait for this journal write.
         self.engine
             .active
             .lock()
@@ -779,15 +779,14 @@ impl TaskEngine {
         // Keep the runner-presence decision valid through its checkpoint.
         // No await, executor call or remote cancellation occurs under the gate.
         let active = self.active.lock().expect("active jobs");
-        if active.retiring.contains(id) {
-            bail!("Active job control is busy. Inspect the job before requesting stop again")
-        }
         let workload = active.workloads.get(id).filter(|state| state.active());
         let workload_stop = workload.is_some();
         if let Some(state) = workload {
             state.cancel();
         }
-        let has_runner = active.contains(id);
+        // A retiring runner settles nothing more; its interrupt leaves a
+        // cancelled plan unchanged.
+        let has_runner = active.contains(id) && !active.retiring.contains(id);
         let result = self.store.change(
             id,
             "Stop requested; completed actions are not undone",
@@ -832,10 +831,6 @@ impl TaskEngine {
                     "Stop intent abandoned before changing job control"
                 );
                 anyhow::ensure!(
-                    !active.retiring.contains(id),
-                    "Active job control is busy. Inspect the job before requesting stop again"
-                );
-                anyhow::ensure!(
                     active.pending_stop_intents.insert(id.to_owned()),
                     "Stop intent is already pending"
                 );
@@ -843,7 +838,7 @@ impl TaskEngine {
                     active: &self.active,
                     id,
                 });
-                let has_runner = active.contains(id);
+                let has_runner = active.contains(id) && !active.retiring.contains(id);
                 if let Some(state) = active.workloads.get(id).filter(|state| state.active()) {
                     state.cancel();
                     workload_stop = true;
