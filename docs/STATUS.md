@@ -15,7 +15,7 @@ shared quota, generations and revocation reserves are unchanged. A possible late
 SQLite commit stays unconfirmed, and committed changes still wake policy
 observers after the requester leaves.
 
-Four contention, settings-race, cancellation and late-write regressions require
+Five contention, settings-race, cancellation and late-write regressions require
 fresh full hosted verification. Other synchronous configuration callers,
 including routing and allowance commands, still hold the edit fence across their
 own journal work. This is an implemented development path, not accepted source,

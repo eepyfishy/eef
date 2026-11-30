@@ -73,8 +73,21 @@ pub(super) fn validate_all(connection: &Connection) -> Result<()> {
 
 impl JobStore {
     pub(crate) fn interpreter_policy_receipt(&self, id: &str) -> Result<Option<Authorization>> {
+        self.interpreter_policy_receipt_current(id, &|| true)
+    }
+    /// `current` is rechecked after acquiring the journal, before the scan.
+    pub(super) fn interpreter_policy_receipt_current(
+        &self,
+        id: &str,
+        current: &dyn Fn() -> bool,
+    ) -> Result<Option<Authorization>> {
         eefn::interpreter_policy::uuid(id)?;
-        Ok(records(&self.connection.lock().expect("job journal"))?
+        let connection = self.connection.lock().expect("job journal");
+        anyhow::ensure!(
+            current(),
+            "Interpreter policy receipt lookup abandoned before its journal query"
+        );
+        Ok(records(&connection)?
             .into_iter()
             .find(|record| record.id == id))
     }

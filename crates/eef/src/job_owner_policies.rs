@@ -42,9 +42,9 @@ impl JobStore {
     ) -> Result<Value> {
         command.validate()?;
         let new_approval = match &command {
-            Command::Approve { operation_id, .. } => {
-                self.interpreter_policy_receipt(operation_id)?.is_none()
-            }
+            Command::Approve { operation_id, .. } => self
+                .interpreter_policy_receipt_current(operation_id, current)?
+                .is_none(),
             _ => false,
         };
         ensure!(

@@ -189,7 +189,7 @@ fn saved_settings_write_during_fresh_approval_refuses_before_any_write() {
             &owner.authority,
             &|| {
                 calls.set(calls.get() + 1);
-                if calls.get() == 3 {
+                if calls.get() == 4 {
                     // The journal guard is held here; the configuration edit
                     // fence is not, so an ordinary saved-settings edit proceeds.
                     owner
@@ -215,7 +215,7 @@ fn saved_settings_write_during_fresh_approval_refuses_before_any_write() {
             .contains("Saved coordinator settings changed"),
         "{error}"
     );
-    assert!(calls.get() >= 3);
+    assert!(calls.get() >= 4);
     assert!(!entered.get());
     assert_eq!(changes(&store), before);
     assert!(!owner.changes.has_changed().unwrap());
@@ -226,6 +226,44 @@ fn saved_settings_write_during_fresh_approval_refuses_before_any_write() {
     assert_eq!(saved["authorization"]["generation"], 1);
     assert!(owner.changes.has_changed().unwrap());
     assert_eq!(changes(&store), before + 1);
+}
+
+#[test]
+fn abandoned_owner_commands_refuse_before_any_scan_or_write() {
+    let store = JobStore::in_memory().unwrap();
+    let owner = owner();
+    let seeded = direct(&store, &owner, approve(0));
+    let id: String = seeded["authorization"]["id"].as_str().unwrap().into();
+    let before = changes(&store);
+    let entered = std::cell::Cell::new(false);
+    for (command, refusal) in [
+        (
+            approve(1),
+            "receipt lookup abandoned before its journal query",
+        ),
+        (
+            Command::Show { id: None },
+            "command abandoned before storage",
+        ),
+        (
+            Command::Revoke {
+                id: id.clone(),
+                revision: 1,
+                operation_id: uuid(),
+            },
+            "command abandoned before storage",
+        ),
+    ] {
+        let error = store
+            .owner_interpreter_policy_command(command, &owner.authority, &|| false, &|| {
+                entered.set(true);
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains(refusal), "{error}");
+    }
+    assert!(!entered.get());
+    assert_eq!(changes(&store), before);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -243,7 +281,8 @@ async fn abandoned_policy_commands_cannot_write_late_and_keep_capacity_charged()
     let held = hold(store.clone()).await;
     let writing = store.clone();
     let authority = owner.authority.clone();
-    let command = revoke(uuid());
+    // A fresh approval: its abandoned initial receipt lookup cannot scan late.
+    let command = approve(1);
     let first = tokio::spawn(async move {
         writing
             .owner_interpreter_policy_before(command, authority, deadline())
@@ -281,6 +320,7 @@ async fn abandoned_policy_commands_cannot_write_late_and_keep_capacity_charged()
     );
     assert_eq!(shown["authorization"]["revision"], 1);
     assert!(shown["authorization"]["revocation"].is_null());
+    assert_eq!(shown["current_generation"], 1);
     // A pre-closed observation also cannot begin a later write.
     let fence = Arc::new(WriteFence::default());
     assert!(!fence.close());

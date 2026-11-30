@@ -85,7 +85,8 @@ fence and releases it before any journal wait. Every saved-settings write first
 advances a small save generation. The approval insert, already holding the
 journal, requires that generation to be unchanged, so a credential replacement
 that began earlier refuses the approval instead of racing it. A concurrent save
-waits at most for that single insert. Read-only receipt reuse, inspection and
+waits at most for that single insert, including its actual SQLite write; this
+is not isolation of all settings I/O. Read-only receipt reuse, inspection and
 revocation still need no current issuer, provider or model.
 
 The five-second bound is per native phase, not a whole-workflow deadline. Other
