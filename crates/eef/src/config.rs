@@ -11,6 +11,9 @@ pub struct Config {
     value: Arc<Value>,
     source: Option<Arc<PathBuf>>,
     edit_lock: Arc<Mutex<()>>,
+    // Advances before every saved-settings write. Held only around one already
+    // journal-locked approval insert, never across a journal or file wait.
+    saves: Arc<Mutex<u64>>,
     changes: tokio::sync::watch::Sender<u64>,
 }
 
@@ -89,6 +92,7 @@ impl Config {
             value: Arc::new(value),
             source: source.map(Arc::new),
             edit_lock: Arc::new(Mutex::new(())),
+            saves: Arc::new(Mutex::new(0)),
             changes: tokio::sync::watch::channel(0).0,
         })
     }
@@ -177,6 +181,40 @@ impl Config {
         Ok(result)
     }
 
+    /// Saved settings and the save generation they were read under. The edit
+    /// fence is released on return, before the caller waits for the journal.
+    pub(crate) fn saved_with_generation(&self) -> Result<(Value, u64)> {
+        self.edit_for_restart(|saved| Ok(((saved.clone(), self.save_generation()?), false)))
+    }
+
+    fn save_generation(&self) -> Result<u64> {
+        Ok(*self
+            .saves
+            .lock()
+            .map_err(|_| anyhow::anyhow!("configuration save fence unavailable"))?)
+    }
+
+    /// Run `write` only if no saved-settings write began since `generation`.
+    /// A concurrent save waits for this one call, not for journal contention.
+    pub(crate) fn unchanged_since<T>(
+        &self,
+        generation: u64,
+        write: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let saves = self
+            .saves
+            .lock()
+            .map_err(|_| anyhow::anyhow!("configuration save fence unavailable"))?;
+        if *saves != generation {
+            bail!(
+                "Saved coordinator settings changed during interpreter approval; inspect before approving again"
+            )
+        }
+        let result = write();
+        drop(saves);
+        result
+    }
+
     fn save_unlocked(&self, value: &Value) -> Result<()> {
         if !value.is_object() {
             bail!("configuration must be a JSON/YAML object")
@@ -216,6 +254,14 @@ impl Config {
         let path = self
             .source()
             .context("no configuration path was supplied at startup")?;
+        {
+            // Advance before writing: a failed save may only cause a refusal.
+            let mut saves = self
+                .saves
+                .lock()
+                .map_err(|_| anyhow::anyhow!("configuration save fence unavailable"))?;
+            *saves = saves.wrapping_add(1);
+        }
         let bytes = serde_yml::to_string(value)?;
         if path.is_file() {
             eefn::atomic_file::copy(path, &path.with_extension("yaml.bak"))?;

@@ -70,6 +70,28 @@ its shared count/byte limits. Each approval reserves bounded revocation space.
 Revocation and read-only receipt reuse still work after limits are lowered.
 Damaged records are retained and refused rather than replaced with defaults.
 
+## Owner command journal phases
+
+Development implementation; full changed-source verification is pending.
+The owner API runs every policy command on two dedicated native journal slots,
+separate from authoring, input, history and Stop capacity. No queued retry is
+made when both slots are busy. Expiry or cancellation does not release capacity
+before the native work actually ends. An observer that leaves before a write
+begins prevents that write; a write already entered into SQLite may still commit
+and is reported as unconfirmed, to be inspected with the original receipt.
+
+Fresh approval reads saved authentication under the existing configuration edit
+fence and releases it before any journal wait. Every saved-settings write first
+advances a small save generation. The approval insert, already holding the
+journal, requires that generation to be unchanged, so a credential replacement
+that began earlier refuses the approval instead of racing it. A concurrent save
+waits at most for that single insert. Read-only receipt reuse, inspection and
+revocation still need no current issuer, provider or model.
+
+The five-second bound is per native phase, not a whole-workflow deadline. Other
+synchronous callers of the configuration edit fence, such as interpreter routing
+and allowance commands, still hold it across their own journal work.
+
 ## Use in network interpretation
 
 An additional unreleased [routing command](INTERPRETER-ROUTING.md), accepted at

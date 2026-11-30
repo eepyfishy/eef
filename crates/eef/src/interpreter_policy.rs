@@ -126,59 +126,48 @@ impl Options {
 }
 
 impl Runtime {
-    pub fn interpreter_policy_command(&self, request: Request) -> Result<Value> {
+    fn owner_policy_command(&self, request: Request) -> Result<Command> {
         request.validate()?;
         ensure!(
             request.expected_runtime_id == self.instance_id,
             "Coordinator runtime changed before interpreter policy command"
         );
-        let command = request.command;
-        // Inspection/revocation and old receipt reuse need no current provider,
-        // model or applied issuer; they never repair/renew authority on restart.
-        let new_approval = if let Command::Approve { operation_id, .. } = &command {
-            self.engine
-                .store
-                .interpreter_policy_receipt(operation_id)?
-                .is_none()
-        } else {
-            false
-        };
-        if !new_approval {
-            let value = self.engine.store.interpreter_policy_command(
-                command,
-                &self.instance_id,
-                None,
-                eefn::protocol::now_ms(),
-            )?;
-            self.interpreter_policy_changed(&value);
-            return Ok(value);
-        }
-        let applied = self.node_server.authentication_policy();
-        // Hold the existing configuration fence through the durable checkpoint;
-        // saved credential replacement cannot race approval under an old issuer.
-        let value = self.config.edit_for_restart(|saved| {
-            let settings = eefn::authentication::AuthenticationPolicy::parse(
-                saved.pointer("/node/authentication"),
-            )?;
-            let issuer = current_issuer(applied, &settings)?;
-            let value = self.engine.store.interpreter_policy_command(
-                command.clone(),
-                &self.instance_id,
-                issuer.as_deref(),
-                eefn::protocol::now_ms(),
-            )?;
-            Ok((value, false))
-        })?;
-        self.interpreter_policy_changed(&value);
-        Ok(value)
+        Ok(request.command)
     }
 
-    fn interpreter_policy_changed(&self, value: &Value) {
-        if value["changed"] == true {
-            self.engine
-                .stop_changes
-                .send_modify(|revision| *revision = revision.wrapping_add(1));
+    fn owner_policy_authority(&self) -> crate::jobs::OwnerPolicyAuthority {
+        crate::jobs::OwnerPolicyAuthority {
+            runtime: self.instance_id.clone(),
+            config: self.config.clone(),
+            applied: self.node_server.authentication_policy().clone(),
+            changes: self.engine.stop_changes.clone(),
         }
+    }
+
+    /// In-process callers and fixtures. Same phases as the owner API, on the
+    /// caller's thread; the configuration fence is not held across the journal.
+    pub fn interpreter_policy_command(&self, request: Request) -> Result<Value> {
+        let command = self.owner_policy_command(request)?;
+        self.engine.store.owner_interpreter_policy_command(
+            command,
+            &self.owner_policy_authority(),
+            &|| true,
+            &|| Ok(()),
+        )
+    }
+
+    /// Owner API: journal and saved-settings work runs on a dedicated native
+    /// queue with one observation bound; an entered write stays uncertain.
+    pub async fn interpreter_policy_command_before(
+        &self,
+        request: Request,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value> {
+        let command = self.owner_policy_command(request)?;
+        self.engine
+            .store
+            .owner_interpreter_policy_before(command, self.owner_policy_authority(), deadline)
+            .await
     }
 }
 

@@ -399,7 +399,14 @@ async fn interpreter_policy_command(
     State(runtime): State<Arc<Runtime>>,
     Json(request): Json<eefn::interpreter_policy::Request>,
 ) -> ApiResult<Value> {
-    Ok(Json(runtime.interpreter_policy_command(request)?))
+    Ok(Json(
+        runtime
+            .interpreter_policy_command_before(
+                request,
+                crate::request_submission::journal_deadline(),
+            )
+            .await?,
+    ))
 }
 async fn interpreter_route_preview(
     State(runtime): State<Arc<Runtime>>,

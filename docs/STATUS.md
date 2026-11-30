@@ -3,6 +3,25 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Owner interpreter policy commands: source verification pending
+
+Development moves the owner policy API (Show, List, Approve with its initial
+receipt lookup, receipt reuse and Revoke) off async workers to a dedicated
+two-slot native journal queue with one five-second observation bound. Fresh
+approval no longer holds the configuration edit fence across journal waits: it
+reads saved authentication under that fence, releases it, and inserts only if no
+saved-settings write began since. Read-only reuse, retained-record validation,
+shared quota, generations and revocation reserves are unchanged. A possible late
+SQLite commit stays unconfirmed, and committed changes still wake policy
+observers after the requester leaves.
+
+Four contention, settings-race, cancellation and late-write regressions require
+fresh full hosted verification. Other synchronous configuration callers,
+including routing and allowance commands, still hold the edit fence across their
+own journal work. This is an implemented development path, not accepted source,
+general runtime responsiveness, physical or release acceptance. See
+[owner interpreter policy](INTERPRETER-POLICIES.md#owner-command-journal-phases).
+
 ## Concrete authoring journal phases: source verification pending
 
 Development moves initial retained lookups for ordinary and typed media requests,
