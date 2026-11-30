@@ -27,8 +27,12 @@ mod history_controls;
 #[path = "job_input_admissions.rs"]
 mod input_admissions;
 pub(crate) use input_admissions::InputAdmissionUnconfirmed;
+#[path = "job_authoring.rs"]
+mod authoring;
 #[path = "job_planning_writes.rs"]
 mod planning_writes;
+pub(super) use authoring::AuthoringReads;
+pub(crate) use authoring::AuthoringUnconfirmed;
 #[path = "job_review_writes.rs"]
 mod review_writes;
 #[path = "job_stop_intent.rs"]
@@ -105,6 +109,14 @@ impl Queue {
     }
     pub(super) fn for_planning_writes() -> Self {
         // Planning/approval metadata cannot consume input, review or Stop slots.
+        Self::with_capacity(2)
+    }
+    fn for_authoring_reads() -> Self {
+        // Independent from general historical readers and all mutation queues.
+        Self::with_capacity(4)
+    }
+    pub(super) fn for_authoring_writes() -> Self {
+        // Concrete review persistence cannot consume planning, draft or Stop slots.
         Self::with_capacity(2)
     }
     pub(super) fn new(max_count: usize, max_bytes: usize) -> Self {

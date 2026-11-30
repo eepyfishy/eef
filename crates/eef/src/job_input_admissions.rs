@@ -21,13 +21,18 @@ impl std::fmt::Display for InputAdmissionUnconfirmed {
 impl std::error::Error for InputAdmissionUnconfirmed {}
 
 #[derive(Default)]
-struct WriteFence(AtomicU8);
+pub(super) struct WriteFence(AtomicU8);
 impl WriteFence {
     const OPEN: u8 = 0;
     const ENTERED: u8 = 1;
     const CLOSED: u8 = 2;
 
-    fn enter(&self) -> Result<()> {
+    #[cfg(test)]
+    pub(super) fn entered(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::ENTERED
+    }
+
+    pub(super) fn enter(&self) -> Result<()> {
         self.0
             .compare_exchange(
                 Self::OPEN,
@@ -40,7 +45,7 @@ impl WriteFence {
     }
     /// Closing before entry prohibits a later write. Entry wins irrevocably;
     /// after it wins, an observation failure must remain uncertain.
-    fn close(&self) -> bool {
+    pub(super) fn close(&self) -> bool {
         match self.0.compare_exchange(
             Self::OPEN,
             Self::CLOSED,
@@ -53,7 +58,7 @@ impl WriteFence {
         }
     }
 }
-struct Observation(Arc<WriteFence>);
+pub(super) struct Observation(pub(super) Arc<WriteFence>);
 impl Drop for Observation {
     fn drop(&mut self) {
         self.0.close();

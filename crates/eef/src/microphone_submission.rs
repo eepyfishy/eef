@@ -7,7 +7,7 @@ use eefn::{
 };
 use serde_json::{Value, json};
 
-use crate::request_submission::ResolvedSource;
+use crate::request_submission::{ResolvedSource, journal_deadline};
 fn refuse(
     input: &MicrophoneInput,
     context: &RequestContext,
@@ -30,7 +30,11 @@ impl crate::Runtime {
     ) -> Result<Value> {
         input.validate()?;
         eefn::job_commands::validate_operation_id(context.request_id())?;
-        let previous = self.engine.store.retained_authoring_review(context)?;
+        let previous = self
+            .engine
+            .store
+            .retained_authoring_review_before(context, journal_deadline())
+            .await?;
         // Inspect exact retained intent/bindings BEFORE any provider lookup.
         let concrete = if let Some(saved) = &previous {
             crate::jobs::validate_retained_review(saved)?;

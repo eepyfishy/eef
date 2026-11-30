@@ -6,7 +6,7 @@ use eefn::{
 };
 use serde_json::{Value, json};
 
-use crate::request_submission::ResolvedSource;
+use crate::request_submission::{ResolvedSource, journal_deadline};
 
 impl crate::Runtime {
     pub async fn origin_audio_request(
@@ -16,7 +16,11 @@ impl crate::Runtime {
     ) -> Result<Value> {
         input.validate()?;
         eefn::job_commands::validate_operation_id(context.request_id())?;
-        let previous = self.engine.store.retained_authoring_review(context)?;
+        let previous = self
+            .engine
+            .store
+            .retained_authoring_review_before(context, journal_deadline())
+            .await?;
         // Retained intent/choices are checked BEFORE any current provider lookup.
         let concrete = if let Some(saved) = &previous {
             crate::jobs::validate_retained_review(saved)?;

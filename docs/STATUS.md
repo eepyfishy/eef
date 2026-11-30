@@ -3,6 +3,36 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Concrete authoring journal phases: source verification pending
+
+Development moves initial retained lookups for ordinary and typed media requests,
+fresh concrete review persistence and post-compilation snapshot reads to bounded
+native journal work. Same-origin/operation observers share only an in-flight
+historical lookup, with individual input validation and an immutable deadline.
+All-observer abandonment is final for that flight. No completed cache, authority,
+grant or execution is shared. Fresh writers reuse checked admission and the
+atomic write-entry fence; a possible late SQLite commit stays unconfirmed.
+
+Nine contention/lifetime regressions and unchanged native load gates require
+fresh full hosted verification. This is an implemented development path, not
+accepted source, general runtime responsiveness, physical or release acceptance.
+See [the phase contract](CONCRETE-AUTHORING-JOURNAL.md).
+
+## Saved finite results: source and matching application checkpoint
+
+Source `41e7ddd` passes [all four hosted configurations](https://github.com/eepyfishy/eef/actions/runs/46324774201):
+2,042 Windows/headless Rust tests plus all 42 native suites, 2,012
+Windows/dashboard, and 1,940 in each Linux mode, with 20 groups and three ignored
+per mode. [Matching default-feature Windows apps](https://github.com/eepyfishy/eef/actions/runs/46327479237)
+also build and pass normal local Defender scans and the exact model-free
+public-command fixture on two independently paired logical nodes. One system.info
+grant, offline executor saved-output retrieval, coordinator restart, independent
+offline ledger comparison and no added attempt/reconciliation pass. Retained
+evidence audit and owned-process exit checks pass. This is one-PC app evidence,
+not physical two-PC, installer, model quality, signing or stable acceptance.
+The original workload rejection's precise cause remains unproven; old failed
+source runs remain failed. The authoring increment above needs separate acceptance.
+
 ## Workload rejection diagnostics: source verification pending
 
 Stored-result candidate `c51ea93` has a completed

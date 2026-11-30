@@ -79,6 +79,7 @@ pub(crate) fn open_current(
     report(&admission.plan, context.request_id(), admission.reused)
 }
 
+#[cfg(test)]
 pub(crate) fn store_review(
     engine: &TaskEngine,
     draft: DraftRecord,
@@ -87,7 +88,7 @@ pub(crate) fn store_review(
     engine.store_review_request(review_plan(draft, context)?)
 }
 
-fn review_plan(draft: DraftRecord, context: &RequestContext) -> Result<Plan> {
+pub(crate) fn review_plan(draft: DraftRecord, context: &RequestContext) -> Result<Plan> {
     draft.validate()?;
     let description = draft.proposals[0].proposal.goal.clone();
     Ok(Plan {

@@ -6,6 +6,12 @@ use eefn::{
 };
 use serde_json::{Value, json};
 
+/// One native journal phase. Existing provider/transport bounds stay separate;
+/// an elapsed observation never retries work or changes a retained receipt.
+pub(crate) fn journal_deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + std::time::Duration::from_secs(5)
+}
+
 pub(crate) enum ResolvedSource {
     Audio(eefn::audio_submission::AudioInput),
     Microphone(eefn::microphone_submission::MicrophoneInput),
@@ -78,7 +84,10 @@ impl crate::Runtime {
                     None,
                     None,
                     None,
-                    self.engine.store.retained_authoring_review(context)?,
+                    self.engine
+                        .store
+                        .retained_authoring_review_before(context, journal_deadline())
+                        .await?,
                 ),
             };
             if let Some(source) = &camera {
@@ -172,7 +181,10 @@ impl crate::Runtime {
                     }],
                     answers: vec![],
                 };
-                let admission = crate::request_drafts::store_review(&self.engine, draft, context)?;
+                let admission = self
+                    .engine
+                    .admit_concrete_review_before(draft, context.clone(), journal_deadline())
+                    .await?;
                 (admission.plan, admission.reused)
             };
             // Admission also checks under the journal lock. A concurrent author
@@ -239,7 +251,11 @@ impl crate::Runtime {
                 let value = self
                     .origin_planning_command(command, &compile_context)
                     .await?;
-                let plan = self.engine.store.get(&saved.plan_id)?;
+                let plan = self
+                    .engine
+                    .store
+                    .compiled_authoring_before(&saved.plan_id, journal_deadline())
+                    .await?;
                 (value, plan)
             };
             matches_source(

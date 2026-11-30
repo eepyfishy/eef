@@ -24,6 +24,7 @@ mod automations;
 mod job_finalizations;
 #[path = "job_reads.rs"]
 mod job_reads;
+pub(crate) use job_finalizations::AuthoringUnconfirmed;
 pub(crate) use job_finalizations::CommittedIssue;
 pub(crate) use job_finalizations::GrantStopCheckpoint;
 pub(crate) use job_finalizations::InputAdmissionUnconfirmed;
@@ -111,6 +112,8 @@ pub struct JobStore {
     input_admissions: job_finalizations::Queue,
     review_writes: job_finalizations::Queue,
     planning_writes: job_finalizations::Queue,
+    authoring_reads: job_finalizations::AuthoringReads,
+    authoring_writes: job_finalizations::Queue,
     // Must remain after connection and file lock: field drop order releases
     // both before announcing retirement. The receiver owns no journal/lease.
     retired: RetirementSignal,
@@ -302,6 +305,8 @@ impl JobStore {
             input_admissions: job_finalizations::Queue::for_input_admissions(),
             review_writes: job_finalizations::Queue::for_review_writes(),
             planning_writes: job_finalizations::Queue::for_planning_writes(),
+            authoring_reads: Default::default(),
+            authoring_writes: job_finalizations::Queue::for_authoring_writes(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         });
         store.validate_automations()?;
@@ -355,15 +360,35 @@ impl JobStore {
 
     /// Validate the same retained rows as listing while keeping only the
     /// originating operation's plan. Admission still rechecks under its lock.
+    #[cfg(test)]
     pub(crate) fn retained_authoring_review(
         &self,
         origin: &RequestContext,
     ) -> Result<Option<Plan>> {
+        self.retained_authoring_review_current(origin, &|| true)
+    }
+    fn retained_authoring_review_current(
+        &self,
+        origin: &RequestContext,
+        current: &dyn Fn() -> bool,
+    ) -> Result<Option<Plan>> {
         let connection = self.connection.lock().expect("job journal");
+        anyhow::ensure!(
+            current(),
+            "Authoring lookup abandoned before its journal query"
+        );
+        #[cfg(test)]
+        self.authoring_reads
+            .queried
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut statement = connection.prepare("SELECT plan_json FROM durable_jobs")?;
         let mut rows = statement.query([])?;
         let mut previous = None;
         while let Some(row) = rows.next()? {
+            anyhow::ensure!(
+                current(),
+                "Authoring lookup observation ended during inspection"
+            );
             let plan = read_listed_plan(&connection, row.get_ref(0)?.as_str()?)?;
             if plan.goal.request_context.as_ref().is_some_and(|saved| {
                 saved.origin_node() == origin.origin_node()
@@ -375,6 +400,10 @@ impl JobStore {
                 previous = Some(plan);
             }
         }
+        anyhow::ensure!(
+            current(),
+            "Authoring lookup observation ended before completion"
+        );
         Ok(previous)
     }
     /// This counter grants no authority and is not reconstructed as job state.

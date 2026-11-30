@@ -33,10 +33,15 @@ mod interpreter_recovery_command;
 pub(crate) fn origin_submission_reply(id: &str, result: Result<Value>) -> Option<Value> {
     match result {
         Ok(data) => Some(json!({"type":"submission_result","id":id,"success":true,"data":data})),
-        // Legacy raw-input clients interpret negative results as definite
+        // Legacy input clients can interpret negative results as definite
         // refusals. Silence retains their existing bounded uncertain outcome;
         // never send a false refusal for a native write that may have committed.
-        Err(error) if error.is::<crate::jobs::InputAdmissionUnconfirmed>() => None,
+        Err(error)
+            if error.is::<crate::jobs::InputAdmissionUnconfirmed>()
+                || error.is::<crate::jobs::AuthoringUnconfirmed>() =>
+        {
+            None
+        }
         Err(error) => Some(json!({"type":"submission_result","id":id,"success":false,
             "error":error.to_string(),"error_type":"SubmissionError"})),
     }
@@ -1124,7 +1129,7 @@ impl Runtime {
             kind => Err(anyhow::anyhow!("unsupported submission kind '{kind}'")),
         };
         let Some(response) = origin_submission_reply(&id, result) else {
-            warn!(%node_id, %id, "Input persistence outcome unconfirmed; origin must inspect its original receipt; no refusal or replay sent");
+            warn!(%node_id, %id, "Request persistence outcome unconfirmed; origin must inspect its original receipt; no refusal or replay sent");
             return;
         };
         if let Err(error) = self
@@ -1360,6 +1365,8 @@ mod tests {
             anyhow::Error::from(crate::jobs::InputAdmissionUnconfirmed),
             anyhow::Error::from(crate::jobs::InputAdmissionUnconfirmed)
                 .context("observation ended"),
+            anyhow::Error::from(crate::jobs::AuthoringUnconfirmed),
+            anyhow::Error::from(crate::jobs::AuthoringUnconfirmed).context("observation ended"),
         ] {
             assert!(super::origin_submission_reply("receipt", Err(error)).is_none());
         }

@@ -1051,11 +1051,19 @@ impl TaskEngine {
         plan: Plan,
         current: &dyn Fn() -> bool,
     ) -> Result<crate::jobs::JobAdmission> {
+        self.store_review_fenced(plan, current, || Ok(()))
+    }
+    pub(crate) fn store_review_fenced(
+        &self,
+        plan: Plan,
+        current: &dyn Fn() -> bool,
+        before_write: impl Fn() -> Result<()>,
+    ) -> Result<crate::jobs::JobAdmission> {
         if plan.status != PlanStatus::Review || plan.request_review.is_none() {
             bail!("Expected a review-only request")
         }
         self.store
-            .admit_request_checked(plan, || self.review_write_current(current))
+            .admit_request_fenced(plan, || self.review_write_current(current), before_write)
     }
     pub(crate) fn begin_shutdown(&self) {
         // Close admission before notifying runners. Every successfully admitted

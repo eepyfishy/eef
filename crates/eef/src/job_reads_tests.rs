@@ -5,6 +5,67 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 #[tokio::test(flavor = "current_thread")]
+async fn concrete_authoring_entrypoint_shares_contended_reads_but_validates_each_input() {
+    let (_dir, runtime, input, context, saved) = concrete_receipt_fixture(true).await;
+    let store = runtime.engine.store.clone();
+    let before = json!(saved);
+    let prior = store.authoring_read_stats();
+    let changes = store.with_test_journal_lock(|db| db.total_changes());
+    let (held, ready) = hold(store.clone());
+    ready.await.unwrap();
+    let mut requests = Vec::new();
+    for index in 0..8 {
+        let owner = runtime.clone();
+        let mut input = input.clone();
+        if index % 2 == 1 {
+            input.title.push_str(" conflicting");
+        }
+        let context = context.clone();
+        requests.push(tokio::spawn(async move {
+            owner.origin_concrete_request(input, &context).await
+        }));
+    }
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while store.authoring_read_stats().0 != prior.0 + 1 || store.authoring_read_stats().3 != 24
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        tokio::time::sleep(Duration::from_millis(20)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(store.authoring_read_stats().1, prior.1);
+    assert_eq!(store.journal_read_capacity_available(), 4);
+    drop(held);
+    for (index, task) in requests.into_iter().enumerate() {
+        let report = task.await.unwrap();
+        if index % 2 == 1 {
+            assert!(
+                report.is_err(),
+                "A shared historical read must not share caller input authority"
+            );
+        } else {
+            let report = report.unwrap();
+            assert_eq!(report["creation_reused"], true);
+            assert_eq!(report["job"], crate::jobs::view(&saved, true));
+            assert_eq!(report["execution_authorized"], false);
+            assert_eq!(report["dispatched"], false);
+        }
+    }
+    assert_eq!(store.authoring_read_stats().1, prior.1 + 1);
+    assert_eq!(json!(store.get(&saved.plan_id).unwrap()), before);
+    assert_eq!(
+        store.with_test_journal_lock(|db| db.total_changes()),
+        changes
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn stored_result_entrypoint_keeps_timers_responsive_and_cancelled_reads_accounted() {
     let (_dir, runtime, _, _, _) = concrete_receipt_fixture(true).await;
     let (plan, grant, _) = crate::request_execution::tests::issued(&runtime.engine);
