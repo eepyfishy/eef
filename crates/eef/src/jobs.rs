@@ -28,6 +28,7 @@ pub(crate) use job_finalizations::AuthoringUnconfirmed;
 pub(crate) use job_finalizations::CommittedIssue;
 pub(crate) use job_finalizations::GrantStopCheckpoint;
 pub(crate) use job_finalizations::InputAdmissionUnconfirmed;
+pub(crate) use job_finalizations::OwnerPolicyAuthority;
 pub(crate) use job_finalizations::Slot as WorkloadFinalSlot;
 pub(crate) use job_finalizations::StopCheckpoint as WorkloadStopCheckpoint;
 #[path = "interpreter_allowance_store.rs"]
@@ -114,6 +115,7 @@ pub struct JobStore {
     planning_writes: job_finalizations::Queue,
     authoring_reads: job_finalizations::AuthoringReads,
     authoring_writes: job_finalizations::Queue,
+    owner_policies: job_finalizations::Queue,
     // Must remain after connection and file lock: field drop order releases
     // both before announcing retirement. The receiver owns no journal/lease.
     retired: RetirementSignal,
@@ -307,6 +309,7 @@ impl JobStore {
             planning_writes: job_finalizations::Queue::for_planning_writes(),
             authoring_reads: Default::default(),
             authoring_writes: job_finalizations::Queue::for_authoring_writes(),
+            owner_policies: job_finalizations::Queue::for_owner_policies(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         });
         store.validate_automations()?;

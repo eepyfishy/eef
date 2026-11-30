@@ -1732,6 +1732,7 @@ mod tests {
             planning_writes: super::job_finalizations::Queue::for_planning_writes(),
             authoring_reads: Default::default(),
             authoring_writes: super::job_finalizations::Queue::for_authoring_writes(),
+            owner_policies: super::job_finalizations::Queue::for_owner_policies(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         };
         for _ in 0..3 {

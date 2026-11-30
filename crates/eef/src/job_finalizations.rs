@@ -42,6 +42,9 @@ mod workload_issuance;
 pub(crate) use workload_issuance::CommittedIssue;
 #[path = "job_interpreter_retirement.rs"]
 mod interpreter_retirement;
+#[path = "job_owner_policies.rs"]
+mod owner_policies;
+pub(crate) use owner_policies::OwnerPolicyAuthority;
 
 const MAX_FINALIZATIONS: usize = 64;
 type Job = Box<dyn FnOnce() + Send + 'static>;
@@ -117,6 +120,10 @@ impl Queue {
     }
     pub(super) fn for_authoring_writes() -> Self {
         // Concrete review persistence cannot consume planning, draft or Stop slots.
+        Self::with_capacity(2)
+    }
+    pub(super) fn for_owner_policies() -> Self {
+        // Owner policy commands cannot consume authoring, input or Stop slots.
         Self::with_capacity(2)
     }
     pub(super) fn new(max_count: usize, max_bytes: usize) -> Self {

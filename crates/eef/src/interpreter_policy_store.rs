@@ -73,8 +73,21 @@ pub(super) fn validate_all(connection: &Connection) -> Result<()> {
 
 impl JobStore {
     pub(crate) fn interpreter_policy_receipt(&self, id: &str) -> Result<Option<Authorization>> {
+        self.interpreter_policy_receipt_current(id, &|| true)
+    }
+    /// `current` is rechecked after acquiring the journal, before the scan.
+    pub(super) fn interpreter_policy_receipt_current(
+        &self,
+        id: &str,
+        current: &dyn Fn() -> bool,
+    ) -> Result<Option<Authorization>> {
         eefn::interpreter_policy::uuid(id)?;
-        Ok(records(&self.connection.lock().expect("job journal"))?
+        let connection = self.connection.lock().expect("job journal");
+        anyhow::ensure!(
+            current(),
+            "Interpreter policy receipt lookup abandoned before its journal query"
+        );
+        Ok(records(&connection)?
             .into_iter()
             .find(|record| record.id == id))
     }
@@ -86,9 +99,33 @@ impl JobStore {
         issuer: Option<&str>,
         now: u64,
     ) -> Result<Value> {
+        self.interpreter_policy_command_with(
+            command,
+            runtime,
+            issuer,
+            now,
+            &|| true,
+            &mut |write: &mut dyn FnMut() -> Result<()>| write(),
+        )
+    }
+    /// `current` is rechecked after acquiring the journal. Every durable write
+    /// runs only inside `commit`, which may refuse before entry or fence it.
+    pub(super) fn interpreter_policy_command_with(
+        &self,
+        command: Command,
+        runtime: &str,
+        issuer: Option<&str>,
+        now: u64,
+        current: &dyn Fn() -> bool,
+        commit: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<Value> {
         command.validate()?;
         eefn::interpreter_policy::uuid(runtime)?;
         let connection = self.connection.lock().expect("job journal");
+        anyhow::ensure!(
+            current(),
+            "Interpreter policy command abandoned before its journal query"
+        );
         let retained = records(&connection)?;
         let current = retained.last().map_or(0, |record| record.generation);
         let mut report = Report {
@@ -208,8 +245,13 @@ impl JobStore {
                     {
                         bail!("Shared job/policy history is full; no interpreter approval saved")
                     }
-                    connection.execute("INSERT INTO interpreter_service_policies(policy_id,generation,record_json,reserved_bytes) VALUES (?1,?2,?3,?4)",
-                        params![record.id,i64::try_from(record.generation)?,encoded,i64::try_from(REVOCATION_RESERVE)?])?;
+                    let generation = i64::try_from(record.generation)?;
+                    let reserved = i64::try_from(REVOCATION_RESERVE)?;
+                    commit(&mut || -> Result<()> {
+                        connection.execute("INSERT INTO interpreter_service_policies(policy_id,generation,record_json,reserved_bytes) VALUES (?1,?2,?3,?4)",
+                            params![record.id,generation,encoded,reserved])?;
+                        Ok(())
+                    })?;
                     report.current_generation = record.generation;
                     report.authorization = Some(record);
                     report.changed = true;
@@ -247,8 +289,11 @@ impl JobStore {
                     if encoded.len() > before {
                         bail!("Interpreter revocation exceeds retained recovery reserve")
                     }
-                    if connection.execute("UPDATE interpreter_service_policies SET record_json=?2,reserved_bytes=0,revocation_receipt=?3 WHERE policy_id=?1 AND reserved_bytes=1024",
-                        params![record.id,encoded,operation_id])?!=1 {bail!("Interpreter policy changed before revocation")}
+                    commit(&mut || -> Result<()> {
+                        if connection.execute("UPDATE interpreter_service_policies SET record_json=?2,reserved_bytes=0,revocation_receipt=?3 WHERE policy_id=?1 AND reserved_bytes=1024",
+                            params![record.id,encoded,operation_id])?!=1 {bail!("Interpreter policy changed before revocation")}
+                        Ok(())
+                    })?;
                     report.changed = true;
                 }
                 report.authorization = Some(record);
