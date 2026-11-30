@@ -173,8 +173,14 @@ fn deadline() -> Instant {
 async fn abandoned_snapshot_checks_after_journal_wait(stored_result: bool) {
     for cancel in [true, false] {
         let store = JobStore::in_memory().unwrap();
-        let id = uuid::Uuid::new_v4().to_string();
+        let id = uuid::Uuid::new_v4().simple().to_string();
         let grant_id = uuid::Uuid::new_v4().to_string();
+        eefn::request_stored_result::Command {
+            id: id.clone(),
+            grant_id: grant_id.clone(),
+        }
+        .validate()
+        .expect("Stored-result fixture must reach native read admission");
         let (held, ready) = hold(store.clone());
         ready.await.unwrap();
         let reading = store.clone();
