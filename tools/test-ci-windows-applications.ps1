@@ -33,6 +33,15 @@ New-Item -ItemType Directory -Path $proofDir | Out-Null
 $attempt=[ordered]@{source_commit=$source;fixture_sha256=$fixtureHash;manifest_sha256=$manifestHash;admission_only=$true;files_executed=$false;observed_utc=[DateTime]::UtcNow.ToString('o')}
 [IO.File]::WriteAllText((Join-Path $proofDir 'attempt.json'),($attempt | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
 
+# Services retain installation ownership metadata next to their executable.
+# Execute a runner-local copy; never mutate the directory uploaded as the build.
+$runtimeDir=Join-Path $proofDir 'applications'
+New-Item -ItemType Directory -Path $runtimeDir | Out-Null
+foreach ($name in @('application-build.json')+@($manifest.files | ForEach-Object { $_.name })) {
+    Copy-Item -LiteralPath (Join-Path $binaryDir $name) -Destination (Join-Path $runtimeDir $name)
+}
+$null=& $checker -ApplicationBuildDir $runtimeDir -ExpectedSourceCommit $source -ExpectedVersion $version
+
 $info=[Diagnostics.ProcessStartInfo]::new()
 $info.FileName=$node
 $info.Arguments='"'+$fixture+'"'
@@ -41,7 +50,7 @@ $info.UseShellExecute=$false
 $info.CreateNoWindow=$true
 $info.RedirectStandardOutput=$true
 $info.RedirectStandardError=$true
-$info.EnvironmentVariables['EEF_TEST_BINARY_DIR']=$binaryDir
+$info.EnvironmentVariables['EEF_TEST_BINARY_DIR']=$runtimeDir
 # The applications must use their supplied runtime DLLs. No compiler-directory
 # fallback is available to this fixture or its native children.
 $info.EnvironmentVariables['PATH']=(Join-Path $env:SystemRoot 'System32')+';'+$env:SystemRoot
@@ -76,13 +85,34 @@ if ($result.passed -isnot [bool] -or -not $result.passed -or
     $result.physical_two_pc -isnot [bool] -or $result.physical_two_pc -or
     $result.fixture_inventory_requests -ne 0 -or $out -notmatch 'Stored result command validation passed\.') { throw 'Hosted fixture outcome is not the required model-free result' }
 
-$owned=[IO.Path]::GetFullPath($binaryDir).TrimEnd('\')
+$owned=[IO.Path]::GetFullPath($runtimeDir).TrimEnd('\')
 $observed=@(Get-CimInstance Win32_Process -Filter "Name='eef.exe' OR Name='eefn.exe' OR Name='eef-installer-stub.exe'")
 if (@($observed | Where-Object { -not $_.ExecutablePath }).Count) { throw 'Application process ownership could not be inspected; exit remains unconfirmed' }
 $remaining=@($observed | Where-Object {
     $_.ExecutablePath -and [IO.Path]::GetDirectoryName($_.ExecutablePath).TrimEnd('\') -ieq $owned
 })
 if ($remaining.Count) { throw 'Hosted application exit remains unconfirmed; no process was forcibly released' }
+# Retain the stable ownership file. Validate every payload and reject all
+# unlisted runtime contents; do not erase a live process's ownership metadata.
+function Assert-HostedRuntimeInventory {
+    param([string]$Directory,$Manifest,[string]$ManifestHash)
+    $allowed=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $Manifest.files) {
+        [void]$allowed.Add($entry.name)
+        $file=Get-Item -LiteralPath (Join-Path $Directory $entry.name) -Force
+        if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $file.Length -ne $entry.bytes -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $entry.sha256) { throw 'Hosted runtime payload differs' }
+    }
+    [void]$allowed.Add('application-build.json')
+    [void]$allowed.Add('.package-use.lock')
+    foreach ($file in Get-ChildItem -LiteralPath $Directory -Force) {
+        if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $allowed.Contains($file.Name)) { throw 'Unexpected hosted runtime contents' }
+    }
+    $guard=Get-Item -LiteralPath (Join-Path $Directory '.package-use.lock') -Force
+    if ($guard.Length -ne 0) { throw 'Unexpected hosted package-use guard contents' }
+    if ((Get-FileHash -LiteralPath (Join-Path $Directory 'application-build.json') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ManifestHash) { throw 'Hosted runtime manifest changed' }
+}
+Assert-HostedRuntimeInventory -Directory $runtimeDir -Manifest $manifest -ManifestHash $manifestHash
 $after=& $checker -ApplicationBuildDir $binaryDir -ExpectedSourceCommit $source -ExpectedVersion $version
 if ((Get-FileHash -LiteralPath (Join-Path $binaryDir 'application-build.json') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $manifestHash) { throw 'Application manifest changed during fixture' }
 $dirty=@(& git -C $workspace status --porcelain)
@@ -94,6 +124,7 @@ $proof=[ordered]@{
     schema_version=1;report_type='hosted_windows_application_fixture';passed=$true;source_commit=$source
     fixture='tools/test-stored-results.mjs';fixture_sha256=$fixtureHash;source_inputs=$inputs
     manifest_sha256=$manifestHash;files=$after.files;build_selection=$after.build_selection
+    artifact_directory_unchanged=$true;runtime_package_use_guard_retained=$true
     exact_checked_in_fixture=$true;logical_nodes=2;one_original_finite_grant=$true;model_free=$true
     models_started=$false;fixture_inventory_requests=0;owned_application_processes_remaining=0
     result_sha256=(Get-FileHash -LiteralPath $resultFile -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -16,8 +16,12 @@ fixture against those applications on the hosted runner. It covers independently
 paired input/execution nodes, one owner-approved system.info grant, saved output
 with the executor offline, coordinator restart and an independent offline ledger
 read. The child PATH excludes compiler directories; the supplied runtime DLLs
-must suffice. The existing manifest checker verifies every payload before and
-afterward, and a scoped process observation confirms owned applications exited.
+must suffice. The fixture runs a separate copy inside the disposable hosted
+runner, preserving the artifact directory. The manifest checker validates the
+initial copy and untouched artifact; runtime checks verify every payload and
+allow only the persistent, empty package-use guard created by service startup.
+That guard is retained. A scoped process observation confirms owned applications
+exited. No copy or project application execution occurs on developer laptops.
 
 This avoids downloading another binary copy onto a low-storage development PC.
 A bounded metadata proof is written to the job log; private pairing data and
