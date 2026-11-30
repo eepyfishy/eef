@@ -11,7 +11,7 @@ impl JobStore {
         origin: Option<&str>,
         original: &Record,
         capabilities: &[String],
-        unavailable: bool,
+        unavailable: &dyn Fn() -> bool,
         edit: impl FnOnce(&mut Plan) -> Result<bool>,
         fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<(Plan, bool)> {
@@ -39,7 +39,7 @@ impl JobStore {
                     actor,
                     origin,
                     actual,
-                    unavailable,
+                    unavailable(),
                 )?);
                 Ok(())
             },

@@ -926,6 +926,74 @@ async fn settings_saves_do_not_wait_for_a_result_application_blocked_on_the_jour
 }
 
 #[tokio::test]
+async fn shutdown_does_not_wait_for_a_result_application_blocked_on_the_journal() {
+    let f = Fixture::new().await;
+    let task = f.task("initial").await;
+    let parties = f.participants().await;
+    let Exchange::Completed(completed) = f
+        .runtime()
+        .exchange_interpreter(task.clone(), f.pin.clone(), &parties)
+        .await
+        .unwrap()
+    else {
+        panic!("Missing completion")
+    };
+    let (checked, issuer_checked) = std::sync::mpsc::channel::<()>();
+    let (proceed, may_proceed) = std::sync::mpsc::channel::<()>();
+    // Hold the journal once the issuer is checked; shutdown must still close
+    // admission at once because the waiting application holds no active gate.
+    let observer = {
+        let store = f.runtime().engine.store.clone();
+        let engine = f.runtime().engine.clone();
+        std::thread::spawn(move || {
+            issuer_checked.recv().unwrap();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let (locked, holding) = std::sync::mpsc::channel::<()>();
+            let holder = std::thread::spawn(move || {
+                store.with_test_journal_lock(|_| {
+                    locked.send(()).unwrap();
+                    let _ = released.recv_timeout(Duration::from_secs(15));
+                })
+            });
+            holding.recv().unwrap();
+            proceed.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            let (closed, done) = std::sync::mpsc::channel();
+            let closing = std::thread::spawn(move || {
+                engine.begin_shutdown();
+                closed.send(()).unwrap();
+            });
+            let prompt = done.recv_timeout(Duration::from_secs(3)).is_ok();
+            release.send(()).unwrap();
+            holder.join().unwrap();
+            closing.join().unwrap();
+            prompt
+        })
+    };
+    let error = f
+        .runtime()
+        .apply_interpreter_completion_observed(completed, move || {
+            checked.send(()).unwrap();
+            may_proceed.recv().unwrap();
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        observer.join().unwrap(),
+        "Shutdown waited for a result application blocked on the journal"
+    );
+    assert!(format!("{error:#}").contains("stopping"), "{error:#}");
+    let saved = f.runtime().engine.store.get(&task.snapshot.job_id).unwrap();
+    assert!(saved.request_review.is_none() && saved.tasks.is_empty() && saved.approval.is_none());
+    assert_ne!(
+        saved.input_interpretation.unwrap().state,
+        eefn::request_interpretation::State::Promoted
+    );
+    assert_eq!(f.model.calls.load(Ordering::SeqCst), 1);
+    f.close().await;
+}
+
+#[tokio::test]
 async fn full_request_hint_excludes_new_placement_without_retiring_the_active_interpreter() {
     let f = Fixture::with_model_ceiling(Default::default(), None, Some(1)).await;
     f.model.hold.store(true, Ordering::SeqCst);

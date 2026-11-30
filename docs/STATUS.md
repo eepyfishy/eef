@@ -3,6 +3,22 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Interpreter result admission: source verification pending
+
+Development also stops live interpreter result application and explicit
+retained-result recovery from holding active admission across journal waits.
+Each acquires the journal first; closing, the live registration, workload
+reporting and active execution of the source are checked through a short
+non-blocking admission gate held only around the write. Shutdown and stop no
+longer wait for these checkpoints' storage. A busy gate refuses the write
+instead of waiting: a refused live result is retired without a second model
+call, and recovery receipt reuse still needs no gate.
+
+One shutdown-contention regression requires fresh full hosted verification.
+These checkpoints still run on the calling async task. This is an implemented
+development path, not accepted source, general runtime responsiveness, physical
+or release acceptance.
+
 ## Interpreter result settings fence: source verification pending
 
 Development stops live interpreter result application and explicit
@@ -15,9 +31,8 @@ result is retired through its existing drop path without a second model call.
 Reusing an existing recovery receipt never reaches the write fence.
 
 Three refusal, reuse and contention regressions require fresh full hosted
-verification. Both paths still hold active admission across their journal
-checkpoint and run it on the calling async task; that remains with finite
-execution lifecycle work. This is an implemented development path, not accepted
+verification. Their active admission is handled in the entry above; both still
+run their checkpoint on the calling async task. This is an implemented development path, not accepted
 source, general runtime responsiveness, physical or release acceptance.
 
 ## Interpreter allowance settings fence: source verification pending

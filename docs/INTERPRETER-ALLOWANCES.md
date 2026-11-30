@@ -76,8 +76,10 @@ read-only and is refused as stale if a save began meanwhile. Live result
 application and explicit retained-result recovery use the same recheck: the
 source checkpoint or new recovery receipt is written only if no save began after
 the issuer check, and receipt reuse never reaches it. These phases still perform
-journal work on their calling task, and result application and recovery still
-hold active admission while they do.
+journal work on their calling task. Result application and recovery acquire
+the journal before a short non-blocking admission check held only around the
+write, so shutdown and stop never wait for their storage; a busy check refuses
+the write rather than waiting.
 
 ## Delivery and recovery
 

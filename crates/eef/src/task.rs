@@ -1148,16 +1148,41 @@ impl TaskEngine {
         edit: impl FnOnce(&mut Plan) -> Result<bool>,
         fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<Plan> {
-        let active = self.active.lock().expect("active jobs");
-        if active.closing {
-            bail!("Coordinator is stopping; no interpreter result can be applied")
-        }
-        // Stop and shutdown share this gate; a failed stop checkpoint still
-        // revokes the original in-memory registration before an application.
-        registration.check(&reserved.record.binding.grant.job_id)?;
-        self.store.require_workload_reporting()?;
-        self.store
-            .commit_interpreter_result(reserved, permit, runtime, pin, completed, edit, fence)
+        // Journal first, then a short non-blocking admission gate held only
+        // around the write. Active admission is never held across a journal
+        // wait, so stop and shutdown never wait for this checkpoint's storage.
+        self.store.commit_interpreter_result(
+            reserved,
+            permit,
+            runtime,
+            pin,
+            completed,
+            edit,
+            &|write: &mut dyn FnMut() -> Result<()>| {
+                fence(&mut || {
+                    let active = self.active.try_lock().map_err(|_| {
+                        anyhow::anyhow!(
+                            "Coordinator admission busy; the interpreter result was not applied"
+                        )
+                    })?;
+                    if active.closing {
+                        bail!("Coordinator is stopping; no interpreter result can be applied")
+                    }
+                    // Stop and shutdown share this gate; a failed stop checkpoint
+                    // still revokes the in-memory registration before a write.
+                    registration.check(&reserved.record.binding.grant.job_id)?;
+                    self.store.require_workload_reporting()?;
+                    write()
+                })
+            },
+        )
+    }
+    /// Closing or active execution of `id`, without waiting for admission. A
+    /// busy gate counts as unavailable: no new recovery, read-only reuse only.
+    fn recovery_unavailable(&self, id: &str) -> bool {
+        self.active
+            .try_lock()
+            .map_or(true, |active| active.closing || active.contains(id))
     }
     pub(crate) fn interpreter_recovery_source(
         &self,
@@ -1165,7 +1190,6 @@ impl TaskEngine {
         origin: &str,
         original: &crate::interpreter_allowance::Record,
     ) -> Result<(Plan, bool)> {
-        let active = self.active.lock().expect("active jobs");
         let plan = self.store.get(&command.id)?;
         let reused = crate::interpreter_recovery::eligible(
             &plan,
@@ -1173,7 +1197,7 @@ impl TaskEngine {
             eefn::interpreter_recovery::RecoveryActor::OriginNode,
             Some(origin),
             original,
-            active.closing || active.contains(&command.id),
+            self.recovery_unavailable(&command.id),
         )?;
         Ok((plan, reused))
     }
@@ -1186,16 +1210,29 @@ impl TaskEngine {
         edit: impl FnOnce(&mut Plan) -> Result<bool>,
         fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<(Plan, bool)> {
-        let active = self.active.lock().expect("active jobs");
+        // Admission is checked after the journal is acquired and again around
+        // the write, never held across a journal wait.
         self.store.commit_interpreter_recovery(
             command,
             eefn::interpreter_recovery::RecoveryActor::OriginNode,
             Some(origin),
             original,
             capabilities,
-            active.closing || active.contains(&command.id),
+            &|| self.recovery_unavailable(&command.id),
             edit,
-            fence,
+            &|write: &mut dyn FnMut() -> Result<()>| {
+                fence(&mut || {
+                    let active = self.active.try_lock().map_err(|_| {
+                        anyhow::anyhow!(
+                            "Coordinator admission busy; the interpreter recovery was not applied"
+                        )
+                    })?;
+                    if active.closing || active.contains(&command.id) {
+                        bail!("Coordinator is stopping or the request already has active execution")
+                    }
+                    write()
+                })
+            },
         )
     }
     pub(crate) fn edit_review_checkpoint(
