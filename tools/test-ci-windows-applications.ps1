@@ -19,7 +19,9 @@ $binaryDir=Join-Path $workspace '.validation/windows-applications'
 $checker=Join-Path $PSScriptRoot 'check-windows-application-build.ps1'
 $manifest=& $checker -ApplicationBuildDir $binaryDir -ExpectedSourceCommit $source -ExpectedVersion $version
 $manifestHash=(Get-FileHash -LiteralPath (Join-Path $binaryDir 'application-build.json') -Algorithm SHA256).Hash.ToLowerInvariant()
-$node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+$nodeCommand=@(Get-Command node.exe -CommandType Application -ErrorAction Stop)[0]
+$node=$nodeCommand.Path
+if ($node -isnot [string] -or -not [IO.Path]::IsPathRooted($node) -or -not (Test-Path -LiteralPath $node -PathType Leaf)) { throw 'Hosted Node executable selection is unavailable' }
 $fixture=Join-Path $PSScriptRoot 'test-stored-results.mjs'
 $fixtureHash=(Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant()
 $validation=Join-Path $workspace '.validation'
