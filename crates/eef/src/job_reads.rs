@@ -14,6 +14,8 @@ pub(super) struct Queue {
     slots: Arc<Semaphore>,
     #[cfg(test)]
     started: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    snapshot_queries: std::sync::atomic::AtomicUsize,
 }
 impl Default for Queue {
     fn default() -> Self {
@@ -22,6 +24,8 @@ impl Default for Queue {
             slots: Arc::new(Semaphore::new(CAPACITY)),
             #[cfg(test)]
             started: Default::default(),
+            #[cfg(test)]
+            snapshot_queries: Default::default(),
         }
     }
 }
@@ -73,8 +77,22 @@ impl JobStore {
     /// passed to the worker; cancellation never creates replacement work.
     pub(crate) async fn get_before(self: &Arc<Self>, id: &str, deadline: Instant) -> Result<Plan> {
         let id = id.to_owned();
-        self.read_before(deadline, move |store, _current| store.get(&id))
-            .await
+        self.read_before(deadline, move |store, current| {
+            store.snapshot_current(&id, current)
+        })
+        .await
+    }
+
+    /// A native reader may wait for the journal after its observer has left.
+    /// Recheck under that lock before querying; this grants no new authority.
+    fn snapshot_current(&self, id: &str, current: &dyn Fn() -> bool) -> Result<Plan> {
+        let connection = self.connection.lock().expect("job journal");
+        anyhow::ensure!(current(), "Journal snapshot abandoned before its query");
+        #[cfg(test)]
+        self.reads
+            .snapshot_queries
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        super::read(&connection, id)
     }
 
     pub(crate) async fn stored_result_before(
@@ -86,7 +104,7 @@ impl JobStore {
     ) -> Result<serde_json::Value> {
         command.validate()?;
         self.read_before(deadline, move |store, current| {
-            let plan = store.get(&command.id)?;
+            let plan = store.snapshot_current(&command.id, current)?;
             anyhow::ensure!(
                 current(),
                 "Stored result observation ended before validation"

@@ -170,6 +170,138 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
 
+async fn abandoned_snapshot_checks_after_journal_wait(stored_result: bool) {
+    for cancel in [true, false] {
+        let store = JobStore::in_memory().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let grant_id = uuid::Uuid::new_v4().to_string();
+        let (held, ready) = hold(store.clone());
+        ready.await.unwrap();
+        let reading = store.clone();
+        // Allow the native worker to start even on a busy hosted runner. The
+        // observation still expires while the separate holder owns the lock.
+        let end = Instant::now() + Duration::from_secs(3);
+        let task = tokio::spawn(async move {
+            if stored_result {
+                reading
+                    .stored_result_before(
+                        eefn::request_stored_result::Command { id, grant_id },
+                        None,
+                        uuid::Uuid::new_v4().to_string(),
+                        end,
+                    )
+                    .await
+                    .map(|_| ())
+            } else {
+                reading.get_before(&id, end).await.map(|_| ())
+            }
+        });
+        started(&store).await;
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            tokio::time::sleep(Duration::from_millis(20)),
+        )
+        .await
+        .unwrap();
+        assert!(!task.is_finished());
+        assert_eq!(store.reads.snapshot_queries.load(Ordering::SeqCst), 0);
+        if cancel {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+        } else {
+            let error = tokio::time::timeout(Duration::from_secs(4), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err();
+            assert!(error.to_string().contains("deadline elapsed"));
+        }
+        assert_eq!(
+            store.reads.slots.available_permits(),
+            CAPACITY - 1,
+            "Observer departure cannot release native ownership"
+        );
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while store.reads.slots.available_permits() != CAPACITY {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            store.reads.snapshot_queries.load(Ordering::SeqCst),
+            0,
+            "A contended native snapshot must not query after abandonment"
+        );
+        // The cancelled read did not poison the worker or hide missing rows.
+        let fresh = store
+            .get_before(&uuid::Uuid::new_v4().to_string(), deadline())
+            .await
+            .unwrap_err();
+        assert!(fresh.to_string().contains("Job not found"));
+        assert_eq!(store.reads.snapshot_queries.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn abandoned_get_snapshot_cannot_query_after_a_contended_lock() {
+    abandoned_snapshot_checks_after_journal_wait(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn abandoned_stored_result_snapshot_cannot_query_after_a_contended_lock() {
+    abandoned_snapshot_checks_after_journal_wait(true).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn current_snapshot_preserves_valid_and_corrupt_retained_data() {
+    let store = JobStore::in_memory().unwrap();
+    let plan = TaskPlanner
+        .plan(
+            serde_json::from_value::<Goal>(json!({
+                "description":"Historical snapshot","template":"generate_text",
+                "params":{"prompt":"PRIVATE-retained-source"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let id = plan.plan_id.clone();
+    store.insert(plan).unwrap();
+    let expected = json!(store.get(&id).unwrap());
+    let before = store.with_test_journal_lock(|db| db.total_changes());
+    let read = store.get_before(&id, deadline()).await.unwrap();
+    assert_eq!(json!(read), expected);
+    assert_eq!(store.reads.snapshot_queries.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        store.with_test_journal_lock(|db| db.total_changes()),
+        before
+    );
+    store.with_test_journal_lock(|db| {
+        db.execute(
+            "UPDATE durable_jobs SET plan_json='PRIVATE-corrupt-retained' WHERE job_id=?1",
+            [&id],
+        )
+        .unwrap();
+    });
+    let corrupt_changes = store.with_test_journal_lock(|db| db.total_changes());
+    let refused = store.snapshot_current(&id, &|| false).unwrap_err();
+    assert!(refused.to_string().contains("abandoned before its query"));
+    assert_eq!(store.reads.snapshot_queries.load(Ordering::SeqCst), 1);
+    assert!(store.get_before(&id, deadline()).await.is_err());
+    assert_eq!(store.reads.snapshot_queries.load(Ordering::SeqCst), 2);
+    let retained = store.with_test_journal_lock(|db| {
+        assert_eq!(db.total_changes(), corrupt_changes);
+        db.query_row(
+            "SELECT plan_json FROM durable_jobs WHERE job_id=?1",
+            [&id],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(retained, "PRIVATE-corrupt-retained");
+}
+
 async fn concrete_receipt_fixture(
     exact_receipt: bool,
 ) -> (
