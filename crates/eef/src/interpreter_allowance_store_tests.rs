@@ -1457,3 +1457,198 @@ fn saved_failure_is_observable_before_rpc_delivery_without_restoring_source_or_e
         );
     }
 }
+
+fn saved_settings() -> (tempfile::TempDir, crate::config::Config) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("eef.yaml");
+    std::fs::write(&path, "identity:\n  name: Original\n").unwrap();
+    let config = crate::config::Config::load(Some(&path)).unwrap();
+    (directory, config)
+}
+fn save_unrelated(config: &crate::config::Config, name: &str) {
+    config
+        .edit_for_restart(|saved| {
+            saved["identity"]["name"] = json!(name);
+            Ok(((), true))
+        })
+        .unwrap();
+}
+fn attempts(store: &JobStore) -> usize {
+    store.interpreter_allowance_records().unwrap().0.len()
+}
+
+#[test]
+fn settings_save_after_issuer_read_rolls_back_reservation_and_reuse_needs_no_fence() {
+    let store = JobStore::in_memory().unwrap();
+    let runtime = uuid();
+    let pin = policy(&store, &runtime, limits());
+    let p = permit();
+    let task = input(&store, "input");
+    let (_directory, config) = saved_settings();
+    let (_, stale) = config.saved_with_generation().unwrap();
+    save_unrelated(&config, "Saved after the issuer read");
+    let before = (
+        used(&store),
+        attempts(&store),
+        json!(store.get(&task.snapshot.job_id).unwrap()),
+    );
+    let error = store
+        .reserve_interpreter_allowance_fenced(
+            task.clone(),
+            &pin,
+            &p,
+            &runtime,
+            None,
+            &|commit: &mut dyn FnMut() -> Result<()>| config.unchanged_since(stale, || commit()),
+        )
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("Saved coordinator settings changed"),
+        "{error}"
+    );
+    // The whole transaction rolled back: no attempt, charge or input claim.
+    assert_eq!(
+        (
+            used(&store),
+            attempts(&store),
+            json!(store.get(&task.snapshot.job_id).unwrap())
+        ),
+        before
+    );
+    let (_, fresh) = config.saved_with_generation().unwrap();
+    let created = store
+        .reserve_interpreter_allowance_fenced(
+            task.clone(),
+            &pin,
+            &p,
+            &runtime,
+            None,
+            &|commit: &mut dyn FnMut() -> Result<()>| config.unchanged_since(fresh, || commit()),
+        )
+        .unwrap();
+    assert!(matches!(created, Reservation::New(_)));
+    assert_eq!(attempts(&store), 1);
+    // Retained-receipt reuse is read-only and never consults the fence.
+    let reused = store
+        .reserve_interpreter_allowance_fenced(
+            task,
+            &pin,
+            &p,
+            &runtime,
+            None,
+            &|_: &mut dyn FnMut() -> Result<()>| {
+                anyhow::bail!("Reuse must not reach a commit fence")
+            },
+        )
+        .unwrap();
+    assert!(matches!(reused, Reservation::Existing(_)));
+    assert_eq!(attempts(&store), 1);
+}
+
+#[test]
+fn settings_save_after_issuer_read_leaves_delivery_intent_unwritten() {
+    let store = JobStore::in_memory().unwrap();
+    let runtime = uuid();
+    let pin = policy(&store, &runtime, limits());
+    let p = permit();
+    let reserved = reserve_new(&store, input(&store, "input"), &pin, &p, &runtime);
+    let (_directory, config) = saved_settings();
+    let (_, stale) = config.saved_with_generation().unwrap();
+    save_unrelated(&config, "Saved before delivery intent");
+    let before = json!(store.interpreter_allowance_records().unwrap().0);
+    assert!(
+        store
+            .interpreter_delivery_intent_fenced(
+                &reserved,
+                &p,
+                &runtime,
+                &pin,
+                &|commit: &mut dyn FnMut() -> Result<()>| config
+                    .unchanged_since(stale, || commit()),
+            )
+            .is_err()
+    );
+    assert_eq!(
+        json!(store.interpreter_allowance_records().unwrap().0),
+        before
+    );
+    // Still exactly Reserved: the original reservation can record its intent.
+    store
+        .interpreter_delivery_intent(&reserved, &p, &runtime, &pin)
+        .unwrap();
+    assert_eq!(
+        store.interpreter_allowance_records().unwrap().0[0].phase,
+        Phase::DeliveryIntent
+    );
+}
+
+#[test]
+fn settings_saves_do_not_wait_for_a_reservation_blocked_on_the_journal() {
+    let store = JobStore::in_memory().unwrap();
+    let runtime = uuid();
+    let pin = policy(&store, &runtime, limits());
+    let task = input(&store, "input");
+    let (_directory, config) = saved_settings();
+    let (_, generation) = config.saved_with_generation().unwrap();
+    let (held, release) = std::sync::mpsc::channel::<()>();
+    let (ready, locked) = std::sync::mpsc::channel::<()>();
+    let holder = {
+        let store = store.clone();
+        std::thread::spawn(move || {
+            store.with_test_journal_lock(|_| {
+                ready.send(()).unwrap();
+                let _ = release.recv_timeout(Duration::from_secs(15));
+            })
+        })
+    };
+    locked.recv().unwrap();
+    let (started, entered) = std::sync::mpsc::channel::<()>();
+    let reserving = {
+        let store = store.clone();
+        let config = config.clone();
+        let runtime = runtime.clone();
+        let pin = pin.clone();
+        std::thread::spawn(move || {
+            let p = permit();
+            started.send(()).unwrap();
+            store.reserve_interpreter_allowance_fenced(
+                task,
+                &pin,
+                &p,
+                &runtime,
+                None,
+                &|commit: &mut dyn FnMut() -> Result<()>| {
+                    config.unchanged_since(generation, || commit())
+                },
+            )
+        })
+    };
+    entered.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!reserving.is_finished());
+    // The reservation holds no settings fence while it waits for the journal.
+    let (saved, done) = std::sync::mpsc::channel();
+    let saving = {
+        let config = config.clone();
+        std::thread::spawn(move || {
+            save_unrelated(&config, "Saved while reservation waits");
+            saved.send(()).unwrap();
+        })
+    };
+    done.recv_timeout(Duration::from_secs(3))
+        .expect("A settings save waited for the journal");
+    saving.join().unwrap();
+    held.send(()).unwrap();
+    holder.join().unwrap();
+    let error = reserving.join().unwrap().err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("Saved coordinator settings changed"),
+        "{error}"
+    );
+    assert_eq!(attempts(&store), 0);
+}

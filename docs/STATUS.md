@@ -3,6 +3,27 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Interpreter allowance settings fence: source verification pending
+
+Development stops interpreter allowance reservation, delivery intent and
+continuation currency, and the routing policy preview, from holding the
+configuration edit fence across journal work. Each reads saved authentication
+and its save generation under that fence and releases it. A new reservation or
+delivery intent commits inside its existing journal transaction only if no
+saved-settings write began since; otherwise the whole transaction rolls back.
+Read-only continuation and routing observations become stale instead of holding
+the fence. Retained-receipt reuse never reaches the commit fence. A concurrent
+settings save can wait for one already journal-locked commit, not for journal
+contention.
+
+Three rollback, read-only reuse and contention regressions require fresh full
+hosted verification. These phases still run their journal work on the calling
+async task; offloading them needs broker-side uncertainty handling and is
+separate. Interpreter result application and retained-result recovery also hold
+active admission and remain with finite execution lifecycle work. This is an
+implemented development path, not accepted source, general runtime
+responsiveness, physical or release acceptance.
+
 ## Interpretation claim and promotion: source verification pending
 
 Development moves origin interpretation claim and promotion off async workers
@@ -21,7 +42,7 @@ issuance paths remain open. This is an implemented development path, not
 accepted source, general runtime responsiveness, physical or release acceptance.
 See [claim and promotion journal phases](INTERPRETATION.md#claim-and-promotion-journal-phases-development).
 
-## Owner interpreter policy commands: source verification pending
+## Owner interpreter policy commands: source accepted at cd6243d
 
 Development moves the owner policy API (Show, List, Approve with its initial
 receipt lookup, receipt reuse and Revoke) off async workers to a dedicated
@@ -33,14 +54,15 @@ shared quota, generations and revocation reserves are unchanged. A possible late
 SQLite commit stays unconfirmed, and committed changes still wake policy
 observers after the requester leaves.
 
-Five contention, settings-race, cancellation and late-write regressions require
-fresh full hosted verification. Other synchronous configuration callers,
-including routing and allowance commands, still hold the edit fence across their
-own journal work. This is an implemented development path, not accepted source,
-general runtime responsiveness, physical or release acceptance. See
+Five contention, settings-race, cancellation and late-write regressions pass in
+the [cd6243d source matrix](https://github.com/eepyfishy/eef/actions/runs/46435952134),
+with a matching [normal-application run](https://github.com/eepyfishy/eef/actions/runs/46435969139).
+Allowance and routing settings callers are handled in the pending entry above.
+This is accepted source, not general runtime responsiveness, physical or release
+acceptance. See
 [owner interpreter policy](INTERPRETER-POLICIES.md#owner-command-journal-phases).
 
-## Concrete authoring journal phases: source verification pending
+## Concrete authoring journal phases: source accepted at cd6243d
 
 Development moves initial retained lookups for ordinary and typed media requests,
 fresh concrete review persistence and post-compilation snapshot reads to bounded
@@ -50,9 +72,11 @@ All-observer abandonment is final for that flight. No completed cache, authority
 grant or execution is shared. Fresh writers reuse checked admission and the
 atomic write-entry fence; a possible late SQLite commit stays unconfirmed.
 
-Nine contention/lifetime regressions and unchanged native load gates require
-fresh full hosted verification. This is an implemented development path, not
-accepted source, general runtime responsiveness, physical or release acceptance.
+Nine contention/lifetime regressions and unchanged native load gates pass in
+the [9b8b56f source matrix](https://github.com/eepyfishy/eef/actions/runs/46382050951)
+and again in the cd6243d matrix. The first c51d8ee run failed two fixture setups
+and remains failed history. This is accepted source, not general runtime
+responsiveness, physical or release acceptance.
 See [the phase contract](CONCRETE-AUTHORING-JOURNAL.md).
 
 ## Saved finite results: source and matching application checkpoint

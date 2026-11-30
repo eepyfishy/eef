@@ -171,6 +171,20 @@ impl Runtime {
     }
 }
 
+/// Current issuer from saved authentication, with the save generation it was
+/// read under. The configuration edit fence is released before returning, so
+/// callers never hold it across journal waits; they recheck the generation
+/// with `Config::unchanged_since` around the decisive read or commit.
+pub(crate) fn saved_issuer(
+    config: &crate::config::Config,
+    applied: &eefn::authentication::AuthenticationPolicy,
+) -> Result<(Option<String>, u64)> {
+    let (saved, generation) = config.saved_with_generation()?;
+    let settings =
+        eefn::authentication::AuthenticationPolicy::parse(saved.pointer("/node/authentication"))?;
+    Ok((current_issuer(applied, &settings)?, generation))
+}
+
 pub(crate) fn current_issuer(
     applied: &eefn::authentication::AuthenticationPolicy,
     saved: &eefn::authentication::AuthenticationPolicy,

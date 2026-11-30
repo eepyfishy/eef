@@ -183,15 +183,15 @@ pub fn confirmed(value: &Value, command: &Options, runtime: &str) -> bool {
     })
 }
 fn current_policy(runtime: &Runtime) -> Result<Authorization> {
-    runtime.config.edit_for_restart(|saved| {
-        let settings = eefn::authentication::AuthenticationPolicy::parse(
-            saved.pointer("/node/authentication"),
-        )?;
-        let issuer = crate::interpreter_policy::current_issuer(
-            runtime.node_server.authentication_policy(),
-            &settings,
-        )?
-        .context("Apply private authentication settings before resolving an interpreter")?;
+    // Read-only preview: the settings fence is released before the journal
+    // read, and a save that began meanwhile makes this observation stale.
+    let (issuer, generation) = crate::interpreter_policy::saved_issuer(
+        &runtime.config,
+        runtime.node_server.authentication_policy(),
+    )?;
+    let issuer =
+        issuer.context("Apply private authentication settings before resolving an interpreter")?;
+    let record = {
         let value = runtime.engine.store.interpreter_policy_command(
             eefn::interpreter_policy::Command::Show { id: None },
             runtime.runtime_id(),
@@ -212,8 +212,9 @@ fn current_policy(runtime: &Runtime) -> Result<Authorization> {
             ),
             "Interpreter policy is revoked, expired, superseded or bound to another issuer"
         );
-        Ok((record, false))
-    })
+        record
+    };
+    runtime.config.unchanged_since(generation, || Ok(record))
 }
 
 pub(crate) async fn resolve(

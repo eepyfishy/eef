@@ -207,7 +207,7 @@ impl Config {
             .map_err(|_| anyhow::anyhow!("configuration save fence unavailable"))?;
         if *saves != generation {
             bail!(
-                "Saved coordinator settings changed during interpreter approval; inspect before approving again"
+                "Saved coordinator settings changed during this interpreter checkpoint; inspect before trying again"
             )
         }
         let result = write();

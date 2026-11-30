@@ -121,6 +121,21 @@ fn snapshot(connection: &Connection) -> Result<(Vec<Record>, BTreeMap<String, Ac
     }
     Ok((records, accounts))
 }
+/// Commit inside the caller's fence. Any refusal before the commit drops the
+/// transaction, which rolls back every staged change.
+fn commit_once(
+    transaction: rusqlite::Transaction<'_>,
+    fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+) -> Result<()> {
+    let mut pending = Some(transaction);
+    fence(&mut || -> Result<()> {
+        pending
+            .take()
+            .context("Interpreter checkpoint commit already attempted")?
+            .commit()?;
+        Ok(())
+    })
+}
 pub(super) fn validate_all(connection: &Connection) -> Result<()> {
     snapshot(connection).map(|_| ())
 }
@@ -472,6 +487,26 @@ impl JobStore {
         runtime: &str,
         maximum_execution_ms: Option<u64>,
     ) -> Result<Reservation> {
+        self.reserve_interpreter_allowance_fenced(
+            task,
+            pin,
+            permit,
+            runtime,
+            maximum_execution_ms,
+            &|commit: &mut dyn FnMut() -> Result<()>| commit(),
+        )
+    }
+    /// The new reservation commits only inside `fence`; a refusal there rolls
+    /// the whole transaction back. Retained-receipt reuse never calls it.
+    pub(crate) fn reserve_interpreter_allowance_fenced(
+        &self,
+        task: Task,
+        pin: &PolicyPin,
+        permit: &Permit,
+        runtime: &str,
+        maximum_execution_ms: Option<u64>,
+        fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<Reservation> {
         if maximum_execution_ms.is_some_and(|v| !(1..=eefn::grants::MAX_DURATION_MS).contains(&v)) {
             bail!("Invalid caller interpreter execution ceiling")
         }
@@ -681,7 +716,7 @@ impl JobStore {
         if changed {
             transaction.execute("UPDATE durable_jobs SET plan_json=?2,updated_ms=?3,reserved_bytes=?4 WHERE job_id=?1",params![source.plan_id,source_json,i64::try_from(source.updated_at_ms)?,i64::try_from(reserve(&source))?])?;
         }
-        transaction.commit()?;
+        commit_once(transaction, fence)?;
         Ok(Reservation::New(reserved))
     }
     pub(crate) fn interpreter_delivery_intent(
@@ -690,6 +725,23 @@ impl JobStore {
         permit: &Permit,
         runtime: &str,
         pin: &PolicyPin,
+    ) -> Result<Dispatch> {
+        self.interpreter_delivery_intent_fenced(
+            reserved,
+            permit,
+            runtime,
+            pin,
+            &|commit: &mut dyn FnMut() -> Result<()>| commit(),
+        )
+    }
+    /// Delivery intent commits only inside `fence`; a refusal rolls it back.
+    pub(crate) fn interpreter_delivery_intent_fenced(
+        &self,
+        reserved: &Reserved,
+        permit: &Permit,
+        runtime: &str,
+        pin: &PolicyPin,
+        fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<Dispatch> {
         let mut connection = self.connection.lock().expect("job journal");
         let transaction =
@@ -714,7 +766,7 @@ impl JobStore {
         record.revision = 2;
         record.delivery_at_ms = Some(now);
         update_record(&transaction, old, &record)?;
-        transaction.commit()?;
+        commit_once(transaction, fence)?;
         Ok(Dispatch {
             grant: record.binding.grant,
             deadline: reserved.deadline,
