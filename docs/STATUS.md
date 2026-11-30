@@ -3,6 +3,23 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Interpreter result settings fence: source verification pending
+
+Development stops live interpreter result application and explicit
+retained-result recovery from holding the configuration edit fence across
+journal work. Each compares the issuer in saved authentication with its permit
+or origin session under that fence and releases it. The source checkpoint, or a
+new recovery receipt with its source mutation, is written only if no
+saved-settings write began since; otherwise nothing is written. A refused live
+result is retired through its existing drop path without a second model call.
+Reusing an existing recovery receipt never reaches the write fence.
+
+Three refusal, reuse and contention regressions require fresh full hosted
+verification. Both paths still hold active admission across their journal
+checkpoint and run it on the calling async task; that remains with finite
+execution lifecycle work. This is an implemented development path, not accepted
+source, general runtime responsiveness, physical or release acceptance.
+
 ## Interpreter allowance settings fence: source verification pending
 
 Development stops interpreter allowance reservation, delivery intent and
@@ -19,8 +36,8 @@ contention.
 Three rollback, read-only reuse and contention regressions require fresh full
 hosted verification. These phases still run their journal work on the calling
 async task; offloading them needs broker-side uncertainty handling and is
-separate. Interpreter result application and retained-result recovery also hold
-active admission and remain with finite execution lifecycle work. This is an
+separate. Interpreter result application and retained-result recovery are
+handled in the pending entry above. This is an
 implemented development path, not accepted source, general runtime
 responsiveness, physical or release acceptance.
 

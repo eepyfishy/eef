@@ -72,8 +72,12 @@ reservation or delivery intent commits within its existing journal transaction
 only if no saved-settings write began after that read; otherwise the whole
 transaction rolls back and nothing is charged, claimed or recorded. Retained
 reservations are reused without reaching that commit. Continuation currency is
-read-only and is refused as stale if a save began meanwhile. These phases still
-perform journal work on their calling task.
+read-only and is refused as stale if a save began meanwhile. Live result
+application and explicit retained-result recovery use the same recheck: the
+source checkpoint or new recovery receipt is written only if no save began after
+the issuer check, and receipt reuse never reaches it. These phases still perform
+journal work on their calling task, and result application and recovery still
+hold active admission while they do.
 
 ## Delivery and recovery
 

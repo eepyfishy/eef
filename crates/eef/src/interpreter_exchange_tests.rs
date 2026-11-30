@@ -782,6 +782,7 @@ async fn rejected_source_edit_is_atomic_and_keeps_the_original_live_completion_u
             plan.status = crate::task::PlanStatus::Cancelled;
             anyhow::bail!("Source edit rejected before saving")
         },
+        &|write: &mut dyn FnMut() -> anyhow::Result<()>| write(),
     );
     assert_eq!(
         rejected.unwrap_err().to_string(),
@@ -802,6 +803,125 @@ async fn rejected_source_edit_is_atomic_and_keeps_the_original_live_completion_u
         eefn::request_interpretation::State::Promoted
     );
     assert_eq!(f.model.calls.load(Ordering::SeqCst), 1);
+    f.close().await;
+}
+
+fn save_unrelated_settings(config: &crate::config::Config) {
+    config
+        .edit_for_restart(|saved| {
+            saved["update"]["policy"] = json!("off");
+            Ok(((), true))
+        })
+        .unwrap();
+}
+
+/// A refused checkpoint writes nothing; the original completion's existing
+/// drop path retires source ownership. No promotion and no second model call.
+async fn assert_retired_without_promotion(f: &Fixture, task: &Task) {
+    f.runtime()
+        .engine
+        .store
+        .wait_workload_finalizations_async()
+        .await
+        .unwrap();
+    let saved = f.runtime().engine.store.get(&task.snapshot.job_id).unwrap();
+    assert!(saved.request_review.is_none() && saved.tasks.is_empty() && saved.approval.is_none());
+    assert_eq!(
+        saved.input_interpretation.unwrap().state,
+        eefn::request_interpretation::State::Unknown
+    );
+    assert_eq!(f.model.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn settings_save_after_issuer_check_leaves_the_result_unapplied_without_reinference() {
+    let f = Fixture::new().await;
+    let task = f.task("initial").await;
+    let parties = f.participants().await;
+    let Exchange::Completed(completed) = f
+        .runtime()
+        .exchange_interpreter(task.clone(), f.pin.clone(), &parties)
+        .await
+        .unwrap()
+    else {
+        panic!("Missing completion")
+    };
+    let config = f.runtime().config.clone();
+    let error = f
+        .runtime()
+        .apply_interpreter_completion_observed(completed, || save_unrelated_settings(&config))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("Saved coordinator settings changed"),
+        "{error:#}"
+    );
+    assert_retired_without_promotion(&f, &task).await;
+    f.close().await;
+}
+
+#[tokio::test]
+async fn settings_saves_do_not_wait_for_a_result_application_blocked_on_the_journal() {
+    let f = Fixture::new().await;
+    let task = f.task("initial").await;
+    let parties = f.participants().await;
+    let Exchange::Completed(completed) = f
+        .runtime()
+        .exchange_interpreter(task.clone(), f.pin.clone(), &parties)
+        .await
+        .unwrap()
+    else {
+        panic!("Missing completion")
+    };
+    let (checked, issuer_checked) = std::sync::mpsc::channel::<()>();
+    let (proceed, may_proceed) = std::sync::mpsc::channel::<()>();
+    // Once the issuer is checked, hold the journal, then save settings while
+    // the application waits for it. The save must not wait for the journal.
+    let observer = {
+        let store = f.runtime().engine.store.clone();
+        let config = f.runtime().config.clone();
+        std::thread::spawn(move || {
+            issuer_checked.recv().unwrap();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let (locked, holding) = std::sync::mpsc::channel::<()>();
+            let holder = std::thread::spawn(move || {
+                store.with_test_journal_lock(|_| {
+                    locked.send(()).unwrap();
+                    let _ = released.recv_timeout(Duration::from_secs(15));
+                })
+            });
+            holding.recv().unwrap();
+            proceed.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            let (saved, done) = std::sync::mpsc::channel();
+            let saving = std::thread::spawn(move || {
+                save_unrelated_settings(&config);
+                saved.send(()).unwrap();
+            });
+            let prompt = done.recv_timeout(Duration::from_secs(3)).is_ok();
+            release.send(()).unwrap();
+            holder.join().unwrap();
+            saving.join().unwrap();
+            prompt
+        })
+    };
+    let error = f
+        .runtime()
+        .apply_interpreter_completion_observed(completed, move || {
+            checked.send(()).unwrap();
+            may_proceed.recv().unwrap();
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        observer.join().unwrap(),
+        "A settings save waited for the journal"
+    );
+    assert!(
+        format!("{error:#}").contains("Saved coordinator settings changed"),
+        "{error:#}"
+    );
+    assert_retired_without_promotion(&f, &task).await;
     f.close().await;
 }
 

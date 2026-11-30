@@ -776,6 +776,66 @@ async fn interpreter_recovery_write_failure_is_atomic_and_explicit_retry_never_r
 }
 
 #[tokio::test]
+async fn settings_save_after_issuer_check_refuses_recovery_atomically_and_retry_needs_no_inference()
+{
+    let f = Fixture::new().await;
+    let (_, _, command) = retained(&f, "initial").await;
+    let before = f.runtime().engine.store.get(&command.id).unwrap();
+    let ledger = f
+        .runtime()
+        .engine
+        .store
+        .interpreter_allowance_records()
+        .unwrap();
+    let config = f.runtime().config.clone();
+    let error = f
+        .runtime()
+        .recover_interpreter_result_observed(&command, &origin(&f).await, || {
+            super::save_unrelated_settings(&config)
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("Saved coordinator settings changed"),
+        "{error:#}"
+    );
+    // No receipt or source mutation was written, and the evidence is intact.
+    assert_eq!(
+        json!(f.runtime().engine.store.get(&command.id).unwrap()),
+        json!(before)
+    );
+    assert_eq!(
+        json!(
+            f.runtime()
+                .engine
+                .store
+                .interpreter_allowance_records()
+                .unwrap()
+        ),
+        json!(ledger)
+    );
+    let (saved, reused) = f
+        .runtime()
+        .recover_interpreter_result(&command, &origin(&f).await)
+        .await
+        .unwrap();
+    assert!(!reused && saved.interpreter_recoveries.len() == 1);
+    // A retained receipt is reused without reaching the settings fence: a
+    // save that began after the issuer check does not refuse the reuse.
+    let (history, reused) = f
+        .runtime()
+        .recover_interpreter_result_observed(&command, &origin(&f).await, || {
+            super::save_unrelated_settings(&config)
+        })
+        .await
+        .unwrap();
+    assert!(reused);
+    assert_eq!(json!(history), json!(saved));
+    assert_eq!(f.model.calls.load(Ordering::SeqCst), 1);
+    f.close().await;
+}
+
+#[tokio::test]
 async fn interpreter_recovery_full_storage_preserves_source_evidence_and_charges() {
     let f = Fixture::with_limits(Default::default(), Some(1024 * 1024)).await;
     let (_, _, command) = retained(&f, "initial").await;

@@ -13,9 +13,11 @@ impl JobStore {
         capabilities: &[String],
         unavailable: bool,
         edit: impl FnOnce(&mut Plan) -> Result<bool>,
+        fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<(Plan, bool)> {
         let reused = std::cell::Cell::new(false);
-        let plan = self.edit_with_precondition(
+        // A new receipt is written only inside `fence`; reuse never reaches it.
+        let plan = self.edit_with_precondition_fenced(
             &command.id,
             "Explicit retained interpreter result recovered; no inference or execution authorized",
             None,
@@ -53,6 +55,8 @@ impl JobStore {
                 plan.interpreter_recoveries.push(recovery);
                 Ok(true)
             },
+            || Ok(()),
+            |write: &mut dyn FnMut() -> Result<()>| fence(write),
         )?;
         Ok((plan, reused.get()))
     }

@@ -1146,6 +1146,7 @@ impl TaskEngine {
         pin: &crate::interpreter_allowance::PolicyPin,
         completed: &crate::interpreter_allowance::Record,
         edit: impl FnOnce(&mut Plan) -> Result<bool>,
+        fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<Plan> {
         let active = self.active.lock().expect("active jobs");
         if active.closing {
@@ -1156,7 +1157,7 @@ impl TaskEngine {
         registration.check(&reserved.record.binding.grant.job_id)?;
         self.store.require_workload_reporting()?;
         self.store
-            .commit_interpreter_result(reserved, permit, runtime, pin, completed, edit)
+            .commit_interpreter_result(reserved, permit, runtime, pin, completed, edit, fence)
     }
     pub(crate) fn interpreter_recovery_source(
         &self,
@@ -1183,6 +1184,7 @@ impl TaskEngine {
         original: &crate::interpreter_allowance::Record,
         capabilities: &[String],
         edit: impl FnOnce(&mut Plan) -> Result<bool>,
+        fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<(Plan, bool)> {
         let active = self.active.lock().expect("active jobs");
         self.store.commit_interpreter_recovery(
@@ -1193,6 +1195,7 @@ impl TaskEngine {
             capabilities,
             active.closing || active.contains(&command.id),
             edit,
+            fence,
         )
     }
     pub(crate) fn edit_review_checkpoint(

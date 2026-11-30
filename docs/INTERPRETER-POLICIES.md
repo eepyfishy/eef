@@ -90,9 +90,9 @@ is not isolation of all settings I/O. Read-only receipt reuse, inspection and
 revocation still need no current issuer, provider or model.
 
 The five-second bound is per native phase, not a whole-workflow deadline. Other
-synchronous callers of the configuration edit fence, such as interpreter result
-application and retained-result recovery, still hold it across their own journal
-work. Allowance and routing phases use the same save-generation recheck instead.
+interpreter phases (allowance, routing, result application and retained-result
+recovery) no longer hold the configuration edit fence across journal work; they
+use the same save-generation recheck instead.
 
 ## Use in network interpretation
 

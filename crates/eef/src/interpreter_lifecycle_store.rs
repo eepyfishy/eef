@@ -31,8 +31,11 @@ impl JobStore {
         pin: &PolicyPin,
         completed: &Record,
         edit: impl FnOnce(&mut Plan) -> Result<bool>,
+        fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<Plan> {
-        self.edit_with_precondition(
+        // The source write happens inside `fence`; a refusal there leaves the
+        // journal unchanged.
+        self.edit_with_precondition_fenced(
             &reserved.record.binding.grant.job_id,
             "Interpreter result checkpoint; no execution authorized",
             None,
@@ -63,6 +66,8 @@ impl JobStore {
                 source_matches(plan, &record, true)
             },
             edit,
+            || Ok(()),
+            |write: &mut dyn FnMut() -> Result<()>| fence(write),
         )
     }
     pub(crate) fn interpreter_continuation_current(

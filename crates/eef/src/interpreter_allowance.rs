@@ -535,7 +535,7 @@ impl crate::Runtime {
     }
     /// Saved authentication must still name the permit's issuer. Returns the
     /// save generation for the later recheck; holds no fence on return.
-    fn saved_issuer_matches(&self, permit: &Permit, changed: &str) -> Result<u64> {
+    pub(crate) fn saved_issuer_matches(&self, permit: &Permit, changed: &str) -> Result<u64> {
         let (issuer, generation) = crate::interpreter_policy::saved_issuer(
             &self.config,
             self.node_server.authentication_policy(),

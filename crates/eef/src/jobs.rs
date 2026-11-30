@@ -651,7 +651,10 @@ impl JobStore {
                 Ok(changed)
             },
             current,
-            before_write,
+            |write: &mut dyn FnMut() -> Result<()>| {
+                before_write()?;
+                write()
+            },
         )?;
         Ok((plan, changed))
     }
@@ -714,11 +717,12 @@ impl JobStore {
             check,
             edit,
             current,
-            || Ok(()),
+            |write: &mut dyn FnMut() -> Result<()>| write(),
         )
     }
-    /// `before_write` runs once, after the final currency check and immediately
-    /// before the durable update; a refusal there leaves the journal unchanged.
+    /// `gate` runs once, after the final currency check, and must call `write`
+    /// to perform the durable update inside it. A refusal before calling it
+    /// leaves the journal unchanged; a gate that never calls it is refused.
     fn edit_with_precondition_fenced(
         &self,
         id: &str,
@@ -729,7 +733,7 @@ impl JobStore {
         check: impl FnOnce(&Connection, &Plan) -> Result<()>,
         edit: impl FnOnce(&mut Plan) -> Result<bool>,
         current: impl Fn() -> Result<()>,
-        before_write: impl FnOnce() -> Result<()>,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<Plan> {
         let connection = self.connection.lock().expect("job journal");
         current()?;
@@ -800,16 +804,22 @@ impl JobStore {
         let encoded = serde_json::to_string(&plan)?;
         self.check_size(&connection, id, encoded.len(), reserve(&plan))?;
         current()?;
-        before_write()?;
-        connection.execute(
-            "UPDATE durable_jobs SET plan_json=?2,updated_ms=?3,reserved_bytes=?4 WHERE job_id=?1",
-            params![
-                id,
-                encoded,
-                i64::try_from(plan.updated_at_ms)?,
-                i64::try_from(reserve(&plan))?
-            ],
-        )?;
+        let updated_ms = i64::try_from(plan.updated_at_ms)?;
+        let reserved_bytes = i64::try_from(reserve(&plan))?;
+        let mut attempted = false;
+        gate(&mut || -> Result<()> {
+            if std::mem::replace(&mut attempted, true) {
+                bail!("Journal checkpoint write already attempted")
+            }
+            connection.execute(
+                "UPDATE durable_jobs SET plan_json=?2,updated_ms=?3,reserved_bytes=?4 WHERE job_id=?1",
+                params![id, encoded, updated_ms, reserved_bytes],
+            )?;
+            Ok(())
+        })?;
+        if !attempted {
+            bail!("Journal checkpoint write was not attempted")
+        }
         self.source_changes
             .send_modify(|revision| *revision = revision.wrapping_add(1));
         Ok(plan)

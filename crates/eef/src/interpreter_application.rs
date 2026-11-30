@@ -171,6 +171,16 @@ impl Runtime {
     /// fenced through the same journal write. Failure retires source ownership
     /// through Completion's existing drop path; it never retries inference.
     pub(crate) async fn apply_interpreter_completion(&self, completed: Completion) -> Result<Plan> {
+        self.apply_interpreter_completion_observed(completed, || {})
+            .await
+    }
+    /// `after_issuer_check` runs once the saved issuer was read and its fence
+    /// released, immediately before the journal checkpoint (a test seam).
+    pub(crate) async fn apply_interpreter_completion_observed(
+        &self,
+        completed: Completion,
+        after_issuer_check: impl FnOnce(),
+    ) -> Result<Plan> {
         completed.continuation.check()?;
         let record = completed.record();
         let (task, mutation) = self.prepare_interpreter_mutation(record).await?;
@@ -206,29 +216,26 @@ impl Runtime {
                     capabilities,
                 )?;
                 permit.validate(&task)?;
-                self.config.edit_for_restart(|saved| {
-                    let settings = eefn::authentication::AuthenticationPolicy::parse(
-                        saved.pointer("/node/authentication"),
-                    )?;
-                    let issuer = crate::interpreter_policy::current_issuer(
-                        self.node_server.authentication_policy(),
-                        &settings,
-                    )?;
-                    ensure!(
-                        issuer.as_deref() == Some(permit.issuer.as_str()),
-                        "Interpreter authentication changed before source checkpoint"
-                    );
-                    let plan = self.engine.commit_interpreter_result(
-                        completed.continuation.registration()?,
-                        &completed.continuation.reserved,
-                        &permit,
-                        self.runtime_id(),
-                        &pin,
-                        record,
-                        |plan| mutation.apply(plan, &completed.continuation.reserved, &task),
-                    )?;
-                    Ok((plan, false))
-                })
+                let generation = self.saved_issuer_matches(
+                    &permit,
+                    "Interpreter authentication changed before source checkpoint",
+                )?;
+                after_issuer_check();
+                // The settings fence is not held across the journal wait. The
+                // source checkpoint is written only if no saved-settings write
+                // began since the issuer check.
+                self.engine.commit_interpreter_result(
+                    completed.continuation.registration()?,
+                    &completed.continuation.reserved,
+                    &permit,
+                    self.runtime_id(),
+                    &pin,
+                    record,
+                    |plan| mutation.apply(plan, &completed.continuation.reserved, &task),
+                    &|write: &mut dyn FnMut() -> Result<()>| {
+                        self.config.unchanged_since(generation, || write())
+                    },
+                )
             })
             .await
     }

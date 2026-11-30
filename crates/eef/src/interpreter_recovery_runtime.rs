@@ -32,6 +32,17 @@ impl Runtime {
         command: &Command,
         origin: &eefn::interpreter_service::Session,
     ) -> Result<(Plan, bool)> {
+        self.recover_interpreter_result_observed(command, origin, || {})
+            .await
+    }
+    /// `after_issuer_check` runs once the saved issuer was read and its fence
+    /// released, immediately before the journal checkpoint (a test seam).
+    pub(crate) async fn recover_interpreter_result_observed(
+        &self,
+        command: &Command,
+        origin: &eefn::interpreter_service::Session,
+        after_issuer_check: impl FnOnce(),
+    ) -> Result<(Plan, bool)> {
         command.validate()?;
         ensure!(origin.is_fresh(), "Interpreter recovery origin is stale");
         let source = self.engine.store.get(&command.id)?;
@@ -77,31 +88,32 @@ impl Runtime {
                             && current.runtime_id() == origin.runtime_id(),
                         "Interpreter recovery origin session changed"
                     );
-                    self.config.edit_for_restart(|saved| {
-                        let policy = eefn::authentication::AuthenticationPolicy::parse(
-                            saved.pointer("/node/authentication"),
-                        )?;
-                        let issuer = crate::interpreter_policy::current_issuer(
-                            self.node_server.authentication_policy(),
-                            &policy,
-                        )?;
-                        ensure!(
-                            issuer.as_deref() == Some(current.issuer_id()),
-                            "Interpreter recovery authentication changed"
-                        );
-                        let result = self.engine.commit_interpreter_recovery(
-                            command,
-                            current.node_id(),
-                            &original,
-                            &capabilities,
-                            |plan| {
-                                mutation
-                                    .context("Recovery source decision changed")?
-                                    .apply_recovered(plan, &task, &original)
-                            },
-                        )?;
-                        Ok((result, false))
-                    })
+                    let (issuer, generation) = crate::interpreter_policy::saved_issuer(
+                        &self.config,
+                        self.node_server.authentication_policy(),
+                    )?;
+                    ensure!(
+                        issuer.as_deref() == Some(current.issuer_id()),
+                        "Interpreter recovery authentication changed"
+                    );
+                    after_issuer_check();
+                    // No settings fence across the journal wait: a new receipt
+                    // is written only if no saved-settings write began since.
+                    // Reusing an existing receipt never reaches the fence.
+                    self.engine.commit_interpreter_recovery(
+                        command,
+                        current.node_id(),
+                        &original,
+                        &capabilities,
+                        |plan| {
+                            mutation
+                                .context("Recovery source decision changed")?
+                                .apply_recovered(plan, &task, &original)
+                        },
+                        &|write: &mut dyn FnMut() -> Result<()>| {
+                            self.config.unchanged_since(generation, || write())
+                        },
+                    )
                 },
             )
             .await
