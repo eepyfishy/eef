@@ -11,6 +11,23 @@ hash-verified LLVM-MinGW download. It checks Windows product metadata, executabl
 versions with only packaged runtime DLLs available, and the stub's compiler DLL
 imports. Build output discovery follows Cargo metadata.
 
+After building, the workflow runs the unchanged model-free stored-result command
+fixture against those applications on the hosted runner. It covers independently
+paired input/execution nodes, one owner-approved system.info grant, saved output
+with the executor offline, coordinator restart and an independent offline ledger
+read. The child PATH excludes compiler directories; the supplied runtime DLLs
+must suffice. The existing manifest checker verifies every payload before and
+afterward, and a scoped process observation confirms owned applications exited.
+
+This avoids downloading another binary copy onto a low-storage development PC.
+A bounded metadata proof is written to the job log; private pairing data and
+native output stay in runner-local files and are not application artifacts.
+The command refuses outside GitHub Actions and preserves its first attempt on
+failure rather than rerunning a consumed fixture. This is matching application
+behavior on two logical nodes on one hosted PC, not physical two-PC, Defender,
+installer, model-quality or stable-release acceptance. Require actual successful
+changed-source CI evidence before claiming the new verification step passed.
+
 The three-day artifact contains only those executables, required compiler runtime
 DLLs and `application-build.json`, which records source, toolchain and file
 digests. It excludes the compiler cache and Python/model downloads. This avoids

@@ -26,6 +26,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      # Reuse the pinned Node version used by core verification.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
       - name: Install the pinned gnullvm compiler
         shell: pwsh
         run: |
@@ -36,6 +41,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & ./tools/build-ci-windows-applications.ps1 -Toolchain '1.98.1-x86_64-pc-windows-gnullvm' -ExpectedSourceCommit '${{ github.sha }}'
+      - name: Verify public commands with normal Windows applications (hosted only)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tools/test-ci-windows-applications.ps1 -ExpectedSourceCommit '${{ github.sha }}'
       # Official actions/upload-artifact v6, resolved from its upstream tag.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
