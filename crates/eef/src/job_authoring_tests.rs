@@ -162,6 +162,7 @@ async fn authoring_lookup_shares_bounded_observers_while_general_readers_are_ful
 async fn abandoned_authoring_lookup_cannot_resurrect_query_or_keep_idle_journal() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("authoring.db");
+    drop(rusqlite::Connection::open(&path).unwrap());
     let store = JobStore::open(&path, 20, 1024 * 1024).unwrap();
     let origin = context("origin");
     let held = hold(store.clone()).await;
@@ -352,6 +353,7 @@ async fn concrete_review_closing_remains_responsive_while_journal_is_held() {
 async fn concrete_review_entered_sqlite_write_is_unknown_and_can_commit_once_later() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("write.db");
+    drop(rusqlite::Connection::open(&path).unwrap());
     let store = JobStore::open(&path, 20, 1024 * 1024).unwrap();
     let owner = engine(store.clone());
     let changes = store.with_test_journal_lock(|db| db.total_changes());
