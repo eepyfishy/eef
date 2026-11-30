@@ -519,28 +519,32 @@ impl crate::Runtime {
         let permit = self
             .current_interpreter_permit(&reserved.record.task()?, participants)
             .await?;
-        self.config.edit_for_restart(|saved| {
-            let settings = eefn::authentication::AuthenticationPolicy::parse(
-                saved.pointer("/node/authentication"),
-            )?;
-            let issuer = crate::interpreter_policy::current_issuer(
-                self.node_server.authentication_policy(),
-                &settings,
-            )?;
-            ensure!(
-                issuer.as_deref() == Some(permit.issuer.as_str()),
-                "Interpreter authentication changed during continuation"
-            );
-            Ok((
-                self.engine.store.interpreter_continuation_current(
-                    reserved,
-                    &permit,
-                    self.runtime_id(),
-                    pin,
-                )?,
-                false,
-            ))
-        })
+        let generation = self.saved_issuer_matches(
+            &permit,
+            "Interpreter authentication changed during continuation",
+        )?;
+        // Read-only currency: no settings fence across the journal read; a save
+        // that began meanwhile makes this observation stale instead.
+        let record = self.engine.store.interpreter_continuation_current(
+            reserved,
+            &permit,
+            self.runtime_id(),
+            pin,
+        )?;
+        self.config.unchanged_since(generation, || Ok(record))
+    }
+    /// Saved authentication must still name the permit's issuer. Returns the
+    /// save generation for the later recheck; holds no fence on return.
+    fn saved_issuer_matches(&self, permit: &Permit, changed: &str) -> Result<u64> {
+        let (issuer, generation) = crate::interpreter_policy::saved_issuer(
+            &self.config,
+            self.node_server.authentication_policy(),
+        )?;
+        ensure!(
+            issuer.as_deref() == Some(permit.issuer.as_str()),
+            "{changed}"
+        );
+        Ok(generation)
     }
     pub(crate) async fn reserve_interpreter_allowance(
         &self,
@@ -559,31 +563,22 @@ impl crate::Runtime {
         maximum_execution_ms: Option<u64>,
     ) -> Result<Reservation> {
         let permit = self.current_interpreter_permit(&task, participants).await?;
-        self.config.edit_for_restart(|saved| {
-            let settings = eefn::authentication::AuthenticationPolicy::parse(
-                saved.pointer("/node/authentication"),
-            )?;
-            let issuer = crate::interpreter_policy::current_issuer(
-                self.node_server.authentication_policy(),
-                &settings,
-            )?;
-            ensure!(
-                issuer.as_deref() == Some(permit.issuer.as_str()),
-                "Interpreter authentication changed before reservation"
-            );
-            Ok((
-                self.engine
-                    .store
-                    .reserve_interpreter_allowance_with_ceiling(
-                        task,
-                        &pin,
-                        &permit,
-                        self.runtime_id(),
-                        maximum_execution_ms,
-                    )?,
-                false,
-            ))
-        })
+        let generation = self.saved_issuer_matches(
+            &permit,
+            "Interpreter authentication changed before reservation",
+        )?;
+        // The settings fence is not held across the journal wait. The new
+        // reservation commits only if no saved-settings write began since.
+        self.engine.store.reserve_interpreter_allowance_fenced(
+            task,
+            &pin,
+            &permit,
+            self.runtime_id(),
+            maximum_execution_ms,
+            &|commit: &mut dyn FnMut() -> Result<()>| {
+                self.config.unchanged_since(generation, || commit())
+            },
+        )
     }
     pub(crate) async fn interpreter_delivery_intent(
         &self,
@@ -593,27 +588,18 @@ impl crate::Runtime {
     ) -> Result<Dispatch> {
         let task = reserved.record.task()?;
         let permit = self.current_interpreter_permit(&task, participants).await?;
-        self.config.edit_for_restart(|saved| {
-            let settings = eefn::authentication::AuthenticationPolicy::parse(
-                saved.pointer("/node/authentication"),
-            )?;
-            let issuer = crate::interpreter_policy::current_issuer(
-                self.node_server.authentication_policy(),
-                &settings,
-            )?;
-            ensure!(
-                issuer.as_deref() == Some(permit.issuer.as_str()),
-                "Interpreter authentication changed before delivery intent"
-            );
-            Ok((
-                self.engine.store.interpreter_delivery_intent(
-                    reserved,
-                    &permit,
-                    self.runtime_id(),
-                    pin,
-                )?,
-                false,
-            ))
-        })
+        let generation = self.saved_issuer_matches(
+            &permit,
+            "Interpreter authentication changed before delivery intent",
+        )?;
+        self.engine.store.interpreter_delivery_intent_fenced(
+            reserved,
+            &permit,
+            self.runtime_id(),
+            pin,
+            &|commit: &mut dyn FnMut() -> Result<()>| {
+                self.config.unchanged_since(generation, || commit())
+            },
+        )
     }
 }

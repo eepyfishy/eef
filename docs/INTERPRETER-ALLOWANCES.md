@@ -62,6 +62,19 @@ count and byte limits with jobs, policies, automation and setup records. Recover
 that stays within already reserved space remains possible after quota reduction.
 Logical headroom cannot guarantee writes when the physical disk is full.
 
+### Settings fence (development)
+
+Development implementation; full changed-source verification is pending.
+Reservation, delivery intent and continuation currency read saved
+authentication under the configuration edit fence, compare its issuer with the
+current participant permit and release the fence before any journal wait. A new
+reservation or delivery intent commits within its existing journal transaction
+only if no saved-settings write began after that read; otherwise the whole
+transaction rolls back and nothing is charged, claimed or recorded. Retained
+reservations are reused without reaching that commit. Continuation currency is
+read-only and is refused as stale if a save began meanwhile. These phases still
+perform journal work on their calling task.
+
 ## Delivery and recovery
 
 A fresh reservation returns a nonserializable in-process continuation. Reading
