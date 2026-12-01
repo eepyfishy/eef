@@ -12,7 +12,7 @@ on:
       msi_rollback_mode:
         description: 'Probe mode: upgrade (failed upgrade) or first-install (failed first install, no prior product)'
         type: choice
-        options: [upgrade, first-install]
+        options: [upgrade, first-install, first-install-elevated]
         default: upgrade
 
 permissions:
