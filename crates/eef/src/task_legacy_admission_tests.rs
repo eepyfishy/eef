@@ -193,7 +193,7 @@ async fn real_write_failure_through_each_entry_point_is_unconfirmed() {
     fail_journal_writes(&engine, "INSERT");
     let error = engine.enqueue(fixture("failed-new")).unwrap_err();
     assert_unconfirmed(&engine, error);
-    let error = engine.enqueue_request(fixture("failed-req")).unwrap_err();
+    let error = engine.enqueue_request(fixture("failed-req")).err().unwrap();
     assert_unconfirmed(&engine, error);
     assert!(engine.store.list().unwrap().is_empty());
 
