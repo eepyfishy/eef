@@ -504,3 +504,121 @@ async fn native_finite_claim_and_retirement_never_block_the_async_worker() {
     );
     assert!(engine.active.lock().unwrap().empty());
 }
+
+/// Fill the journal's main database to a hard page limit so the next growing
+/// write fails inside SQLite with a real SQLITE_FULL (as on a full disk).
+fn fill_journal(store: &crate::jobs::JobStore) {
+    store.with_test_journal_lock(|db| {
+        db.execute_batch("CREATE TABLE IF NOT EXISTS test_disk_fill (x BLOB);")
+            .unwrap();
+        let pages: i64 = db
+            .query_row("PRAGMA page_count", [], |row| row.get(0))
+            .unwrap();
+        db.execute_batch(&format!("PRAGMA max_page_count = {};", pages + 32))
+            .unwrap();
+        for _ in 0..10_000 {
+            match db.execute("INSERT INTO test_disk_fill VALUES (zeroblob(1024))", []) {
+                Ok(_) => {}
+                Err(rusqlite::Error::SqliteFailure(error, _))
+                    if error.code == rusqlite::ErrorCode::DiskFull =>
+                {
+                    return;
+                }
+                Err(error) => panic!("Unexpected fill failure: {error}"),
+            }
+        }
+        panic!("The journal never reached its page limit")
+    })
+}
+fn free_journal(store: &crate::jobs::JobStore) {
+    store.with_test_journal_lock(|db| {
+        db.execute_batch("PRAGMA max_page_count = 1073741823; DROP TABLE test_disk_fill;")
+            .unwrap();
+        let integrity: String = db
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+    })
+}
+fn grow(plan: &mut Plan) -> Result<bool> {
+    // Large enough to need new overflow pages on any page size.
+    plan.history.push(crate::jobs::JobEvent {
+        revision: plan.revision,
+        at_ms: plan.updated_at_ms,
+        message: "x".repeat(256 * 1024),
+    });
+    Ok(true)
+}
+
+#[test]
+fn full_journal_refuses_a_finite_claim_without_a_runner_and_recovers_with_space() {
+    let engine = engine();
+    let (plan, _, _) = crate::request_execution::tests::issued(&engine);
+    let id = plan.plan_id.clone();
+    let before = serde_json::to_value(engine.store.get(&id).unwrap()).unwrap();
+    fill_journal(&engine.store);
+    let error = match engine.claim_with_policy_receipt(
+        &id,
+        "Full journal claim",
+        "runtime",
+        "issuer",
+        grow,
+    ) {
+        Ok(_) => panic!("A claim must not be admitted on a full journal"),
+        Err(error) => format!("{error:#}"),
+    };
+    assert!(error.contains("full"), "{error}");
+    // Nothing was registered or written; the journal still reads.
+    assert!(engine.active.lock().unwrap().empty());
+    assert_eq!(
+        serde_json::to_value(engine.store.get(&id).unwrap()).unwrap(),
+        before
+    );
+    free_journal(&engine.store);
+    let (runner, claimed) = engine
+        .claim_with_policy_receipt(&id, "Claim after space returned", "runtime", "issuer", grow)
+        .unwrap();
+    assert_eq!(claimed.revision, plan.revision + 1);
+    assert!(engine.active.lock().unwrap().contains(&id));
+    drop(runner);
+    assert!(engine.active.lock().unwrap().empty());
+}
+
+#[test]
+fn failed_retirement_checkpoint_on_a_full_journal_unregisters_and_reopen_interrupts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owner.db");
+    drop(rusqlite::Connection::open(&path).unwrap());
+    let store = crate::jobs::JobStore::open(&path, 500, 64 * 1024 * 1024).unwrap();
+    let engine = TaskEngine::with_store(EventBus::new(20), store.clone());
+    let (plan, _, _) = crate::request_execution::tests::issued(&engine);
+    let id = plan.plan_id.clone();
+    let (runner, _) = engine
+        .claim_with_policy_receipt(
+            &id,
+            "Claim before the disk fills",
+            "runtime",
+            "issuer",
+            grow,
+        )
+        .unwrap();
+    let running = engine.store.get(&id).unwrap().status;
+    fill_journal(&store);
+    // Whether or not SQLite can still fit the interrupted checkpoint, the
+    // runner is unregistered so admission and shutdown are not wedged.
+    drop(runner);
+    assert!(engine.active.lock().unwrap().empty());
+    let after = engine.store.get(&id).unwrap().status;
+    assert!(
+        after == running || after == PlanStatus::Interrupted,
+        "{after:?}"
+    );
+    free_journal(&store);
+    drop(engine);
+    drop(store);
+    // Restart reconciliation interrupts the unretired job; it is not replayed.
+    let reopened = crate::jobs::JobStore::open(&path, 500, 64 * 1024 * 1024).unwrap();
+    let recovered = reopened.get(&id).unwrap();
+    assert_eq!(recovered.status, PlanStatus::Interrupted);
+    assert_eq!(recovered.revision, plan.revision + 2);
+}

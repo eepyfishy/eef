@@ -3,6 +3,20 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Full job journal: source verification pending
+
+Two synthetic regressions drive the job journal into a real SQLite
+`SQLITE_FULL` by capping its page count, the error a full disk produces. An
+owner-approved finite claim is refused with the storage error, registers no
+runner and leaves the request unchanged; once space returns, the same claim
+succeeds with exactly one revision. When a runner's interrupted checkpoint cannot
+be written, the runner is still unregistered so admission and shutdown are not
+wedged, and reopening the journal interrupts the job instead of replaying it.
+
+These require fresh full hosted verification. They are journal-level evidence
+only, not real disk exhaustion of the operating system, other filesystems,
+power-loss durability, settings or installer storage, or release acceptance.
+
 ## Finite execution claim: source verification pending
 
 Development stops the owner-approved finite execution claim from holding active
