@@ -432,6 +432,16 @@ impl JobStore {
         self.insert_locked(&connection, plan)?;
         Ok(())
     }
+    /// Insert whose durable write runs inside `gate`, after the journal and every
+    /// precondition; a refusal there saves nothing.
+    pub(crate) fn insert_gated(
+        &self,
+        plan: Plan,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<Plan> {
+        let connection = self.connection.lock().expect("job journal");
+        self.insert_locked_gated(&connection, plan, gate)
+    }
 
     /// Deduplicate node-origin creation while its job is retained. The same
     /// journal lock covers lookup and insertion; no separate receipt can commit
@@ -453,6 +463,20 @@ impl JobStore {
         plan: Plan,
         check: impl Fn() -> Result<()>,
         before_write: impl Fn() -> Result<()>,
+    ) -> Result<JobAdmission> {
+        self.admit_request_gated(plan, check, |write| {
+            before_write()?;
+            write()
+        })
+    }
+
+    /// As [`Self::admit_request_fenced`], with the durable insert inside `gate`.
+    /// A reused receipt never reaches the gate.
+    pub(crate) fn admit_request_gated(
+        &self,
+        plan: Plan,
+        check: impl Fn() -> Result<()>,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<JobAdmission> {
         validate(&plan)?;
         let origin = plan
@@ -509,9 +533,9 @@ impl JobStore {
                 reused: true,
             });
         }
-        let plan = self.insert_locked_checked(&connection, plan, || {
+        let plan = self.insert_locked_gated(&connection, plan, |write| {
             check()?;
-            before_write()
+            gate(write)
         })?;
         Ok(JobAdmission {
             plan,
@@ -526,8 +550,20 @@ impl JobStore {
     fn insert_locked_checked(
         &self,
         connection: &Connection,
-        mut plan: Plan,
+        plan: Plan,
         check: impl Fn() -> Result<()>,
+    ) -> Result<Plan> {
+        self.insert_locked_gated(connection, plan, |write| {
+            check()?;
+            write()
+        })
+    }
+
+    fn insert_locked_gated(
+        &self,
+        connection: &Connection,
+        mut plan: Plan,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<Plan> {
         validate(&plan)?;
         if let Some(context) = &plan.goal.request_context {
@@ -551,11 +587,22 @@ impl JobStore {
         stamp(&mut plan, event)?;
         let encoded = serde_json::to_string(&plan)?;
         self.check_size(connection, &plan.plan_id, encoded.len(), reserve(&plan))?;
-        check()?;
-        connection.execute(
-            "INSERT INTO durable_jobs(job_id,plan_json,updated_ms,reserved_bytes) VALUES (?1,?2,?3,?4)",
-            params![plan.plan_id, encoded, i64::try_from(plan.updated_at_ms)?, i64::try_from(reserve(&plan))?],
-        )?;
+        let updated = i64::try_from(plan.updated_at_ms)?;
+        let reserved = i64::try_from(reserve(&plan))?;
+        let mut attempted = false;
+        gate(&mut || -> Result<()> {
+            if std::mem::replace(&mut attempted, true) {
+                bail!("Journal insert already attempted")
+            }
+            connection.execute(
+                "INSERT INTO durable_jobs(job_id,plan_json,updated_ms,reserved_bytes) VALUES (?1,?2,?3,?4)",
+                params![plan.plan_id, encoded, updated, reserved],
+            )?;
+            Ok(())
+        })?;
+        if !attempted {
+            bail!("Journal insert was not attempted")
+        }
         Ok(plan)
     }
     pub fn change(
@@ -586,6 +633,27 @@ impl JobStore {
         edit: impl FnOnce(&mut Plan) -> Result<bool>,
     ) -> Result<Plan> {
         self.edit_with_gate(id, event, Some((runtime, issuer)), false, edit)
+    }
+    /// Edit whose durable write happens inside `gate`, after the journal and every
+    /// precondition; a refusal there leaves the job unchanged.
+    pub(crate) fn edit_gated(
+        &self,
+        id: &str,
+        event: &str,
+        edit: impl FnOnce(&mut Plan) -> Result<bool>,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<Plan> {
+        self.edit_with_precondition_fenced(
+            id,
+            event,
+            None,
+            false,
+            false,
+            |_, _| Ok(()),
+            edit,
+            || Ok(()),
+            gate,
+        )
     }
     /// Policy-fenced edit whose durable write happens inside `gate`, after the
     /// journal and every precondition; a refusal there leaves it unchanged.

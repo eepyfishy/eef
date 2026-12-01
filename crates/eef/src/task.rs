@@ -581,6 +581,51 @@ pub(crate) struct ActiveJob {
     engine: TaskEngine,
     id: String,
 }
+
+/// Admission could not take its short section while holding the journal. Nothing
+/// was written; the caller releases the journal and may retry.
+#[derive(Debug)]
+pub(crate) struct AdmissionBusy;
+impl std::fmt::Display for AdmissionBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("admission section busy before the journal write")
+    }
+}
+impl std::error::Error for AdmissionBusy {}
+const ADMISSION_BUSY: &str =
+    "Coordinator admission busy; nothing was saved. Inspect jobs before retrying";
+
+/// Retry a legacy admission refused as busy before write entry. Each attempt
+/// releases the journal first, so an owner holding active while it waits for
+/// the journal can finish. Backs off from 2 ms to 50 ms, bounded at 2 s; any
+/// other outcome returns at once. Callers are synchronous, so this wait is on
+/// the caller's thread.
+fn retry_busy_admission<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut backoff = Duration::from_millis(2);
+    loop {
+        let outcome = attempt();
+        let busy = outcome
+            .as_ref()
+            .is_err_and(|error| error.downcast_ref::<AdmissionBusy>().is_some());
+        if !busy || Instant::now() >= deadline {
+            return outcome;
+        }
+        std::thread::sleep(backoff);
+        backoff = (backoff * 2).min(Duration::from_millis(50));
+    }
+}
+
+/// A legacy admission's journal write was entered but did not report success.
+/// The job may or may not be saved; no runner was registered for it.
+#[derive(Debug)]
+pub(crate) struct LegacyAdmissionUnconfirmed;
+impl std::fmt::Display for LegacyAdmissionUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("job admission unconfirmed after its journal write began")
+    }
+}
+impl std::error::Error for LegacyAdmissionUnconfirmed {}
 impl Drop for ActiveJob {
     fn drop(&mut self) {
         // Mark retirement under the admission gate, write the interrupted
@@ -663,6 +708,9 @@ impl TaskEngine {
     pub fn list_plans(&self) -> Result<Vec<Plan>> {
         self.store.list()
     }
+    /// Test fixture: register a runner around a caller-chosen preparation.
+    /// Production admission is journal-first; see [`Self::legacy_admission_gate`].
+    #[cfg(test)]
     pub(crate) fn claim(
         &self,
         id: &str,
@@ -681,6 +729,69 @@ impl TaskEngine {
         // through ActiveJob::drop. No await or remote execution under this lock.
         prepare()?;
         active.ids.insert(id.into());
+        Ok(ActiveJob {
+            engine: self.clone(),
+            id: id.into(),
+        })
+    }
+    /// Called with the journal held. Brief admission sections are waited for
+    /// by yielding for at most 5 ms. Paths that still take active before the
+    /// journal (owner Stop, schedules, review checkpoints) would otherwise
+    /// deadlock with this journal -> active order, so past the bound the attempt
+    /// ends as [`AdmissionBusy`] with nothing saved; callers release the journal
+    /// and retry. A poisoned gate is an error, never a panic that would poison
+    /// the journal.
+    fn lock_active_bounded(&self) -> Result<std::sync::MutexGuard<'_, ActiveJobs>> {
+        let deadline = Instant::now() + Duration::from_millis(5);
+        loop {
+            match self.active.try_lock() {
+                Ok(active) => return Ok(active),
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    bail!("Admission state damaged; nothing was saved")
+                }
+                Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::yield_now()
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    let busy = anyhow::Error::new(AdmissionBusy);
+                    return Err(busy.context(ADMISSION_BUSY));
+                }
+            }
+        }
+    }
+    /// Journal-first legacy admission (new, resumed and node-origin jobs). The
+    /// store calls this with the journal held and every precondition checked,
+    /// immediately before the durable write. Shutdown or a duplicate before
+    /// write entry refuses with nothing saved. Once the write is entered its
+    /// error is reported as unconfirmed, never as a plain failure; a runner is
+    /// registered only after the write returns, in the same admission section.
+    fn legacy_admission_gate<'a>(
+        &'a self,
+        id: &'a str,
+        registered: &'a mut bool,
+    ) -> impl FnOnce(&mut dyn FnMut() -> Result<()>) -> Result<()> + 'a {
+        move |write| {
+            let mut active = self.lock_active_bounded()?;
+            if active.closing {
+                bail!("Coordinator is stopping; no new job execution is accepted")
+            }
+            if active.contains(id) || active.pending_stop_intents.contains(id) {
+                bail!("Job is already running")
+            }
+            if let Err(error) = write() {
+                let message = format!(
+                    "Job admission unconfirmed after its journal write began ({error:#}); inspect the job before retrying"
+                );
+                let unconfirmed = anyhow::Error::new(LegacyAdmissionUnconfirmed);
+                return Err(unconfirmed.context(message));
+            }
+            active.ids.insert(id.into());
+            *registered = true;
+            Ok(())
+        }
+    }
+    fn legacy_runner(&self, id: &str, registered: bool) -> Result<ActiveJob> {
+        anyhow::ensure!(registered, "Job was not saved; no runner registered");
         Ok(ActiveJob {
             engine: self.clone(),
             id: id.into(),
@@ -816,7 +927,12 @@ impl TaskEngine {
             bail!("TaskEngine has no executor")
         }
         let id = plan.plan_id.clone();
-        self.claim(&id, || self.store.insert(plan))
+        let mut registered = false;
+        retry_busy_admission(|| {
+            let gate = self.legacy_admission_gate(&id, &mut registered);
+            self.store.insert_gated(plan.clone(), gate)
+        })?;
+        self.legacy_runner(&id, registered)
     }
     pub fn pause(&self, id: &str) -> Result<Plan> {
         self.pause_current(id, None, || true)
@@ -972,18 +1088,29 @@ impl TaskEngine {
         if !self.has_executor() {
             bail!("TaskEngine has no executor")
         }
-        let guard = self.claim(id, || {
-            self.store.change(id,"Owner requested resume",|plan|{
+        {
+            let active = self.active.lock().expect("active jobs");
+            if active.closing {
+                bail!("Coordinator is stopping; no new job execution is accepted")
+            }
+            if active.contains(id) || active.pending_stop_intents.contains(id) {
+                bail!("Job is already running")
+            }
+        }
+        let mut registered = false;
+        retry_busy_admission(|| {
+            let gate = self.legacy_admission_gate(id, &mut registered);
+            self.store.edit_gated(id,"Owner requested resume",|plan|{
             if plan.is_review_request() {bail!("Reviewed grants cannot resume or replay through legacy runners; inspect uncertain effects")}
             if !matches!(plan.status,PlanStatus::Paused|PlanStatus::Interrupted) {bail!("Only paused or interrupted jobs can resume")}
             if plan.tasks.iter().any(|t|t.status==TaskStatus::Interrupted&&!retry_safe(t)) {
                 bail!("An interrupted action may already have happened. This job cannot safely resume; review it and create new work explicitly.")
             }
             for task in &mut plan.tasks {if task.status==TaskStatus::Interrupted {task.status=TaskStatus::Pending;task.result=None;plan.results.remove(&task.task_id);}}
-            plan.status=PlanStatus::Pending;Ok(())
-            })?;
-            Ok(())
+            plan.status=PlanStatus::Pending;Ok(true)
+            },gate)
         })?;
+        let guard = self.legacy_runner(id, registered)?;
         let engine = self.clone();
         let id = id.to_owned();
         tokio::spawn(async move {
@@ -1019,23 +1146,21 @@ impl TaskEngine {
         if !self.has_executor() {
             bail!("TaskEngine has no executor")
         }
-        let mut active = self.active.lock().expect("active jobs");
-        if active.closing {
+        if self.active.lock().expect("active jobs").closing {
             bail!("Coordinator is stopping; no new job execution is accepted")
         }
-        let admission = self.store.admit_request(plan)?;
+        let id = plan.plan_id.clone();
+        let mut registered = false;
+        let admission = retry_busy_admission(|| {
+            let gate = self.legacy_admission_gate(&id, &mut registered);
+            self.store.admit_request_gated(plan.clone(), || Ok(()), gate)
+        })?;
         if admission.reused {
             // Inspection only: do not claim/resume an interrupted job or touch
             // a running/finished job's checkpoints, even after process restart.
             return Ok(admission);
         }
-        let id = admission.plan.plan_id.clone();
-        active.ids.insert(id.clone());
-        let guard = ActiveJob {
-            engine: self.as_ref().clone(),
-            id: id.clone(),
-        };
-        drop(active);
+        let guard = self.legacy_runner(&id, registered)?;
         let engine = self.clone();
         tokio::spawn(async move {
             if let Err(error) = engine.drive(&id, guard).await {
@@ -2047,3 +2172,7 @@ mod tests {
         assert_eq!(plan.results.len(), 1);
     }
 }
+
+#[cfg(test)]
+#[path = "task_legacy_admission_tests.rs"]
+mod legacy_admission_tests;

@@ -3,6 +3,32 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Journal-first legacy admission: source verification pending
+
+Starting a new legacy job, resuming a paused or interrupted one and admitting a
+node-origin job no longer hold active admission while they wait for the journal.
+The store checks every precondition under the journal first; a short admission
+section around the durable write then refuses if shutdown has begun or the job
+is already running, writes, and registers the runner. Shutdown, Stop and other
+admission no longer wait behind these callers' journal waits; paths that still
+take active before the journal can wait for the admission's journal section
+(lookup, validation and write). A refusal before the write saves nothing; a
+write that was entered but did not report success is a typed unconfirmed outcome
+with no runner, so the owner inspects the job first. The admission section yields
+for at most 5 ms to brief admission work. When it collides with a path that
+still takes active before the journal (owner Stop, schedules, review
+checkpoints), the attempt saves nothing, releases the journal so that path can
+finish, and retries with backoff for up to 2 s instead of deadlocking. That
+wait is on the caller's thread, which can be an async worker. A plan ID collision
+with a retained job is reported as unconfirmed, not as a plain refusal. These callers are still
+synchronous: the journal wait happens on the caller's thread, not on a native
+slot. A committed but unconfirmed write can leave a pending job without a runner
+until restart interrupts it, as before. Owner Stop and the runner's interrupted
+checkpoint are later increments. Race tests cover shutdown during each entry
+point's journal wait, duplicate and closed admission, a collision with an owner
+that takes active and then needs the journal (retried, no deadlock), and a real
+injected write failure through each entry point; fresh full hosted verification is required.
+
 ## Coordinator refusal reasons in origin planning reports: source CI passed at 9725a8a (not promoted)
 
 When the coordinator definitively refuses an origin node's explicit request or its
