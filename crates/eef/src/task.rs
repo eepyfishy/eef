@@ -691,6 +691,7 @@ impl TaskEngine {
     /// around the write. Active admission is never held across the journal
     /// wait, so shutdown, Stop and other admission never wait for it. A busy
     /// gate refuses without retry; a refused or failed write registers nothing.
+    #[cfg(test)]
     pub(crate) fn claim_with_policy_receipt(
         &self,
         id: &str,
@@ -698,6 +699,19 @@ impl TaskEngine {
         runtime: &str,
         issuer: &str,
         edit: impl FnOnce(&mut Plan) -> Result<bool>,
+    ) -> Result<(ActiveJob, Plan)> {
+        self.claim_with_policy_receipt_fenced(id, event, runtime, issuer, edit, &|| Ok(()))
+    }
+    /// `before_write` runs inside the admission gate immediately before the
+    /// receipt write; a refusal there writes and registers nothing.
+    pub(crate) fn claim_with_policy_receipt_fenced(
+        &self,
+        id: &str,
+        event: &str,
+        runtime: &str,
+        issuer: &str,
+        edit: impl FnOnce(&mut Plan) -> Result<bool>,
+        before_write: &dyn Fn() -> Result<()>,
     ) -> Result<(ActiveJob, Plan)> {
         let mut registered = false;
         let plan = self.store.edit_with_policy_fence_gated(
@@ -718,6 +732,7 @@ impl TaskEngine {
                 if active.contains(id) || active.pending_stop_intents.contains(id) {
                     bail!("Job is already running")
                 }
+                before_write()?;
                 write()?;
                 active.ids.insert(id.into());
                 registered = true;

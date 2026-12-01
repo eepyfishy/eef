@@ -423,3 +423,84 @@ fn finite_receipt_claim_holds_no_admission_while_waiting_for_the_journal() {
     );
     assert!(engine.active.lock().unwrap().empty());
 }
+
+fn hold_journal(
+    store: Arc<crate::jobs::JobStore>,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (locked, holding) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        store.with_test_journal_lock(|_| {
+            locked.send(()).unwrap();
+            let _ = released.recv_timeout(Duration::from_secs(15));
+        })
+    });
+    holding.recv().unwrap();
+    (release, holder)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_finite_claim_and_retirement_never_block_the_async_worker() {
+    let engine = engine();
+    let (plan, _, _) = crate::request_execution::tests::issued(&engine);
+    let id = plan.plan_id.clone();
+    let before = engine.store.get(&id).unwrap().revision;
+    let claim = |deadline| {
+        engine.claim_with_policy_receipt_before(
+            id.clone(),
+            "Native receipt claim fixture",
+            "runtime".into(),
+            "issuer".into(),
+            |_| Ok(true),
+            deadline,
+        )
+    };
+
+    // A claim held behind the journal leaves this current-thread runtime free
+    // and is abandoned at its deadline before any write.
+    let (release, holder) = hold_journal(engine.store.clone());
+    let started = tokio::time::Instant::now();
+    let timer = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::Instant::now()
+    });
+    let error = match claim(started + Duration::from_millis(300)).await {
+        Ok(_) => panic!("A claim held behind the journal must not be admitted"),
+        Err(error) => error,
+    };
+    let fired = timer.await.unwrap();
+    assert!(fired < started + Duration::from_millis(250));
+    assert!(error.to_string().contains("observation elapsed"), "{error}");
+    assert!(!error.to_string().contains("unconfirmed"));
+    release.send(()).unwrap();
+    holder.join().unwrap();
+
+    // The abandoned claim wrote nothing: the next claim adds exactly one
+    // revision and registers one runner.
+    let (runner, claimed) = claim(tokio::time::Instant::now() + Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(claimed.revision, before + 1);
+    assert!(engine.active.lock().unwrap().contains(&id));
+
+    // Retirement waits for the journal on its native slot, not on this worker.
+    let (release, holder) = hold_journal(engine.store.clone());
+    let retiring = {
+        let engine = engine.clone();
+        tokio::spawn(async move { engine.retire_finite(runner).await })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!retiring.is_finished());
+    assert!(engine.active.lock().unwrap().contains(&id));
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), retiring)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        engine.store.get(&id).unwrap().status,
+        PlanStatus::Interrupted
+    );
+    assert!(engine.active.lock().unwrap().empty());
+}

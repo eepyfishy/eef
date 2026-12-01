@@ -15,11 +15,19 @@ registers no runner and leaves the request unchanged. Shutdown no longer waits
 for a claim blocked on storage. Exact approval, revision, origin and receipt
 reuse checks are unchanged and still precede the claim.
 
-One shutdown-contention regression requires fresh full hosted verification. The
-claim still runs on the calling async task, and runner retirement still writes
-its interrupted checkpoint on the dropping task; moving both to bounded native
-ownership remains open. This is an implemented development path, not accepted
-source, general runtime responsiveness, physical or release acceptance.
+Both now also run on dedicated native journal slots. The claim has one
+five-second observation bound: before write entry, abandonment or the deadline
+prevents admission; after entry a lost observation is unconfirmed, the slot stays
+owned until the native write ends, and any runner it registered is retired on
+that worker and never driven. The reviewed-execution runner hands its guard to a
+native retirement slot, so the interrupted checkpoint never blocks an async
+worker; shutdown still waits until the runner is unregistered. Other ActiveJob
+owners (legacy plans) keep the synchronous retirement fallback.
+
+Two regressions (shutdown contention; native claim abandonment and retirement
+on a current-thread runtime) require fresh full hosted verification. This is an
+implemented development path, not accepted source, general runtime
+responsiveness, physical or release acceptance.
 
 ## Finite runner retirement: source verification pending
 
@@ -33,8 +41,8 @@ meanwhile. A first candidate (5ac1814) that refused Stop as busy failed the
 existing retirement race regression and remains failed history.
 
 One contention regression requires fresh full hosted verification. The finite
-claim is handled in the entry above; retirement still waits for the journal on
-the dropping task, which remains open finite execution admission work. This source also carries the bounded
+claim and native retirement of reviewed-execution runners are handled in the
+entry above. This source also carries the bounded
 initial reviewed-execution snapshot from 849314d. This is an
 implemented development path, not accepted source, general runtime
 responsiveness, physical or release acceptance.

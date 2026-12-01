@@ -1204,28 +1204,38 @@ impl crate::Runtime {
             }
         }
         // The receipt write and runner registration share one journal-first
-        // checkpoint; active admission is not held while waiting for storage.
-        let (guard, saved) = self.engine.claim_with_policy_receipt(
-            &command.id,
-            "Owner-approved execution requested; grants require a separate durable checkpoint",
-            &self.instance_id,
-            &approval.issuer_id,
-            |p| {
-                start(p, &command, eefn::protocol::now_ms())?;
-                Ok(true)
-            },
-        )?;
+        // checkpoint on a native slot; neither active admission nor this async
+        // worker waits for storage. A lost observation after write entry is
+        // unconfirmed and never drives the request.
+        let (guard, saved) = self
+            .engine
+            .claim_with_policy_receipt_before(
+                command.id.clone(),
+                "Owner-approved execution requested; grants require a separate durable checkpoint",
+                self.instance_id.clone(),
+                approval.issuer_id.clone(),
+                {
+                    let command = command.clone();
+                    move |p| {
+                        start(p, &command, eefn::protocol::now_ms())?;
+                        Ok(true)
+                    }
+                },
+                tokio::time::Instant::now() + Duration::from_secs(5),
+            )
+            .await?;
         let id = command.id.clone();
+        let engine = self.engine.clone();
         let mut closing = self.engine.shutdown_receiver();
         tokio::spawn(async move {
-            let _guard = guard;
-            if *closing.borrow() {
-                return;
+            if !*closing.borrow() {
+                tokio::select! {biased;
+                    _=closing.changed()=>{},
+                    outcome=driver.drive(&id)=>{if let Err(error)=outcome {tracing::warn!(job_id=%id,%error,"Reviewed grant execution needs inspection; no replay");}}
+                }
             }
-            tokio::select! {biased;
-                _=closing.changed()=>{},
-                outcome=driver.drive(&id)=>{if let Err(error)=outcome {tracing::warn!(job_id=%id,%error,"Reviewed grant execution needs inspection; no replay");}}
-            }
+            // The interrupted checkpoint is written on a native slot.
+            engine.retire_finite(guard).await;
         });
         report(self, &saved, false)
     }

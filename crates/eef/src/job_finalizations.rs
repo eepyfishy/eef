@@ -48,6 +48,8 @@ pub(crate) use owner_policies::OwnerPolicyAuthority;
 #[path = "job_interpretation_transitions.rs"]
 mod interpretation_transitions;
 pub(crate) use interpretation_transitions::InterpretationUnconfirmed;
+#[path = "job_finite_admissions.rs"]
+mod finite_admissions;
 
 const MAX_FINALIZATIONS: usize = 64;
 type Job = Box<dyn FnOnce() + Send + 'static>;
@@ -132,6 +134,14 @@ impl Queue {
     pub(super) fn for_interpretation_transitions() -> Self {
         // Claim/promotion cannot consume input, authoring, policy or Stop slots.
         Self::with_capacity(2)
+    }
+    pub(super) fn for_finite_admissions() -> Self {
+        // Execution receipts cannot consume interpretation, policy or Stop slots.
+        Self::with_capacity(2)
+    }
+    pub(super) fn for_finite_retirements() -> Self {
+        // Runner retirement waits for a slot rather than being refused.
+        Self::with_capacity(8)
     }
     pub(super) fn new(max_count: usize, max_bytes: usize) -> Self {
         // Each issued job already reserves completion headroom in the same
