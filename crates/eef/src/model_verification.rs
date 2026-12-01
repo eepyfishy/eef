@@ -1344,9 +1344,13 @@ fn report_state(
 }
 
 impl crate::Runtime {
-    fn model_verification_plan(&self, node: &str, operation: &str) -> Result<Option<Plan>> {
+    async fn model_verification_plan(&self, node: &str, operation: &str) -> Result<Option<Plan>> {
         let source = receipt_id(node, operation, "source", None)?;
-        let mut found = self.engine.store.list()?.into_iter().filter(|p| {
+        // The full listing waits for the journal without blocking an async
+        // worker; shutdown ends the wait.
+        let mut stopping = self.engine.shutdown_receiver();
+        let plans = self.engine.store.list_retrying(&mut stopping).await?;
+        let mut found = plans.into_iter().filter(|p| {
             p.goal
                 .request_context
                 .as_ref()
@@ -1373,7 +1377,9 @@ impl crate::Runtime {
             report.intent_retained = true;
             report.definition = Some(definition.clone());
         }
-        let Some(plan) = self.model_verification_plan(&report.node_id, &report.operation_id)?
+        let Some(plan) = self
+            .model_verification_plan(&report.node_id, &report.operation_id)
+            .await?
         else {
             report.state = if intent.is_some() {
                 State::Unknown
@@ -1542,8 +1548,9 @@ impl crate::Runtime {
             report.historical = true;
             return self.observe_model_verification(report).await;
         }
-        if let Some(existing) =
-            self.model_verification_plan(&report.node_id, &report.operation_id)?
+        if let Some(existing) = self
+            .model_verification_plan(&report.node_id, &report.operation_id)
+            .await?
         {
             if let Some(definition) = requested
                 && fixed_source(&existing)? != *definition
@@ -1605,7 +1612,8 @@ impl crate::Runtime {
             bail!("Model-test source reached another coordinator")
         }
         let plan = self
-            .model_verification_plan(&definition.node_id, &definition.operation_id)?
+            .model_verification_plan(&definition.node_id, &definition.operation_id)
+            .await?
             .context("Model-test source missing")?;
         if fixed_source(&plan)? != *definition {
             bail!("Model-test source changed")

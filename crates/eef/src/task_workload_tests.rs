@@ -676,3 +676,40 @@ async fn retrying_journal_read_returns_real_errors_and_shutdown_ends_a_held_retr
     release.send(()).unwrap();
     holder.join().unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn retrying_journal_listing_waits_off_the_runtime_and_shutdown_ends_it() {
+    let engine = engine();
+    let (plan, _, _) = crate::request_execution::tests::issued(&engine);
+    let mut stopping = engine.shutdown_receiver();
+    // An available journal is listed on the first attempt.
+    let listed = engine.store.list_retrying(&mut stopping).await.unwrap();
+    assert!(listed.iter().any(|p| p.plan_id == plan.plan_id));
+
+    // While the journal is held the listing keeps retrying without blocking this
+    // current-thread runtime, and shutdown ends it promptly.
+    let (release, holder) = hold_journal(engine.store.clone());
+    let listing = {
+        let engine = engine.clone();
+        tokio::spawn(async move {
+            let mut stopping = engine.shutdown_receiver();
+            engine.store.list_retrying(&mut stopping).await
+        })
+    };
+    let timer = tokio::spawn(tokio::time::sleep(Duration::from_millis(20)));
+    tokio::time::timeout(Duration::from_millis(200), timer)
+        .await
+        .expect("The runtime was blocked by a waiting journal listing")
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!listing.is_finished());
+    engine.begin_shutdown();
+    let error = tokio::time::timeout(Duration::from_secs(2), listing)
+        .await
+        .expect("Shutdown waited for a retrying journal listing")
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("stopping"), "{error}");
+    release.send(()).unwrap();
+    holder.join().unwrap();
+}

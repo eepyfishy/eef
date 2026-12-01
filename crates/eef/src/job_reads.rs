@@ -201,39 +201,75 @@ impl JobStore {
         id: &str,
         stop: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<Plan> {
-        let mut backoff = std::time::Duration::from_millis(50);
-        loop {
-            if *stop.borrow() {
-                bail!("Coordinator is stopping; journal read abandoned")
-            }
-            // Shutdown also ends an attempt that is still waiting; the native
-            // reader then skips the abandoned query.
-            let attempt = tokio::select! {
-                biased;
-                changed = stop.changed() => {
-                    if changed.is_err() || *stop.borrow() {
-                        bail!("Coordinator is stopping; journal read abandoned")
-                    }
-                    continue;
-                }
-                result = self.get_before(id, Instant::now() + std::time::Duration::from_secs(5)) => result,
-            };
-            match attempt {
-                Ok(plan) => return Ok(plan),
-                Err(error) if error.downcast_ref::<JournalReadUnobserved>().is_some() => {}
-                Err(error) => return Err(error),
-            }
-            tokio::select! {
-                biased;
-                changed = stop.changed() => {
-                    if changed.is_err() || *stop.borrow() {
-                        bail!("Coordinator is stopping; journal read abandoned")
-                    }
-                }
-                _ = tokio::time::sleep(backoff) => {}
-            }
-            backoff = (backoff * 2).min(std::time::Duration::from_secs(1));
+        retry_unobserved(stop, || {
+            self.get_before(id, Instant::now() + std::time::Duration::from_secs(5))
+        })
+        .await
+    }
+
+    /// Bounded native listing of every retained plan (one attempt).
+    async fn list_before(self: &Arc<Self>, deadline: Instant) -> Result<Vec<Plan>> {
+        self.read_before(deadline, |store, current| {
+            anyhow::ensure!(current(), "Journal listing abandoned before its query");
+            store.list()
+        })
+        .await
+    }
+
+    /// Bounded-retry listing with the same retry, backoff and shutdown rules as
+    /// [`Self::get_retrying`], for async callers that must keep waiting.
+    pub(crate) async fn list_retrying(
+        self: &Arc<Self>,
+        stop: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Vec<Plan>> {
+        retry_unobserved(stop, || {
+            self.list_before(Instant::now() + std::time::Duration::from_secs(5))
+        })
+        .await
+    }
+}
+
+/// Retry `attempt` only while it ends unobserved, with 50 ms..1 s exponential
+/// backoff. Shutdown ends the wait before an attempt, during an attempt that is
+/// still waiting (the native reader then skips the abandoned query) and during
+/// backoff. Any other outcome, success or real error, returns at once.
+async fn retry_unobserved<T, Fut>(
+    stop: &mut tokio::sync::watch::Receiver<bool>,
+    mut attempt: impl FnMut() -> Fut,
+) -> Result<T>
+where
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut backoff = std::time::Duration::from_millis(50);
+    loop {
+        if *stop.borrow() {
+            bail!("Coordinator is stopping; journal read abandoned")
         }
+        let outcome = tokio::select! {
+            biased;
+            changed = stop.changed() => {
+                if changed.is_err() || *stop.borrow() {
+                    bail!("Coordinator is stopping; journal read abandoned")
+                }
+                continue;
+            }
+            result = attempt() => result,
+        };
+        match outcome {
+            Ok(value) => return Ok(value),
+            Err(error) if error.downcast_ref::<JournalReadUnobserved>().is_some() => {}
+            Err(error) => return Err(error),
+        }
+        tokio::select! {
+            biased;
+            changed = stop.changed() => {
+                if changed.is_err() || *stop.borrow() {
+                    bail!("Coordinator is stopping; journal read abandoned")
+                }
+            }
+            _ = tokio::time::sleep(backoff) => {}
+        }
+        backoff = (backoff * 2).min(std::time::Duration::from_secs(1));
     }
 }
 

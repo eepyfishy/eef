@@ -12,7 +12,9 @@ not observed in time (deadline, capacity or late completion, now a distinct type
 outcome) is retried, with exponential backoff from 50 ms to 1 s. Real errors such as
 a missing or invalid record return at once. Coordinator shutdown ends a pending retry
 immediately, including an attempt that is still waiting. Behaviour is otherwise
-unchanged: these paths still wait rather than fail on contention.
+unchanged: these paths still wait rather than fail on contention. Model verification's
+receipt lookup, which lists every retained plan when it observes or starts a check,
+uses the same bounded-retry listing.
 
 One regression (real error not retried; shutdown ends a retry held by the journal on a
 current-thread runtime) requires fresh full hosted verification. This is an
