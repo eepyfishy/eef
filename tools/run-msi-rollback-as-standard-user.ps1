@@ -62,5 +62,19 @@ try {
     try { Remove-LocalUser -Name $user -ErrorAction Stop } catch { Write-Warning 'Throwaway probe account was not removed; the runner is disposable' }
     $secure = $null
 }
+# Echo the small text evidence into the job log so it can be read without
+# downloading the artifact. MSI verbose logs: only their last lines.
+foreach ($name in 'probe-report.json', 'probe-stdout.txt', 'probe-stderr.txt') {
+    $file = Join-Path $evidence $name
+    if (Test-Path -LiteralPath $file) { Write-Output "===== $name ====="; Get-Content -LiteralPath $file -Tail 200 }
+}
+Get-ChildItem -LiteralPath $evidence -File | Where-Object { $_.Name -like '*helper.log' -or $_.Name -like '*native-exit.json' } |
+    Sort-Object LastWriteTime | Select-Object -Last 4 | ForEach-Object { Write-Output ('===== ' + $_.Name + ' ====='); Get-Content -LiteralPath $_.FullName -Tail 60 }
+Get-ChildItem -LiteralPath $evidence -File | Where-Object { $_.Name -like '*.msi.log' } |
+    Sort-Object LastWriteTime | Select-Object -Last 1 | ForEach-Object {
+        Write-Output ('===== ' + $_.Name + ' (lines with errors/rollback, then tail) =====')
+        Get-Content -LiteralPath $_.FullName | Select-String -Pattern 'Error|error 5|Rollback|Return value 3|denied' | Select-Object -Last 60 | ForEach-Object { $_.Line }
+        Get-Content -LiteralPath $_.FullName -Tail 40
+    }
 Write-Output ('Rollback probe exit code: ' + $report.exit_code)
 if ($report.exit_code -ne 0) { exit 1 }
