@@ -646,6 +646,32 @@ impl NodeServer {
             self.interpreter_session_locked(&connections, provider, freshness_seconds)?;
         checkpoint(origin, provider)
     }
+    /// Like [`Self::with_interpreter_sessions`], but the checkpoint is awaited
+    /// while both registrations remain pinned, so the caller can wait for a
+    /// bounded native journal write without blocking an async worker. The
+    /// checkpoint must bound its own wait; the pin lasts until it returns.
+    pub async fn with_interpreter_sessions_async<T, F, Fut>(
+        &self,
+        origin: &str,
+        provider: &str,
+        freshness_seconds: u64,
+        checkpoint: F,
+    ) -> Result<T>
+    where
+        F: FnOnce(crate::interpreter_service::Session, crate::interpreter_service::Session) -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        crate::network::validate_remote_node_id(origin)?;
+        crate::network::validate_remote_node_id(provider)?;
+        if !(1..=300).contains(&freshness_seconds) {
+            bail!("Invalid interpreter registration freshness")
+        }
+        let connections = self.inner.connections.read().await;
+        let origin = self.interpreter_session_locked(&connections, origin, freshness_seconds)?;
+        let provider =
+            self.interpreter_session_locked(&connections, provider, freshness_seconds)?;
+        checkpoint(origin, provider).await
+    }
     fn interpreter_session_locked(
         &self,
         connections: &HashMap<String, Connection>,

@@ -363,11 +363,28 @@ impl Runtime {
                 command.maximum_execution_ms,
             )
             .await?;
+        // Settled outcomes are reported from a bounded read: this worker never
+        // waits on the journal for a report after the exchange has finished.
+        let report_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         let (record, plan, historical, requested) = match outcome {
-            Exchange::Historical(record) => {
-                (*record, self.engine.store.get(&command.id)?, true, false)
-            }
-            Exchange::Failed(record) => (*record, self.engine.store.get(&command.id)?, false, true),
+            Exchange::Historical(record) => (
+                *record,
+                self.engine
+                    .store
+                    .get_before(&command.id, report_deadline)
+                    .await?,
+                true,
+                false,
+            ),
+            Exchange::Failed(record) => (
+                *record,
+                self.engine
+                    .store
+                    .get_before(&command.id, report_deadline)
+                    .await?,
+                false,
+                true,
+            ),
             Exchange::Completed(completed) => {
                 let record = completed.record().clone();
                 let plan = self.apply_interpreter_completion(completed).await?;

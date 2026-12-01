@@ -45,7 +45,14 @@ impl Runtime {
     ) -> Result<(Plan, bool)> {
         command.validate()?;
         ensure!(origin.is_fresh(), "Interpreter recovery origin is stale");
-        let source = self.engine.store.get(&command.id)?;
+        let source = self
+            .engine
+            .store
+            .get_before(
+                &command.id,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            )
+            .await?;
         ensure!(
             source
                 .goal
@@ -77,12 +84,15 @@ impl Runtime {
             let (task, mutation) = self.prepare_interpreter_mutation(&original).await?;
             (task, Some(mutation), capabilities)
         };
+        let freshness = self.node_freshness_seconds();
+        let config = self.config.clone();
+        let command = command.clone();
         self.node_server
-            .with_interpreter_sessions(
+            .with_interpreter_sessions_async(
                 origin.node_id(),
                 origin.node_id(),
-                self.node_freshness_seconds(),
-                |current, _| {
+                freshness,
+                |current, _| async move {
                     ensure!(
                         current.session_id() == origin.session_id()
                             && current.runtime_id() == origin.runtime_id(),
@@ -97,23 +107,34 @@ impl Runtime {
                         "Interpreter recovery authentication changed"
                     );
                     after_issuer_check();
-                    // No settings fence across the journal wait: a new receipt
-                    // is written only if no saved-settings write began since.
-                    // Reusing an existing receipt never reaches the fence.
-                    self.engine.commit_interpreter_recovery(
-                        command,
-                        current.node_id(),
-                        &original,
-                        &capabilities,
-                        |plan| {
-                            mutation
-                                .context("Recovery source decision changed")?
-                                .apply_recovered(plan, &task, &original)
-                        },
-                        &|write: &mut dyn FnMut() -> Result<()>| {
-                            self.config.unchanged_since(generation, || write())
-                        },
-                    )
+                    // The origin session stays pinned while this worker awaits the
+                    // native journal write. A new receipt is written only if no
+                    // saved-settings write began since; reuse never reaches it.
+                    let node = current.node_id().to_owned();
+                    self.engine
+                        .interpreter_checkpoint_before(
+                            tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+                            move |engine, before_write| {
+                                engine.commit_interpreter_recovery(
+                                    &command,
+                                    &node,
+                                    &original,
+                                    &capabilities,
+                                    |plan| {
+                                        mutation
+                                            .context("Recovery source decision changed")?
+                                            .apply_recovered(plan, &task, &original)
+                                    },
+                                    &|write: &mut dyn FnMut() -> Result<()>| {
+                                        config.unchanged_since(generation, || {
+                                            before_write()?;
+                                            write()
+                                        })
+                                    },
+                                )
+                            },
+                        )
+                        .await
                 },
             )
             .await

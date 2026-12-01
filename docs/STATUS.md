@@ -3,6 +3,25 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Interpreter checkpoints on native slots: source verification pending
+
+Development moves the live interpreter result checkpoint and the explicit
+retained-result recovery checkpoint onto a dedicated two-slot native journal
+queue with one five-second observation bound. Both origin/provider (or origin)
+registrations stay pinned while the async worker awaits that write, through a new
+async variant of the existing session fence. Before write entry, abandonment or
+the deadline refuses the write and the live completion is retired on the native
+worker with no second model call. After entry a lost observation is reported as
+unconfirmed. The settings, policy, admission and registration checks are unchanged
+and run inside that write. Recovery's initial source read and the broker's
+settled-outcome report reads now use the bounded journal reader.
+
+Two regressions (current-thread responsiveness while the journal is held; caller
+abandonment before write entry) require fresh full hosted verification. Recovery
+still reads retained attempts synchronously. This is an implemented development
+path, not accepted source, general runtime responsiveness, physical or release
+acceptance.
+
 ## Full job journal: source verification pending
 
 Two synthetic regressions drive the job journal into a real SQLite

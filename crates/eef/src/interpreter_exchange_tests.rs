@@ -993,6 +993,104 @@ async fn shutdown_does_not_wait_for_a_result_application_blocked_on_the_journal(
     f.close().await;
 }
 
+/// Hold the journal from the moment the issuer check passes until released.
+fn hold_journal_after_issuer_check(
+    store: std::sync::Arc<crate::jobs::JobStore>,
+) -> (
+    impl FnOnce() + Send + 'static,
+    std::sync::mpsc::Sender<()>,
+    std::thread::JoinHandle<()>,
+) {
+    let (checked, issuer_checked) = std::sync::mpsc::channel::<()>();
+    let (proceed, may_proceed) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        if issuer_checked.recv().is_err() {
+            return;
+        }
+        store.with_test_journal_lock(|_| {
+            proceed.send(()).unwrap();
+            let _ = released.recv_timeout(Duration::from_secs(15));
+        })
+    });
+    let hook = move || {
+        checked.send(()).unwrap();
+        may_proceed.recv().unwrap();
+    };
+    (hook, release, holder)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn result_application_waits_for_the_journal_without_blocking_the_runtime() {
+    let f = Fixture::new().await;
+    let task = f.task("initial").await;
+    let parties = f.participants().await;
+    let Exchange::Completed(completed) = f
+        .runtime()
+        .exchange_interpreter(task.clone(), f.pin.clone(), &parties)
+        .await
+        .unwrap()
+    else {
+        panic!("Missing completion")
+    };
+    let (hook, release, holder) = hold_journal_after_issuer_check(f.runtime().engine.store.clone());
+    let started = tokio::time::Instant::now();
+    let timer = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::Instant::now()
+    });
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        release.send(()).unwrap();
+    });
+    let saved = f
+        .runtime()
+        .apply_interpreter_completion_observed(completed, hook)
+        .await
+        .unwrap();
+    let finished = tokio::time::Instant::now();
+    releaser.join().unwrap();
+    holder.join().unwrap();
+    // The timer fired while the native checkpoint waited for the journal.
+    let fired = timer.await.unwrap();
+    assert!(fired < started + Duration::from_millis(300));
+    assert!(finished >= started + Duration::from_millis(350));
+    assert_eq!(
+        saved.input_interpretation.unwrap().state,
+        eefn::request_interpretation::State::Promoted
+    );
+    assert_eq!(f.model.calls.load(Ordering::SeqCst), 1);
+    f.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn abandoned_result_application_before_write_entry_never_promotes() {
+    let f = Fixture::new().await;
+    let task = f.task("initial").await;
+    let parties = f.participants().await;
+    let Exchange::Completed(completed) = f
+        .runtime()
+        .exchange_interpreter(task.clone(), f.pin.clone(), &parties)
+        .await
+        .unwrap()
+    else {
+        panic!("Missing completion")
+    };
+    let (hook, release, holder) = hold_journal_after_issuer_check(f.runtime().engine.store.clone());
+    // The caller leaves while the checkpoint still waits for the journal.
+    let abandoned = tokio::time::timeout(
+        Duration::from_millis(200),
+        f.runtime()
+            .apply_interpreter_completion_observed(completed, hook),
+    )
+    .await;
+    assert!(abandoned.is_err(), "The application must still be waiting");
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    assert_retired_without_promotion(&f, &task).await;
+    f.close().await;
+}
+
 #[tokio::test]
 async fn full_request_hint_excludes_new_placement_without_retiring_the_active_interpreter() {
     let f = Fixture::with_model_ceiling(Default::default(), None, Some(1)).await;

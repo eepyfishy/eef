@@ -182,60 +182,82 @@ impl Runtime {
         after_issuer_check: impl FnOnce(),
     ) -> Result<Plan> {
         completed.continuation.check()?;
-        let record = completed.record();
-        let (task, mutation) = self.prepare_interpreter_mutation(record).await?;
-        let snapshot = &task.snapshot;
-        let grant = &record.binding.grant;
+        let (task, mutation) = self
+            .prepare_interpreter_mutation(completed.record())
+            .await?;
+        let grant = &completed.record().binding.grant;
         let backend = grant
             .backend
-            .as_deref()
+            .clone()
             .context("Missing interpreter backend")?;
         let model = grant
             .model_id
-            .as_deref()
+            .clone()
             .context("Missing interpreter model")?;
-        let origin = snapshot.request_context.origin_node();
-        let provider = grant.executor_node.as_str();
+        let provider = grant.executor_node.clone();
+        let origin = task.snapshot.request_context.origin_node().to_owned();
         let (capabilities, freshness) = self
-            .interpreter_participant_context(origin, provider)
+            .interpreter_participant_context(&origin, &provider)
             .await?;
+        let binding = &completed.record().binding;
         let pin = PolicyPin {
-            id: record.binding.policy_id.clone(),
-            generation: record.binding.policy_generation,
-            sha256: record.binding.policy_sha256.clone(),
+            id: binding.policy_id.clone(),
+            generation: binding.policy_generation,
+            sha256: binding.policy_sha256.clone(),
         };
+        let runtime = self.runtime_id().to_owned();
+        let config = self.config.clone();
         self.node_server
-            .with_interpreter_sessions(origin, provider, freshness, |origin, provider| {
-                let permit = Permit::from_participants(
-                    &Participants {
-                        origin,
-                        provider,
-                        backend: backend.into(),
-                        model_id: model.into(),
-                    },
-                    capabilities,
-                )?;
-                permit.validate(&task)?;
-                let generation = self.saved_issuer_matches(
-                    &permit,
-                    "Interpreter authentication changed before source checkpoint",
-                )?;
-                after_issuer_check();
-                // The settings fence is not held across the journal wait. The
-                // source checkpoint is written only if no saved-settings write
-                // began since the issuer check.
-                self.engine.commit_interpreter_result(
-                    completed.continuation.registration()?,
-                    &completed.continuation.reserved,
-                    &permit,
-                    self.runtime_id(),
-                    &pin,
-                    record,
-                    |plan| mutation.apply(plan, &completed.continuation.reserved, &task),
-                    &|write: &mut dyn FnMut() -> Result<()>| {
-                        self.config.unchanged_since(generation, || write())
-                    },
-                )
+            .with_interpreter_sessions_async(&origin, &provider, freshness, |origin, provider| {
+                async move {
+                    let permit = Permit::from_participants(
+                        &Participants {
+                            origin,
+                            provider,
+                            backend,
+                            model_id: model,
+                        },
+                        capabilities,
+                    )?;
+                    permit.validate(&task)?;
+                    let generation = self.saved_issuer_matches(
+                        &permit,
+                        "Interpreter authentication changed before source checkpoint",
+                    )?;
+                    after_issuer_check();
+                    // Both registrations stay pinned while this worker awaits the
+                    // native journal write; the settings fence is rechecked by
+                    // generation inside that write. The completion (and its
+                    // continuation) is owned and dropped by the native worker.
+                    self.engine
+                        .interpreter_checkpoint_before(
+                            tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+                            move |engine, before_write| {
+                                engine.commit_interpreter_result(
+                                    completed.continuation.registration()?,
+                                    &completed.continuation.reserved,
+                                    &permit,
+                                    &runtime,
+                                    &pin,
+                                    completed.record(),
+                                    |plan| {
+                                        mutation.apply(
+                                            plan,
+                                            &completed.continuation.reserved,
+                                            &task,
+                                        )
+                                    },
+                                    &|write: &mut dyn FnMut() -> Result<()>| {
+                                        config.unchanged_since(generation, || {
+                                            before_write()?;
+                                            write()
+                                        })
+                                    },
+                                )
+                            },
+                        )
+                        .await
+                }
             })
             .await
     }
