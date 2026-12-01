@@ -1153,7 +1153,8 @@ impl TaskEngine {
         let mut registered = false;
         let admission = retry_busy_admission(|| {
             let gate = self.legacy_admission_gate(&id, &mut registered);
-            self.store.admit_request_gated(plan.clone(), || Ok(()), gate)
+            self.store
+                .admit_request_gated(plan.clone(), || Ok(()), gate)
         })?;
         if admission.reused {
             // Inspection only: do not claim/resume an interrupted job or touch

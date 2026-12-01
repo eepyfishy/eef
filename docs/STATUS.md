@@ -19,7 +19,14 @@ for at most 5 ms to brief admission work. When it collides with a path that
 still takes active before the journal (owner Stop, schedules, review
 checkpoints), the attempt saves nothing, releases the journal so that path can
 finish, and retries with backoff for up to 2 s instead of deadlocking. That
-wait is on the caller's thread, which can be an async worker. A plan ID collision
+wait is on the caller's thread, which can be an async worker (API `jobs.create`
+and `jobs.<action>` handlers, node submissions and `run_plan` call these
+synchronously). In every non-test build, however, `TaskEngine::new(bus)` and
+`TaskEngine::with_store` create reviewed-only engines: `admit_new`, `resume_job`,
+`enqueue_request` and `job_request` refuse legacy execution with
+`ExecutionGrantRequired` before any journal or admission work. Only the
+`cfg(test)` legacy constructors reach this path, so shipping builds never take
+this wait (or the unconfirmed/orphan cases below). A plan ID collision
 with a retained job is reported as unconfirmed, not as a plain refusal. These callers are still
 synchronous: the journal wait happens on the caller's thread, not on a native
 slot. A committed but unconfirmed write can leave a pending job without a runner

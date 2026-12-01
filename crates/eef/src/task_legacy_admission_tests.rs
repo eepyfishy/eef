@@ -13,11 +13,16 @@ impl TaskExecutor for Quiet {
 }
 
 fn fixture(request_id: &str) -> Plan {
-    TaskPlanner.plan(serde_json::from_value::<Goal>(json!({
-        "description":"legacy admission fixture", "template":"write_file",
-        "params":{"path":"fixture","content":"private output"},
-        "request_context":{"request_id":request_id,"origin_node":"owner","origin_area":[]}
-    })).unwrap()).unwrap()
+    TaskPlanner
+        .plan(
+            serde_json::from_value::<Goal>(json!({
+                "description":"legacy admission fixture", "template":"write_file",
+                "params":{"path":"fixture","content":"private output"},
+                "request_context":{"request_id":request_id,"origin_node":"owner","origin_area":[]}
+            }))
+            .unwrap(),
+        )
+        .unwrap()
 }
 
 fn engine() -> Arc<TaskEngine> {
