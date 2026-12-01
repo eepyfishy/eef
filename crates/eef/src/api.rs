@@ -436,7 +436,7 @@ async fn request_abandon(
     State(runtime): State<Arc<Runtime>>,
     Json(request): Json<crate::request_execution::AbandonmentRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(runtime.request_abandonment_command(request)?))
+    Ok(Json(runtime.request_abandonment_command(request).await?))
 }
 async fn request_receipt(
     State(runtime): State<Arc<Runtime>>,

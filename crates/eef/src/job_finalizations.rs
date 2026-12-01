@@ -50,6 +50,9 @@ mod interpretation_transitions;
 pub(crate) use interpretation_transitions::InterpretationUnconfirmed;
 #[path = "job_finite_admissions.rs"]
 mod finite_admissions;
+#[path = "job_tracking_abandonments.rs"]
+mod tracking_abandonments;
+pub(crate) use tracking_abandonments::AbandonmentUnconfirmed;
 #[path = "job_interpreter_checkpoints.rs"]
 mod interpreter_checkpoints;
 
@@ -139,6 +142,10 @@ impl Queue {
     }
     pub(super) fn for_finite_admissions() -> Self {
         // Execution receipts cannot consume interpretation, policy or Stop slots.
+        Self::with_capacity(2)
+    }
+    pub(super) fn for_tracking_abandonments() -> Self {
+        // Tracking abandonment cannot consume history-control or Stop slots.
         Self::with_capacity(2)
     }
     pub(super) fn for_finite_retirements() -> Self {

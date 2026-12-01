@@ -39,7 +39,9 @@ pub(crate) fn origin_submission_reply(id: &str, result: Result<Value>) -> Option
         Err(error)
             if error.is::<crate::jobs::InputAdmissionUnconfirmed>()
                 || error.is::<crate::jobs::AuthoringUnconfirmed>()
-                || error.is::<crate::jobs::InterpretationUnconfirmed>() =>
+                || error.is::<crate::jobs::InterpretationUnconfirmed>()
+                || error.is::<crate::jobs::AbandonmentUnconfirmed>()
+                || error.is::<crate::task::LegacyAdmissionUnconfirmed>() =>
         {
             None
         }
@@ -1025,6 +1027,7 @@ impl Runtime {
                 ) {
                     Ok(command) if command.operation_id == context.request_id() => {
                         self.abandon_request(command, Some(context.origin_node()))
+                            .await
                     }
                     _ => Err(anyhow::anyhow!(
                         "Abandonment receipt does not match authenticated origin"
@@ -1381,6 +1384,9 @@ mod tests {
             anyhow::Error::from(crate::jobs::InterpretationUnconfirmed),
             anyhow::Error::from(crate::jobs::InterpretationUnconfirmed)
                 .context("observation ended"),
+            anyhow::Error::from(crate::jobs::AbandonmentUnconfirmed),
+            anyhow::Error::from(crate::jobs::AbandonmentUnconfirmed).context("disk full"),
+            anyhow::Error::from(crate::task::LegacyAdmissionUnconfirmed).context("disk full"),
         ] {
             assert!(super::origin_submission_reply("receipt", Err(error)).is_none());
         }

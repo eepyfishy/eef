@@ -1737,6 +1737,7 @@ mod tests {
                 super::job_finalizations::Queue::for_interpretation_transitions(),
             finite_admissions: super::job_finalizations::Queue::for_finite_admissions(),
             finite_retirements: super::job_finalizations::Queue::for_finite_retirements(),
+            tracking_abandonments: super::job_finalizations::Queue::for_tracking_abandonments(),
             interpreter_checkpoints: super::job_finalizations::Queue::for_interpreter_checkpoints(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         };

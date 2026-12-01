@@ -3,6 +3,30 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Reviewed abandonment on a native slot: source verification pending
+
+Explicit tracking abandonment (`eef requests abandon` through the owner API and
+an origin node's `requests.abandon`) no longer runs its journal edit on the async
+worker while holding active admission. The edit now runs on its own two native
+journal slots (separate from history controls and Stop) with a five-second
+observation. Under the journal, a short
+admission section decides whether the job still has a runner or shutdown has
+begun. The same check is repeated around the write; if it changed, or the
+section is busy, nothing is saved and the attempt retries after releasing the
+journal. If the observation is lost before write entry, nothing is written. If
+it is lost after entry, the result is a typed unconfirmed abandonment that keeps
+the native error, so the owner inspects the request first; an origin node gets no
+reply rather than a false refusal (as for other unconfirmed native writes, now
+including unconfirmed legacy admission). Recovery (`requests recover-result`) still
+reads and edits under active admission on its async caller; that is the next
+increment. Schedule stop still uses the legacy Stop path, which holds active
+admission across its journal write on the automation timer worker. A reviewed
+claim that collides with it is refused as busy and can be retried; this is
+deferred as a low-priority known item. Two tests cover a free async worker while
+the journal waits and a pre-entry lost observation that writes nothing; existing
+abandonment tests cover runner, shutdown, origin and receipt refusals. Fresh full
+hosted verification is required.
+
 ## Journal-first legacy admission: source verification pending
 
 Starting a new legacy job, resuming a paused or interrupted one and admitting a

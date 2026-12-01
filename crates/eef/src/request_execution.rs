@@ -923,18 +923,25 @@ pub(crate) fn start(p: &mut Plan, command: &ExecuteCommand, now: u64) -> Result<
     Ok(())
 }
 impl crate::Runtime {
-    pub fn request_abandonment_command(&self, request: AbandonmentRequest) -> Result<Value> {
+    pub async fn request_abandonment_command(&self, request: AbandonmentRequest) -> Result<Value> {
         if request.schema_version != 1 || request.expected_runtime_id != self.instance_id {
             bail!("Abandonment schema/runtime changed")
         }
-        self.abandon_request(request.command, None)
+        self.abandon_request(request.command, None).await
     }
-    pub(crate) fn abandon_request(
+    /// The journal write runs on a native slot with a five-second observation;
+    /// this async worker never waits for SQLite or active admission.
+    pub(crate) async fn abandon_request(
         &self,
         command: eefn::request_abandon::AbandonCommand,
         origin: Option<&str>,
     ) -> Result<Value> {
-        let (p, reused) = self.engine.abandon_reviewed(&command, origin)?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let owner = origin.map(str::to_owned);
+        let (p, reused) = self
+            .engine
+            .abandon_reviewed_before(command, owner, deadline)
+            .await?;
         let abandonment = p
             .execution
             .as_ref()
@@ -2282,5 +2289,89 @@ pub(crate) mod tests {
                 .is_err()
         );
         assert_eq!(json!(engine.store.get(&p.plan_id).unwrap()), json!(started));
+    }
+
+    fn unknown_attempt(engine: &TaskEngine) -> Plan {
+        let (p, g, journal) = issued(engine);
+        journal.record(&ack(&g)).unwrap();
+        engine.store.interrupt(&p.plan_id).unwrap();
+        engine.store.get(&p.plan_id).unwrap()
+    }
+
+    /// Hold the journal on a plain thread until the returned sender is dropped.
+    fn hold_journal(
+        engine: &Arc<TaskEngine>,
+    ) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        let (ready, held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let store = engine.store.clone();
+        let holder = std::thread::spawn(move || {
+            store.with_test_journal_lock(|_| {
+                ready.send(()).unwrap();
+                let _ = released.recv_timeout(Duration::from_secs(15));
+            })
+        });
+        held.recv_timeout(Duration::from_secs(5)).unwrap();
+        (release, holder)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn native_abandonment_keeps_the_async_worker_free_while_the_journal_waits() {
+        let engine = TaskEngine::new(EventBus::new(20));
+        let unknown = unknown_attempt(&engine);
+        let command = abandonment_command(&unknown);
+        let (release, holder) = hold_journal(&engine);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let abandoning = engine.clone();
+        let abandon = tokio::spawn(async move {
+            abandoning
+                .abandon_reviewed_before(command, None, deadline)
+                .await
+        });
+        // A blocked current-thread worker could not run this timer.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!abandon.is_finished());
+        drop(release);
+        holder.join().unwrap();
+        let (closed, reused) = abandon.await.unwrap().unwrap();
+        assert!(!reused);
+        assert_eq!(closed.status, PlanStatus::Abandoned);
+        assert_eq!(
+            engine.store.get(&unknown.plan_id).unwrap().status,
+            PlanStatus::Abandoned
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn abandonment_observation_lost_before_entry_writes_nothing() {
+        let engine = TaskEngine::new(EventBus::new(20));
+        let unknown = unknown_attempt(&engine);
+        let command = abandonment_command(&unknown);
+        let (release, holder) = hold_journal(&engine);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+        let error = engine
+            .abandon_reviewed_before(command, None, deadline)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<crate::jobs::AbandonmentUnconfirmed>()
+                .is_none(),
+            "{error}"
+        );
+        drop(release);
+        holder.join().unwrap();
+        // The native operation ends without a write and returns its slot.
+        for _ in 0..200 {
+            if engine.store.tracking_abandonments_available() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(engine.store.tracking_abandonments_available(), 2);
+        assert_eq!(
+            json!(engine.store.get(&unknown.plan_id).unwrap()),
+            json!(unknown)
+        );
     }
 }

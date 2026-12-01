@@ -592,6 +592,8 @@ impl std::fmt::Display for AdmissionBusy {
     }
 }
 impl std::error::Error for AdmissionBusy {}
+const ABANDON_EVENT: &str =
+    "Explicit tracking abandonment; remote effects remain unknown; no stop or retry authorized";
 const ADMISSION_BUSY: &str =
     "Coordinator admission busy; nothing was saved. Inspect jobs before retrying";
 
@@ -862,19 +864,62 @@ impl TaskEngine {
             plan,
         ))
     }
+    #[cfg(test)]
     pub(crate) fn abandon_reviewed(
         &self,
         command: &eefn::request_abandon::AbandonCommand,
         origin: Option<&str>,
     ) -> Result<(Plan, bool)> {
+        self.abandon_reviewed_fenced(command, origin, &|| Ok(()), &|| Ok(()))
+    }
+    /// Journal first: the runner check and the abandonment write share the
+    /// journal, and active admission is held only around the check and the
+    /// write, never across a journal wait. The check is repeated in the write
+    /// section; a change there, or a busy section, saves nothing and retries.
+    /// `current` ends a stale attempt before storage; `before_write` runs once a
+    /// write is certain to be attempted.
+    pub(crate) fn abandon_reviewed_fenced(
+        &self,
+        command: &eefn::request_abandon::AbandonCommand,
+        origin: Option<&str>,
+        current: &dyn Fn() -> Result<()>,
+        before_write: &dyn Fn() -> Result<()>,
+    ) -> Result<(Plan, bool)> {
         command.validate()?;
-        let active = self.active.lock().expect("active jobs");
-        let mut changed = false;
-        let plan = self.store.edit(&command.id, "Explicit tracking abandonment; remote effects remain unknown; no stop or retry authorized", |p| {
-            changed = crate::request_execution::abandon(p, command, origin, active.closing || active.contains(&command.id), eefn::protocol::now_ms())?;
-            Ok(changed)
+        let changed = std::cell::Cell::new(false);
+        let decided = std::cell::Cell::new(None);
+        let unavailable = || -> Result<bool> {
+            let active = self.lock_active_bounded()?;
+            Ok(active.closing || active.contains(&command.id))
+        };
+        let plan = retry_busy_admission(|| {
+            changed.set(false);
+            decided.set(None);
+            let edit = |p: &mut Plan| {
+                current()?;
+                let running = unavailable()?;
+                decided.set(Some(running));
+                let now = eefn::protocol::now_ms();
+                let edited = crate::request_execution::abandon(p, command, origin, running, now)?;
+                changed.set(edited);
+                Ok(edited)
+            };
+            let gate = |write: &mut dyn FnMut() -> Result<()>| {
+                let active = self.lock_active_bounded()?;
+                if decided.get() != Some(active.closing || active.contains(&command.id)) {
+                    let busy = anyhow::Error::new(AdmissionBusy);
+                    return Err(
+                        busy.context("Job control changed before abandonment; nothing was saved")
+                    );
+                }
+                current()?;
+                before_write()?;
+                write()
+            };
+            self.store
+                .edit_gated(&command.id, ABANDON_EVENT, edit, gate)
         })?;
-        Ok((plan, !changed))
+        Ok((plan, !changed.get()))
     }
     pub(crate) fn recovery_source(
         &self,

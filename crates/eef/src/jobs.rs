@@ -24,6 +24,7 @@ mod automations;
 mod job_finalizations;
 #[path = "job_reads.rs"]
 mod job_reads;
+pub(crate) use job_finalizations::AbandonmentUnconfirmed;
 pub(crate) use job_finalizations::AuthoringUnconfirmed;
 pub(crate) use job_finalizations::CommittedIssue;
 pub(crate) use job_finalizations::GrantStopCheckpoint;
@@ -121,6 +122,7 @@ pub struct JobStore {
     interpretation_transitions: job_finalizations::Queue,
     finite_admissions: job_finalizations::Queue,
     finite_retirements: job_finalizations::Queue,
+    tracking_abandonments: job_finalizations::Queue,
     interpreter_checkpoints: job_finalizations::Queue,
     // Must remain after connection and file lock: field drop order releases
     // both before announcing retirement. The receiver owns no journal/lease.
@@ -319,6 +321,7 @@ impl JobStore {
             interpretation_transitions: job_finalizations::Queue::for_interpretation_transitions(),
             finite_admissions: job_finalizations::Queue::for_finite_admissions(),
             finite_retirements: job_finalizations::Queue::for_finite_retirements(),
+            tracking_abandonments: job_finalizations::Queue::for_tracking_abandonments(),
             interpreter_checkpoints: job_finalizations::Queue::for_interpreter_checkpoints(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         });
