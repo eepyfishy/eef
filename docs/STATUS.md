@@ -3,6 +3,27 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Reviewed recovery off the async worker: source verification pending
+
+`requests recover-result` (owner API and origin `requests.recover_result`) no
+longer reads or edits the journal while holding active admission on its async
+caller. The eligibility read is a bounded native journal read followed by an
+admission check with no journal held; brief admission sections are awaited with
+backoff for up to 2 s, without blocking the worker. After the read-only remote
+inspection, the reconciliation write runs on its own two native journal slots
+(separate from abandonment, history controls and Stop) under the same
+journal-first rules: the runner/shutdown check is repeated around
+the write, a change or busy section saves nothing and retries, pre-entry loss
+writes nothing, and post-entry loss is a typed unconfirmed recovery that keeps
+the native error (origin nodes get no reply rather than a false refusal). Four
+tests cover a free async worker while the journal waits, a pre-entry lost
+observation, runner/shutdown/origin refusals of the native eligibility check,
+and an injected write failure after entry that is unconfirmed and silent to the
+origin. Existing recovery tests cover evidence, actor and reuse refusals through
+the same fenced edit. Interpreter recovery still reads the journal directly on
+its async caller (pre-existing; a later increment). Fresh full hosted
+verification is required.
+
 ## Reviewed abandonment on a native slot: source verification pending
 
 Explicit tracking abandonment (`eef requests abandon` through the owner API and

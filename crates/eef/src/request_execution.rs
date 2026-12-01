@@ -2374,4 +2374,152 @@ pub(crate) mod tests {
             json!(unknown)
         );
     }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn native_recovery_keeps_the_async_worker_free_while_the_journal_waits() {
+        let engine = TaskEngine::new(EventBus::new(20));
+        let (p, g, journal) = issued(&engine);
+        journal.record(&ack(&g)).unwrap();
+        let missing = Some("completion_missing".into());
+        let unknown = GrantReport::new(&g, ReceiptState::Unknown, Value::Null, missing);
+        journal.record(&unknown).unwrap();
+        let source = engine.store.get(&p.plan_id).unwrap();
+        let cmd = recovery_command(&source);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let (eligible, reused) = engine
+            .recovery_source_before(&cmd, None, deadline)
+            .await
+            .unwrap();
+        assert!(!reused);
+        assert_eq!(eligible.revision, source.revision);
+        let evidence = retained(&g, done(&g));
+        let (release, holder) = hold_journal(&engine);
+        let recovering = engine.clone();
+        let recover = tokio::spawn(async move {
+            recovering
+                .recover_reviewed_before(cmd, None, evidence, deadline)
+                .await
+        });
+        // A blocked current-thread worker could not run this timer.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!recover.is_finished());
+        drop(release);
+        holder.join().unwrap();
+        let (saved, reused) = recover.await.unwrap().unwrap();
+        assert!(!reused);
+        assert_eq!(saved.status, PlanStatus::Completed);
+        assert_eq!(saved.revision, source.revision + 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn recovery_observation_lost_before_entry_writes_nothing() {
+        let engine = TaskEngine::new(EventBus::new(20));
+        let (p, g, journal) = issued(&engine);
+        journal.record(&ack(&g)).unwrap();
+        let missing = Some("completion_missing".into());
+        let unknown = GrantReport::new(&g, ReceiptState::Unknown, Value::Null, missing);
+        journal.record(&unknown).unwrap();
+        let source = engine.store.get(&p.plan_id).unwrap();
+        let cmd = recovery_command(&source);
+        let evidence = retained(&g, done(&g));
+        let (release, holder) = hold_journal(&engine);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+        let error = engine
+            .recover_reviewed_before(cmd, None, evidence, deadline)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<crate::jobs::RecoveryUnconfirmed>()
+                .is_none(),
+            "{error}"
+        );
+        drop(release);
+        holder.join().unwrap();
+        for _ in 0..200 {
+            if engine.store.tracking_recoveries_available() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(engine.store.tracking_recoveries_available(), 2);
+        assert_eq!(json!(engine.store.get(&p.plan_id).unwrap()), json!(source));
+    }
+
+    fn uncertain_recovery_source(engine: &TaskEngine) -> (Plan, ExecutionGrant) {
+        let (p, g, journal) = issued(engine);
+        journal.record(&ack(&g)).unwrap();
+        let missing = Some("completion_missing".into());
+        let unknown = GrantReport::new(&g, ReceiptState::Unknown, Value::Null, missing);
+        journal.record(&unknown).unwrap();
+        (engine.store.get(&p.plan_id).unwrap(), g)
+    }
+
+    #[tokio::test]
+    async fn native_recovery_eligibility_refuses_a_runner_and_shutdown() {
+        let engine = TaskEngine::new(EventBus::new(20));
+        let (source, g) = uncertain_recovery_source(&engine);
+        let cmd = recovery_command(&source);
+        let deadline = || tokio::time::Instant::now() + Duration::from_secs(5);
+        let guard = engine.claim(&source.plan_id, || Ok(())).unwrap();
+        let running = engine.recovery_source_before(&cmd, None, deadline()).await;
+        assert!(running.is_err());
+        drop(guard);
+        let source = engine.store.get(&source.plan_id).unwrap();
+        let cmd = recovery_command(&source);
+        assert!(
+            !engine
+                .recovery_source_before(&cmd, None, deadline())
+                .await
+                .unwrap()
+                .1
+        );
+        let other = engine.recovery_source_before(&cmd, Some("other-origin"), deadline());
+        assert!(other.await.is_err());
+        let fresh = engine.recover_reviewed(&cmd, None, &retained(&g, done(&g)));
+        let (saved, _) = fresh.unwrap();
+        engine.shutdown().await;
+        // Exact saved inspection survives shutdown; new work does not.
+        let (same, reused) = engine
+            .recovery_source_before(&cmd, None, deadline())
+            .await
+            .unwrap();
+        assert!(reused);
+        assert_eq!(json!(same), json!(saved));
+        let mut changed = cmd.clone();
+        changed.operation_id = uuid::Uuid::new_v4().to_string();
+        let closed = engine
+            .recovery_source_before(&changed, None, deadline())
+            .await;
+        assert!(closed.is_err());
+    }
+
+    #[tokio::test]
+    async fn recovery_write_failure_after_entry_is_unconfirmed() {
+        let engine = TaskEngine::new(EventBus::new(20));
+        let (source, g) = uncertain_recovery_source(&engine);
+        let cmd = recovery_command(&source);
+        let evidence = retained(&g, done(&g));
+        let fail = "CREATE TEMP TRIGGER injected_failure BEFORE UPDATE ON durable_jobs \
+                    BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;";
+        engine
+            .store
+            .with_test_journal_lock(|connection| connection.execute_batch(fail))
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let error = engine
+            .recover_reviewed_before(cmd, None, evidence, deadline)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<crate::jobs::RecoveryUnconfirmed>()
+                .is_some()
+        );
+        assert!(
+            error.to_string().contains("injected write failure"),
+            "{error}"
+        );
+        assert!(crate::runtime::origin_submission_reply("receipt", Err(error)).is_none());
+    }
 }

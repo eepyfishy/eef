@@ -41,6 +41,7 @@ pub(crate) fn origin_submission_reply(id: &str, result: Result<Value>) -> Option
                 || error.is::<crate::jobs::AuthoringUnconfirmed>()
                 || error.is::<crate::jobs::InterpretationUnconfirmed>()
                 || error.is::<crate::jobs::AbandonmentUnconfirmed>()
+                || error.is::<crate::jobs::RecoveryUnconfirmed>()
                 || error.is::<crate::task::LegacyAdmissionUnconfirmed>() =>
         {
             None
@@ -1386,6 +1387,7 @@ mod tests {
                 .context("observation ended"),
             anyhow::Error::from(crate::jobs::AbandonmentUnconfirmed),
             anyhow::Error::from(crate::jobs::AbandonmentUnconfirmed).context("disk full"),
+            anyhow::Error::from(crate::jobs::RecoveryUnconfirmed).context("disk full"),
             anyhow::Error::from(crate::task::LegacyAdmissionUnconfirmed).context("disk full"),
         ] {
             assert!(super::origin_submission_reply("receipt", Err(error)).is_none());

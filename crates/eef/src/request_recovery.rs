@@ -208,7 +208,12 @@ impl crate::Runtime {
     ) -> Result<Value> {
         // Two admissions: no lock spans the read-only remote inspection. Recheck
         // exact source revision under the active/shutdown gate before committing.
-        let (source, reused) = self.engine.recovery_source(&command, origin)?;
+        // Both journal steps run on native workers with bounded observation.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (source, reused) = self
+            .engine
+            .recovery_source_before(&command, origin, deadline)
+            .await?;
         let (saved, reused) = if reused {
             (source, true)
         } else {
@@ -221,7 +226,11 @@ impl crate::Runtime {
                 .unwrap()
                 .grant;
             let evidence = self.node_server.inspect_grant_result(grant).await?;
-            self.engine.recover_reviewed(&command, origin, &evidence)?
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            let owner = origin.map(str::to_owned);
+            self.engine
+                .recover_reviewed_before(command.clone(), owner, evidence, deadline)
+                .await?
         };
         let r = saved
             .execution

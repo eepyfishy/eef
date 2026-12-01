@@ -592,6 +592,8 @@ impl std::fmt::Display for AdmissionBusy {
     }
 }
 impl std::error::Error for AdmissionBusy {}
+const RECOVER_EVENT: &str =
+    "Explicit retained-completion reconciliation; no replay or remaining-step dispatch";
 const ABANDON_EVENT: &str =
     "Explicit tracking abandonment; remote effects remain unknown; no stop or retry authorized";
 const ADMISSION_BUSY: &str =
@@ -872,12 +874,53 @@ impl TaskEngine {
     ) -> Result<(Plan, bool)> {
         self.abandon_reviewed_fenced(command, origin, &|| Ok(()), &|| Ok(()))
     }
-    /// Journal first: the runner check and the abandonment write share the
-    /// journal, and active admission is held only around the check and the
-    /// write, never across a journal wait. The check is repeated in the write
-    /// section; a change there, or a busy section, saves nothing and retries.
-    /// `current` ends a stale attempt before storage; `before_write` runs once a
-    /// write is certain to be attempted.
+    /// Journal first: the runner check and the tracking write (abandonment or
+    /// recovery) share the journal, and active admission is held only around
+    /// the check and the write, never across a journal wait. The check is
+    /// repeated in the write section; a change there, or a busy section, saves
+    /// nothing and retries. `current` ends a stale attempt before storage;
+    /// `before_write` runs once a write is certain to be attempted.
+    fn tracking_edit_fenced(
+        &self,
+        id: &str,
+        event: &str,
+        label: &str,
+        current: &dyn Fn() -> Result<()>,
+        before_write: &dyn Fn() -> Result<()>,
+        apply: &dyn Fn(&mut Plan, bool) -> Result<bool>,
+    ) -> Result<(Plan, bool)> {
+        let changed = std::cell::Cell::new(false);
+        let decided = std::cell::Cell::new(None);
+        let unavailable = || -> Result<bool> {
+            let active = self.lock_active_bounded()?;
+            Ok(active.closing || active.contains(id))
+        };
+        let plan = retry_busy_admission(|| {
+            changed.set(false);
+            decided.set(None);
+            let edit = |p: &mut Plan| -> Result<bool> {
+                current()?;
+                let running = unavailable()?;
+                decided.set(Some(running));
+                let edited = apply(p, running)?;
+                changed.set(edited);
+                Ok(edited)
+            };
+            let gate = |write: &mut dyn FnMut() -> Result<()>| -> Result<()> {
+                let active = self.lock_active_bounded()?;
+                if decided.get() != Some(active.closing || active.contains(id)) {
+                    let busy = anyhow::Error::new(AdmissionBusy);
+                    let changed = format!("Job control changed before {label}; nothing was saved");
+                    return Err(busy.context(changed));
+                }
+                current()?;
+                before_write()?;
+                write()
+            };
+            self.store.edit_gated(id, event, edit, gate)
+        })?;
+        Ok((plan, !changed.get()))
+    }
     pub(crate) fn abandon_reviewed_fenced(
         &self,
         command: &eefn::request_abandon::AbandonCommand,
@@ -886,41 +929,21 @@ impl TaskEngine {
         before_write: &dyn Fn() -> Result<()>,
     ) -> Result<(Plan, bool)> {
         command.validate()?;
-        let changed = std::cell::Cell::new(false);
-        let decided = std::cell::Cell::new(None);
-        let unavailable = || -> Result<bool> {
-            let active = self.lock_active_bounded()?;
-            Ok(active.closing || active.contains(&command.id))
+        let apply = |p: &mut Plan, running: bool| {
+            let now = eefn::protocol::now_ms();
+            crate::request_execution::abandon(p, command, origin, running, now)
         };
-        let plan = retry_busy_admission(|| {
-            changed.set(false);
-            decided.set(None);
-            let edit = |p: &mut Plan| {
-                current()?;
-                let running = unavailable()?;
-                decided.set(Some(running));
-                let now = eefn::protocol::now_ms();
-                let edited = crate::request_execution::abandon(p, command, origin, running, now)?;
-                changed.set(edited);
-                Ok(edited)
-            };
-            let gate = |write: &mut dyn FnMut() -> Result<()>| {
-                let active = self.lock_active_bounded()?;
-                if decided.get() != Some(active.closing || active.contains(&command.id)) {
-                    let busy = anyhow::Error::new(AdmissionBusy);
-                    return Err(
-                        busy.context("Job control changed before abandonment; nothing was saved")
-                    );
-                }
-                current()?;
-                before_write()?;
-                write()
-            };
-            self.store
-                .edit_gated(&command.id, ABANDON_EVENT, edit, gate)
-        })?;
-        Ok((plan, !changed.get()))
+        self.tracking_edit_fenced(
+            &command.id,
+            ABANDON_EVENT,
+            "abandonment",
+            current,
+            before_write,
+            &apply,
+        )
     }
+    /// Test fixture: the eligibility read under active admission.
+    #[cfg(test)]
     pub(crate) fn recovery_source(
         &self,
         command: &eefn::request_recovery::RecoverCommand,
@@ -936,30 +959,80 @@ impl TaskEngine {
         )?;
         Ok((p, reused))
     }
+    /// Read-only eligibility: a bounded native journal read, then a short
+    /// admission check with no journal held. Nothing is written; the recovery
+    /// write repeats every check under the journal.
+    pub(crate) async fn recovery_source_before(
+        &self,
+        command: &eefn::request_recovery::RecoverCommand,
+        origin: Option<&str>,
+        deadline: tokio::time::Instant,
+    ) -> Result<(Plan, bool)> {
+        let p = self.store.get_before(&command.id, deadline).await?;
+        let running = self.runner_or_closing_async(&command.id, deadline).await?;
+        let reused = crate::request_recovery::eligible(&p, command, origin, running)?;
+        Ok((p, reused))
+    }
+    /// Whether `id` has a runner or admission has closed, without blocking an
+    /// async worker: brief admission sections are awaited with backoff for up
+    /// to 2 s (never past the caller's observation) and then refused as busy.
+    /// No journal is held here.
+    async fn runner_or_closing_async(
+        &self,
+        id: &str,
+        observation: tokio::time::Instant,
+    ) -> Result<bool> {
+        let deadline = (Instant::now() + Duration::from_secs(2)).min(observation.into_std());
+        let mut backoff = Duration::from_millis(1);
+        loop {
+            // The guard never lives across an await.
+            let observed = match self.active.try_lock() {
+                Ok(active) => Some(active.closing || active.contains(id)),
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    bail!("Admission state damaged; nothing was saved")
+                }
+                Err(std::sync::TryLockError::WouldBlock) => None,
+            };
+            if let Some(running) = observed {
+                return Ok(running);
+            }
+            if Instant::now() >= deadline {
+                let busy = anyhow::Error::new(AdmissionBusy);
+                return Err(busy.context(ADMISSION_BUSY));
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_millis(50));
+        }
+    }
+    #[cfg(test)]
     pub(crate) fn recover_reviewed(
         &self,
         command: &eefn::request_recovery::RecoverCommand,
         origin: Option<&str>,
         evidence: &eefn::request_result::RetainedResult,
     ) -> Result<(Plan, bool)> {
-        let active = self.active.lock().expect("active jobs");
-        let mut changed = false;
-        let p = self.store.edit(
+        self.recover_reviewed_fenced(command, origin, evidence, &|| Ok(()), &|| Ok(()))
+    }
+    pub(crate) fn recover_reviewed_fenced(
+        &self,
+        command: &eefn::request_recovery::RecoverCommand,
+        origin: Option<&str>,
+        evidence: &eefn::request_result::RetainedResult,
+        current: &dyn Fn() -> Result<()>,
+        before_write: &dyn Fn() -> Result<()>,
+    ) -> Result<(Plan, bool)> {
+        let apply = |p: &mut Plan, running: bool| {
+            let now = eefn::protocol::now_ms();
+            crate::request_recovery::apply(p, command, origin, running, evidence, now)
+        };
+        self.tracking_edit_fenced(
             &command.id,
-            "Explicit retained-completion reconciliation; no replay or remaining-step dispatch",
-            |p| {
-                changed = crate::request_recovery::apply(
-                    p,
-                    command,
-                    origin,
-                    active.closing || active.contains(&command.id),
-                    evidence,
-                    eefn::protocol::now_ms(),
-                )?;
-                Ok(changed)
-            },
-        )?;
-        Ok((p, !changed))
+            RECOVER_EVENT,
+            "recovery",
+            current,
+            before_write,
+            &apply,
+        )
     }
     fn admit_new(&self, plan: Plan) -> Result<ActiveJob> {
         if self.reviewed_only {
