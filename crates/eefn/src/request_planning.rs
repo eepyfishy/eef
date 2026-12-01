@@ -751,6 +751,9 @@ impl crate::NodeService {
                     .is_some() =>
             {
                 report["error_code"] = json!("planning_not_confirmed");
+                if let Some(reason) = crate::submission::rejection_reason(&error) {
+                    report["coordinator_error"] = json!(reason);
+                }
                 report["outcome_unknown"] = json!(
                     request.command.mutates()
                         && !matches!(

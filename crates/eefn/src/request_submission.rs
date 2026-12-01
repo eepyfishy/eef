@@ -382,9 +382,15 @@ impl crate::NodeService {
             {
                 report["error_code"] = json!("concrete_not_sent");
             }
-            _ => {
+            other => {
                 report["outcome_unknown"] = json!(true);
                 report["error_code"] = json!("concrete_unconfirmed");
+                if let Some(reason) = other
+                    .err()
+                    .and_then(|error| crate::submission::rejection_reason(&error))
+                {
+                    report["coordinator_error"] = json!(reason);
+                }
             }
         }
         report["note"] = json!(

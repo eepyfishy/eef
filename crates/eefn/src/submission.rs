@@ -149,9 +149,40 @@ impl SubmissionMailbox {
     }
 }
 
+/// The coordinator's own refusal text for a known `Rejected` outcome, without
+/// control characters and bounded to 1 KiB, so a command report can say why.
+/// It never changes whether an outcome is known: callers keep their uncertainty
+/// rules. Transport failures and unsent input return `None`.
+pub(crate) fn rejection_reason(error: &anyhow::Error) -> Option<String> {
+    let Some(SubmissionFailure::Rejected(reason)) = error.downcast_ref::<SubmissionFailure>()
+    else {
+        return None;
+    };
+    let mut bounded = String::new();
+    for c in reason.chars().filter(|c| !c.is_control()) {
+        if bounded.len() + c.len_utf8() > 1024 {
+            break;
+        }
+        bounded.push(c);
+    }
+    Some(bounded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejection_reason_reports_only_known_coordinator_refusals_bounded() {
+        let rejected: anyhow::Error =
+            SubmissionFailure::Rejected("Target\nnode not disclosed\u{7}".into()).into();
+        assert_eq!(rejection_reason(&rejected).as_deref(), Some("Targetnode not disclosed"));
+        let long: anyhow::Error = SubmissionFailure::Rejected("é".repeat(600)).into();
+        let reason = rejection_reason(&long).unwrap();
+        assert!(reason.len() <= 1024 && reason.chars().all(|c| c == 'é'));
+        let not_sent: anyhow::Error = SubmissionFailure::NotSent("offline".into()).into();
+        assert_eq!(rejection_reason(&not_sent), None);
+        assert_eq!(rejection_reason(&anyhow::anyhow!("No reply within two minutes")), None);
+    }
     #[test]
     fn input_state_observes_ready_busy_and_closed_without_draining_or_replaying() {
         let mailbox = SubmissionMailbox::default();

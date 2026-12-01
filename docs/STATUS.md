@@ -3,7 +3,20 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
-## Bounded-retry driver reads: source verification pending
+## Coordinator refusal reasons in origin planning reports: source verification pending
+
+When the coordinator definitively refuses an origin node's explicit request or its
+compilation (for example a target node that is not disclosed to the origin), the
+node's `requests submit`/`submit-process` and `requests compile`/`compile-saved`
+reports now include the coordinator's own reason as `coordinator_error`, without
+control characters and bounded to 1 KiB. Error codes and uncertainty are unchanged:
+a mutating command still reports `outcome_unknown`, because a refusal can follow a
+retained checkpoint, so the owner still inspects `jobs find`/`requests plan` before
+retrying. Transport failures and unsent input carry no reason. Found in the
+2026-12-02 two-PC test run, where an undisclosed target produced an unconfirmed
+report with no reason. One unit regression requires fresh full hosted verification.
+
+## Bounded-retry driver reads: source CI passed at 570328d (not promoted)
 
 The peer-job driver, the automation trigger's fresh-launch sequence and the start of
 model verification still need to wait for the journal, but they no longer block an
@@ -20,9 +33,9 @@ origin preparation checkpoint's source read now use the same retry. A source sca
 async functions for direct plan/list/attempt-record reads finds no remaining
 production site; this is a heuristic scan, not a proof of general responsiveness.
 
-One regression (real error not retried; shutdown ends a retry held by the journal on a
-current-thread runtime) requires fresh full hosted verification. This is an
-implemented development path, not accepted source, general runtime responsiveness,
+Hosted core 46700155519 and application run 46700153447 passed on 570328d
+(2082/2052/1980/1980, 42 ordered native suites, both fixtures). This is source
+verification on an unpromoted branch, not general runtime responsiveness,
 physical or release acceptance.
 
 ## Interpreter checkpoints on native slots: source verification pending
