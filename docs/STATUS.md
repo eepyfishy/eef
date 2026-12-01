@@ -3,6 +3,24 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Finite execution claim: source verification pending
+
+Development stops the owner-approved finite execution claim from holding active
+admission while its execution receipt waits for the journal. The receipt write
+and runner registration now share one journal-first checkpoint: after the
+journal and the existing policy fence, closing, an existing runner and a pending
+Stop are checked through a short non-blocking admission gate held only around
+the write. A busy gate refuses without retry; a refused or failed write
+registers no runner and leaves the request unchanged. Shutdown no longer waits
+for a claim blocked on storage. Exact approval, revision, origin and receipt
+reuse checks are unchanged and still precede the claim.
+
+One shutdown-contention regression requires fresh full hosted verification. The
+claim still runs on the calling async task, and runner retirement still writes
+its interrupted checkpoint on the dropping task; moving both to bounded native
+ownership remains open. This is an implemented development path, not accepted
+source, general runtime responsiveness, physical or release acceptance.
+
 ## Finite runner retirement: source verification pending
 
 Development stops a finite runner's retirement from holding active admission
@@ -15,9 +33,8 @@ meanwhile. A first candidate (5ac1814) that refused Stop as busy failed the
 existing retirement race regression and remains failed history.
 
 One contention regression requires fresh full hosted verification. The finite
-claim itself still holds active admission across its execution receipt write,
-and retirement still waits for the journal on the dropping task; both remain
-open finite execution admission work. This source also carries the bounded
+claim is handled in the entry above; retirement still waits for the journal on
+the dropping task, which remains open finite execution admission work. This source also carries the bounded
 initial reviewed-execution snapshot from 849314d. This is an
 implemented development path, not accepted source, general runtime
 responsiveness, physical or release acceptance.

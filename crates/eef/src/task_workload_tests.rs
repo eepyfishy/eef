@@ -362,3 +362,64 @@ fn runner_retirement_holds_no_admission_while_its_checkpoint_waits_for_the_journ
     let active = engine.active.lock().unwrap();
     assert!(!active.contains(&id) && active.retiring.is_empty());
 }
+
+#[test]
+fn finite_receipt_claim_holds_no_admission_while_waiting_for_the_journal() {
+    let engine = engine();
+    let (plan, _, _) = crate::request_execution::tests::issued(&engine);
+    let id = plan.plan_id.clone();
+    let before = serde_json::to_value(engine.store.get(&id).unwrap()).unwrap();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (locked, holding) = std::sync::mpsc::channel::<()>();
+    let holder = {
+        let store = engine.store.clone();
+        std::thread::spawn(move || {
+            store.with_test_journal_lock(|_| {
+                locked.send(()).unwrap();
+                let _ = released.recv_timeout(Duration::from_secs(15));
+            })
+        })
+    };
+    holding.recv().unwrap();
+    let claiming = {
+        let engine = engine.clone();
+        let id = id.clone();
+        std::thread::spawn(move || {
+            engine
+                .claim_with_policy_receipt(
+                    &id,
+                    "Receipt claim fixture",
+                    "runtime",
+                    "issuer",
+                    |_| Ok(true),
+                )
+                .map(|(_, plan)| plan.revision)
+        })
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    // The claim waits for the journal without the admission gate, so shutdown
+    // closes admission at once; the claim is then refused before writing.
+    let (closed, done) = std::sync::mpsc::channel();
+    let closing = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            engine.begin_shutdown();
+            closed.send(()).unwrap();
+        })
+    };
+    let prompt = done.recv_timeout(Duration::from_secs(3)).is_ok();
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    closing.join().unwrap();
+    assert!(
+        prompt,
+        "Shutdown waited for a finite claim blocked on the journal"
+    );
+    let error = claiming.join().unwrap().unwrap_err();
+    assert!(error.to_string().contains("stopping"), "{error}");
+    assert_eq!(
+        serde_json::to_value(engine.store.get(&id).unwrap()).unwrap(),
+        before
+    );
+    assert!(engine.active.lock().unwrap().empty());
+}

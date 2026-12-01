@@ -580,6 +580,29 @@ impl JobStore {
     ) -> Result<Plan> {
         self.edit_with_gate(id, event, Some((runtime, issuer)), false, edit)
     }
+    /// Policy-fenced edit whose durable write happens inside `gate`, after the
+    /// journal and every precondition; a refusal there leaves it unchanged.
+    pub(crate) fn edit_with_policy_fence_gated(
+        &self,
+        id: &str,
+        event: &str,
+        runtime: &str,
+        issuer: &str,
+        edit: impl FnOnce(&mut Plan) -> Result<bool>,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<Plan> {
+        self.edit_with_precondition_fenced(
+            id,
+            event,
+            Some((runtime, issuer)),
+            false,
+            false,
+            |_, _| Ok(()),
+            edit,
+            || Ok(()),
+            gate,
+        )
+    }
     pub(crate) fn edit_current(
         &self,
         id: &str,

@@ -686,6 +686,56 @@ impl TaskEngine {
             id: id.into(),
         })
     }
+    /// Journal first: the execution receipt write and runner registration
+    /// happen together under a short non-blocking admission gate held only
+    /// around the write. Active admission is never held across the journal
+    /// wait, so shutdown, Stop and other admission never wait for it. A busy
+    /// gate refuses without retry; a refused or failed write registers nothing.
+    pub(crate) fn claim_with_policy_receipt(
+        &self,
+        id: &str,
+        event: &str,
+        runtime: &str,
+        issuer: &str,
+        edit: impl FnOnce(&mut Plan) -> Result<bool>,
+    ) -> Result<(ActiveJob, Plan)> {
+        let mut registered = false;
+        let plan = self.store.edit_with_policy_fence_gated(
+            id,
+            event,
+            runtime,
+            issuer,
+            edit,
+            |write: &mut dyn FnMut() -> Result<()>| {
+                let mut active = self.active.try_lock().map_err(|_| {
+                    anyhow::anyhow!(
+                        "Coordinator admission busy; inspect the request before executing again"
+                    )
+                })?;
+                if active.closing {
+                    bail!("Coordinator is stopping; no new job execution is accepted")
+                }
+                if active.contains(id) || active.pending_stop_intents.contains(id) {
+                    bail!("Job is already running")
+                }
+                write()?;
+                active.ids.insert(id.into());
+                registered = true;
+                Ok(())
+            },
+        )?;
+        anyhow::ensure!(
+            registered,
+            "Execution receipt was not saved; no runner registered"
+        );
+        Ok((
+            ActiveJob {
+                engine: self.clone(),
+                id: id.into(),
+            },
+            plan,
+        ))
+    }
     pub(crate) fn abandon_reviewed(
         &self,
         command: &eefn::request_abandon::AbandonCommand,

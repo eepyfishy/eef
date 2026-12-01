@@ -1203,21 +1203,18 @@ impl crate::Runtime {
                 bail!("Owner approval issuer changed")
             }
         }
-        let mut saved = None;
-        let guard = self.engine.claim(&command.id, || {
-            saved = Some(self.engine.store.edit_with_policy_fence(
-                &command.id,
-                "Owner-approved execution requested; grants require a separate durable checkpoint",
-                &self.instance_id,
-                &approval.issuer_id,
-                |p| {
-                    start(p, &command, eefn::protocol::now_ms())?;
-                    Ok(true)
-                },
-            )?);
-            Ok(())
-        })?;
-        let saved = saved.unwrap();
+        // The receipt write and runner registration share one journal-first
+        // checkpoint; active admission is not held while waiting for storage.
+        let (guard, saved) = self.engine.claim_with_policy_receipt(
+            &command.id,
+            "Owner-approved execution requested; grants require a separate durable checkpoint",
+            &self.instance_id,
+            &approval.issuer_id,
+            |p| {
+                start(p, &command, eefn::protocol::now_ms())?;
+                Ok(true)
+            },
+        )?;
         let id = command.id.clone();
         let mut closing = self.engine.shutdown_receiver();
         tokio::spawn(async move {
