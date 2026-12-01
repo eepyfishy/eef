@@ -103,6 +103,41 @@ matching candidate on both physical PCs, checking its permissions and retained
 jobs, exercising real models/media or verifying Defender on the second PC.
 Neither an empty model inventory nor a successful ping proves work readiness.
 
+## Test-build upgrade and first reviewed-request attempt (2026-12-02)
+
+This used the `0.4.0-alpha.10` **test** prerelease (internal version; not a release
+candidate) on both PCs. Prereleases never update automatically; this was one
+explicit owner-approved opt-in.
+
+- **Remote update of an alpha.6 node.** The explicit `eef node update` staged the
+  exact test artifact once (`outcome_unknown: false`). Activation then needs a
+  node app restart, but `eef node restart` refused with
+  `runtime_restart_unsupported`: alpha.6 does not advertise the runtime-bound
+  restart contract, so no restart was sent. After the owner closed and reopened
+  the node app by hand, `node update-status` reported running and installed
+  `0.4.0-alpha.10` with no restart pending, and five authenticated pings passed
+  with the same stable node ID. Nodes older than the runtime-bound restart
+  contract need one manual node app restart (or sign-in startup) to activate a
+  staged update; remote restart cannot do it.
+- **PC A.** The per-user EXE setups upgraded the coordinator and input node in
+  place (`--quiet --install-dir <existing> --no-launch`, exit 0).
+- **Profile note.** When a test coordinator binds its node gateway only to the
+  overlay address, a same-PC node with automatic local pairing keeps dialling the
+  loopback endpoint. Use a node configuration with the overlay endpoint and
+  automatic local pairing off for that test, rather than editing the owner's
+  normal configuration.
+- **Reviewed request.** Both nodes registered. Before disclosure, compiling a
+  `system_info` request for node B came back unconfirmed without a reason (later
+  development reports the coordinator's refusal as `coordinator_error`). After a
+  one-way `eef discovery grant` and coordinator restart, the retained request
+  compiled to node B with no replay and waited for approval. Owner approval was
+  then refused: *Node requires an independent credential, pinned TLS and
+  available grant receipt journal.* Both nodes still used legacy shared-key
+  authentication. Nothing was approved, granted or executed.
+
+Next: private pairing of both nodes (below), then approval, execution, result and
+the negative cases. This attempt is not reviewed-dispatch acceptance.
+
 ## Pair the nodes and verify the connection
 
 1. Use two owner-approved PCs on a private LAN or overlay. Back up their

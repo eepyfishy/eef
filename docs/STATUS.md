@@ -3,7 +3,7 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
-## Coordinator refusal reasons in origin planning reports: source verification pending
+## Coordinator refusal reasons in origin planning reports: source CI passed at 9725a8a (not promoted)
 
 When the coordinator definitively refuses an origin node's explicit request or its
 compilation (for example a target node that is not disclosed to the origin), the
@@ -14,7 +14,8 @@ a mutating command still reports `outcome_unknown`, because a refusal can follow
 retained checkpoint, so the owner still inspects `jobs find`/`requests plan` before
 retrying. Transport failures and unsent input carry no reason. Found in the
 2026-12-02 two-PC test run, where an undisclosed target produced an unconfirmed
-report with no reason. One unit regression requires fresh full hosted verification.
+report with no reason. Hosted core 46711351827 and application run 46711400478
+passed on 9725a8a (2083/2053/1981/1981, 42 ordered native suites, both fixtures).
 
 ## Bounded-retry driver reads: source CI passed at 570328d (not promoted)
 

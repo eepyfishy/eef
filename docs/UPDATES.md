@@ -86,6 +86,13 @@ running work by forcing a restart. eefn also supports
 `--check-update`, `--rollback`, and the permission-controlled `node.update`
 capability.
 
+Activating a staged update needs a node app restart. The coordinator's
+`eef node restart` works only with nodes that advertise the runtime-bound restart
+contract; older nodes, including `0.4.0-alpha.6`, return
+`runtime_restart_unsupported`. After staging an update on such a node, its owner
+closes and reopens the node app once (or signs in again with startup enabled), and
+then confirms the running version with `eef node update-status`.
+
 The updater verifies HTTPS/pinned artifact SHA-256, not an Authenticode publisher
 or a signed manifest. Packaging tools support optional owner-supplied signing
 credentials; this development checkpoint creates no newly signed artifacts and
