@@ -1735,6 +1735,8 @@ mod tests {
             owner_policies: super::job_finalizations::Queue::for_owner_policies(),
             interpretation_transitions:
                 super::job_finalizations::Queue::for_interpretation_transitions(),
+            finite_admissions: super::job_finalizations::Queue::for_finite_admissions(),
+            finite_retirements: super::job_finalizations::Queue::for_finite_retirements(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         };
         for _ in 0..3 {
