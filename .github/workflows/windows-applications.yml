@@ -71,9 +71,23 @@ jobs:
           # Release validation requires Defender antivirus and real-time protection.
           # Hosted images ship with real-time monitoring off; turn it ON here (never
           # off, no exclusions) and refresh signatures before any scan.
+          # The image may turn protection off through Group Policy, which overrides
+          # Set-MpPreference. Show those values, then clear only the ones that
+          # DISABLE protection on this throwaway runner (nothing is excluded).
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender'
+          foreach ($key in @($policy, (Join-Path $policy 'Real-Time Protection'))) {
+              if (Test-Path -LiteralPath $key) {
+                  Write-Output "Policy values at ${key}:"
+                  Get-ItemProperty -LiteralPath $key | Select-Object * -ExcludeProperty PS* | Format-List
+                  foreach ($name in 'DisableAntiSpyware', 'DisableAntiVirus', 'DisableRealtimeMonitoring', 'DisableBehaviorMonitoring', 'DisableOnAccessProtection', 'DisableIOAVProtection') {
+                      Remove-ItemProperty -LiteralPath $key -Name $name -ErrorAction SilentlyContinue
+                  }
+              }
+          }
           Set-MpPreference -DisableRealtimeMonitoring $false
           Update-MpSignature
-          $status = Get-MpComputerStatus
+          $deadline = (Get-Date).AddSeconds(60)
+          do { Start-Sleep -Seconds 3; $status = Get-MpComputerStatus } while (-not $status.RealTimeProtectionEnabled -and (Get-Date) -lt $deadline)
           $status | Select-Object AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion, AMEngineVersion | Format-List
           if (-not $status.AntivirusEnabled -or -not $status.RealTimeProtectionEnabled) {
               throw 'Defender antivirus/real-time protection could not be enabled on this runner; installers are not built'
