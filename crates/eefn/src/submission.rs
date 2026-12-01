@@ -175,13 +175,19 @@ mod tests {
     fn rejection_reason_reports_only_known_coordinator_refusals_bounded() {
         let rejected: anyhow::Error =
             SubmissionFailure::Rejected("Target\nnode not disclosed\u{7}".into()).into();
-        assert_eq!(rejection_reason(&rejected).as_deref(), Some("Targetnode not disclosed"));
+        assert_eq!(
+            rejection_reason(&rejected).as_deref(),
+            Some("Targetnode not disclosed")
+        );
         let long: anyhow::Error = SubmissionFailure::Rejected("é".repeat(600)).into();
         let reason = rejection_reason(&long).unwrap();
         assert!(reason.len() <= 1024 && reason.chars().all(|c| c == 'é'));
         let not_sent: anyhow::Error = SubmissionFailure::NotSent("offline".into()).into();
         assert_eq!(rejection_reason(&not_sent), None);
-        assert_eq!(rejection_reason(&anyhow::anyhow!("No reply within two minutes")), None);
+        assert_eq!(
+            rejection_reason(&anyhow::anyhow!("No reply within two minutes")),
+            None
+        );
     }
     #[test]
     fn input_state_observes_ready_busy_and_closed_without_draining_or_replaying() {
