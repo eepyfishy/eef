@@ -63,6 +63,21 @@ jobs:
         if: ${{ inputs.build_installers }}
         with:
           python-version: '3.11.9'
+      - name: Enable Microsoft Defender on the disposable runner for release scans
+        if: ${{ inputs.build_installers }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Release validation requires Defender antivirus and real-time protection.
+          # Hosted images ship with real-time monitoring off; turn it ON here (never
+          # off, no exclusions) and refresh signatures before any scan.
+          Set-MpPreference -DisableRealtimeMonitoring $false
+          Update-MpSignature
+          $status = Get-MpComputerStatus
+          $status | Select-Object AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion, AMEngineVersion | Format-List
+          if (-not $status.AntivirusEnabled -or -not $status.RealTimeProtectionEnabled) {
+              throw 'Defender antivirus/real-time protection could not be enabled on this runner; installers are not built'
+          }
       - name: Bundle prerelease installers from the verified applications (CI artifact only)
         if: ${{ inputs.build_installers }}
         shell: powershell
