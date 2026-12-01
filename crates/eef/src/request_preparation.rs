@@ -148,7 +148,12 @@ impl crate::Runtime {
             bail!("Preparation receipt/origin does not match authenticated node")
         }
         let e = &checkpoint.source.evidence;
-        let saved = self.engine.store.get(&e.job_id)?;
+        let mut stopping = self.engine.shutdown_receiver();
+        let saved = self
+            .engine
+            .store
+            .get_retrying(&e.job_id, &mut stopping)
+            .await?;
         if !owns(&saved, context.origin_node()) {
             bail!("Request unavailable for this origin")
         }

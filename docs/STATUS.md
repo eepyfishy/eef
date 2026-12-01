@@ -14,7 +14,11 @@ a missing or invalid record return at once. Coordinator shutdown ends a pending 
 immediately, including an attempt that is still waiting. Behaviour is otherwise
 unchanged: these paths still wait rather than fail on contention. Model verification's
 receipt lookup, which lists every retained plan when it observes or starts a check,
-uses the same bounded-retry listing.
+uses the same bounded-retry listing. The interpreter exchange's attempt-history
+scan, the method-compilation read during interpreter result preparation and the
+origin preparation checkpoint's source read now use the same retry. A source scan of
+async functions for direct plan/list/attempt-record reads finds no remaining
+production site; this is a heuristic scan, not a proof of general responsiveness.
 
 One regression (real error not retried; shutdown ends a retry held by the journal on a
 current-thread runtime) requires fresh full hosted verification. This is an

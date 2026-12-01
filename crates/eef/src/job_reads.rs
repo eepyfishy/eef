@@ -216,6 +216,31 @@ impl JobStore {
         .await
     }
 
+    /// Bounded-retry read of any journal view, with the same retry, backoff and
+    /// shutdown rules as [`Self::get_retrying`]. `read` runs on the native reader
+    /// and must be read-only.
+    pub(crate) async fn read_retrying<T, F>(
+        self: &Arc<Self>,
+        stop: &mut tokio::sync::watch::Receiver<bool>,
+        read: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: Fn(&JobStore) -> Result<T> + Clone + Send + 'static,
+    {
+        retry_unobserved(stop, || {
+            let read = read.clone();
+            self.read_before(
+                Instant::now() + std::time::Duration::from_secs(5),
+                move |store, current| {
+                    anyhow::ensure!(current(), "Journal read abandoned before its query");
+                    read(store)
+                },
+            )
+        })
+        .await
+    }
+
     /// Bounded-retry listing with the same retry, backoff and shutdown rules as
     /// [`Self::get_retrying`], for async callers that must keep waiting.
     pub(crate) async fn list_retrying(

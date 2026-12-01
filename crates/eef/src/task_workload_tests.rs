@@ -713,3 +713,39 @@ async fn retrying_journal_listing_waits_off_the_runtime_and_shutdown_ends_it() {
     release.send(()).unwrap();
     holder.join().unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn generic_retrying_journal_read_serves_views_and_shutdown_ends_a_held_retry() {
+    let engine = engine();
+    let mut stopping = engine.shutdown_receiver();
+    // Any read-only journal view is served on the first attempt when free.
+    let (records, _) = engine
+        .store
+        .read_retrying(&mut stopping, |store| store.interpreter_allowance_records())
+        .await
+        .unwrap();
+    assert!(records.is_empty());
+
+    let (release, holder) = hold_journal(engine.store.clone());
+    let reading = {
+        let engine = engine.clone();
+        tokio::spawn(async move {
+            let mut stopping = engine.shutdown_receiver();
+            engine
+                .store
+                .read_retrying(&mut stopping, |store| store.interpreter_allowance_records())
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!reading.is_finished());
+    engine.begin_shutdown();
+    let error = tokio::time::timeout(Duration::from_secs(2), reading)
+        .await
+        .expect("Shutdown waited for a retrying journal read")
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("stopping"), "{error}");
+    release.send(()).unwrap();
+    holder.join().unwrap();
+}

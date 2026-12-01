@@ -108,7 +108,15 @@ impl Runtime {
             "Interpreter exchange origin differs"
         );
         // History is inspectable before any fresh peer/model/capacity lookup.
-        for record in self.engine.store.interpreter_allowance_records()?.0 {
+        // Waits for the journal off the async worker; shutdown ends the wait.
+        let mut stopping = self.engine.shutdown_receiver();
+        let (records, _) = Box::pin(
+            self.engine
+                .store
+                .read_retrying(&mut stopping, |store| store.interpreter_allowance_records()),
+        )
+        .await?;
+        for record in records {
             let old = record.task()?;
             if old.snapshot.job_id == task.snapshot.job_id
                 && old.snapshot.revision == task.snapshot.revision

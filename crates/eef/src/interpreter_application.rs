@@ -148,7 +148,13 @@ impl Runtime {
                 };
                 checkpoint.validate()?;
                 if let Some(input) = &checkpoint.proposal.method {
-                    let saved = self.engine.store.get(&snapshot.job_id)?;
+                    let mut stopping = self.engine.shutdown_receiver();
+                    let saved = Box::pin(
+                        self.engine
+                            .store
+                            .get_retrying(&snapshot.job_id, &mut stopping),
+                    )
+                    .await?;
                     Mutation::Method(
                         self.prepare_compilation(
                             &saved,
