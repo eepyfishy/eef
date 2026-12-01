@@ -1239,21 +1239,25 @@ impl TaskEngine {
             completed,
             edit,
             &|write: &mut dyn FnMut() -> Result<()>| {
-                fence(&mut || {
-                    let active = self.active.try_lock().map_err(|_| {
-                        anyhow::anyhow!(
-                            "Coordinator admission busy; the interpreter result was not applied"
-                        )
-                    })?;
-                    if active.closing {
-                        bail!("Coordinator is stopping; no interpreter result can be applied")
-                    }
-                    // Stop and shutdown share this gate; a failed stop checkpoint
-                    // still revokes the in-memory registration before a write.
-                    registration.check(&reserved.record.binding.grant.job_id)?;
-                    self.store.require_workload_reporting()?;
-                    write()
-                })
+                // Admission is decided first, with the non-blocking guard held
+                // through the caller's fence and the write. The caller's fence
+                // (settings currency, then any write-entry marker) runs last, so
+                // a definite refusal here is never reported as uncertain.
+                let active = self.active.try_lock().map_err(|_| {
+                    anyhow::anyhow!(
+                        "Coordinator admission busy; the interpreter result was not applied"
+                    )
+                })?;
+                if active.closing {
+                    bail!("Coordinator is stopping; no interpreter result can be applied")
+                }
+                // Stop and shutdown share this gate; a failed stop checkpoint
+                // still revokes the in-memory registration before a write.
+                registration.check(&reserved.record.binding.grant.job_id)?;
+                self.store.require_workload_reporting()?;
+                let result = fence(write);
+                drop(active);
+                result
             },
         )
     }
@@ -1301,17 +1305,19 @@ impl TaskEngine {
             &|| self.recovery_unavailable(&command.id),
             edit,
             &|write: &mut dyn FnMut() -> Result<()>| {
-                fence(&mut || {
-                    let active = self.active.try_lock().map_err(|_| {
-                        anyhow::anyhow!(
-                            "Coordinator admission busy; the interpreter recovery was not applied"
-                        )
-                    })?;
-                    if active.closing || active.contains(&command.id) {
-                        bail!("Coordinator is stopping or the request already has active execution")
-                    }
-                    write()
-                })
+                // Admission first (guard held through the fence and write);
+                // the caller's fence and write-entry marker run last.
+                let active = self.active.try_lock().map_err(|_| {
+                    anyhow::anyhow!(
+                        "Coordinator admission busy; the interpreter recovery was not applied"
+                    )
+                })?;
+                if active.closing || active.contains(&command.id) {
+                    bail!("Coordinator is stopping or the request already has active execution")
+                }
+                let result = fence(write);
+                drop(active);
+                result
             },
         )
     }

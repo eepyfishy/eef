@@ -1087,6 +1087,34 @@ async fn abandoned_result_application_before_write_entry_never_promotes() {
     assert!(abandoned.is_err(), "The application must still be waiting");
     release.send(()).unwrap();
     holder.join().unwrap();
+    // The native worker refuses the write after the journal is released and
+    // then retires the completion it owns; wait for that bounded retirement.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        f.runtime()
+            .engine
+            .store
+            .wait_workload_finalizations_async()
+            .await
+            .unwrap();
+        let state = f
+            .runtime()
+            .engine
+            .store
+            .get(&task.snapshot.job_id)
+            .unwrap()
+            .input_interpretation
+            .unwrap()
+            .state;
+        if state != eefn::request_interpretation::State::Claimed {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Abandoned completion was never retired"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_retired_without_promotion(&f, &task).await;
     f.close().await;
 }
