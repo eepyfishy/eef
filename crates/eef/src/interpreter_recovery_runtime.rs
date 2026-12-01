@@ -32,8 +32,8 @@ impl Runtime {
         command: &Command,
         origin: &eefn::interpreter_service::Session,
     ) -> Result<(Plan, bool)> {
-        self.recover_interpreter_result_observed(command, origin, || {})
-            .await
+        // Heap-allocated for the same reason as result application.
+        Box::pin(self.recover_interpreter_result_observed(command, origin, || {})).await
     }
     /// `after_issuer_check` runs once the saved issuer was read and its fence
     /// released, immediately before the journal checkpoint (a test seam).

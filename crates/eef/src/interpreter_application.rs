@@ -171,8 +171,9 @@ impl Runtime {
     /// fenced through the same journal write. Failure retires source ownership
     /// through Completion's existing drop path; it never retries inference.
     pub(crate) async fn apply_interpreter_completion(&self, completed: Completion) -> Result<Plan> {
-        self.apply_interpreter_completion_observed(completed, || {})
-            .await
+        // Heap-allocate this large future so callers (e.g. API handlers) do
+        // not embed the whole checkpoint state machine in their own frames.
+        Box::pin(self.apply_interpreter_completion_observed(completed, || {})).await
     }
     /// `after_issuer_check` runs once the saved issuer was read and its fence
     /// released, immediately before the journal checkpoint (a test seam).
