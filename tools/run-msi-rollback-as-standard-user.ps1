@@ -25,13 +25,24 @@ $plain = [Convert]::ToBase64String($bytes) + 'aA1!'
 $secure = ConvertTo-SecureString -String $plain -AsPlainText -Force
 $plain = $null
 $user = 'eefmsi' + (Get-Random -Minimum 10000 -Maximum 99999)
+# Windows Server images reject non-managed per-user installs by non-admins by
+# default (1625, "Non-assigned apps are disabled for non-admin users"). Relax
+# that machine policy on this disposable runner only, record the prior value,
+# and restore it afterwards. This is NOT client acceptance.
+$policyKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer'
+$priorPolicy = (Get-ItemProperty -LiteralPath $policyKey -Name DisableMSI -ErrorAction SilentlyContinue).DisableMSI
 $report = [ordered]@{
+    environment_label = 'Windows Server, Installer policy relaxed on disposable runner; not client acceptance'
+    prior_disable_msi = $priorPolicy
     source_commit = $ExpectedSourceCommit; runner_os = [Environment]::OSVersion.VersionString
     msi_dll_version = (Get-Item (Join-Path $env:SystemRoot 'System32\msi.dll')).VersionInfo.ProductVersion
     probe = 'node tools/test-msi-upgrade.mjs --rollback (unchanged)'; account = 'throwaway local standard user'
     started_utc = [DateTime]::UtcNow.ToString('o'); exit_code = $null; completed = $false
 }
 try {
+    if (-not (Test-Path -LiteralPath $policyKey)) { New-Item -Path $policyKey -Force | Out-Null }
+    New-ItemProperty -LiteralPath $policyKey -Name DisableMSI -PropertyType DWord -Value 0 -Force | Out-Null
+    $report.applied_disable_msi = 0
     New-LocalUser -Name $user -Password $secure -AccountNeverExpires -PasswordNeverExpires -UserMayNotChangePassword -Description 'eef MSI rollback probe (disposable runner)' | Out-Null
     Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
     & icacls.exe $probeRoot /grant "${user}:(OI)(CI)M" /T /Q | Out-Null
@@ -60,6 +71,10 @@ try {
     }
     $report | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidence 'probe-report.json') -Encoding UTF8
     try { Remove-LocalUser -Name $user -ErrorAction Stop } catch { Write-Warning 'Throwaway probe account was not removed; the runner is disposable' }
+    try {
+        if ($null -eq $priorPolicy) { Remove-ItemProperty -LiteralPath $policyKey -Name DisableMSI -ErrorAction Stop }
+        else { New-ItemProperty -LiteralPath $policyKey -Name DisableMSI -PropertyType DWord -Value $priorPolicy -Force | Out-Null }
+    } catch { Write-Warning 'Installer policy was not restored; the runner is disposable' }
     $secure = $null
 }
 # Echo the small text evidence into the job log so it can be read without
