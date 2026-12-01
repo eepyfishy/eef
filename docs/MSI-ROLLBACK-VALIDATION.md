@@ -1,9 +1,41 @@
-# Failed-upgrade rollback: unresolved release gate
+# Failed-upgrade rollback: per-user MSI limitation (not a v0.4 gate)
 
 Successful installation, upgrade and uninstall do not prove failed-upgrade
-recovery. The current standard-user test exposes an unresolved registration
-rollback failure. Do not distribute the development MSI as an accepted installer
-or relax state assertions to call this safe.
+recovery. The standard-user test exposes a registration rollback failure that is
+now reproduced off the original host (below). Do not distribute the development MSI
+as an accepted installer or relax state assertions to call this safe. By owner
+decision (2026-12-01), v0.4 stable ships the per-user
+[EXE setup](EXE-SETUP-ROLLBACK.md) as installer and rollback owner, and MSI is
+experimental, not a v0.4 gate.
+
+## Hosted reproduction and isolation (2026-12-01)
+
+Dispatch-only diagnostics on disposable GitHub-hosted Windows Server 26100 runners
+(msi.dll 5.0.26100.33822) ran the unchanged probe as a throwaway standard user. The
+image's default Installer policy first refused per-user installs by non-admins
+(1625), so that policy was relaxed on the disposable runner only. These results are
+labelled "Windows Server, Installer policy relaxed on disposable runner; not
+client acceptance".
+
+- Failed per-user upgrade (run
+  [46561374210](https://github.com/eepyfishy/eef/actions/runs/46561374210)): the
+  same defect as on the original Windows 11 host. Files are restored, but product
+  state and registration disagree, and rollback writes to Windows Installer's
+  UserData registration are denied ("Error in rollback skipped", Info 1406).
+- Failed per-user **first install** with no prior product (run
+  [46562029234](https://github.com/eepyfishy/eef/actions/runs/46562029234)): the
+  payload is removed, but the product stays registered as installed (state 5, with
+  UserData and Uninstall entries). 149 registration rollback operations are denied.
+  The failure is therefore not specific to upgrades or to the RemoveExistingProducts
+  placement.
+- The same failed first install **elevated per-machine** (`ALLUSERS=1`, no policy
+  change; run [46562459653](https://github.com/eepyfishy/eef/actions/runs/46562459653))
+  rolls back cleanly: product absent, no registration left, and no denied operations.
+
+Reading of the retained logs: forward registration is written by the Installer
+service, but in a non-elevated per-user transaction its rollback replays those
+registry operations without the rights to Installer-owned keys. This is evidence
+about these Windows builds, not a Microsoft-documented statement.
 
 ## Separately guarded probe
 

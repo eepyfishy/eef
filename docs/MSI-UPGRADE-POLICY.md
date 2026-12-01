@@ -1,5 +1,8 @@
 # MSI installed-version policy: major-upgrade-v1
 
+**v0.4 status:** MSI is experimental and not a v0.4 gate (owner decision, 2026-12-01); v0.4 stable ships the per-user EXE setup. See
+[MSI rollback validation](MSI-ROLLBACK-VALIDATION.md#hosted-reproduction-and-isolation-2026-12-01).
+
 This is the development package's native transaction recipe, not production
 migration or release approval. It builds on [packed-patch-v1](MSI-VERSION-POLICY.md).
 The project namespace and role identify a product family; canonical source

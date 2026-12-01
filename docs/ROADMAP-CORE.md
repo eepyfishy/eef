@@ -58,8 +58,9 @@ This is not matching-candidate two-PC acceptance and does not protect already
 running or older binaries. See [current evidence](STATUS.md) and
 [startup scope](EXE-SETUP-ROLLBACK.md#service-startup-during-pending-setup-development).
 Physical acceptance, default model quality/bootstrap,
-power-loss/disk-full and other filesystems, production MSI rollback,
-signing/Defender and the remaining stable-release gates stay open.
+power-loss/disk-full and other filesystems, signing/Defender and the remaining
+stable-release gates stay open. MSI is experimental and not a v0.4 gate; see
+[installation direction](#installation-direction-msi).
 
 One-shot stop persistence passes scoped source acceptance at `117c750` in
 [run 44318762717](https://github.com/eepyfishy/eef/actions/runs/44318762717):
@@ -1937,6 +1938,20 @@ General owner configuration for non-text/vision models, role-based scheduling,
 default LM bootstrap, leases and lifecycle controllers are not yet implemented.
 
 ## Installation direction: MSI
+
+**v0.4 decision (owner, 2026-12-01):** v0.4 stable ships the existing per-user EXE
+setup as its installer and rollback owner, unchanged for users (no UAC prompt).
+MSI remains experimental and is **not a v0.4 gate**. Hosted evidence shows that a
+failed non-elevated per-user MSI install or upgrade restores files but leaves
+Windows Installer's own registration behind, while the same failed install
+elevated per-machine rolls back cleanly (runs [46561374210](https://github.com/eepyfishy/eef/actions/runs/46561374210),
+[46562029234](https://github.com/eepyfishy/eef/actions/runs/46562029234) and
+[46562459653](https://github.com/eepyfishy/eef/actions/runs/46562459653)). A shipping MSI would
+therefore need per-machine installation with a UAC prompt for every install and
+update, which is a separate future decision. See
+[MSI rollback validation](MSI-ROLLBACK-VALIDATION.md#hosted-reproduction-and-isolation-2026-12-01).
+The MSI tooling and its probes are retained. The text below records the original
+MSI direction.
 
 The [current packaging inspection and acceptance contract](MSI-PACKAGING.md)
 records existing .NET/Windows tools, config/secret initialization and updater

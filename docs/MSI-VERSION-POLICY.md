@@ -1,5 +1,8 @@
 # MSI version policy: packed-patch-v1
 
+**v0.4 status:** MSI is experimental and not a v0.4 gate (owner decision, 2026-12-01); v0.4 stable ships the per-user EXE setup. See
+[MSI rollback validation](MSI-ROLLBACK-VALIDATION.md#hosted-reproduction-and-isolation-2026-12-01).
+
 This is a packaging protocol for eef/eefn, not a dashboard preference, a release
 approval or an installed-product migration. The application keeps its canonical
 source version. Windows Installer receives a separate, deterministically encoded

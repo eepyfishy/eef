@@ -1,6 +1,11 @@
 # MSI packaging: requirements and current blockers
 
-MSI remains an in-development release requirement, not a replacement already
+**v0.4 status (owner decision, 2026-12-01):** MSI is experimental and not a v0.4
+gate. v0.4 stable ships the per-user EXE setup as installer and rollback owner; see
+[MSI rollback validation](MSI-ROLLBACK-VALIDATION.md#hosted-reproduction-and-isolation-2026-12-01)
+for why a per-user MSI cannot provide automatic rollback on the tested builds.
+
+MSI remains in development, not a replacement already
 available to users. The existing EXE installers and published artifacts stay
 unchanged until replacement packages pass acceptance.
 The [failed-upgrade probe](MSI-ROLLBACK-VALIDATION.md) now exposes an unresolved
