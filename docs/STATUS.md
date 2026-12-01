@@ -3,6 +3,22 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Bounded-retry driver reads: source verification pending
+
+The peer-job driver, the automation trigger's fresh-launch sequence and the start of
+model verification still need to wait for the journal, but they no longer block an
+async worker while they do. Each read is a bounded native read; only a read that was
+not observed in time (deadline, capacity or late completion, now a distinct typed
+outcome) is retried, with exponential backoff from 50 ms to 1 s. Real errors such as
+a missing or invalid record return at once. Coordinator shutdown ends a pending retry
+immediately, including an attempt that is still waiting. Behaviour is otherwise
+unchanged: these paths still wait rather than fail on contention.
+
+One regression (real error not retried; shutdown ends a retry held by the journal on a
+current-thread runtime) requires fresh full hosted verification. This is an
+implemented development path, not accepted source, general runtime responsiveness,
+physical or release acceptance.
+
 ## Interpreter checkpoints on native slots: source verification pending
 
 Development moves the live interpreter result checkpoint and the explicit

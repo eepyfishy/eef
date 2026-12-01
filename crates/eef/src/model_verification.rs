@@ -1643,7 +1643,12 @@ impl crate::Runtime {
             command: approve.clone(),
         })
         .await?;
-        let approved = self.engine.store.get(&plan.plan_id)?;
+        let mut stopping = self.engine.shutdown_receiver();
+        let approved = self
+            .engine
+            .store
+            .get_retrying(&plan.plan_id, &mut stopping)
+            .await?;
         let approval = approved
             .approval
             .as_ref()

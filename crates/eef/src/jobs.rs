@@ -32,6 +32,7 @@ pub(crate) use job_finalizations::InterpretationUnconfirmed;
 pub(crate) use job_finalizations::OwnerPolicyAuthority;
 pub(crate) use job_finalizations::Slot as WorkloadFinalSlot;
 pub(crate) use job_finalizations::StopCheckpoint as WorkloadStopCheckpoint;
+pub(crate) use job_reads::JournalReadUnobserved;
 #[path = "interpreter_allowance_store.rs"]
 mod interpreter_allowances;
 #[path = "interpreter_policy_store.rs"]

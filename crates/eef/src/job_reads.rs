@@ -9,6 +9,22 @@ use tokio::time::Instant;
 const CAPACITY: usize = 4;
 type Job = Box<dyn FnOnce() + Send + 'static>;
 
+/// A bounded read was not observed within its bound (deadline, capacity or
+/// late completion). Nothing was written and the same read may be retried.
+/// Real failures (missing or invalid records, worker failure) never carry it.
+#[derive(Debug)]
+pub(crate) struct JournalReadUnobserved;
+impl std::fmt::Display for JournalReadUnobserved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("journal read not observed within its bound")
+    }
+}
+impl std::error::Error for JournalReadUnobserved {}
+/// Keep the existing message, with the typed marker underneath it.
+fn unobserved(message: &'static str) -> anyhow::Error {
+    anyhow::Error::new(JournalReadUnobserved).context(message)
+}
+
 pub(super) struct Queue {
     sender: Mutex<Option<mpsc::SyncSender<Job>>>,
     slots: Arc<Semaphore>,
@@ -129,14 +145,14 @@ impl JobStore {
         F: FnOnce(&JobStore, &dyn Fn() -> bool) -> Result<T> + Send + 'static,
     {
         if Instant::now() >= deadline {
-            bail!("Journal read deadline elapsed before admission")
+            return Err(unobserved("Journal read deadline elapsed before admission"));
         }
         let slot = self
             .reads
             .slots
             .clone()
             .try_acquire_owned()
-            .context("Journal read capacity unavailable; no queued retry")?;
+            .map_err(|_| unobserved("Journal read capacity unavailable; no queued retry"))?;
         let (reply, receiver) = oneshot::channel();
         let store = self.clone();
         let original_end = deadline.into_std();
@@ -165,12 +181,59 @@ impl JobStore {
         }))?;
         let result = tokio::time::timeout_at(deadline, receiver)
             .await
-            .context("Journal read deadline elapsed; evidence unavailable")?
+            .map_err(|_| unobserved("Journal read deadline elapsed; evidence unavailable"))?
             .context("Journal read worker unavailable; no fallback requested")?;
         if Instant::now() >= deadline {
-            bail!("Journal read completed after its original deadline")
+            return Err(unobserved(
+                "Journal read completed after its original deadline",
+            ));
         }
         result
+    }
+
+    /// Bounded-retry snapshot for long-lived drivers and multi-step sequences
+    /// that must keep waiting for the journal. Each attempt is a bounded native
+    /// read, so no async worker waits on SQLite. Only an unobserved attempt is
+    /// retried, with exponential backoff (never a busy loop); real errors return
+    /// at once. Coordinator shutdown ends the wait before and between attempts.
+    pub(crate) async fn get_retrying(
+        self: &Arc<Self>,
+        id: &str,
+        stop: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Plan> {
+        let mut backoff = std::time::Duration::from_millis(50);
+        loop {
+            if *stop.borrow() {
+                bail!("Coordinator is stopping; journal read abandoned")
+            }
+            // Shutdown also ends an attempt that is still waiting; the native
+            // reader then skips the abandoned query.
+            let attempt = tokio::select! {
+                biased;
+                changed = stop.changed() => {
+                    if changed.is_err() || *stop.borrow() {
+                        bail!("Coordinator is stopping; journal read abandoned")
+                    }
+                    continue;
+                }
+                result = self.get_before(id, Instant::now() + std::time::Duration::from_secs(5)) => result,
+            };
+            match attempt {
+                Ok(plan) => return Ok(plan),
+                Err(error) if error.downcast_ref::<JournalReadUnobserved>().is_some() => {}
+                Err(error) => return Err(error),
+            }
+            tokio::select! {
+                biased;
+                changed = stop.changed() => {
+                    if changed.is_err() || *stop.borrow() {
+                        bail!("Coordinator is stopping; journal read abandoned")
+                    }
+                }
+                _ = tokio::time::sleep(backoff) => {}
+            }
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(1));
+        }
     }
 }
 

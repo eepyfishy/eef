@@ -343,7 +343,10 @@ impl GrantObserver for ReadyObserver {
 }
 impl crate::request_execution::Driver {
     pub(crate) async fn drive_peer(&self, id: &str) -> Result<()> {
-        let p = self.engine.store.get(id)?;
+        // Driver reads keep waiting for the journal, but each attempt is bounded
+        // and off the async worker; coordinator shutdown ends the wait.
+        let mut stopping = self.engine.shutdown_receiver();
+        let p = self.engine.store.get_retrying(id, &mut stopping).await?;
         if p.status == PlanStatus::Stopping
             && p.execution.as_ref().is_some_and(|e| e.attempts.is_empty())
         {
@@ -524,7 +527,7 @@ impl crate::request_execution::Driver {
             },
             ack=accepted=>ack.context("Destination readiness unavailable")?,
         }
-        let current = self.engine.store.get(id)?;
+        let current = self.engine.store.get_retrying(id, &mut stopping).await?;
         if current.status != PlanStatus::Running
             || current
                 .execution

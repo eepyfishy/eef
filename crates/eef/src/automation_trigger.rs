@@ -137,7 +137,8 @@ impl Runtime {
         let id = submitted["plan"]["id"]
             .as_str()
             .context("Fresh compiled job missing")?;
-        let compiled = self.engine.store.get(id)?;
+        let mut stopping = self.engine.shutdown_receiver();
+        let compiled = self.engine.store.get_retrying(id, &mut stopping).await?;
         let reserved = self
             .automation_occurrence_command(OccurrenceRequest {
                 schema_version: 1,
@@ -160,7 +161,7 @@ impl Runtime {
         if reserved["reused"] != false {
             bail!("Existing reservation cannot trigger implicit continuation");
         }
-        let approved = self.engine.store.get(id)?;
+        let approved = self.engine.store.get_retrying(id, &mut stopping).await?;
         self.execute_reviewed(
             eefn::request_execution::ExecuteCommand {
                 id: id.into(),

@@ -622,3 +622,57 @@ fn failed_retirement_checkpoint_on_a_full_journal_unregisters_and_reopen_interru
     assert_eq!(recovered.status, PlanStatus::Interrupted);
     assert_eq!(recovered.revision, plan.revision + 2);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn retrying_journal_read_returns_real_errors_and_shutdown_ends_a_held_retry() {
+    let engine = engine();
+    let (plan, _, _) = crate::request_execution::tests::issued(&engine);
+    let id = plan.plan_id.clone();
+    // A real error (missing job) is returned at once, never retried.
+    let mut stopping = engine.shutdown_receiver();
+    let started = tokio::time::Instant::now();
+    let missing = engine
+        .store
+        .get_retrying("0123456789abcdef0123456789abcdef", &mut stopping)
+        .await
+        .unwrap_err();
+    assert!(
+        missing
+            .downcast_ref::<crate::jobs::JournalReadUnobserved>()
+            .is_none()
+    );
+    assert!(started.elapsed() < Duration::from_secs(4));
+    // An available journal is read on the first attempt.
+    assert_eq!(
+        engine
+            .store
+            .get_retrying(&id, &mut stopping)
+            .await
+            .unwrap()
+            .plan_id,
+        id
+    );
+
+    // While the journal is held the read keeps retrying without blocking this
+    // current-thread runtime, and shutdown ends it promptly.
+    let (release, holder) = hold_journal(engine.store.clone());
+    let reading = {
+        let engine = engine.clone();
+        let id = id.clone();
+        tokio::spawn(async move {
+            let mut stopping = engine.shutdown_receiver();
+            engine.store.get_retrying(&id, &mut stopping).await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!reading.is_finished());
+    engine.begin_shutdown();
+    let error = tokio::time::timeout(Duration::from_secs(2), reading)
+        .await
+        .expect("Shutdown waited for a retrying journal read")
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("stopping"), "{error}");
+    release.send(()).unwrap();
+    holder.join().unwrap();
+}
