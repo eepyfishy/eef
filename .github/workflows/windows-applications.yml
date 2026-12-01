@@ -4,6 +4,11 @@ on:
   push:
     branches: ['validation/packages/**']
   workflow_dispatch:
+    inputs:
+      msi_rollback_probe:
+        description: 'Run only the standard-user MSI failed-upgrade rollback probe (diagnostic)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,6 +20,7 @@ concurrency:
 jobs:
   applications:
     name: Unpackaged Windows applications
+    if: ${{ !inputs.msi_rollback_probe }}
     runs-on: windows-2025
     timeout-minutes: 90
     env:
@@ -60,3 +66,31 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 6
+  msi-rollback-standard-user:
+    # Dispatch-only diagnostic on the disposable hosted runner. Never runs on push.
+    name: Standard-user MSI failed-upgrade rollback probe
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.msi_rollback_probe }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - name: Run the unchanged rollback probe as a throwaway standard user
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tools/run-msi-rollback-as-standard-user.ps1 -ExpectedSourceCommit '${{ github.sha }}'
+      # Official actions/upload-artifact v6, resolved from its upstream tag.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: msi-rollback-standard-user-${{ github.sha }}
+          path: msi-probe-evidence/*
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 9

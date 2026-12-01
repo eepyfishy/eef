@@ -1,0 +1,66 @@
+# Dispatch-only diagnostic for disposable GitHub-hosted Windows runners.
+# Runs the unchanged opt-in MSI failed-upgrade rollback probe
+# (tools/test-msi-upgrade.mjs --rollback) as a throwaway standard user, because
+# the probe requires a non-administrator token and hosted runners are elevated.
+# The random password exists only in this process and is never printed or saved.
+# Only probe logs/reports are copied out; synthetic packages are not uploaded.
+param([Parameter(Mandatory)][string]$ExpectedSourceCommit)
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'This probe creates a local account and may only run on a disposable GitHub-hosted runner'
+}
+if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5) { throw 'MSI fixtures require Windows PowerShell 5.1' }
+$workspace = (Get-Location).Path
+if ((& git rev-parse HEAD).Trim() -cne $ExpectedSourceCommit) { throw 'Checked-out source differs from the dispatched commit' }
+$evidence = Join-Path $workspace 'msi-probe-evidence'
+New-Item -ItemType Directory -Path $evidence | Out-Null
+$probeRoot = Join-Path $env:SystemDrive ('eef-msi-probe-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $probeRoot | Out-Null
+Copy-Item -LiteralPath (Join-Path $workspace 'tools') -Destination (Join-Path $probeRoot 'tools') -Recurse
+$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+
+$bytes = New-Object byte[] 24
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+$plain = [Convert]::ToBase64String($bytes) + 'aA1!'
+$secure = ConvertTo-SecureString -String $plain -AsPlainText -Force
+$plain = $null
+$user = 'eefmsi' + (Get-Random -Minimum 10000 -Maximum 99999)
+$report = [ordered]@{
+    source_commit = $ExpectedSourceCommit; runner_os = [Environment]::OSVersion.VersionString
+    msi_dll_version = (Get-Item (Join-Path $env:SystemRoot 'System32\msi.dll')).VersionInfo.ProductVersion
+    probe = 'node tools/test-msi-upgrade.mjs --rollback (unchanged)'; account = 'throwaway local standard user'
+    started_utc = [DateTime]::UtcNow.ToString('o'); exit_code = $null; completed = $false
+}
+try {
+    New-LocalUser -Name $user -Password $secure -AccountNeverExpires -PasswordNeverExpires -UserMayNotChangePassword -Description 'eef MSI rollback probe (disposable runner)' | Out-Null
+    Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
+    & icacls.exe $probeRoot /grant "${user}:(OI)(CI)M" /T /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not grant the probe user access to its working copy' }
+    $run = Join-Path $probeRoot 'run-probe.cmd'
+    $lines = @('@echo off', 'set EEF_TEST_ALLOW_MSI_INSTALL=1', ('cd /d "' + $probeRoot + '"'),
+        ('"' + $node + '" tools\test-msi-upgrade.mjs --rollback'), 'exit /b %ERRORLEVEL%')
+    [IO.File]::WriteAllLines($run, $lines, (New-Object Text.ASCIIEncoding))
+    $credential = New-Object Management.Automation.PSCredential ($user, $secure)
+    $child = Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/c', ('"' + $run + '"')) -Credential $credential `
+        -LoadUserProfile -WorkingDirectory $probeRoot -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput (Join-Path $evidence 'probe-stdout.txt') -RedirectStandardError (Join-Path $evidence 'probe-stderr.txt')
+    $handle = $child.Handle
+    if (-not $child.WaitForExit(2400000)) { $child.Kill(); throw 'Probe exceeded its 40-minute bound' }
+    $report.exit_code = $child.ExitCode
+    $report.completed = $true
+} finally {
+    $report.finished_utc = [DateTime]::UtcNow.ToString('o')
+    $validation = Join-Path $probeRoot '.validation'
+    if (Test-Path -LiteralPath $validation) {
+        Get-ChildItem -LiteralPath $validation -Recurse -File -Include *.log, *.json, *.txt |
+            Where-Object { $_.Length -le 16MB } | ForEach-Object {
+                $relative = $_.FullName.Substring($validation.Length).TrimStart('\') -replace '[\\/]', '__'
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $evidence $relative)
+            }
+    }
+    $report | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidence 'probe-report.json') -Encoding UTF8
+    try { Remove-LocalUser -Name $user -ErrorAction Stop } catch { Write-Warning 'Throwaway probe account was not removed; the runner is disposable' }
+    $secure = $null
+}
+Write-Output ('Rollback probe exit code: ' + $report.exit_code)
+if ($report.exit_code -ne 0) { exit 1 }
