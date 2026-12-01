@@ -4,7 +4,8 @@
 # the probe requires a non-administrator token and hosted runners are elevated.
 # The random password exists only in this process and is never printed or saved.
 # Only probe logs/reports are copied out; synthetic packages are not uploaded.
-param([Parameter(Mandatory)][string]$ExpectedSourceCommit)
+param([Parameter(Mandatory)][string]$ExpectedSourceCommit,
+    [ValidateSet('upgrade','first-install')][string]$Mode = 'upgrade')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'This probe creates a local account and may only run on a disposable GitHub-hosted runner'
@@ -36,7 +37,8 @@ $report = [ordered]@{
     prior_disable_msi = $priorPolicy
     source_commit = $ExpectedSourceCommit; runner_os = [Environment]::OSVersion.VersionString
     msi_dll_version = (Get-Item (Join-Path $env:SystemRoot 'System32\msi.dll')).VersionInfo.ProductVersion
-    probe = 'node tools/test-msi-upgrade.mjs --rollback (unchanged)'; account = 'throwaway local standard user'
+    probe = if ($Mode -ceq 'upgrade') { 'node tools/test-msi-upgrade.mjs --rollback (unchanged)' } else { 'node tools/test-msi-first-install-rollback.mjs (failed first install, no prior product)' }
+    mode = $Mode; account = 'throwaway local standard user'
     started_utc = [DateTime]::UtcNow.ToString('o'); exit_code = $null; completed = $false
 }
 try {
@@ -49,7 +51,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not grant the probe user access to its working copy' }
     $run = Join-Path $probeRoot 'run-probe.cmd'
     $lines = @('@echo off', 'set EEF_TEST_ALLOW_MSI_INSTALL=1', ('cd /d "' + $probeRoot + '"'),
-        ('"' + $node + '" tools\test-msi-upgrade.mjs --rollback'), 'exit /b %ERRORLEVEL%')
+        $(if ($Mode -ceq 'upgrade') { '"' + $node + '" tools\test-msi-upgrade.mjs --rollback' } else { '"' + $node + '" tools\test-msi-first-install-rollback.mjs' }), 'exit /b %ERRORLEVEL%')
     [IO.File]::WriteAllLines($run, $lines, (New-Object Text.ASCIIEncoding))
     $credential = New-Object Management.Automation.PSCredential ($user, $secure)
     $child = Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/c', ('"' + $run + '"')) -Credential $credential `

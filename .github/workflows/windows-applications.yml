@@ -9,6 +9,11 @@ on:
         description: 'Run only the standard-user MSI failed-upgrade rollback probe (diagnostic)'
         type: boolean
         default: false
+      msi_rollback_mode:
+        description: 'Probe mode: upgrade (failed upgrade) or first-install (failed first install, no prior product)'
+        type: choice
+        options: [upgrade, first-install]
+        default: upgrade
 
 permissions:
   contents: read
@@ -84,7 +89,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          & ./tools/run-msi-rollback-as-standard-user.ps1 -ExpectedSourceCommit '${{ github.sha }}'
+          & ./tools/run-msi-rollback-as-standard-user.ps1 -ExpectedSourceCommit '${{ github.sha }}' -Mode '${{ inputs.msi_rollback_mode }}'
       # Official actions/upload-artifact v6, resolved from its upstream tag.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
