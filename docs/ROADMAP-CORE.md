@@ -29,6 +29,40 @@ change the current stable v0.4.0 implementation and acceptance requirements.
 
 ## Direction and policy changes
 
+### Default assistant, setup customization and models (owner 2026-12-02)
+
+Owner: "eef should choose eve as default but eef should have a small algorithm or
+lm to customize by what users want it to do or to be", then "i feel like openai
+api is good enough for setup bc i told codex that therell be option to install
+llms based on the users setup / i like things modular / i like to think of eef as
+minecraft and eve as create mod", and "but id recommend eef with eve bc its eve's
+extensible framework / literal full name of eef".
+
+For v0.4 this means: no bundled default model and no default in the model
+manifest. eef stays usable without any assistant or model. Planned v0.4 items,
+one increment each:
+
+- Deterministic first-run profile presets (`eefn profile`): a versioned preset
+  file mapped onto existing owner policies, reviewed and approved by the owner,
+  never granting anything implicitly, with no model.
+- A generic, display-only [assistant slot](ASSISTANT-SLOT.md): "eef = eve's
+  extensible framework; recommended: eef with eve". eve stays a separate optional
+  module; eef never installs or runs it.
+- An optional owner-configured OpenAI-compatible chat provider used only to
+  suggest one preset: off by default, API key from a named environment variable
+  (as for speech-to-text), the exact prompt and data approved before any
+  non-loopback send, and the reply validated to one preset that the owner still
+  approves.
+- A read-only report of catalog models that fit the PC's measured memory, CPU and
+  disk, with no install or default.
+
+Installing LLMs based on the user's setup maps to the v0.5 module system
+(hardware-matched install plans as optional modules), not to v0.4. The
+display-only assistant slot does not activate the optional-assistant vision above.
+The stable gate "default model quality/bootstrap" below is unchanged by this
+direction: whether it narrows to owner-selected models through the existing opt-in
+commands is an open owner decision, so it stays as written until decided.
+
 The alpha.8 checkpoint at `f74943b` passes the full four-job source matrix and
 matching local installer/wizard/interruption checks. Its real installed
 coordinator passes registration, six authenticated pings and empty-store job

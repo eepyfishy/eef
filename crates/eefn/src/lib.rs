@@ -5,6 +5,7 @@
 
 pub mod api;
 mod artifact_transfer;
+pub mod assistant_slot;
 #[path = "../../../shared/atomic_file.rs"]
 pub mod atomic_file;
 pub mod audio_submission;

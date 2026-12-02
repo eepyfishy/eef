@@ -35,6 +35,14 @@ package command exit codes. Background service launch/console ownership remains
 separate. Its local and published-source regressions pass; existing published
 installers are unchanged and stable-release acceptance remains separate.
 
+## Assistant slot (unreleased)
+
+`eefn assistant show` reports the generic assistant slot: "eef = eve's extensible
+framework; recommended: eef with eve". eve is a separate, optional module; eef
+never installs or runs an assistant. `eefn assistant bind --provider NAME` is
+refused, with nothing changed, until a provider registers. See
+[assistant slot](ASSISTANT-SLOT.md).
+
 ## Retain input before model setup (in development)
 
 The unreleased raw-input command passed all four hosted jobs at `4ef0935`:

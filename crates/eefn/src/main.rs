@@ -156,6 +156,11 @@ impl Args {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Show the generic assistant slot (recommended: eef with eve); never installs or runs one.
+    Assistant {
+        #[command(subcommand)]
+        command: eefn::assistant_slot::Action,
+    },
     /// Inspect this package; explicitly probe bundled runtimes without a running node.
     Doctor {
         #[command(flatten)]
@@ -2879,6 +2884,9 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     if let Commands::Listening { command } = command {
         return execute_listening(args, command).await;
     }
+    if let Commands::Assistant { command } = command {
+        return eefn::assistant_slot::execute(command);
+    }
     if let Commands::Doctor { options } = command {
         return eefn::package_health::execute(
             &eefn::package_health::Context::current("eefn")?,
@@ -3807,7 +3815,12 @@ fn main() -> Result<()> {
     if parsed.as_ref().is_ok_and(|args| {
         matches!(
             args.command,
-            Some(Commands::Repair { .. } | Commands::RepairSetup { .. } | Commands::Doctor { .. })
+            Some(
+                Commands::Repair { .. }
+                    | Commands::RepairSetup { .. }
+                    | Commands::Doctor { .. }
+                    | Commands::Assistant { .. }
+            )
         )
     }) {
         // Offline inspection/repair must survive a selected package that cannot start.
@@ -3857,6 +3870,8 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
                     print!("{}", eefn::package_repair::render(&value)?);
                 } else if matches!(command, Commands::Doctor { .. }) {
                     print!("{}", eefn::package_health::render(&value));
+                } else if matches!(command, Commands::Assistant { .. }) {
+                    print!("{}", eefn::assistant_slot::render(&value));
                 } else if matches!(command, Commands::RepairSetup { .. }) {
                     print!("{}", eefn::package_setup::render(&value));
                 } else if matches!(

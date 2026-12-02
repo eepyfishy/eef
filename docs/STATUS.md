@@ -3,6 +3,19 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Assistant slot: source verification pending
+
+`eefn assistant show` reports a generic, display-only assistant slot: "eef = eve's
+extensible framework; recommended: eef with eve", nothing bound and no automatic
+installation; it makes no claim about whether eve is installed separately. It runs
+locally like doctor, without a package handoff. `eefn assistant bind` is refused with nothing changed,
+because no assistant provider registry exists yet. eve stays a separate optional
+module; eef never downloads, installs or runs an assistant. Two unit tests cover
+the report, plain-text rendering and refused binding. ROADMAP-CORE records the
+owner's direction for presets, the optional OpenAI-compatible provider and the
+model-fit report, and maps setup-based LLM installation to the v0.5 module system.
+Fresh full hosted verification is required.
+
 ## Execution driver checkpoints on native slots: source verification pending
 
 Both reviewed execution drivers (single-node and peer) now write their stop
