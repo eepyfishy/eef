@@ -18,6 +18,9 @@ use sha2::{Digest, Sha256};
 #[path = "../../../shared/installer_payload.rs"]
 mod installer_payload;
 
+#[path = "updater_activation.rs"]
+mod activation;
+
 // Installers contain runtimes, never model weights. Bound both declared and
 // streamed sizes, including servers that omit Content-Length.
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
@@ -445,15 +448,8 @@ async fn install_manifest<G>(
     }
     // A revoked grant while downloading must not select the staged update.
     let _authorization_guard = authorize()?;
-    fs::rename(staging.path(), &destination)?;
-
-    let current_path = install.join("current.txt");
+    activation::publish(staging, &install, &manifest.version, selected.as_deref())?;
     let previous = selected;
-    crate::atomic_file::write(
-        &install.join("previous.txt"),
-        previous.clone().unwrap_or_default().as_bytes(),
-    )?;
-    crate::atomic_file::write(&current_path, format!("{}\n", manifest.version).as_bytes())?;
     Ok(UpdateApplied {
         new_version: manifest.version.clone(),
         previous_version: previous,
