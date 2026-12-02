@@ -3,6 +3,23 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Schedule enable and refusal resolution off the async worker: source verification pending
+
+`eef automation-schedules enable` and `resolve-refusal` no longer touch the journal
+on their async worker. Enable's receipt lookup, policy and definition reads are
+one bounded native read (retried only while unobserved; shutdown ends it before
+anything is written; the whole wait is bounded at ten seconds). The node and
+provider checks stay async. The durable arm
+or resolution then runs on the automation timer's new activation worker, with
+the same five-second deadline and unconfirmed-after-entry rules as schedule Stop.
+The report's job view is read inside that native operation as best effort, so a
+committed write is not turned into an error or a hang afterwards. Concurrent
+activations wait their turn (up to twenty seconds; the turn is held by the native
+operation until it ends) instead of being refused, and a receipt armed while a
+request waited is reported as a reuse before any limit or closing check. One test covers queued activations; the native
+schedule suite covers end-to-end enable, concurrent enables and reuse. Fresh
+full hosted verification is required.
+
 ## Interpreter exchange completion read: source verification pending
 
 After a network interpreter exchange returns, the committed completion checkpoint

@@ -29,6 +29,9 @@ pub(crate) struct TimerManager {
     clock_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     journal_work: Mutex<JournalWorkState>,
     journal_idle: Condvar,
+    /// Activations wait their turn (bounded) rather than being refused busy, so
+    /// concurrent identical receipts settle to one activation and reuses.
+    activation_turn: Arc<tokio::sync::Semaphore>,
     close_observation: Mutex<Option<close::Observation>>,
     #[cfg(test)]
     close_started: std::sync::atomic::AtomicUsize,
@@ -39,12 +42,14 @@ struct JournalWorkState {
     periodic: bool,
     inspection: bool,
     stop: bool,
+    activation: bool,
 }
 #[derive(Clone, Copy)]
 enum WorkKind {
     Periodic,
     Inspection,
     Stop,
+    Activation,
 }
 impl JournalWorkState {
     fn slot(&mut self, kind: WorkKind) -> &mut bool {
@@ -52,10 +57,11 @@ impl JournalWorkState {
             WorkKind::Periodic => &mut self.periodic,
             WorkKind::Inspection => &mut self.inspection,
             WorkKind::Stop => &mut self.stop,
+            WorkKind::Activation => &mut self.activation,
         }
     }
     fn any(&self) -> bool {
-        self.periodic || self.inspection || self.stop
+        self.periodic || self.inspection || self.stop || self.activation
     }
 }
 // One queued/running callback of each class, owned despite waiter cancellation.
@@ -106,6 +112,7 @@ impl TimerManager {
             clock_thread: Mutex::new(None),
             journal_work: Mutex::new(JournalWorkState::default()),
             journal_idle: Condvar::new(),
+            activation_turn: Arc::new(tokio::sync::Semaphore::new(1)),
             close_observation: Mutex::new(None),
             #[cfg(test)]
             close_started: Default::default(),
@@ -161,6 +168,11 @@ impl TimerManager {
                         "Schedule stop busy; inspect the original receipt before requesting stop again"
                     )
                 }
+                WorkKind::Activation => {
+                    bail!(
+                        "Schedule activation busy; inspect the original receipt before another command"
+                    )
+                }
             }
         }
         *slot = true;
@@ -195,44 +207,73 @@ impl TimerManager {
         self: &Arc<Self>,
         stop: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.bounded_write(WorkKind::Stop, "stop", None, stop).await
+    }
+    /// One admitted activation or refusal resolution, with the same ownership,
+    /// five-second deadline and unconfirmed-after-entry rules as [`Self::stop`].
+    pub(crate) async fn activate<T: Send + 'static>(
+        self: &Arc<Self>,
+        write: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        // The turn is owned by the native operation itself, so it ends only when
+        // the activation worker ends, even if this waiter leaves first.
+        let turn = self.activation_turn.clone().acquire_owned();
+        let turn = tokio::time::timeout(Duration::from_secs(20), turn)
+            .await
+            .context("Schedule activation queue deadline elapsed; nothing was saved")?
+            .context("Schedule activation queue closed; nothing was saved")?;
+        self.bounded_write(WorkKind::Activation, "activation", Some(turn), write)
+            .await
+    }
+    async fn bounded_write<T: Send + 'static>(
+        self: &Arc<Self>,
+        kind: WorkKind,
+        label: &'static str,
+        turn: Option<tokio::sync::OwnedSemaphorePermit>,
+        stop: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         struct Waiter(Arc<AtomicBool>);
         impl Drop for Waiter {
             fn drop(&mut self) {
                 self.0.store(true, Ordering::SeqCst);
             }
         }
-        let work = self
-            .begin_work(WorkKind::Stop)?
-            .context("Coordinator stopping; inspect the schedule stop receipt")?;
+        let work = self.begin_work(kind)?.with_context(|| {
+            format!("Coordinator stopping; inspect the schedule {label} receipt")
+        })?;
         let abandoned = Arc::new(AtomicBool::new(false));
         let _waiter = Waiter(abandoned.clone());
         let manager = self.clone();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let end = deadline.into_std();
         let worker = tokio::task::spawn_blocking(move || {
-            let _owned = work;
+            let _owned = (work, turn);
             if abandoned.load(Ordering::SeqCst)
                 || manager.closing.load(Ordering::SeqCst)
                 || Instant::now() >= end
             {
-                bail!("Schedule stop abandoned before storage; inspect the receipt");
+                bail!("Schedule {label} abandoned before storage; inspect the receipt");
             }
             let value = stop()?;
             if manager.closing.load(Ordering::SeqCst) || Instant::now() >= end {
-                bail!("Schedule stop result unconfirmed; inspect the original receipt");
+                bail!("Schedule {label} result unconfirmed; inspect the original receipt");
             }
             Ok(value)
         });
         let result = tokio::time::timeout_at(deadline, worker)
             .await
-            .context(
-                "Schedule stop deadline elapsed; inspect the original receipt, no automatic retry",
-            )?
-            .context(
-                "Schedule stop worker lost; inspect the original receipt, no automatic retry",
-            )?;
+            .with_context(|| {
+                format!(
+                    "Schedule {label} deadline elapsed; inspect the original receipt, no automatic retry"
+                )
+            })?
+            .with_context(|| {
+                format!(
+                    "Schedule {label} worker lost; inspect the original receipt, no automatic retry"
+                )
+            })?;
         if self.closing.load(Ordering::SeqCst) || tokio::time::Instant::now() >= deadline {
-            bail!("Schedule stop confirmation arrived late; inspect the original receipt");
+            bail!("Schedule {label} confirmation arrived late; inspect the original receipt");
         }
         result
     }
@@ -907,5 +948,49 @@ mod tests {
             .close(&crate::jobs::JobStore::in_memory().unwrap())
             .unwrap();
         assert!(manager.clock_thread.lock().unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_activations_take_turns_instead_of_being_refused() {
+        let manager = TimerManager::new(&crate::config::Config::load(None).unwrap()).unwrap();
+        let (entered, first_in) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let first = tokio::spawn({
+            let manager = manager.clone();
+            async move {
+                manager
+                    .activate(move || {
+                        entered.send(()).unwrap();
+                        let _ = held.recv_timeout(Duration::from_secs(4));
+                        Ok(1u8)
+                    })
+                    .await
+            }
+        });
+        first_in.recv_timeout(Duration::from_secs(5)).unwrap();
+        let ran = Arc::new(AtomicBool::new(false));
+        let second = tokio::spawn({
+            let manager = manager.clone();
+            let ran = ran.clone();
+            async move {
+                manager
+                    .activate(move || {
+                        ran.store(true, Ordering::SeqCst);
+                        Ok(2u8)
+                    })
+                    .await
+            }
+        });
+        // The second waits its turn: it neither runs nor fails while the first
+        // still owns the activation worker.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!second.is_finished());
+        assert!(!ran.load(Ordering::SeqCst));
+        release.send(()).unwrap();
+        assert_eq!(first.await.unwrap().unwrap(), 1);
+        assert_eq!(second.await.unwrap().unwrap(), 2);
+        manager
+            .close(&crate::jobs::JobStore::in_memory().unwrap())
+            .unwrap();
     }
 }

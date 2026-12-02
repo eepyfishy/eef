@@ -312,9 +312,10 @@ impl Runtime {
                 .await;
         }
         let command = &request.command;
-        let selected;
-        let reused;
-        match command {
+        // Journal reads are bounded native reads and the durable arm/resolve runs
+        // on the timer's activation worker, with the report's job view read in
+        // the same native operation. This async worker never waits for SQLite.
+        let (selected, job, reused) = match command {
             ScheduleCommand::ResolveRefusal {
                 id,
                 revision,
@@ -322,20 +323,26 @@ impl Runtime {
                 refusal_sha256,
                 operation_id,
             } => {
-                let (s, was_reused) = self.engine.resolve_schedule_refusal(
-                    id,
-                    *revision,
-                    trigger_id,
-                    refusal_sha256,
-                    operation_id,
-                )?;
-                self.automation_timers
-                    .active
-                    .lock()
-                    .expect("timer active")
-                    .remove(id);
-                selected = Some(s);
-                reused = was_reused;
+                let engine = self.engine.clone();
+                let manager = self.automation_timers.clone();
+                let (id, trigger, hash, operation) = (
+                    id.clone(),
+                    trigger_id.clone(),
+                    refusal_sha256.clone(),
+                    operation_id.clone(),
+                );
+                let revision = *revision;
+                let (s, was_reused, job) = self
+                    .automation_timers
+                    .activate(move || {
+                        let (s, was_reused) = engine
+                            .resolve_schedule_refusal(&id, revision, &trigger, &hash, &operation)?;
+                        manager.active.lock().expect("timer active").remove(&id);
+                        let job = committed_job(&engine.store, &s);
+                        Ok((s, was_reused, job))
+                    })
+                    .await?;
+                (Some(s), job, was_reused)
             }
             ScheduleCommand::Enable {
                 policy,
@@ -347,33 +354,84 @@ impl Runtime {
                     policy_sha256: policy_sha256.clone(),
                     operation_id: operation_id.clone(),
                 };
-                if let Some(old) = self.engine.store.schedule_find(operation_id)? {
-                    if old.creation != arm {
-                        bail!("Schedule receipt conflicts; inspect original state");
+                let mut stopping = self.engine.shutdown_receiver();
+                let (operation, policy_id) = (operation_id.clone(), policy.clone());
+                let read = Box::pin(self.engine.store.read_retrying(
+                    &mut stopping,
+                    move |store| -> Result<EnableSource> {
+                        if let Some(old) = store.schedule_find(&operation)? {
+                            let job = schedule_job(store, &old)?;
+                            return Ok(EnableSource::Existing(Box::new(old), job));
+                        }
+                        let authorization = store
+                            .automation_authorization(&policy_id)?
+                            .context("Policy missing")?;
+                        let eefn::automation_policy::PolicyCommand::Approve { definition, .. } =
+                            &authorization.creation
+                        else {
+                            unreachable!()
+                        };
+                        let reply = store.automation_command(
+                            eefn::automation::AutomationCommand::Show {
+                                id: definition.clone(),
+                            },
+                            None,
+                        )?;
+                        Ok(EnableSource::New(Box::new(authorization), reply))
+                    },
+                ));
+                // Nothing is written before this read; bound the whole wait.
+                let source = tokio::time::timeout(std::time::Duration::from_secs(10), read)
+                    .await
+                    .context("Schedule enable sources unobserved; nothing was saved")??;
+                match source {
+                    EnableSource::Existing(old, job) => {
+                        if old.creation != arm {
+                            bail!("Schedule receipt conflicts; inspect original state");
+                        }
+                        (Some(*old), job, true)
                     }
-                    selected = Some(old);
-                    reused = true;
-                } else {
-                    let issuer = self
-                        .schedule_enable_preflight(policy, policy_sha256)
-                        .await?;
-                    let manager = &self.automation_timers;
-                    let mut active = manager.active.lock().expect("timer active");
-                    if manager.closing.load(Ordering::SeqCst) {
-                        bail!("Coordinator stopping; no activation");
+                    EnableSource::New(authorization, reply) => {
+                        let issuer = self
+                            .schedule_enable_preflight(&authorization, policy_sha256, &reply)
+                            .await?;
+                        let engine = self.engine.clone();
+                        let manager = self.automation_timers.clone();
+                        let runtime = self.instance_id.clone();
+                        let (s, was_reused, job) = self
+                            .automation_timers
+                            .activate(move || {
+                                // A receipt armed while this request waited is an
+                                // exact reuse, before any limit or closing check.
+                                if let Some(old) = engine.store.schedule_find(&arm.operation_id)? {
+                                    if old.creation != arm {
+                                        bail!("Schedule receipt conflicts; inspect original state");
+                                    }
+                                    let job = committed_job(&engine.store, &old);
+                                    return Ok((old, true, job));
+                                }
+                                let mut active = manager.active.lock().expect("timer active");
+                                if manager.closing.load(Ordering::SeqCst) {
+                                    bail!("Coordinator stopping; no activation");
+                                }
+                                if active.len() >= manager.max_active {
+                                    bail!("Active schedule limit reached; no activation");
+                                }
+                                let (s, was_reused) =
+                                    engine.arm_schedule(arm, &runtime, &issuer)?;
+                                // Durable activation and current-runtime management
+                                // share this native operation. Exact old receipts
+                                // never re-register schedules.
+                                if !was_reused {
+                                    active.insert(s.id.clone());
+                                }
+                                drop(active);
+                                let job = committed_job(&engine.store, &s);
+                                Ok((s, was_reused, job))
+                            })
+                            .await?;
+                        (Some(s), job, was_reused)
                     }
-                    if active.len() >= manager.max_active {
-                        bail!("Active schedule limit reached; no activation");
-                    }
-                    let (s, was_reused) =
-                        self.engine.arm_schedule(arm, &self.instance_id, &issuer)?;
-                    // No await between durable activation and current-runtime
-                    // management. Exact old receipts never re-register schedules.
-                    if !was_reused {
-                        active.insert(s.id.clone());
-                    }
-                    selected = Some(s);
-                    reused = was_reused;
                 }
             }
             ScheduleCommand::Stop { .. }
@@ -381,13 +439,7 @@ impl Runtime {
             | ScheduleCommand::List { .. } => {
                 unreachable!("Stop and read-only commands handled by their own workers")
             }
-        }
-        let trigger = selected.as_ref().and_then(|s| s.active_trigger.clone());
-        let job = trigger
-            .as_ref()
-            .map(|id| self.engine.store.trigger_job(id))
-            .transpose()?
-            .flatten();
+        };
         report(
             &self.automation_timers,
             &self.instance_id,
@@ -401,24 +453,15 @@ impl Runtime {
             false,
         )
     }
-    async fn schedule_enable_preflight(&self, id: &str, hash: &str) -> Result<String> {
-        let p = self
-            .engine
-            .store
-            .automation_authorization(id)?
-            .context("Policy missing")?;
+    async fn schedule_enable_preflight(
+        &self,
+        p: &eefn::automation_policy::Authorization,
+        hash: &str,
+        reply: &Value,
+    ) -> Result<String> {
         if p.authorization_sha256 != hash {
             bail!("Exact policy digest required");
         }
-        let eefn::automation_policy::PolicyCommand::Approve { definition, .. } = &p.creation else {
-            unreachable!()
-        };
-        let reply = self.engine.store.automation_command(
-            eefn::automation::AutomationCommand::Show {
-                id: definition.clone(),
-            },
-            None,
-        )?;
         let definition: eefn::automation::Definition =
             serde_json::from_value(reply["definition"].clone())?;
         let source: crate::task::Plan =
@@ -470,7 +513,32 @@ impl Runtime {
                 bail!("Exact current provider/issuer/grant bounds unavailable");
             }
         }
-        Ok(p.issuer_id)
+        Ok(p.issuer_id.clone())
+    }
+}
+
+/// Journal sources for an Enable command, read in one bounded native read.
+enum EnableSource {
+    Existing(Box<Schedule>, Option<crate::task::Plan>),
+    New(Box<eefn::automation_policy::Authorization>, Value),
+}
+
+/// The job view after a committed arm or resolution is best effort: a failed
+/// read never turns the saved outcome into an error (native callers only).
+fn committed_job(store: &crate::jobs::JobStore, schedule: &Schedule) -> Option<crate::task::Plan> {
+    schedule_job(store, schedule).unwrap_or_else(|error| {
+        tracing::warn!(schedule_id=%schedule.id,%error,"Schedule job view unavailable after a committed write");
+        None
+    })
+}
+/// The report's current job view for a selected schedule (native callers only).
+fn schedule_job(
+    store: &crate::jobs::JobStore,
+    schedule: &Schedule,
+) -> Result<Option<crate::task::Plan>> {
+    match &schedule.active_trigger {
+        Some(id) => store.trigger_job(id),
+        None => Ok(None),
     }
 }
 pub fn confirmed(value: &Value, command: &ScheduleCommand, runtime: &str) -> bool {
