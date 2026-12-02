@@ -122,6 +122,18 @@ fn suggested(reply: &Value) -> Option<&'static str> {
         Some(end) => &content[end + "</think>".len()..],
         None => content,
     };
+    // A line that is only a code-fence marker (``` or ```json) is formatting;
+    // a one-line ```sensor-node``` still carries the answer.
+    let fence = |line: &str| {
+        line.strip_prefix("```")
+            .is_some_and(|tag| tag.chars().all(|c| c.is_ascii_alphanumeric()))
+    };
+    let content = content
+        .lines()
+        .map(str::trim)
+        .filter(|line| !fence(line))
+        .collect::<Vec<_>>()
+        .join("\n");
     let content = content.trim();
     let candidate = serde_json::from_str::<Value>(content)
         .ok()
@@ -130,8 +142,7 @@ fn suggested(reply: &Value) -> Option<&'static str> {
             // Formatting only: first line, without quotes, emphasis or a period.
             content
                 .lines()
-                .map(|line| line.trim())
-                .find(|line| !line.is_empty() && !line.starts_with("```"))
+                .find(|line| !line.is_empty())
                 .unwrap_or_default()
                 .trim_matches(|c: char| {
                     c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '.' | '*' | '_')
@@ -208,6 +219,8 @@ async fn suggest_with_keys(
     };
     let mut client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
+        // A connect-phase timeout is then a connect error: nothing was sent.
+        .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none());
     if target.loopback {
         // Loopback skipped approval, so it must never leave this PC via a proxy.

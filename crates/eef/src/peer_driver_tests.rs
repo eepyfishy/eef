@@ -462,3 +462,118 @@ async fn executors_silent_after_ack_end_at_the_lease_without_reissue_or_completi
     dest.await.unwrap();
     f.server.stop().await;
 }
+
+#[tokio::test]
+async fn executor_backend_failure_after_ack_fails_without_success_retry_or_reissue() {
+    // Gate 4 "backend crash": an executor acknowledges, then reports that its
+    // backend failed, exactly as the eefn runtime does (an Unknown receipt with
+    // an error code and success false). The failure is retained as evidence,
+    // never as success, and no grant is retried or reissued.
+    let f = Fixture::new(2 * 1024 * 1024);
+    f.server.start().await.unwrap();
+    let mut source = Wire::connect(&f.server, "source").await;
+    let mut destination = Wire::connect(&f.server, "destination").await;
+    let registry = crate::capability::CapabilityRegistry::default();
+    for node in ["source", "destination"] {
+        let mut p = crate::capability::CapabilityProvider::local(
+            "peer.transfer",
+            "*",
+            json!({"resources":[{
+            "id":"transport","capability":"peer.transfer","available":true,"area":[]}]}),
+        );
+        p.node_id = node.into();
+        registry.register(p);
+    }
+    let driver = crate::request_execution::Driver::peer_fixture(
+        f.engine.clone(),
+        f.server.clone(),
+        registry,
+    );
+    let failed = |request: &Value, g: &ExecutionGrant| {
+        json!({"type":"response","id":request["id"],"success":false,
+            "grant":GrantReport::new(g, ReceiptState::Unknown, Value::Null, Some("execution_failed_effects_unknown"))})
+    };
+    let (done, closing) = tokio::sync::watch::channel(false);
+    let mut closing_dest = closing.clone();
+    let dest = tokio::spawn(async move {
+        let req = destination.read().await;
+        assert_eq!(req["type"], "execute_peer_grant");
+        let g: ExecutionGrant = serde_json::from_value(req["grant"].clone()).unwrap();
+        destination.accept(&req, &g).await;
+        destination.send(failed(&req, &g)).await;
+        closing_dest.changed().await.unwrap();
+    });
+    let mut closing_source = closing;
+    let src = tokio::spawn(async move {
+        // The source is normally dispatched once the destination's ACK is
+        // durable. If the failure is settled first, the source may get nothing
+        // or a stop instead; only an execution request is answered here.
+        let request = tokio::select! {
+            req = source.read() => Some(req),
+            _ = closing_source.changed() => None,
+        };
+        if let Some(req) = request.filter(|r| r["type"] == "execute_peer_grant") {
+            let g: ExecutionGrant = serde_json::from_value(req["grant"].clone()).unwrap();
+            source.accept(&req, &g).await;
+            source.send(failed(&req, &g)).await;
+            closing_source.changed().await.unwrap();
+        }
+    });
+    let id = f.plan.plan_id.clone();
+    let outcome = tokio::time::timeout(Duration::from_secs(30), driver.drive_peer(&id))
+        .await
+        .expect("A backend failure report kept the driver waiting");
+    let after = f.engine.store.get(&id).unwrap();
+    assert_ne!(
+        after.status,
+        PlanStatus::Completed,
+        "a backend failure must never complete the plan ({:?})",
+        outcome.as_ref().err()
+    );
+    let attempts = &after.execution.as_ref().unwrap().attempts;
+    assert_eq!(attempts.len(), 2, "exactly the two original grants");
+    for a in attempts {
+        assert!(
+            a.final_report().is_none_or(|r| !r.success),
+            "no success from a failed backend"
+        );
+    }
+    // The destination's failure report is durably kept as evidence.
+    let failed_destination = attempts
+        .iter()
+        .find(|a| a.grant.executor_node == "destination")
+        .unwrap();
+    assert_eq!(
+        failed_destination.state,
+        crate::request_execution::AttemptState::Unknown
+    );
+    let evidence = failed_destination
+        .final_report()
+        .expect("the backend failure report was not saved");
+    assert_eq!(evidence.state, ReceiptState::Unknown);
+    assert_eq!(
+        evidence.error_code.as_deref(),
+        Some("execution_failed_effects_unknown")
+    );
+    let grants: Vec<_> = attempts.iter().map(|a| a.grant.grant_id.clone()).collect();
+    let _ = tokio::time::timeout(Duration::from_secs(10), driver.drive_peer(&id))
+        .await
+        .expect("a second driver run must not wait on failed executors");
+    let later = f.engine.store.get(&id).unwrap();
+    assert_eq!(
+        later
+            .execution
+            .as_ref()
+            .unwrap()
+            .attempts
+            .iter()
+            .map(|a| a.grant.grant_id.clone())
+            .collect::<Vec<_>>(),
+        grants,
+        "no retry or reissue"
+    );
+    done.send(true).unwrap();
+    src.await.unwrap();
+    dest.await.unwrap();
+    f.server.stop().await;
+}

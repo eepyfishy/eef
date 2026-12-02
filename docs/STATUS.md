@@ -3,6 +3,20 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Executor backend failure after acknowledgement (gate 4): source verification pending
+
+A new in-process test has a peer executor acknowledge its reviewed grant and then report
+a backend failure the way the eefn runtime does: an unknown-outcome receipt with an error
+code and no success. The plan is never completed, no attempt has a successful final
+report, the destination's failure report is durably saved on its attempt as evidence, and
+a second driver run retries and reissues nothing. Test coverage only; behaviour is
+unchanged.
+
+The same increment fixes `eefn profile suggest` reply parsing: a one-line fenced reply such
+as `sensor-node` wrapped in triple backticks, and a fenced JSON reply, now name the preset
+again (8591fd5 had dropped the first). A connect-phase timeout is now reported as nothing
+sent. Fresh full hosted verification is required.
+
 ## Silent executor after acknowledgement (gate 4 partition case): source verification pending
 
 A new in-process test covers a network partition while connected. Both peer executors

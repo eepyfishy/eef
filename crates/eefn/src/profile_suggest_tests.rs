@@ -107,6 +107,8 @@ async fn emphasis_case_and_a_trailing_explanation_do_not_hide_a_known_preset() {
         r#"{"choices":[{"message":{"content":"**Sensor-Node**"}}]}"#,
         r#"{"choices":[{"message":{"content":"```\nsensor-node\n```"}}]}"#,
         r#"{"choices":[{"message":{"content":"sensor-node\n\nbecause a camera is mentioned"}}]}"#,
+        r#"{"choices":[{"message":{"content":"```sensor-node```"}}]}"#,
+        r#"{"choices":[{"message":{"content":"```json\n{\"preset\":\"sensor-node\"}\n```"}}]}"#,
     ] {
         let (url, server) = serve(200, body).await;
         let report = suggest(&args(url, None)).await.unwrap();
@@ -204,4 +206,44 @@ async fn hosted_endpoints_need_approval_of_the_exact_request_before_sending() {
         .to_string();
     assert!(local.contains("http://127.0.0.1:PORT/v1"), "{local}");
     assert!(!endpoint("https://localhost:8080/v1").unwrap().loopback);
+    for name in ["http://app.localhost:8080/v1", "http://localhost.:8080/v1"] {
+        let hint = endpoint(name).err().unwrap().to_string();
+        assert!(hint.contains("http://127.0.0.1:PORT/v1"), "{name}: {hint}");
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_connection_after_sending_reports_possible_delivery() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buffer = [0u8; 4096];
+        // Read the request, then close without answering.
+        let _ = socket.read(&mut buffer).await.unwrap();
+    });
+    let url = format!("http://127.0.0.1:{}/v1", address.port());
+    let report = suggest(&args(url, None)).await.unwrap();
+    server.await.unwrap();
+    assert_eq!(report["error_code"], "provider_unavailable");
+    assert_eq!(report["sent"], true, "{report}");
+    assert!(
+        report["message"]
+            .as_str()
+            .unwrap()
+            .contains("may have been delivered")
+    );
+}
+
+#[tokio::test]
+async fn a_refused_connection_reports_that_nothing_was_sent() {
+    // Bind and drop a listener so the port is very likely closed.
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let url = format!("http://127.0.0.1:{port}/v1");
+    let report = suggest(&args(url, None)).await.unwrap();
+    assert_eq!(report["error_code"], "provider_unavailable");
+    assert_eq!(report["sent"], false, "{report}");
 }
