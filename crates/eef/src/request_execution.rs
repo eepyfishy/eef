@@ -229,6 +229,23 @@ pub(crate) fn can_settle_unissued_stop(plan: &Plan) -> bool {
                     .all(|a| matches!(a.state, AttemptState::Completed | AttemptState::Rejected))
         })
 }
+/// The driver decided to settle a stop from an earlier snapshot; recheck the
+/// stored plan. A stop another writer already settled to Cancelled needs no
+/// write (`Ok(false)`) and is not an error. Anything else that can no longer be
+/// settled is refused unchanged, for inspection.
+pub(crate) fn settle_stop_from_snapshot(plan: &mut Plan) -> Result<bool> {
+    let settled = plan.status == PlanStatus::Cancelled
+        && plan.tasks.iter().all(|t| t.status != TaskStatus::Pending);
+    if settled {
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        can_settle_unissued_stop(plan),
+        "Execution state changed before stop settlement; inspect it"
+    );
+    settle_unissued_stop(plan);
+    Ok(true)
+}
 pub(crate) fn settle_unissued_stop(plan: &mut Plan) {
     plan.status = PlanStatus::Cancelled;
     cancel_pending(plan);
@@ -726,24 +743,11 @@ impl Driver {
                 None => self.engine.store.get_retrying(id, &mut stopping).await?,
             };
             if p.status == PlanStatus::Stopping {
-                self.engine
-                    .store
-                    .edit(id, "Stop settled before further grant issuance", |p| {
-                        // Recheck the stored plan: the decision above came from
-                        // an earlier snapshot. A stop another writer already
-                        // settled needs no write and is not an error.
-                        let settled = p.status == PlanStatus::Cancelled
-                            && p.tasks.iter().all(|t| t.status != TaskStatus::Pending);
-                        if settled {
-                            return Ok(false);
-                        }
-                        anyhow::ensure!(
-                            can_settle_unissued_stop(p),
-                            "Execution state changed before stop settlement; inspect it"
-                        );
-                        settle_unissued_stop(p);
-                        Ok(true)
-                    })?;
+                self.engine.store.edit(
+                    id,
+                    "Stop settled before further grant issuance",
+                    settle_stop_from_snapshot,
+                )?;
                 return Ok(());
             }
             if p.status != PlanStatus::Running {
@@ -2562,5 +2566,40 @@ pub(crate) mod tests {
         // A plan that is not running is read and left exactly as it was.
         driving.await.unwrap().unwrap();
         assert_eq!(json!(engine.store.get(&p.plan_id).unwrap()), json!(before));
+    }
+
+    #[test]
+    fn stop_settlement_from_a_stale_snapshot_rechecks_the_stored_plan() {
+        let engine = TaskEngine::new(EventBus::new(20));
+        let (p, _, _) = issued(&engine);
+        // Another writer already settled the stop: no write, not an error.
+        let mut settled = p.clone();
+        settled.status = PlanStatus::Cancelled;
+        for task in &mut settled.tasks {
+            task.status = TaskStatus::Cancelled;
+        }
+        let before = json!(settled);
+        assert!(!settle_stop_from_snapshot(&mut settled).unwrap());
+        assert_eq!(json!(settled), before);
+        // An unresolved issued attempt cannot be settled: refused unchanged.
+        let mut uncertain = p.clone();
+        uncertain.status = PlanStatus::Stopping;
+        let before = json!(uncertain);
+        assert!(settle_stop_from_snapshot(&mut uncertain).is_err());
+        assert_eq!(json!(uncertain), before);
+        // Every attempt resolved: settled to Cancelled with pending work cancelled.
+        let mut resolved = p.clone();
+        resolved.status = PlanStatus::Stopping;
+        for attempt in &mut resolved.execution.as_mut().unwrap().attempts {
+            attempt.state = AttemptState::Completed;
+        }
+        assert!(settle_stop_from_snapshot(&mut resolved).unwrap());
+        assert_eq!(resolved.status, PlanStatus::Cancelled);
+        assert!(
+            resolved
+                .tasks
+                .iter()
+                .all(|t| t.status != TaskStatus::Pending)
+        );
     }
 }

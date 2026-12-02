@@ -14,7 +14,8 @@ attempt was unobserved. A real read error or shutdown during a longer wait takes
 the exchange's existing failure path (stop the exchange, report an error); the
 checkpoint stays recoverable. The reviewed driver's stop settlement also treats a
 stop that another writer already settled to Cancelled as done, without a write or
-a false needs-inspection warning; that race branch has no dedicated test.
+a false needs-inspection warning; a unit test covers that branch, the refusal of
+an unresolved attempt, and normal settlement.
 The driver's stop and grant writes remain synchronous. One test covers the
 committed read during shutdown, a free worker while the journal is held, and the
 shutdown-ended fallback. Fresh full hosted verification is required.
