@@ -430,6 +430,7 @@ async fn private_model_free_origin_resolves_only_disclosed_policy_scoped_current
             expected_runtime_id: runtime.runtime_id().into(),
             command: usage_options.clone(),
         })
+        .await
         .unwrap();
     assert!(crate::interpreter_usage::confirmed(
         &usage,

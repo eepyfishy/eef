@@ -3,6 +3,22 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Interpreter usage report off the async worker: source verification pending
+
+The owner interpreter usage report (`eef interpreter-usage`, API
+`/api/commands/interpreter-usage`) no longer reads the journal on its async
+worker. Policies, attempt chain and account totals are still read together under
+one journal lock, now on bounded native reads retried only while unobserved, so a
+busy journal waits off the worker instead of failing at once. Coordinator shutdown
+ends the wait, and the whole command is bounded at fifteen seconds ("unavailable
+while the journal stays busy; run it again"). One test covers an identical report,
+a free current-thread worker while the journal is held, and shutdown ending the
+wait. The preset suggestion also now accepts a known preset written with emphasis,
+other letter case or a trailing explanation, labels a suggested proposal as an
+untrusted provider suggestion in plain text, reports whether the text was sent in
+every failure, and points `http://localhost` users to `http://127.0.0.1`. Fresh
+full hosted verification is required.
+
 ## Optional OpenAI-compatible preset suggestion: source verification pending
 
 `eefn profile suggest --text ... --base-url URL --model MODEL [--api-key-env NAME]`

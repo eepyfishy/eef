@@ -84,17 +84,25 @@ struct Report {
     automatic_delegation_available: bool,
 }
 impl Runtime {
-    pub fn interpreter_usage(&self, request: Request) -> Result<Value> {
+    pub async fn interpreter_usage(&self, request: Request) -> Result<Value> {
         ensure!(
             request.schema_version == 1 && request.expected_runtime_id == self.runtime_id(),
             "Coordinator runtime changed or usage schema is unsupported"
         );
         eefn::interpreter_policy::uuid(&request.expected_runtime_id)?;
         request.command.validate()?;
-        // One journal gate observes policy, chain and account totals together.
-        self.engine
-            .store
-            .interpreter_usage(&request.command, self.runtime_id())
+        // One journal gate observes policy, chain and account totals together,
+        // on bounded native reads retried while the journal is busy; this async
+        // worker never waits for SQLite. The whole wait is bounded.
+        let mut stopping = self.engine.shutdown_receiver();
+        let runtime = self.runtime_id().to_owned();
+        let read =
+            self.engine
+                .store
+                .interpreter_usage_retrying(request.command, runtime, &mut stopping);
+        tokio::time::timeout(std::time::Duration::from_secs(15), read)
+            .await
+            .context("Interpreter usage unavailable while the journal stays busy; run it again")?
     }
 }
 pub(crate) fn report(

@@ -787,3 +787,47 @@ async fn committed_read_returns_a_saved_view_during_shutdown_and_retries_when_un
     release.send(()).unwrap();
     holder.join().unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn interpreter_usage_report_waits_off_the_worker_and_shutdown_ends_it() {
+    let engine = engine();
+    let options = crate::interpreter_usage::Options {
+        id: None,
+        limit: 25,
+        after_sequence: 0,
+    };
+    let runtime = uuid::Uuid::new_v4().to_string();
+    let mut stopping = engine.shutdown_receiver();
+    let report = engine
+        .store
+        .interpreter_usage_retrying(options.clone(), runtime.clone(), &mut stopping)
+        .await
+        .unwrap();
+    assert_eq!(
+        report,
+        engine.store.interpreter_usage(&options, &runtime).unwrap()
+    );
+    let (release, holder) = hold_journal(engine.store.clone());
+    let reading = tokio::spawn({
+        let engine = engine.clone();
+        async move {
+            let mut stopping = engine.shutdown_receiver();
+            engine
+                .store
+                .interpreter_usage_retrying(options, runtime, &mut stopping)
+                .await
+        }
+    });
+    // A blocked current-thread worker could not run this timer.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!reading.is_finished());
+    engine.begin_shutdown();
+    let error = tokio::time::timeout(Duration::from_secs(2), reading)
+        .await
+        .expect("Shutdown waited for the usage read")
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("stopping"), "{error}");
+    release.send(()).unwrap();
+    holder.join().unwrap();
+}

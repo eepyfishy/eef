@@ -61,6 +61,11 @@ fn endpoint(base_url: &str) -> Result<Endpoint> {
         .parse::<std::net::IpAddr>()
         .is_ok_and(|ip| ip.is_loopback());
     if !loopback && url.scheme() != "https" {
+        if host.eq_ignore_ascii_case("localhost") {
+            bail!(
+                "Only literal loopback addresses count as this PC; use http://127.0.0.1:PORT/v1 for a local server"
+            );
+        }
         bail!("A non-loopback provider must use https");
     }
     Ok(Endpoint {
@@ -121,13 +126,19 @@ fn suggested(reply: &Value) -> Option<&'static str> {
         .ok()
         .and_then(|v| v["preset"].as_str().map(str::to_owned))
         .unwrap_or_else(|| {
+            // Formatting only: first line, without quotes, emphasis or a period.
             content
-                .trim_matches(|c: char| c == '`' || c == '"' || c == '\'' || c == '.')
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '.' | '*' | '_')
+                })
                 .to_owned()
         });
     PRESETS
         .iter()
-        .find(|p| p.id == candidate.trim())
+        .find(|p| p.id.eq_ignore_ascii_case(candidate.trim()))
         .map(|p| p.id)
 }
 
@@ -142,9 +153,10 @@ async fn bounded(mut response: reqwest::Response) -> Result<Value> {
     Ok(serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
-fn failure(code: &str, message: String) -> Value {
+/// `sent` records whether the owner's text reached the provider.
+fn failure(code: &str, message: String, sent: bool) -> Value {
     json!({"schema_version":1,"report_type":"profile_suggestion","success":false,
-        "error_code":code,"message":message,"applied":false})
+        "error_code":code,"message":message,"applied":false,"sent":sent})
 }
 
 pub async fn suggest(args: &SuggestArgs) -> Result<Value> {
@@ -210,21 +222,23 @@ async fn suggest_with_keys(
             return Ok(failure(
                 "provider_unavailable",
                 "Provider unreachable; use the manual preset choice. Nothing was changed.".into(),
+                false,
             ));
         }
     };
     let status = response.status().as_u16();
     if matches!(status, 402 | 429) {
-        return Ok(failure("provider_limit", LIMIT.into()));
+        return Ok(failure("provider_limit", LIMIT.into(), true));
     }
     let Ok(reply) = bounded(response).await else {
         return Ok(failure(
             "provider_unavailable",
             "Provider reply unreadable; use the manual preset choice. Nothing was changed.".into(),
+            true,
         ));
     };
     if is_limit(status, &reply) {
-        return Ok(failure("provider_limit", LIMIT.into()));
+        return Ok(failure("provider_limit", LIMIT.into(), true));
     }
     if !(200..300).contains(&status) {
         return Ok(failure(
@@ -232,12 +246,14 @@ async fn suggest_with_keys(
             format!(
                 "Provider returned HTTP {status}; use the manual preset choice. Nothing was changed."
             ),
+            true,
         ));
     }
     let Some(preset) = suggested(&reply) else {
         return Ok(failure(
             "unrecognized_suggestion",
             "The provider did not name one known preset; use the manual preset choice. Nothing was changed.".into(),
+            true,
         ));
     };
     let mut proposal = propose(preset)?;

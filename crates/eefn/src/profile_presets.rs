@@ -156,6 +156,13 @@ pub fn render(view: &Value) -> String {
             ));
         }
     } else {
+        if view["report_type"] == "profile_suggestion" {
+            out.push_str(&format!(
+                "Suggested by {} at {} (untrusted; review before running anything)\n",
+                view["suggested_by"]["model"].as_str().unwrap_or_default(),
+                view["suggested_by"]["host"].as_str().unwrap_or_default()
+            ));
+        }
         out.push_str(&format!(
             "{}: {}\n",
             view["title"].as_str().unwrap_or_default(),

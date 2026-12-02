@@ -386,6 +386,19 @@ impl JobStore {
         let (records, accounts) = snapshot(&connection)?;
         crate::interpreter_usage::report(options, runtime, &policies, records, accounts)
     }
+    /// The same report off the async worker: bounded native reads, retried only
+    /// while unobserved, ended by coordinator shutdown.
+    pub(crate) async fn interpreter_usage_retrying(
+        self: &Arc<Self>,
+        options: crate::interpreter_usage::Options,
+        runtime: String,
+        stop: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<serde_json::Value> {
+        self.read_retrying(stop, move |store| {
+            store.interpreter_usage(&options, &runtime)
+        })
+        .await
+    }
     pub(crate) fn interpreter_allowance_records(
         &self,
     ) -> Result<(Vec<Record>, BTreeMap<String, Account>)> {

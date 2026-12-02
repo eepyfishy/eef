@@ -418,7 +418,7 @@ async fn interpreter_usage(
     State(runtime): State<Arc<Runtime>>,
     Json(request): Json<crate::interpreter_usage::Request>,
 ) -> ApiResult<Value> {
-    Ok(Json(runtime.interpreter_usage(request)?))
+    Ok(Json(runtime.interpreter_usage(request).await?))
 }
 async fn automation_occurrence_command(
     State(runtime): State<Arc<Runtime>>,

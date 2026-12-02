@@ -94,6 +94,24 @@ async fn a_reasoning_preamble_is_ignored_and_only_the_answer_counts() {
     let report = suggest(&args(url, None)).await.unwrap();
     server.await.unwrap();
     assert_eq!(report["preset"], "share-compute");
+    let text = crate::profile_presets::render(&report);
+    assert!(
+        text.starts_with("Suggested by any-model at 127.0.0.1 (untrusted"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn emphasis_case_and_a_trailing_explanation_do_not_hide_a_known_preset() {
+    for body in [
+        r#"{"choices":[{"message":{"content":"**Sensor-Node**"}}]}"#,
+        r#"{"choices":[{"message":{"content":"sensor-node\n\nbecause a camera is mentioned"}}]}"#,
+    ] {
+        let (url, server) = serve(200, body).await;
+        let report = suggest(&args(url, None)).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(report["preset"], "sensor-node", "{body}");
+    }
 }
 
 #[tokio::test]
@@ -114,6 +132,7 @@ async fn rate_and_quota_limits_end_with_the_manual_choice_message() {
         let report = suggest(&args(url, None)).await.unwrap();
         server.await.unwrap();
         assert_eq!(report["error_code"], "provider_limit", "{status} {body}");
+        assert_eq!(report["sent"], true);
         assert_eq!(report["applied"], false);
         assert!(
             report["message"]
@@ -178,6 +197,10 @@ async fn hosted_endpoints_need_approval_of_the_exact_request_before_sending() {
     assert!(endpoint("http://[::1]:8080/v1").unwrap().loopback);
     assert!(endpoint("https://provider.invalid/v1#x").is_err());
     // A name is not trusted as loopback: localhost needs https and approval.
-    assert!(endpoint("http://localhost:8080/v1").is_err());
+    let local = endpoint("http://localhost:8080/v1")
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(local.contains("http://127.0.0.1:PORT/v1"), "{local}");
     assert!(!endpoint("https://localhost:8080/v1").unwrap().loopback);
 }
