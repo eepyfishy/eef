@@ -82,6 +82,12 @@ pub(super) struct Queue {
     stop_entered: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     grant_stop_entered: std::sync::atomic::AtomicUsize,
+    /// Test seam: the next N driver checkpoint attempts end unobserved before
+    /// write entry, exercising the caller's retry without a real stall.
+    #[cfg(test)]
+    injected_unobserved: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    unobserved_retries: std::sync::atomic::AtomicUsize,
 }
 impl std::fmt::Debug for Queue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -192,6 +198,10 @@ impl Queue {
             stop_entered: Default::default(),
             #[cfg(test)]
             grant_stop_entered: Default::default(),
+            #[cfg(test)]
+            injected_unobserved: Default::default(),
+            #[cfg(test)]
+            unobserved_retries: Default::default(),
         }
     }
     fn submit(&self, job: Job) -> Result<()> {

@@ -21,8 +21,11 @@ for an unconfirmed grant. A retried grant checkpoint refuses once the grant's
 lease has ended, so an expired lease is never saved and dispatched. The peer driver's stop settlement now rechecks the stored
 plan as the single-node driver does. Tests cover a free current-thread worker
 under a held journal, shutdown ending the wait with nothing written, an injected
-failure after entry, an immediate real refusal, and the peer recheck (as a pure
-helper; no paired-plan driver run). Attempt
+failure after entry, an immediate real refusal, and the peer recheck. Two
+in-process paired-plan driver runs cover peer grant issuance and dispatch to
+completion after one unobserved checkpoint attempt is retried, and a peer stop
+before issuance settled through the native checkpoint (after one retry) with no
+second write; a test seam injects the unobserved attempt. Attempt
 receipts recorded by node replies are unchanged. Fresh full hosted verification
 is required.
 

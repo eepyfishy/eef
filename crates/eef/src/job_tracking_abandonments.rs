@@ -126,8 +126,25 @@ impl TaskEngine {
                 );
             }
             let (id, edit, fence) = (id.to_owned(), edit.clone(), fence.clone());
-            let outcome = self
-                .tracking_write_before::<_, DriverCheckpointUnconfirmed>(
+            #[cfg(test)]
+            let injected = self
+                .store
+                .driver_checkpoints
+                .injected_unobserved
+                .fetch_update(
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                    |n| n.checked_sub(1),
+                )
+                .is_ok();
+            #[cfg(not(test))]
+            let injected = false;
+            let outcome = if injected {
+                Err(unobserved(
+                    "Driver checkpoint unobserved (test seam)".into(),
+                ))
+            } else {
+                self.tracking_write_before::<_, DriverCheckpointUnconfirmed>(
                     "Driver checkpoint",
                     |store| &store.driver_checkpoints,
                     Instant::now() + std::time::Duration::from_secs(5),
@@ -143,11 +160,19 @@ impl TaskEngine {
                         )
                     },
                 )
-                .await;
+                .await
+            };
             match outcome {
                 Err(error)
                     if error.downcast_ref::<WriteUnobserved>().is_some()
-                        || error.downcast_ref::<crate::task::AdmissionBusy>().is_some() => {}
+                        || error.downcast_ref::<crate::task::AdmissionBusy>().is_some() =>
+                {
+                    #[cfg(test)]
+                    self.store
+                        .driver_checkpoints
+                        .unobserved_retries
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 other => return other,
             }
             if *stop.borrow() {
@@ -260,5 +285,15 @@ impl super::super::JobStore {
     }
     pub(crate) fn driver_checkpoints_available(&self) -> usize {
         self.driver_checkpoints.slots.available_permits()
+    }
+    pub(crate) fn inject_driver_checkpoint_unobserved(&self, attempts: usize) {
+        self.driver_checkpoints
+            .injected_unobserved
+            .store(attempts, std::sync::atomic::Ordering::SeqCst);
+    }
+    pub(crate) fn driver_checkpoint_retries(&self) -> usize {
+        self.driver_checkpoints
+            .unobserved_retries
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 }

@@ -219,3 +219,155 @@ async fn real_control_dispatch_waits_for_durable_destination_ack_and_both_outcom
     dest.await.unwrap();
     f.server.stop().await;
 }
+
+#[tokio::test]
+async fn peer_issuance_retries_an_unobserved_native_checkpoint_then_dispatches() {
+    let f = Fixture::new(2 * 1024 * 1024);
+    f.server.start().await.unwrap();
+    let mut source = Wire::connect(&f.server, "source").await;
+    let mut destination = Wire::connect(&f.server, "destination").await;
+    let registry = crate::capability::CapabilityRegistry::default();
+    for node in ["source", "destination"] {
+        let mut p = crate::capability::CapabilityProvider::local(
+            "peer.transfer",
+            "*",
+            json!({"resources":[{
+            "id":"transport","capability":"peer.transfer","available":true,"area":[]}]}),
+        );
+        p.node_id = node.into();
+        registry.register(p);
+    }
+    let driver = crate::request_execution::Driver::peer_fixture(
+        f.engine.clone(),
+        f.server.clone(),
+        registry,
+    );
+    let (ready_received, ready_seen) = tokio::sync::oneshot::channel();
+    let (allow_ready, ready_gate) = tokio::sync::oneshot::channel();
+    let (allow_finish, finish_gate) = tokio::sync::oneshot::channel();
+    let (source_received, mut source_seen) = tokio::sync::oneshot::channel();
+    let (done, closing) = tokio::sync::watch::channel(false);
+    let store = f.engine.store.clone();
+    let mut closing_dest = closing.clone();
+    let dest = tokio::spawn(async move {
+        let req = destination.read().await;
+        assert_eq!(req["type"], "execute_peer_grant");
+        let g: ExecutionGrant = serde_json::from_value(req["grant"].clone()).unwrap();
+        let saved = store.get(&g.job_id).unwrap();
+        let e = saved.execution.unwrap();
+        assert_eq!(e.attempts.len(), 2);
+        assert!(e.attempts.iter().all(|a| a.state == AttemptState::Issued));
+        assert_eq!(json!(e.peer.unwrap().scope), req["peer"]["scope"]);
+        ready_received.send(()).unwrap();
+        ready_gate.await.unwrap();
+        destination.accept(&req, &g).await;
+        finish_gate.await.unwrap();
+        destination.send(json!({"type":"response","id":req["id"],"success":true,"grant":Wire::receipt(&req,&g)})).await;
+        closing_dest.changed().await.unwrap();
+    });
+    let mut closing_source = closing;
+    let src = tokio::spawn(async move {
+        let req = source.read().await;
+        assert_eq!(req["type"], "execute_peer_grant");
+        source_received.send(()).unwrap();
+        let g: ExecutionGrant = serde_json::from_value(req["grant"].clone()).unwrap();
+        source.accept(&req, &g).await;
+        source.send(json!({"type":"response","id":req["id"],"success":true,"grant":Wire::receipt(&req,&g)})).await;
+        closing_source.changed().await.unwrap();
+    });
+    let id = f.plan.plan_id.clone();
+    let job = id.clone();
+    // The first grant checkpoint attempt ends unobserved before write entry;
+    // the driver retries it on the native slot and dispatches once saved.
+    f.engine.store.inject_driver_checkpoint_unobserved(1);
+    let execution = tokio::spawn(async move { driver.drive_peer(&job).await });
+    tokio::time::timeout(Duration::from_secs(5), ready_seen)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(
+        matches!(
+            source_seen.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ),
+        "source sent before durable destination ACK"
+    );
+    allow_ready.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), source_seen)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let p = f.engine.store.get(&id).unwrap();
+            if p.tasks[0].status == TaskStatus::Completed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let waiting = f.engine.store.get(&id).unwrap();
+    assert_eq!(waiting.status, PlanStatus::Running);
+    assert_eq!(
+        waiting.execution.as_ref().unwrap().attempts[1].state,
+        AttemptState::Accepted
+    );
+    allow_finish.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), execution)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        f.engine.store.get(&id).unwrap().status,
+        PlanStatus::Completed
+    );
+    assert_eq!(f.engine.store.driver_checkpoint_retries(), 1);
+    done.send(true).unwrap();
+    src.await.unwrap();
+    dest.await.unwrap();
+    f.server.stop().await;
+}
+
+#[tokio::test]
+async fn peer_stop_before_issuance_settles_through_the_native_checkpoint() {
+    let f = Fixture::new(2 * 1024 * 1024);
+    let id = f.plan.plan_id.clone();
+    f.engine
+        .store
+        .change(&id, "Fixture stop requested before issuance", |p| {
+            p.status = PlanStatus::Stopping;
+            Ok(())
+        })
+        .unwrap();
+    let stopping = f.engine.store.get(&id).unwrap();
+    assert!(stopping.execution.as_ref().unwrap().attempts.is_empty());
+    let driver = crate::request_execution::Driver::peer_fixture(
+        f.engine.clone(),
+        f.server.clone(),
+        crate::capability::CapabilityRegistry::default(),
+    );
+    // One unobserved attempt, then the settlement is written natively.
+    f.engine.store.inject_driver_checkpoint_unobserved(1);
+    tokio::time::timeout(Duration::from_secs(5), driver.drive_peer(&id))
+        .await
+        .unwrap()
+        .unwrap();
+    let settled = f.engine.store.get(&id).unwrap();
+    assert_eq!(settled.status, PlanStatus::Cancelled);
+    assert_eq!(settled.revision, stopping.revision + 1);
+    assert!(
+        settled
+            .tasks
+            .iter()
+            .all(|t| t.status != TaskStatus::Pending)
+    );
+    assert!(settled.execution.as_ref().unwrap().attempts.is_empty());
+    assert_eq!(f.engine.store.driver_checkpoint_retries(), 1);
+    // A second driver run on the settled plan writes nothing.
+    driver.drive_peer(&id).await.unwrap();
+    assert_eq!(json!(f.engine.store.get(&id).unwrap()), json!(settled));
+}
