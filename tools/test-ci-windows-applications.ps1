@@ -39,7 +39,7 @@ if ($FixtureKind -ceq 'interpreter-policies') {
     $fixtureDirectories='interpreter-policy-commands-*'
     $proofDirectory='hosted-policy-application-fixture'
     $successMarker='Model-free interpreter policy command validation passed.'
-    $allowedPhases=@('startup','unprovisioned-policy','private-pairing','owner-policy-commands')
+    $allowedPhases=@('startup','offline-assistant','unprovisioned-policy','private-pairing','owner-policy-commands')
     $sourcePaths=@('tools/test-interpreter-policy-commands.mjs','tools/interpreter-policy-checks.mjs','tools/interpreter-command-checks.mjs','tools/local-test-network.mjs','config/default_identity.yaml','config/node.example.json')
     $logicalNodes=1
     $finiteGrant=$false
