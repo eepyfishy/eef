@@ -325,6 +325,7 @@ mod tests {
     include!("workload_camera_authoring_tests.rs");
     include!("workload_vision_authoring_tests.rs");
     include!("node_camera_control_tests.rs");
+    include!("origin_disclosure_tests.rs");
     fn input() -> ConcreteInput {
         ConcreteInput {
             schema_version: 1,

@@ -95,9 +95,13 @@ fn request_body(model: &str, text: &str) -> Value {
     })
 }
 
-fn digest(url: &str, body: &Value) -> String {
+/// Covers the endpoint, the exact body and which key variable (if any) will be
+/// sent, so an approval cannot be reused to attach a different credential.
+fn digest(url: &str, key_env: Option<&str>, body: &Value) -> String {
     let mut hash = Sha256::new();
     hash.update(url.as_bytes());
+    hash.update([0]);
+    hash.update(key_env.unwrap_or_default().as_bytes());
     hash.update([0]);
     hash.update(body.to_string().as_bytes());
     format!("{:x}", hash.finalize())
@@ -122,11 +126,11 @@ fn suggested(reply: &Value) -> Option<&'static str> {
         Some(end) => &content[end + "</think>".len()..],
         None => content,
     };
-    // A line that is only a code-fence marker (``` or ```json) is formatting;
-    // a one-line ```sensor-node``` still carries the answer.
+    // A line that is only a code-fence marker (```, ```json, ``` text) is
+    // formatting; a one-line ```sensor-node``` still carries the answer.
     let fence = |line: &str| {
         line.strip_prefix("```")
-            .is_some_and(|tag| tag.chars().all(|c| c.is_ascii_alphanumeric()))
+            .is_some_and(|tag| !tag.contains('`'))
     };
     let content = content
         .lines()
@@ -190,7 +194,7 @@ async fn suggest_with_keys(
     }
     let target = endpoint(&args.base_url)?;
     let body = request_body(&args.model, text);
-    let exact = digest(&target.url, &body);
+    let exact = digest(&target.url, args.api_key_env.as_deref(), &body);
     if !target.loopback && args.approve_digest.as_deref() != Some(exact.as_str()) {
         return Ok(json!({
             "schema_version": 1,
@@ -202,6 +206,7 @@ async fn suggest_with_keys(
             "endpoint": target.url,
             "host": target.host,
             "request": body,
+            "api_key_env": args.api_key_env,
             "request_digest": exact,
             "message": format!(
                 "Nothing was sent. This exact request would go to {}. To send it, rerun the same command with --approve-digest {exact}.",

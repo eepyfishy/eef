@@ -108,6 +108,7 @@ async fn emphasis_case_and_a_trailing_explanation_do_not_hide_a_known_preset() {
         r#"{"choices":[{"message":{"content":"```\nsensor-node\n```"}}]}"#,
         r#"{"choices":[{"message":{"content":"sensor-node\n\nbecause a camera is mentioned"}}]}"#,
         r#"{"choices":[{"message":{"content":"```sensor-node```"}}]}"#,
+        r#"{"choices":[{"message":{"content":"``` json\n{\"preset\":\"sensor-node\"}\n```"}}]}"#,
         r#"{"choices":[{"message":{"content":"```json\n{\"preset\":\"sensor-node\"}\n```"}}]}"#,
     ] {
         let (url, server) = serve(200, body).await;
@@ -184,6 +185,21 @@ async fn hosted_endpoints_need_approval_of_the_exact_request_before_sending() {
         suggest(&hosted).await.unwrap()["error_code"],
         "approval_required"
     );
+    // The approval covers which key variable is attached: another one, or
+    // adding one where none was reviewed, needs a new review.
+    let mut other_key = hosted.clone();
+    other_key.text = args(String::new(), None).text;
+    other_key.api_key_env = Some("EEF_TEST_PROFILE_OTHER".into());
+    assert_eq!(
+        suggest(&other_key).await.unwrap()["error_code"],
+        "approval_required"
+    );
+    other_key.api_key_env = None;
+    assert_eq!(
+        suggest(&other_key).await.unwrap()["error_code"],
+        "approval_required"
+    );
+    assert_eq!(review["api_key_env"], "EEF_TEST_PROFILE_UNSET");
     // With the exact digest the request proceeds to the key check before any send.
     hosted.text = args(String::new(), None).text;
     hosted.approve_digest = Some(exact);

@@ -3,6 +3,23 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Explicit node selection outside the origin's disclosure (gate 4): source verification pending
+
+A new end-to-end test runs a real coordinator with three authenticated nodes: the origin,
+a node the owner disclosed to it, and a connected node that was not disclosed. An explicit
+`system_info` request from the origin naming the undisclosed node is refused with exactly
+the same reason as a request naming a node that does not exist, so the refusal does not
+reveal the hidden node. At most the reviewed source is retained (status review, no
+planning, approval or execution), and no binding ever names the hidden node. The same
+request naming the disclosed node compiles and binds there. Test coverage only; behaviour
+is unchanged.
+
+Small `eefn profile suggest` fixes from review: the approval digest now also covers which
+API-key environment variable (if any) will be attached, and the review shows it, so an
+approval cannot be reused to send a different credential; a fence written as three
+backticks, a space and a tag is recognised. The silent-executor test can no longer hang if
+the source is never dispatched. Fresh full hosted verification is required.
+
 ## Executor backend failure after acknowledgement (gate 4): source verification pending
 
 A new in-process test has a peer executor acknowledge its reviewed grant and then report

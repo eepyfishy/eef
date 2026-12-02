@@ -409,11 +409,17 @@ async fn executors_silent_after_ack_end_at_the_lease_without_reissue_or_completi
     });
     let mut closing_source = closing;
     let src = tokio::spawn(async move {
-        let req = source.read().await;
-        assert_eq!(req["type"], "execute_peer_grant");
-        let g: ExecutionGrant = serde_json::from_value(req["grant"].clone()).unwrap();
-        source.accept(&req, &g).await;
-        closing_source.changed().await.unwrap();
+        // A missing dispatch must fail the assertions below, not hang here.
+        let request = tokio::select! {
+            req = source.read() => Some(req),
+            _ = closing_source.changed() => None,
+        };
+        if let Some(req) = request {
+            assert_eq!(req["type"], "execute_peer_grant");
+            let g: ExecutionGrant = serde_json::from_value(req["grant"].clone()).unwrap();
+            source.accept(&req, &g).await;
+            closing_source.changed().await.unwrap();
+        }
     });
     let id = f.plan.plan_id.clone();
     let outcome = tokio::time::timeout(Duration::from_secs(40), driver.drive_peer(&id))
