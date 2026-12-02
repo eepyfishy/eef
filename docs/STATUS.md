@@ -3,6 +3,22 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Interpreter exchange completion read: source verification pending
+
+After a network interpreter exchange returns, the committed completion checkpoint
+(`exchanged_record`, both for a completed result and after stopping an unknown
+one) is now read off the async worker with a new committed-view read: a first
+bounded native attempt that shutdown does not end, so a saved outcome is still
+returned while the coordinator stops, then the shutdown-aware retry only if that
+attempt was unobserved. A real read error or shutdown during a longer wait takes
+the exchange's existing failure path (stop the exchange, report an error); the
+checkpoint stays recoverable. The reviewed driver's stop settlement also treats a
+stop that another writer already settled to Cancelled as done, without a write or
+a false needs-inspection warning; that race branch has no dedicated test.
+The driver's stop and grant writes remain synchronous. One test covers the
+committed read during shutdown, a free worker while the journal is held, and the
+shutdown-ended fallback. Fresh full hosted verification is required.
+
 ## Reviewed execution driver reads: source verification pending
 
 The reviewed (non-peer) grant execution driver now reads its plan with the same

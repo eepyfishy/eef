@@ -749,3 +749,41 @@ async fn generic_retrying_journal_read_serves_views_and_shutdown_ends_a_held_ret
     release.send(()).unwrap();
     holder.join().unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn committed_read_returns_a_saved_view_during_shutdown_and_retries_when_unobserved() {
+    let engine = engine();
+    engine.begin_shutdown();
+    let mut stopping = engine.shutdown_receiver();
+    // A free journal is read once even though shutdown has begun.
+    let (records, _) = engine
+        .store
+        .read_committed(&mut stopping, |store| store.interpreter_allowance_records())
+        .await
+        .unwrap();
+    assert!(records.is_empty());
+    // While the journal is held, the first attempt waits off the worker; the
+    // retrying fallback is then ended by the shutdown already in progress.
+    let (release, holder) = hold_journal(engine.store.clone());
+    let reading = tokio::spawn({
+        let engine = engine.clone();
+        async move {
+            let mut stopping = engine.shutdown_receiver();
+            engine
+                .store
+                .read_committed(&mut stopping, |store| store.interpreter_allowance_records())
+                .await
+        }
+    });
+    // A blocked current-thread worker could not run this timer.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!reading.is_finished());
+    let error = tokio::time::timeout(Duration::from_secs(8), reading)
+        .await
+        .expect("The committed read outlived its first attempt and shutdown")
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("stopping"), "{error}");
+    release.send(()).unwrap();
+    holder.join().unwrap();
+}

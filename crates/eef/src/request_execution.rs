@@ -726,20 +726,24 @@ impl Driver {
                 None => self.engine.store.get_retrying(id, &mut stopping).await?,
             };
             if p.status == PlanStatus::Stopping {
-                self.engine.store.change(
-                    id,
-                    "Stop settled before further grant issuance",
-                    |p| {
+                self.engine
+                    .store
+                    .edit(id, "Stop settled before further grant issuance", |p| {
                         // Recheck the stored plan: the decision above came from
-                        // an earlier snapshot.
+                        // an earlier snapshot. A stop another writer already
+                        // settled needs no write and is not an error.
+                        let settled = p.status == PlanStatus::Cancelled
+                            && p.tasks.iter().all(|t| t.status != TaskStatus::Pending);
+                        if settled {
+                            return Ok(false);
+                        }
                         anyhow::ensure!(
                             can_settle_unissued_stop(p),
                             "Execution state changed before stop settlement; inspect it"
                         );
                         settle_unissued_stop(p);
-                        Ok(())
-                    },
-                )?;
+                        Ok(true)
+                    })?;
                 return Ok(());
             }
             if p.status != PlanStatus::Running {

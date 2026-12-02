@@ -207,6 +207,35 @@ impl JobStore {
         .await
     }
 
+    /// Read a view whose state was already committed. The first bounded attempt
+    /// is not ended by shutdown, so a saved outcome is still returned while the
+    /// coordinator stops; only an unobserved first attempt falls back to
+    /// [`Self::read_retrying`], which shutdown does end.
+    pub(crate) async fn read_committed<T, F>(
+        self: &Arc<Self>,
+        stop: &mut tokio::sync::watch::Receiver<bool>,
+        read: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: Fn(&JobStore) -> Result<T> + Clone + Send + 'static,
+    {
+        let first = read.clone();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let outcome = self
+            .read_before(deadline, move |store, current| {
+                anyhow::ensure!(current(), "Journal read abandoned before its query");
+                first(store)
+            })
+            .await;
+        match outcome {
+            Err(error) if error.downcast_ref::<JournalReadUnobserved>().is_some() => {
+                self.read_retrying(stop, read).await
+            }
+            other => other,
+        }
+    }
+
     /// Bounded native listing of every retained plan (one attempt).
     async fn list_before(self: &Arc<Self>, deadline: Instant) -> Result<Vec<Plan>> {
         self.read_before(deadline, |store, current| {

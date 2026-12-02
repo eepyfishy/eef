@@ -251,7 +251,7 @@ impl Runtime {
                 report.confirms(dispatch.grant()),
                 "Interpreter reply differs from issued grant"
             );
-            let record = self.exchanged_record(continuation.reserved.id())?;
+            let record = self.exchanged_record(continuation.reserved.id()).await?;
             ensure!(
                 record
                     .report
@@ -277,7 +277,7 @@ impl Runtime {
         if !report.success {
             if report.state == eefn::grants::ReceiptState::Unknown {
                 self.stop_interpreter_exchange(&continuation.reserved).await;
-                record = self.exchanged_record(continuation.reserved.id())?;
+                record = self.exchanged_record(continuation.reserved.id()).await?;
             }
             return Ok(Exchange::Failed(Box::new(record)));
         }
@@ -287,11 +287,19 @@ impl Runtime {
         }))
     }
 
-    fn exchanged_record(&self, id: &str) -> Result<Record> {
-        self.engine
-            .store
-            .interpreter_allowance_records()?
-            .0
+    /// Reads the committed completion checkpoint off the async worker. The first
+    /// bounded attempt returns the saved record even while the coordinator stops;
+    /// only a longer unobserved wait is ended by shutdown, which takes the
+    /// callers' existing failure path (stop the exchange, report an error).
+    async fn exchanged_record(&self, id: &str) -> Result<Record> {
+        let mut stopping = self.engine.shutdown_receiver();
+        let (records, _) = Box::pin(
+            self.engine
+                .store
+                .read_committed(&mut stopping, |store| store.interpreter_allowance_records()),
+        )
+        .await?;
+        records
             .into_iter()
             .find(|r| r.id() == id)
             .context("Interpreter completion checkpoint unavailable")
