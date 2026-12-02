@@ -728,9 +728,9 @@ impl Driver {
         Ok(session)
     }
     async fn drive(&self, id: &str) -> Result<()> {
-        // Driver reads are bounded native reads, retried only while unobserved
-        // and ended by coordinator shutdown. The stop-settlement and grant
-        // checkpoint writes below still run synchronously on this worker.
+        // Driver reads and checkpoint writes run on native workers: reads are
+        // retried only while unobserved, writes only while unobserved before
+        // entry, and coordinator shutdown ends either wait.
         let mut stopping = self.engine.shutdown_receiver();
         let first = self.engine.store.get_retrying(id, &mut stopping).await?;
         if crate::peer_jobs::definition(&first)?.is_some() {
@@ -743,11 +743,15 @@ impl Driver {
                 None => self.engine.store.get_retrying(id, &mut stopping).await?,
             };
             if p.status == PlanStatus::Stopping {
-                self.engine.store.edit(
-                    id,
-                    "Stop settled before further grant issuance",
-                    settle_stop_from_snapshot,
-                )?;
+                self.engine
+                    .driver_checkpoint(
+                        id,
+                        "Stop settled before further grant issuance",
+                        None,
+                        settle_stop_from_snapshot,
+                        &mut stopping,
+                    )
+                    .await?;
                 return Ok(());
             }
             if p.status != PlanStatus::Running {
@@ -825,19 +829,27 @@ impl Driver {
             let lease_deadline =
                 issued_mono + Duration::from_millis(grant.expires_at_ms - grant.issued_at_ms);
             let revision = p.revision;
-            self.engine.edit_review_policy_checkpoint(
-                id,
-                "Exact execution grant saved before dispatch",
-                &self.runtime_id,
-                &approval.issuer_id,
-                |p| {
-                    if p.status != PlanStatus::Running || p.revision != revision {
-                        bail!("Execution state changed before issuance")
-                    }
-                    issue(p, index, grant.clone())?;
-                    Ok(true)
-                },
-            )?;
+            let saved = grant.clone();
+            let fence = (self.runtime_id.clone(), approval.issuer_id.clone());
+            self.engine
+                .driver_checkpoint(
+                    id,
+                    "Exact execution grant saved before dispatch",
+                    Some(fence),
+                    move |p| {
+                        if p.status != PlanStatus::Running || p.revision != revision {
+                            bail!("Execution state changed before issuance")
+                        }
+                        // A retried checkpoint never saves a lease that already ended.
+                        if eefn::protocol::now_ms() >= saved.expires_at_ms {
+                            bail!("Grant lease expired before issuance; nothing dispatched")
+                        }
+                        issue(p, index, saved.clone())?;
+                        Ok(true)
+                    },
+                    &mut stopping,
+                )
+                .await?;
             let observer = Arc::new(AttemptJournal {
                 store: self.engine.store.clone(),
                 job_id: id.into(),
@@ -2601,5 +2613,137 @@ pub(crate) mod tests {
                 .iter()
                 .all(|t| t.status != TaskStatus::Pending)
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn driver_checkpoint_waits_off_the_worker_and_shutdown_writes_nothing() {
+        let engine = TaskEngine::new(EventBus::new(20));
+        let (p, _, _) = issued(&engine);
+        // Free journal: the checkpoint is written on a native slot.
+        let mut stopping = engine.shutdown_receiver();
+        let saved = engine
+            .driver_checkpoint(
+                &p.plan_id,
+                "Fixture driver checkpoint",
+                None,
+                |_| Ok(true),
+                &mut stopping,
+            )
+            .await
+            .unwrap();
+        assert_eq!(saved.revision, p.revision + 1);
+        // Held journal: this current-thread worker stays free, and shutdown ends
+        // the wait before write entry, so nothing more is written.
+        let (release, holder) = hold_journal(&engine);
+        let checkpoint = tokio::spawn({
+            let engine = engine.clone();
+            let id = p.plan_id.clone();
+            async move {
+                let mut stopping = engine.shutdown_receiver();
+                engine
+                    .driver_checkpoint(
+                        &id,
+                        "Fixture driver checkpoint",
+                        None,
+                        |_| Ok(true),
+                        &mut stopping,
+                    )
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!checkpoint.is_finished());
+        engine.begin_shutdown();
+        let error = tokio::time::timeout(Duration::from_secs(8), checkpoint)
+            .await
+            .expect("Shutdown waited for a driver checkpoint")
+            .unwrap()
+            .unwrap_err();
+        assert!(error.to_string().contains("stopping"), "{error}");
+        drop(release);
+        holder.join().unwrap();
+        for _ in 0..200 {
+            if engine.store.driver_checkpoints_available() == 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(engine.store.driver_checkpoints_available(), 4);
+        assert_eq!(json!(engine.store.get(&p.plan_id).unwrap()), json!(saved));
+    }
+
+    #[tokio::test]
+    async fn driver_checkpoint_failure_after_entry_is_unconfirmed() {
+        let engine = TaskEngine::new(EventBus::new(20));
+        let (p, _, _) = issued(&engine);
+        let fail = "CREATE TEMP TRIGGER injected_failure BEFORE UPDATE ON durable_jobs \
+                    BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;";
+        engine
+            .store
+            .with_test_journal_lock(|connection| connection.execute_batch(fail))
+            .unwrap();
+        let mut stopping = engine.shutdown_receiver();
+        let error = engine
+            .driver_checkpoint(
+                &p.plan_id,
+                "Fixture driver checkpoint",
+                None,
+                |_| Ok(true),
+                &mut stopping,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<crate::jobs::DriverCheckpointUnconfirmed>()
+                .is_some()
+        );
+        assert!(
+            error.to_string().contains("injected write failure"),
+            "{error}"
+        );
+        // A real refusal before entry is returned at once, not retried.
+        let mut stopping = engine.shutdown_receiver();
+        let refused = engine
+            .driver_checkpoint(
+                &p.plan_id,
+                "Fixture driver checkpoint",
+                None,
+                |_| anyhow::bail!("refused"),
+                &mut stopping,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            refused
+                .downcast_ref::<crate::jobs::DriverCheckpointUnconfirmed>()
+                .is_none()
+        );
+        assert!(refused.to_string().contains("refused"), "{refused}");
+    }
+
+    #[test]
+    fn peer_stop_settlement_from_a_stale_snapshot_rechecks_the_stored_plan() {
+        let engine = TaskEngine::new(EventBus::new(20));
+        let (p, _, _) = issued(&engine);
+        let mut settled = p.clone();
+        settled.status = PlanStatus::Cancelled;
+        for task in &mut settled.tasks {
+            task.status = TaskStatus::Cancelled;
+        }
+        let before = json!(settled);
+        assert!(!crate::peer_jobs::settle_peer_stop_from_snapshot(&mut settled).unwrap());
+        assert_eq!(json!(settled), before);
+        // A stop with an issued attempt is no longer an unissued peer stop.
+        let mut issued_stop = p.clone();
+        issued_stop.status = PlanStatus::Stopping;
+        let before = json!(issued_stop);
+        assert!(crate::peer_jobs::settle_peer_stop_from_snapshot(&mut issued_stop).is_err());
+        assert_eq!(json!(issued_stop), before);
+        let mut unissued = p.clone();
+        unissued.status = PlanStatus::Stopping;
+        unissued.execution.as_mut().unwrap().attempts.clear();
+        assert!(crate::peer_jobs::settle_peer_stop_from_snapshot(&mut unissued).unwrap());
+        assert_eq!(unissued.status, PlanStatus::Cancelled);
     }
 }

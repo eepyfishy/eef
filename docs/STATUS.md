@@ -3,6 +3,29 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Execution driver checkpoints on native slots: source verification pending
+
+Both reviewed execution drivers (single-node and peer) now write their stop
+settlement and their grant-issuance checkpoint on dedicated native journal slots
+instead of synchronously on the async worker, and without holding active
+admission across the journal wait. Each write is journal-first: every
+precondition and the owner-policy fence are checked under the journal, then a
+short admission section refuses new grants once shutdown has begun (stop
+settlement grants no authority and is still allowed). An attempt unobserved
+before write entry, or refused because the admission section was busy, saves
+nothing and is retried with backoff from the async caller; each attempt is
+awaited to its own five-second bound, never dropped once it may have entered,
+and shutdown is checked between attempts. After entry, a lost observation is a
+typed unconfirmed driver checkpoint, the driver stops, and nothing is dispatched
+for an unconfirmed grant. A retried grant checkpoint refuses once the grant's
+lease has ended, so an expired lease is never saved and dispatched. The peer driver's stop settlement now rechecks the stored
+plan as the single-node driver does. Tests cover a free current-thread worker
+under a held journal, shutdown ending the wait with nothing written, an injected
+failure after entry, an immediate real refusal, and the peer recheck (as a pure
+helper; no paired-plan driver run). Attempt
+receipts recorded by node replies are unchanged. Fresh full hosted verification
+is required.
+
 ## Schedule enable and refusal resolution off the async worker: source verification pending
 
 `eef automation-schedules enable` and `resolve-refusal` no longer touch the journal
@@ -13,7 +36,9 @@ provider checks stay async. The durable arm
 or resolution then runs on the automation timer's new activation worker, with
 the same five-second deadline and unconfirmed-after-entry rules as schedule Stop.
 The report's job view is read inside that native operation as best effort, so a
-committed write is not turned into an error or a hang afterwards. Concurrent
+failed job-view read never turns a committed write into an error. As for Stop, a
+write observed only after the five-second deadline or after shutdown began is
+reported as unconfirmed (inspect the original receipt). Concurrent
 activations wait their turn (up to twenty seconds; the turn is held by the native
 operation until it ends) instead of being refused, and a receipt armed while a
 request waited is reported as a reuse before any limit or closing check. One test covers queued activations; the native

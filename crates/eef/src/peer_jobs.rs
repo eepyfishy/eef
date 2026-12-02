@@ -341,6 +341,24 @@ impl GrantObserver for ReadyObserver {
         Ok(())
     }
 }
+/// The peer driver decided to settle a stop from an earlier snapshot; recheck
+/// the stored plan. A stop another writer already settled to Cancelled needs no
+/// write; anything else that is no longer an unissued peer stop is refused.
+pub(crate) fn settle_peer_stop_from_snapshot(p: &mut Plan) -> Result<bool> {
+    let settled = p.status == PlanStatus::Cancelled
+        && p.tasks.iter().all(|t| t.status != TaskStatus::Pending);
+    if settled {
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        p.status == PlanStatus::Stopping
+            && p.execution.as_ref().is_some_and(|e| e.attempts.is_empty()),
+        "Peer execution state changed before stop settlement; inspect it"
+    );
+    p.status = PlanStatus::Cancelled;
+    crate::request_execution::cancel_pending(p);
+    Ok(true)
+}
 impl crate::request_execution::Driver {
     pub(crate) async fn drive_peer(&self, id: &str) -> Result<()> {
         // Driver reads keep waiting for the journal, but each attempt is bounded
@@ -351,12 +369,14 @@ impl crate::request_execution::Driver {
             && p.execution.as_ref().is_some_and(|e| e.attempts.is_empty())
         {
             self.engine
-                .store
-                .change(id, "Peer stop settled before any issuance", |p| {
-                    p.status = PlanStatus::Cancelled;
-                    crate::request_execution::cancel_pending(p);
-                    Ok(())
-                })?;
+                .driver_checkpoint(
+                    id,
+                    "Peer stop settled before any issuance",
+                    None,
+                    settle_peer_stop_from_snapshot,
+                    &mut stopping,
+                )
+                .await?;
             return Ok(());
         }
         if p.status != PlanStatus::Running {
@@ -477,19 +497,27 @@ impl crate::request_execution::Driver {
         )?;
         let deadline = minted + Duration::from_millis(issuance.scope.expires_at_ms - now);
         let revision = p.revision;
-        self.engine.edit_review_policy_checkpoint(
-            id,
-            "Both peer grants and sealed delivery saved atomically before either dispatch",
-            &self.runtime_id,
-            &approval.issuer_id,
-            |p| {
-                if p.revision != revision {
-                    bail!("Peer revision changed")
-                }
-                issue(p, grants.clone(), issuance.clone())?;
-                Ok(true)
-            },
-        )?;
+        let (saved_grants, saved_issuance) = (grants.clone(), issuance.clone());
+        let fence = (self.runtime_id.clone(), approval.issuer_id.clone());
+        self.engine
+            .driver_checkpoint(
+                id,
+                "Both peer grants and sealed delivery saved atomically before either dispatch",
+                Some(fence),
+                move |p| {
+                    if p.revision != revision {
+                        bail!("Peer revision changed")
+                    }
+                    // A retried checkpoint never saves a lease that already ended.
+                    if eefn::protocol::now_ms() >= saved_issuance.scope.expires_at_ms {
+                        bail!("Peer lease expired before issuance; nothing dispatched")
+                    }
+                    issue(p, saved_grants.clone(), saved_issuance.clone())?;
+                    Ok(true)
+                },
+                &mut stopping,
+            )
+            .await?;
         let (ready, accepted) = tokio::sync::oneshot::channel();
         let observer = Arc::new(ReadyObserver {
             journal: crate::request_execution::AttemptJournal {

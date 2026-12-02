@@ -1739,6 +1739,7 @@ mod tests {
             finite_retirements: super::job_finalizations::Queue::for_finite_retirements(),
             tracking_abandonments: super::job_finalizations::Queue::for_tracking_abandonments(),
             tracking_recoveries: super::job_finalizations::Queue::for_tracking_recoveries(),
+            driver_checkpoints: super::job_finalizations::Queue::for_driver_checkpoints(),
             interpreter_checkpoints: super::job_finalizations::Queue::for_interpreter_checkpoints(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         };

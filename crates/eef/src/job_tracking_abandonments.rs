@@ -4,7 +4,7 @@
 use super::input_admissions::{Observation, WriteFence};
 use super::{super::JobStore, Queue};
 use crate::task::{Plan, TaskEngine};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use std::sync::Arc;
 use tokio::{sync::oneshot, time::Instant};
 
@@ -30,6 +30,31 @@ impl std::fmt::Display for RecoveryUnconfirmed {
     }
 }
 impl std::error::Error for RecoveryUnconfirmed {}
+
+/// A native write was not observed before write entry (deadline, capacity or
+/// a lost observation). Nothing was written; the same write may be retried.
+#[derive(Debug)]
+pub(crate) struct WriteUnobserved;
+impl std::fmt::Display for WriteUnobserved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("native write not observed before entry; nothing was written")
+    }
+}
+impl std::error::Error for WriteUnobserved {}
+fn unobserved(message: String) -> anyhow::Error {
+    anyhow::Error::new(WriteUnobserved).context(message)
+}
+
+/// A driver checkpoint (stop settlement or grant issuance) was entered but its
+/// outcome was not observed. Nothing is dispatched; inspect the request.
+#[derive(Debug, Default)]
+pub(crate) struct DriverCheckpointUnconfirmed;
+impl std::fmt::Display for DriverCheckpointUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("driver checkpoint unconfirmed after its journal write began")
+    }
+}
+impl std::error::Error for DriverCheckpointUnconfirmed {}
 
 type Fence<'a> = &'a dyn Fn() -> Result<()>;
 
@@ -73,6 +98,76 @@ impl TaskEngine {
         .await
     }
 
+    /// A reviewed execution driver's checkpoint (stop settlement or grant
+    /// issuance) on its own native slots. Each attempt is one bounded native
+    /// write; only an attempt unobserved before write entry is retried, with
+    /// backoff, and coordinator shutdown ends the wait. After entry, a lost
+    /// observation is [`DriverCheckpointUnconfirmed`] and nothing is dispatched.
+    pub(crate) async fn driver_checkpoint<F>(
+        &self,
+        id: &str,
+        event: &'static str,
+        fence: Option<(String, String)>,
+        edit: F,
+        stop: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Plan>
+    where
+        F: Fn(&mut Plan) -> Result<bool> + Clone + Send + 'static,
+    {
+        // Each attempt is awaited to its own bounded end, never dropped once it
+        // may have entered; shutdown is checked between attempts. New grants are
+        // not attempted once shutdown has begun; a stop settlement still is.
+        let grant = fence.is_some();
+        let mut backoff = std::time::Duration::from_millis(50);
+        loop {
+            if grant && *stop.borrow() {
+                anyhow::bail!(
+                    "Coordinator is stopping; driver checkpoint abandoned before storage"
+                );
+            }
+            let (id, edit, fence) = (id.to_owned(), edit.clone(), fence.clone());
+            let outcome = self
+                .tracking_write_before::<_, DriverCheckpointUnconfirmed>(
+                    "Driver checkpoint",
+                    |store| &store.driver_checkpoints,
+                    Instant::now() + std::time::Duration::from_secs(5),
+                    move |engine, current, before_write| {
+                        let fence = fence.as_ref().map(|(r, i)| (r.as_str(), i.as_str()));
+                        engine.driver_checkpoint_fenced(
+                            &id,
+                            event,
+                            fence,
+                            edit,
+                            current,
+                            before_write,
+                        )
+                    },
+                )
+                .await;
+            match outcome {
+                Err(error)
+                    if error.downcast_ref::<WriteUnobserved>().is_some()
+                        || error.downcast_ref::<crate::task::AdmissionBusy>().is_some() => {}
+                other => return other,
+            }
+            if *stop.borrow() {
+                anyhow::bail!(
+                    "Coordinator is stopping; driver checkpoint abandoned before storage"
+                );
+            }
+            tokio::select! {
+                biased;
+                changed = stop.changed() => {
+                    if changed.is_err() || *stop.borrow() {
+                        anyhow::bail!("Coordinator is stopping; driver checkpoint abandoned before storage")
+                    }
+                }
+                _ = tokio::time::sleep(backoff) => {}
+            }
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(1));
+        }
+    }
+
     /// One bounded observation of a native tracking write. Before write entry,
     /// a lost observation or the deadline prevents the write. After entry, a
     /// lost observation is `M`, keeping the native error; the slot stays owned
@@ -90,15 +185,16 @@ impl TaskEngine {
     {
         let fence = Arc::new(WriteFence::default());
         let _observation = Observation(fence.clone());
-        ensure!(
-            Instant::now() < deadline,
-            "{label} deadline elapsed before admission"
-        );
+        if Instant::now() >= deadline {
+            return Err(unobserved(format!(
+                "{label} deadline elapsed before admission"
+            )));
+        }
         let slot = queue(&self.store)
             .slots
             .clone()
             .try_acquire_owned()
-            .with_context(|| format!("{label} capacity unavailable; no queued retry"))?;
+            .map_err(|_| unobserved(format!("{label} capacity unavailable; no queued retry")))?;
         let (reply, receiver) = oneshot::channel();
         let engine = self.clone();
         let end = deadline.into_std();
@@ -110,7 +206,10 @@ impl TaskEngine {
                     write(
                         &engine,
                         &|| {
-                            ensure!(current(), "{label} observation ended before storage");
+                            if !current() {
+                                let ended = format!("{label} observation ended before storage");
+                                return Err(unobserved(ended));
+                            }
                             Ok(())
                         },
                         &|| {
@@ -122,7 +221,9 @@ impl TaskEngine {
                 }))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("{label} worker failed")))
             } else {
-                Err(anyhow::anyhow!("{label} observation ended before storage"))
+                Err(unobserved(format!(
+                    "{label} observation ended before storage"
+                )))
             };
             // Cancellation ends observation, not a native operation already
             // entered. Keep the real slot and journal until it ends.
@@ -132,11 +233,11 @@ impl TaskEngine {
         }))?;
         let observed = tokio::time::timeout_at(deadline, receiver).await;
         let entered = fence.close();
-        match observed
-            .with_context(|| format!("{label} observation elapsed"))
-            .and_then(|reply| reply.with_context(|| format!("{label} worker unavailable")))
-            .and_then(|result| result)
-        {
+        let observed = match observed {
+            Ok(reply) => reply.with_context(|| format!("{label} worker unavailable")),
+            Err(_) => Err(unobserved(format!("{label} observation elapsed"))),
+        };
+        match observed.and_then(|result| result) {
             Ok(written) => Ok(written),
             Err(error) if entered => {
                 let unconfirmed = anyhow::Error::new(M::default());
@@ -156,5 +257,8 @@ impl super::super::JobStore {
     }
     pub(crate) fn tracking_recoveries_available(&self) -> usize {
         self.tracking_recoveries.slots.available_permits()
+    }
+    pub(crate) fn driver_checkpoints_available(&self) -> usize {
+        self.driver_checkpoints.slots.available_permits()
     }
 }

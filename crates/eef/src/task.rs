@@ -1586,20 +1586,40 @@ impl TaskEngine {
         }
         self.store.edit(id, event, edit)
     }
-    pub(crate) fn edit_review_policy_checkpoint(
+    /// Journal-first driver checkpoint, one attempt: every precondition
+    /// (including the policy fence) is checked under the journal, then a short
+    /// admission section refuses new grants once shutdown has begun. Stop
+    /// settlement (no fence) grants no authority and is still allowed then. A
+    /// busy section saves nothing and returns [`AdmissionBusy`] at once, so the
+    /// async caller backs off instead of the native worker sleeping.
+    pub(crate) fn driver_checkpoint_fenced(
         &self,
         id: &str,
         event: &str,
-        runtime: &str,
-        issuer: &str,
-        edit: impl FnOnce(&mut Plan) -> Result<bool>,
+        fence: Option<(&str, &str)>,
+        edit: impl Fn(&mut Plan) -> Result<bool>,
+        current: &dyn Fn() -> Result<()>,
+        before_write: &dyn Fn() -> Result<()>,
     ) -> Result<Plan> {
-        let active = self.active.lock().expect("active jobs");
-        if active.closing {
-            bail!("Coordinator is stopping; no new issuance checkpoint");
+        let checked = |p: &mut Plan| -> Result<bool> {
+            current()?;
+            edit(p)
+        };
+        let gate = |write: &mut dyn FnMut() -> Result<()>| -> Result<()> {
+            let active = self.lock_active_bounded()?;
+            if fence.is_some() && active.closing {
+                bail!("Coordinator is stopping; no new grant checkpoint");
+            }
+            current()?;
+            before_write()?;
+            write()
+        };
+        match fence {
+            Some((runtime, issuer)) => self
+                .store
+                .edit_with_policy_fence_gated(id, event, runtime, issuer, checked, gate),
+            None => self.store.edit_gated(id, event, checked, gate),
         }
-        self.store
-            .edit_with_policy_fence(id, event, runtime, issuer, edit)
     }
     pub(crate) fn reserve_occurrence(
         &self,
