@@ -959,17 +959,24 @@ impl TaskEngine {
         )?;
         Ok((p, reused))
     }
-    /// Read-only eligibility: a bounded native journal read, then a short
-    /// admission check with no journal held. Nothing is written; the recovery
-    /// write repeats every check under the journal.
+    /// Read-only eligibility: a bounded native journal read between two
+    /// admission checks with no journal held; a change between them refuses
+    /// with nothing saved. The recovery write repeats every check under the
+    /// journal.
     pub(crate) async fn recovery_source_before(
         &self,
         command: &eefn::request_recovery::RecoverCommand,
         origin: Option<&str>,
         deadline: tokio::time::Instant,
     ) -> Result<(Plan, bool)> {
+        let before = self.runner_or_closing_async(&command.id, deadline).await?;
         let p = self.store.get_before(&command.id, deadline).await?;
         let running = self.runner_or_closing_async(&command.id, deadline).await?;
+        if running != before {
+            let busy = anyhow::Error::new(AdmissionBusy);
+            let changed = "Job control changed during recovery inspection; nothing was saved";
+            return Err(busy.context(changed));
+        }
         let reused = crate::request_recovery::eligible(&p, command, origin, running)?;
         Ok((p, reused))
     }
@@ -1512,13 +1519,15 @@ impl TaskEngine {
             .try_lock()
             .map_or(true, |active| active.closing || active.contains(id))
     }
-    pub(crate) fn interpreter_recovery_source(
+    /// Eligibility of an already read plan snapshot. No journal is touched;
+    /// admission is only tried, never awaited.
+    pub(crate) fn interpreter_recovery_eligible(
         &self,
+        plan: Plan,
         command: &eefn::interpreter_recovery::Command,
         origin: &str,
         original: &crate::interpreter_allowance::Record,
     ) -> Result<(Plan, bool)> {
-        let plan = self.store.get(&command.id)?;
         let reused = crate::interpreter_recovery::eligible(
             &plan,
             command,

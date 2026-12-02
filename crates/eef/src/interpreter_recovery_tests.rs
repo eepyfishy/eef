@@ -954,3 +954,36 @@ async fn interpreter_recovery_scope_and_saved_receipts_reject_changed_evidence_a
     assert_eq!(f.model.calls.load(Ordering::SeqCst), 1);
     f.close().await;
 }
+
+#[tokio::test]
+async fn interpreter_recovery_snapshot_keeps_the_async_worker_free_while_the_journal_waits() {
+    let f = Fixture::new().await;
+    let (_task, _original, command) = retained(&f, "initial").await;
+    let session = origin(&f).await;
+    let store = f.runtime().engine.store.clone();
+    let (ready, held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        store.with_test_journal_lock(|_| {
+            ready.send(()).unwrap();
+            let _ = released.recv_timeout(std::time::Duration::from_secs(15));
+        })
+    });
+    held.recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let runtime = f.runtime();
+    let recovering = runtime.recover_interpreter_result(&command, &session);
+    tokio::pin!(recovering);
+    // A blocked current-thread worker could not run this timer.
+    tokio::select! {
+        biased;
+        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+        _ = &mut recovering => panic!("Recovery finished while the journal was held"),
+    }
+    drop(release);
+    holder.join().unwrap();
+    let (saved, reused) = recovering.await.unwrap();
+    assert!(!reused);
+    assert_eq!(saved.revision, command.expected_revision + 1);
+    assert_eq!(saved.interpreter_recoveries.len(), 1);
+}

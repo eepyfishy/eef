@@ -61,17 +61,25 @@ impl Runtime {
                 .is_some_and(|c| c.origin_node() == origin.node_id()),
             "Interpreter recovery source unavailable for this origin"
         );
-        let original = self
+        // The ledger and the plan come from one lock-aware native snapshot, so
+        // they share one journal state; this async worker never waits for SQLite.
+        // Eligibility then rechecks that snapshot without touching the journal.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (plan, records) = self
             .engine
             .store
-            .interpreter_allowance_records()?
-            .0
+            .interpreter_source_snapshot_before(&command.id, origin.node_id(), deadline)
+            .await?;
+        let original = records
             .into_iter()
             .find(|r| r.id() == command.grant_id)
             .context("Retained interpreter result unavailable")?;
-        let (_, reused) =
-            self.engine
-                .interpreter_recovery_source(command, origin.node_id(), &original)?;
+        let (_, reused) = self.engine.interpreter_recovery_eligible(
+            plan,
+            command,
+            origin.node_id(),
+            &original,
+        )?;
         let (task, mutation, capabilities) = if reused {
             (original.task()?, None, vec![])
         } else {

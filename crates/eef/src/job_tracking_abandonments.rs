@@ -60,6 +60,7 @@ impl TaskEngine {
         evidence: eefn::request_result::RetainedResult,
         deadline: Instant,
     ) -> Result<(Plan, bool)> {
+        command.validate()?;
         self.tracking_write_before::<_, RecoveryUnconfirmed>(
             "Recovery",
             |store| &store.tracking_recoveries,

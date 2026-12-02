@@ -3,6 +3,20 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Interpreter recovery reads off the async worker: source verification pending
+
+An origin's interpreter recovery command no longer reads the interpreter
+allowance ledger or the job plan on its async worker. Both now come from the
+existing lock-aware native source snapshot, so they share one journal state,
+within a five-second observation. Eligibility is then checked against that
+snapshot without touching the journal; admission is only tried, never awaited.
+The recovery write itself was already a native fenced checkpoint. Reviewed
+`recover-result` eligibility now also refuses (nothing saved) if runner or
+shutdown state changes during its read, and validates the command before taking
+a recovery slot. One entry-point test covers a free current-thread worker while
+the journal is held, then a completed recovery. Fresh full hosted verification
+is required.
+
 ## Reviewed recovery off the async worker: source verification pending
 
 `requests recover-result` (owner API and origin `requests.recover_result`) no
