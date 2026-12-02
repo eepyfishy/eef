@@ -11,13 +11,13 @@ use serde_json::{Value, json};
 pub const RECOMMENDED: &str = "eve";
 const FRAMEWORK: &str = "eef = eve's extensible framework";
 const RECOMMENDATION: &str = "recommended: eef with eve";
-const NOTE: &str = "eve is a separate, optional module. eef never downloads, installs or runs an assistant by itself. Any assistant that registers through eef's typed services can be bound by an explicit owner action.";
+const NOTE: &str = "eve is a separate, optional module. eef never downloads, installs or runs an assistant by itself. Assistant registration is not available in this release; once it is, binding a registered assistant will be an explicit owner action.";
 
 #[derive(Clone, Debug, clap::Subcommand)]
 pub enum Action {
     /// Show the assistant slot and the recommended assistant; changes nothing.
     Show {},
-    /// Bind a registered assistant provider. Refused while none is registered.
+    /// Bind a registered assistant provider. Refused: registration is not available yet.
     Bind {
         #[arg(long)]
         provider: String,
@@ -25,7 +25,7 @@ pub enum Action {
 }
 
 /// Read-only view of the slot. No assistant provider registry exists yet, so
-/// nothing can be bound and nothing is installed.
+/// nothing can be bound, and this command installs nothing.
 pub fn report() -> Value {
     json!({
         "schema_version": 1,
@@ -53,7 +53,7 @@ pub fn bind(provider: &str) -> Result<Value> {
         bail!("Assistant provider names use 1-64 lowercase letters, digits, '-' or '_'");
     }
     bail!(
-        "No assistant provider named {provider} is registered with this node; nothing was changed. eef never installs an assistant: install and register one first ({RECOMMENDATION})."
+        "No assistant provider named {provider} is registered with this node; nothing was changed. Assistant registration is not available in this release, and eef never installs an assistant ({RECOMMENDATION})."
     )
 }
 

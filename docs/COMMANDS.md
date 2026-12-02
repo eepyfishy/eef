@@ -35,12 +35,20 @@ package command exit codes. Background service launch/console ownership remains
 separate. Its local and published-source regressions pass; existing published
 installers are unchanged and stable-release acceptance remains separate.
 
+## Profile presets (unreleased)
+
+`eefn profile list` shows the first-run presets (minimal, main-pc, share-compute,
+sensor-node, remote-target). `eefn profile propose PRESET` shows the exact existing
+`eefn permissions allow FEATURE` commands a preset would use and runs none of them.
+See [profile presets](PROFILE-PRESETS.md).
+
 ## Assistant slot (unreleased)
 
 `eefn assistant show` reports the generic assistant slot: "eef = eve's extensible
 framework; recommended: eef with eve". eve is a separate, optional module; eef
 never installs or runs an assistant. `eefn assistant bind --provider NAME` is
-refused, with nothing changed, until a provider registers. See
+refused, with nothing changed: assistant registration is not available in this
+release. See
 [assistant slot](ASSISTANT-SLOT.md).
 
 ## Retain input before model setup (in development)

@@ -43,8 +43,9 @@ manifest. eef stays usable without any assistant or model. Planned v0.4 items,
 one increment each:
 
 - Deterministic first-run profile presets (`eefn profile`): a versioned preset
-  file mapped onto existing owner policies, reviewed and approved by the owner,
-  never granting anything implicitly, with no model.
+  table compiled into eefn that proposes the exact existing owner commands
+  (the owner reviews and runs them), never granting anything implicitly, with no
+  model. See [profile presets](PROFILE-PRESETS.md).
 - A generic, display-only [assistant slot](ASSISTANT-SLOT.md): "eef = eve's
   extensible framework; recommended: eef with eve". eve stays a separate optional
   module; eef never installs or runs it.
@@ -56,12 +57,20 @@ one increment each:
 - A read-only report of catalog models that fit the PC's measured memory, CPU and
   disk, with no install or default.
 
+Owner decision, 2026-12-02 13:56 UTC (owner's words: "i think free gpt api is
+enough"; relayed in the project conversation as a decision on this gate): the
+stable gate "default model quality/bootstrap" narrows to owner-selected models
+only. Opt-in setup and use must work safely; there is no default-model quality
+bar and no bundled default. Implementation requirement recorded with it: the
+optional provider must work with any OpenAI-compatible endpoint, including
+free-tier keys, and report rate or quota limits as "provider limit reached, use
+the manual preset choice", never a crash or a silent retry loop.
+
 Installing LLMs based on the user's setup maps to the v0.5 module system
 (hardware-matched install plans as optional modules), not to v0.4. The
 display-only assistant slot does not activate the optional-assistant vision above.
-The stable gate "default model quality/bootstrap" below is unchanged by this
-direction: whether it narrows to owner-selected models through the existing opt-in
-commands is an open owner decision, so it stays as written until decided.
+The stable gate "default model quality/bootstrap" below is read as narrowed to
+owner-selected models, per the owner decision above.
 
 The alpha.8 checkpoint at `f74943b` passes the full four-job source matrix and
 matching local installer/wizard/interruption checks. Its real installed
@@ -91,7 +100,7 @@ the older physical alpha.6 node; typed permission inspection remains unconfirmed
 This is not matching-candidate two-PC acceptance and does not protect already
 running or older binaries. See [current evidence](STATUS.md) and
 [startup scope](EXE-SETUP-ROLLBACK.md#service-startup-during-pending-setup-development).
-Physical acceptance, default model quality/bootstrap,
+Physical acceptance, owner-selected model bootstrap (narrowed 2026-12-02),
 power-loss/disk-full and other filesystems, signing/Defender and the remaining
 stable-release gates stay open. MSI is experimental and not a v0.4 gate; see
 [installation direction](#installation-direction-msi).

@@ -3,13 +3,15 @@
 eef = eve's extensible framework. Recommended: eef with eve.
 
 eve is a separate, optional assistant module. eef never downloads, installs or
-runs an assistant by itself, and the slot is generic: any assistant that
-registers through eef's typed services can be bound by an explicit owner
-action. eef core stays usable without any assistant or model.
+runs an assistant by itself, and the slot is generic. Assistant registration
+is not available in this release; once it is, binding a registered assistant,
+eve or another, will be an explicit owner action. eef core stays usable without
+any assistant or model.
 
 ## Commands
 
-Run these on an eef node; they need no running node, model or network access:
+Run these on an eef node; they need no running node, model or network access
+(with an update selected, they run in the selected package like other commands):
 
     eefn assistant show
     eefn assistant show --json
@@ -19,9 +21,8 @@ Run these on an eef node; they need no running node, model or network access:
 assistant (none in this release), registered providers (none) and that nothing
 is installed automatically. It changes nothing.
 
-`bind` is refused, with nothing changed, until a provider has registered with
-the node. This release has no assistant provider registry, so every bind is
-refused. Provider names use 1-64 lowercase letters, digits, `-` or `_`.
+`bind` is refused, with nothing changed: this release has no assistant
+provider registry, so no provider can register yet. Provider names use 1-64 lowercase letters, digits, `-` or `_`.
 
 ## Boundaries
 

@@ -161,6 +161,11 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::assistant_slot::Action,
     },
+    /// List first-run profile presets or show a preset's exact commands; runs none of them.
+    Profile {
+        #[command(subcommand)]
+        command: eefn::profile_presets::Action,
+    },
     /// Inspect this package; explicitly probe bundled runtimes without a running node.
     Doctor {
         #[command(flatten)]
@@ -2887,6 +2892,9 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     if let Commands::Assistant { command } = command {
         return eefn::assistant_slot::execute(command);
     }
+    if let Commands::Profile { command } = command {
+        return eefn::profile_presets::execute(command);
+    }
     if let Commands::Doctor { options } = command {
         return eefn::package_health::execute(
             &eefn::package_health::Context::current("eefn")?,
@@ -3815,12 +3823,7 @@ fn main() -> Result<()> {
     if parsed.as_ref().is_ok_and(|args| {
         matches!(
             args.command,
-            Some(
-                Commands::Repair { .. }
-                    | Commands::RepairSetup { .. }
-                    | Commands::Doctor { .. }
-                    | Commands::Assistant { .. }
-            )
+            Some(Commands::Repair { .. } | Commands::RepairSetup { .. } | Commands::Doctor { .. })
         )
     }) {
         // Offline inspection/repair must survive a selected package that cannot start.
@@ -3872,6 +3875,8 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
                     print!("{}", eefn::package_health::render(&value));
                 } else if matches!(command, Commands::Assistant { .. }) {
                     print!("{}", eefn::assistant_slot::render(&value));
+                } else if matches!(command, Commands::Profile { .. }) {
+                    print!("{}", eefn::profile_presets::render(&value));
                 } else if matches!(command, Commands::RepairSetup { .. }) {
                     print!("{}", eefn::package_setup::render(&value));
                 } else if matches!(

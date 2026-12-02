@@ -3,12 +3,26 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## First-run profile presets: source verification pending
+
+`eefn profile list` and `eefn profile propose PRESET` provide a small, versioned,
+deterministic preset table (minimal, main-pc, share-compute, sensor-node,
+remote-target). A proposal lists the exact existing `eefn permissions allow FEATURE`
+commands and notes the choices that stay separate (listening consent, devices,
+models); it runs nothing and changes nothing, and there is no apply command. No
+model is involved, and neither command needs a running node. The assistant slot's
+report and refusal now say that assistant registration is not available in this
+release, and both command groups go through the normal update handoff instead of
+the offline repair bypass.
+Three unit tests cover unique presets naming only real features, exact commands
+with nothing applied, and refusal of unknown or invalid preset names. Fresh full
+hosted verification is required.
+
 ## Assistant slot: source verification pending
 
 `eefn assistant show` reports a generic, display-only assistant slot: "eef = eve's
 extensible framework; recommended: eef with eve", nothing bound and no automatic
-installation; it makes no claim about whether eve is installed separately. It runs
-locally like doctor, without a package handoff. `eefn assistant bind` is refused with nothing changed,
+installation; it makes no claim about whether eve is installed separately. `eefn assistant bind` is refused with nothing changed,
 because no assistant provider registry exists yet. eve stays a separate optional
 module; eef never downloads, installs or runs an assistant. Two unit tests cover
 the report, plain-text rendering and refused binding. ROADMAP-CORE records the

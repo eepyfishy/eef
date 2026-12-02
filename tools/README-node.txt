@@ -61,6 +61,14 @@ resumes automatically. Auto mode additionally needs --allow-automatic-repair.
 All prerelease runner activity is blocked. No automatic upgrade/restart/model
 setup is granted. Missing-file presence and selection are not runtime health.
 
+First-run profile presets and assistant slot (unreleased; no running node needed):
+  eefn profile list
+  eefn profile propose PRESET
+  eefn assistant show
+A preset only lists the exact `eefn permissions allow FEATURE` commands it would
+use; nothing runs until you run them. The assistant slot shows "eef = eve's
+extensible framework; recommended: eef with eve"; eef never installs an assistant.
+
 Bundled runtime diagnostics (unreleased; no running node/config required):
   eefn doctor
   eefn doctor --probe
