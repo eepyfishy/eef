@@ -288,6 +288,23 @@ pub async fn apply_for_running(
     program: &str,
     current_version: &str,
 ) -> Result<UpdateApplied> {
+    apply_for_running_authorized(url, install_dir, timeout, program, current_version, || {
+        Ok(())
+    })
+    .await
+}
+
+/// Stable-feed remote apply rechecks current owner permission before reading
+/// the feed and retains its final guard through selection. Local-owner callers
+/// keep their existing wrappers; no caller can opt into prereleases here.
+pub(crate) async fn apply_for_running_authorized<G>(
+    url: &str,
+    install_dir: impl AsRef<Path>,
+    timeout: Duration,
+    program: &str,
+    current_version: &str,
+    authorize: impl Fn() -> Result<G>,
+) -> Result<UpdateApplied> {
     install_feed(
         url,
         install_dir.as_ref(),
@@ -295,6 +312,7 @@ pub async fn apply_for_running(
         program,
         current_version,
         None,
+        authorize,
     )
     .await
 }
@@ -315,18 +333,21 @@ pub async fn apply_checked_for(
         program,
         &observed.current_version,
         Some(observed),
+        || Ok(()),
     )
     .await
 }
 
-async fn install_feed(
+async fn install_feed<G>(
     url: &str,
     install_dir: &Path,
     timeout: Duration,
     program: &str,
     current_version: &str,
     observed: Option<&UpdateCheck>,
+    authorize: impl Fn() -> Result<G>,
 ) -> Result<UpdateApplied> {
+    drop(authorize()?);
     let manifest = load_manifest(url, timeout.min(Duration::from_secs(30))).await?;
     validate_version(&manifest.version)?;
     // Recheck the actual manifest being installed, not a previous check result.
@@ -350,7 +371,7 @@ async fn install_feed(
         program,
         current_version,
         false,
-        || Ok(()),
+        authorize,
     )
     .await
 }
@@ -1715,3 +1736,7 @@ mod tests {
         assert!(update_payload(b"not an update").is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "updater_feed_authorization_tests.rs"]
+mod feed_authorization_tests;
