@@ -53,6 +53,25 @@ into `versions/<version>`, and
 root executable hands off to the selected version. `previous.txt` supports
 rollback.
 
+
+Development builds recover ordinary selector-publication failures while holding
+the existing update lock and current activation authorization. If writing
+`previous.txt` or `current.txt` fails, recovery checks the observed selector file
+identities and contents, withdraws only the new unselected version to its owned
+staging location, and restores the exact previous selector (including absence).
+A later explicit request can then use that version again; no automatic retry is
+introduced, and update feeds and policy are unchanged.
+
+If selector ownership changed, a staging name was recreated, or cleanup or
+restoration is refused, the update reports that recovery needs inspection.
+It preserves the reported files and a small synchronized copy of the original
+previous selector when one existed. Keep those files; inspect the actual update
+status and recovery error before another operation. Identical bytes in a
+different owner selector do not authorize replacement. These are conflict
+checks, not isolation against concurrent installation-directory edits. This
+ordinary-error recovery is not a crash journal or a directory power-loss
+durability guarantee; physical disk-full and power-loss acceptance remain open.
+
 In newer development builds, updates, rollback and repair refuse to change a
 folder with a pending EXE setup journal. Run the matching installer again in
 that folder to finish [setup recovery](EXE-SETUP-ROLLBACK.md). Do not remove the
