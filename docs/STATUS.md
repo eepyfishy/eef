@@ -3,6 +3,25 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Optional OpenAI-compatible preset suggestion: source verification pending
+
+`eefn profile suggest --text ... --base-url URL --model MODEL [--api-key-env NAME]`
+asks an OpenAI-compatible chat endpoint named on that command (hosted, or local
+llama.cpp, Ollama or LM Studio) to suggest one preset. Nothing is configured or
+sent by default. The key comes only from the named environment variable and is
+never reported; keys in URLs are refused; non-loopback endpoints must use https.
+A non-loopback request is first shown with a digest and sent only with
+`--approve-digest` for that exact request. HTTP 429/402, `insufficient_quota` and
+`rate_limit_exceeded` end with "provider limit reached; use the manual preset
+choice: `eefn profile list`...", with no retry; unreachable providers, unreadable
+replies, HTTP errors and replies naming no known preset end the same way. Only
+literal loopback addresses skip approval, and those requests never use a proxy.
+Only an exact known preset id is accepted (after any reasoning preamble) and it is
+returned as an unapplied proposal. Four tests use a loopback mock (accepted
+suggestion with the key sent but not reported, a reasoning preamble, four limit
+forms, unknown reply and server error) and one covers the hosted approval flow
+(changed text needs a new approval; missing key stops before sending). Fresh full hosted verification is required.
+
 ## First-run profile presets: source verification pending
 
 `eefn profile list` and `eefn profile propose PRESET` provide a small, versioned,

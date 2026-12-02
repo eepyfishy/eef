@@ -88,6 +88,7 @@ mod process_lifetime;
 pub mod process_stop;
 pub mod process_stop_status;
 pub mod profile_presets;
+pub mod profile_suggest;
 pub mod protocol;
 pub mod python;
 pub mod python_policy;

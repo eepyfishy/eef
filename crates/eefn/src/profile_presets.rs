@@ -76,6 +76,8 @@ pub enum Action {
     List {},
     /// Show the exact existing commands a preset would use; runs none of them.
     Propose { preset: String },
+    /// Ask an OpenAI-compatible endpoint you name to suggest one preset; applies nothing.
+    Suggest(crate::profile_suggest::SuggestArgs),
 }
 
 pub fn feature_name(feature: Feature) -> String {
@@ -134,6 +136,16 @@ pub fn propose(id: &str) -> Result<Value> {
 /// Plain text for people; `--json` keeps the structured report.
 pub fn render(view: &Value) -> String {
     let mut out = String::new();
+    if view["success"] == false {
+        if let Some(request) = view.get("request") {
+            out.push_str("Exact request that would be sent:\n");
+            out.push_str(&serde_json::to_string_pretty(request).unwrap_or_default());
+            out.push('\n');
+        }
+        out.push_str(view["message"].as_str().unwrap_or_default());
+        out.push('\n');
+        return out;
+    }
     if view["report_type"] == "profile_presets" {
         for preset in view["presets"].as_array().into_iter().flatten() {
             out.push_str(&format!(
@@ -165,10 +177,11 @@ pub fn render(view: &Value) -> String {
     out
 }
 
-pub fn execute(action: &Action) -> Result<Value> {
+pub async fn execute(action: &Action) -> Result<Value> {
     match action {
         Action::List {} => Ok(list()),
         Action::Propose { preset } => propose(preset),
+        Action::Suggest(args) => crate::profile_suggest::suggest(args).await,
     }
 }
 

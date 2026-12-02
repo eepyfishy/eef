@@ -40,7 +40,11 @@ installers are unchanged and stable-release acceptance remains separate.
 `eefn profile list` shows the first-run presets (minimal, main-pc, share-compute,
 sensor-node, remote-target). `eefn profile propose PRESET` shows the exact existing
 `eefn permissions allow FEATURE` commands a preset would use and runs none of them.
-See [profile presets](PROFILE-PRESETS.md).
+`eefn profile suggest --text ... --base-url URL --model MODEL` optionally asks an
+OpenAI-compatible endpoint you name to suggest one preset: approval of the exact
+request is required before a non-loopback send, the key comes only from
+`--api-key-env`, and rate or quota limits end with the manual-choice message. See
+[profile presets](PROFILE-PRESETS.md).
 
 ## Assistant slot (unreleased)
 

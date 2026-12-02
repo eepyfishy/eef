@@ -2893,7 +2893,7 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
         return eefn::assistant_slot::execute(command);
     }
     if let Commands::Profile { command } = command {
-        return eefn::profile_presets::execute(command);
+        return eefn::profile_presets::execute(command).await;
     }
     if let Commands::Doctor { options } = command {
         return eefn::package_health::execute(
