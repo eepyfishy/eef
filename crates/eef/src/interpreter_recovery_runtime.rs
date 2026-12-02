@@ -45,22 +45,6 @@ impl Runtime {
     ) -> Result<(Plan, bool)> {
         command.validate()?;
         ensure!(origin.is_fresh(), "Interpreter recovery origin is stale");
-        let source = self
-            .engine
-            .store
-            .get_before(
-                &command.id,
-                tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-            )
-            .await?;
-        ensure!(
-            source
-                .goal
-                .request_context
-                .as_ref()
-                .is_some_and(|c| c.origin_node() == origin.node_id()),
-            "Interpreter recovery source unavailable for this origin"
-        );
         // The ledger and the plan come from one lock-aware native snapshot, so
         // they share one journal state; this async worker never waits for SQLite.
         // Eligibility then rechecks that snapshot without touching the journal.

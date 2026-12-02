@@ -711,18 +711,32 @@ impl Driver {
         Ok(session)
     }
     async fn drive(&self, id: &str) -> Result<()> {
-        if crate::peer_jobs::definition(&self.engine.store.get(id)?)?.is_some() {
+        // Driver reads are bounded native reads, retried only while unobserved
+        // and ended by coordinator shutdown. The stop-settlement and grant
+        // checkpoint writes below still run synchronously on this worker.
+        let mut stopping = self.engine.shutdown_receiver();
+        let first = self.engine.store.get_retrying(id, &mut stopping).await?;
+        if crate::peer_jobs::definition(&first)?.is_some() {
             return self.drive_peer(id).await;
         }
+        let mut next = Some(first);
         loop {
-            let p = self.engine.store.get(id)?;
+            let p = match next.take() {
+                Some(p) => p,
+                None => self.engine.store.get_retrying(id, &mut stopping).await?,
+            };
             if p.status == PlanStatus::Stopping {
                 self.engine.store.change(
                     id,
                     "Stop settled before further grant issuance",
                     |p| {
-                        p.status = PlanStatus::Cancelled;
-                        cancel_pending(p);
+                        // Recheck the stored plan: the decision above came from
+                        // an earlier snapshot.
+                        anyhow::ensure!(
+                            can_settle_unissued_stop(p),
+                            "Execution state changed before stop settlement; inspect it"
+                        );
+                        settle_unissued_stop(p);
                         Ok(())
                     },
                 )?;
@@ -2521,5 +2535,28 @@ pub(crate) mod tests {
             "{error}"
         );
         assert!(crate::runtime::origin_submission_reply("receipt", Err(error)).is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn reviewed_driver_reads_keep_the_async_worker_free_while_the_journal_waits() {
+        let engine = TaskEngine::new(EventBus::new(20));
+        let (p, _, _) = issued(&engine);
+        engine.store.interrupt(&p.plan_id).unwrap();
+        let before = engine.store.get(&p.plan_id).unwrap();
+        assert_ne!(before.status, PlanStatus::Running);
+        let server = eefn::NodeServer::new("driver-read-fixture", "127.0.0.1", 0).unwrap();
+        let registry = crate::capability::CapabilityRegistry::default();
+        let driver = Driver::peer_fixture(engine.clone(), server, registry);
+        let (release, holder) = hold_journal(&engine);
+        let id = p.plan_id.clone();
+        let driving = tokio::spawn(async move { driver.drive(&id).await });
+        // A blocked current-thread worker could not run this timer.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!driving.is_finished());
+        drop(release);
+        holder.join().unwrap();
+        // A plan that is not running is read and left exactly as it was.
+        driving.await.unwrap().unwrap();
+        assert_eq!(json!(engine.store.get(&p.plan_id).unwrap()), json!(before));
     }
 }

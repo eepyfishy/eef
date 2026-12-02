@@ -3,6 +3,24 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Reviewed execution driver reads: source verification pending
+
+The reviewed (non-peer) grant execution driver now reads its plan with the same
+shutdown-aware bounded retry the peer driver already uses: each read is a bounded
+native journal read, retried only while unobserved, and coordinator shutdown ends
+the wait. The driver no longer waits for SQLite on its async worker for these
+reads, and its first snapshot is reused rather than read twice. Because the stop
+decision now comes from an earlier snapshot, the reviewed driver's stop
+settlement rechecks the stored plan and refuses (leaving it for inspection) unless
+an unissued stop can still be settled. An unobserved read keeps retrying until
+shutdown, as for the peer driver. Interpreter recovery also drops a redundant
+leading plan read; its single native snapshot checks the origin. Both drivers
+still make their stop-settlement and grant-issuance
+checkpoint writes synchronously on the async worker; moving those writes to
+native slots with unconfirmed outcomes is a separate, larger increment. One test
+covers a free current-thread worker while the journal is held, and an unchanged
+non-running plan. Fresh full hosted verification is required.
+
 ## Interpreter recovery reads off the async worker: source verification pending
 
 An origin's interpreter recovery command no longer reads the interpreter
