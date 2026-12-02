@@ -61,7 +61,8 @@ fn endpoint(base_url: &str) -> Result<Endpoint> {
         .parse::<std::net::IpAddr>()
         .is_ok_and(|ip| ip.is_loopback());
     if !loopback && url.scheme() != "https" {
-        if host.eq_ignore_ascii_case("localhost") {
+        let name = host.trim_end_matches('.').to_ascii_lowercase();
+        if name == "localhost" || name.ends_with(".localhost") {
             bail!(
                 "Only literal loopback addresses count as this PC; use http://127.0.0.1:PORT/v1 for a local server"
             );
@@ -129,7 +130,8 @@ fn suggested(reply: &Value) -> Option<&'static str> {
             // Formatting only: first line, without quotes, emphasis or a period.
             content
                 .lines()
-                .next()
+                .map(|line| line.trim())
+                .find(|line| !line.is_empty() && !line.starts_with("```"))
                 .unwrap_or_default()
                 .trim_matches(|c: char| {
                     c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '.' | '*' | '_')
@@ -218,12 +220,16 @@ async fn suggest_with_keys(
     }
     let response = match request.send().await {
         Ok(response) => response,
-        Err(_) => {
-            return Ok(failure(
-                "provider_unavailable",
-                "Provider unreachable; use the manual preset choice. Nothing was changed.".into(),
-                false,
-            ));
+        Err(error) => {
+            // Only a failed connection proves nothing left this PC; a timeout or
+            // reset after connecting may follow a delivered request.
+            let sent = !error.is_connect() && !error.is_builder();
+            let message = if sent {
+                "Provider did not answer; your text may have been delivered. Use the manual preset choice. Nothing was changed."
+            } else {
+                "Provider unreachable; nothing was sent. Use the manual preset choice. Nothing was changed."
+            };
+            return Ok(failure("provider_unavailable", message.into(), sent));
         }
     };
     let status = response.status().as_u16();

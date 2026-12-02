@@ -371,3 +371,94 @@ async fn peer_stop_before_issuance_settles_through_the_native_checkpoint() {
     driver.drive_peer(&id).await.unwrap();
     assert_eq!(json!(f.engine.store.get(&id).unwrap()), json!(settled));
 }
+
+#[tokio::test]
+async fn executors_silent_after_ack_end_at_the_lease_without_reissue_or_completion() {
+    // Gate 4 "partition": both executors stay connected and acknowledge their
+    // grants, then never answer again. Nothing is reported complete, the driver
+    // stops at the lease bound, and a second driver run issues nothing new.
+    let f = Fixture::new(2 * 1024 * 1024);
+    f.server.start().await.unwrap();
+    let mut source = Wire::connect(&f.server, "source").await;
+    let mut destination = Wire::connect(&f.server, "destination").await;
+    let registry = crate::capability::CapabilityRegistry::default();
+    for node in ["source", "destination"] {
+        let mut p = crate::capability::CapabilityProvider::local(
+            "peer.transfer",
+            "*",
+            json!({"resources":[{
+            "id":"transport","capability":"peer.transfer","available":true,"area":[]}]}),
+        );
+        p.node_id = node.into();
+        registry.register(p);
+    }
+    let driver = crate::request_execution::Driver::peer_fixture(
+        f.engine.clone(),
+        f.server.clone(),
+        registry,
+    );
+    let (done, closing) = tokio::sync::watch::channel(false);
+    let mut closing_dest = closing.clone();
+    let dest = tokio::spawn(async move {
+        let req = destination.read().await;
+        assert_eq!(req["type"], "execute_peer_grant");
+        let g: ExecutionGrant = serde_json::from_value(req["grant"].clone()).unwrap();
+        destination.accept(&req, &g).await;
+        // Silent but connected: no completion, no further messages.
+        closing_dest.changed().await.unwrap();
+    });
+    let mut closing_source = closing;
+    let src = tokio::spawn(async move {
+        let req = source.read().await;
+        assert_eq!(req["type"], "execute_peer_grant");
+        let g: ExecutionGrant = serde_json::from_value(req["grant"].clone()).unwrap();
+        source.accept(&req, &g).await;
+        closing_source.changed().await.unwrap();
+    });
+    let id = f.plan.plan_id.clone();
+    let outcome = tokio::time::timeout(Duration::from_secs(40), driver.drive_peer(&id))
+        .await
+        .expect("A silent executor kept the driver past its lease bound");
+    assert!(
+        outcome.is_err(),
+        "silence must never be reported as completion"
+    );
+    let after = f.engine.store.get(&id).unwrap();
+    assert_ne!(after.status, PlanStatus::Completed);
+    let attempts = &after.execution.as_ref().unwrap().attempts;
+    assert_eq!(attempts.len(), 2, "exactly the two original grants");
+    for a in attempts {
+        assert!(
+            matches!(
+                a.state,
+                AttemptState::Issued | AttemptState::Accepted | AttemptState::Unknown
+            ),
+            "silence left {:?}",
+            a.state
+        );
+        assert!(
+            a.final_report().is_none_or(|r| !r.success),
+            "no completion from silence"
+        );
+    }
+    let grants: Vec<_> = attempts.iter().map(|a| a.grant.grant_id.clone()).collect();
+    // A second driver run never reissues or replays the uncertain attempts.
+    let again = tokio::time::timeout(Duration::from_secs(10), driver.drive_peer(&id)).await;
+    assert!(
+        again.is_ok(),
+        "a second driver run must not wait on the silent executors"
+    );
+    let later = f.engine.store.get(&id).unwrap();
+    let later_attempts = &later.execution.as_ref().unwrap().attempts;
+    assert_eq!(
+        later_attempts
+            .iter()
+            .map(|a| a.grant.grant_id.clone())
+            .collect::<Vec<_>>(),
+        grants
+    );
+    done.send(true).unwrap();
+    src.await.unwrap();
+    dest.await.unwrap();
+    f.server.stop().await;
+}

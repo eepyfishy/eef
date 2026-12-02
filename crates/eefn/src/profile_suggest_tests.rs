@@ -105,6 +105,7 @@ async fn a_reasoning_preamble_is_ignored_and_only_the_answer_counts() {
 async fn emphasis_case_and_a_trailing_explanation_do_not_hide_a_known_preset() {
     for body in [
         r#"{"choices":[{"message":{"content":"**Sensor-Node**"}}]}"#,
+        r#"{"choices":[{"message":{"content":"```\nsensor-node\n```"}}]}"#,
         r#"{"choices":[{"message":{"content":"sensor-node\n\nbecause a camera is mentioned"}}]}"#,
     ] {
         let (url, server) = serve(200, body).await;
