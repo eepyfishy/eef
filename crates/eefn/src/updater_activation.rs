@@ -140,16 +140,26 @@ fn withdraw(mut staging: tempfile::TempDir, destination: &Path, identity: FileId
     );
     // Return only our own unselected directory to its unique staging name.
     // TempDir then removes that owned tree, never an arbitrary version path.
-    fs::rename(destination, staging.path())?;
+    fs::rename(destination, staging.path()).with_context(|| {
+        format!(
+            "Could not withdraw update {} to {}; both locations require inspection",
+            destination.display(),
+            staging.path().display()
+        )
+    })?;
     ensure!(
         file_id(&directory(staging.path())?)? == identity,
         "Withdrawn update directory identity changed; preserved {}",
         staging.path().display()
     );
+    let withdrawn = staging.path().to_owned();
     staging.disable_cleanup(false);
-    staging
-        .close()
-        .context("Could not finish removing the withdrawn update")
+    staging.close().with_context(|| {
+        format!(
+            "Could not finish removing the withdrawn update {}",
+            withdrawn.display()
+        )
+    })
 }
 
 pub(super) fn publish(

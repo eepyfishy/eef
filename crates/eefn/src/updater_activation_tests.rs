@@ -329,3 +329,45 @@ async fn actual_updater_recovers_locked_selector_and_accepts_a_later_explicit_re
         );
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn refused_directory_withdrawal_reports_both_paths_and_preserves_payload_and_history() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    let (_root, install) = fixture();
+    let stage = staged(&install);
+    let original = stage.path().to_owned();
+    let destination = install.join("versions").join(NEW);
+    let mut locked = None;
+    let error = publish_with(stage, &install, NEW, Some(OLD), |path, bytes, owned| {
+        if path.file_name().unwrap() == "current.txt" {
+            locked = Some(
+                fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                    .share_mode(3)
+                    .open(&destination)
+                    .unwrap(),
+            );
+            bail!("injected current selector failure")
+        }
+        write_owned(path, bytes, owned)
+    })
+    .unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("recovery needs inspection"));
+    assert!(message.contains(destination.to_str().unwrap()));
+    assert!(message.contains(original.to_str().unwrap()));
+    assert_eq!(
+        fs::read(destination.join("eefn.exe")).unwrap(),
+        b"payload fixture; never executed"
+    );
+    assert!(!original.exists());
+    assert_eq!(fs::read(install.join("current.txt")).unwrap(), b"0.4.0\r\n");
+    assert_eq!(fs::read(install.join("previous.txt")).unwrap(), b"0.3.2\n");
+    let backups = rollback_backups(&install);
+    assert_eq!(backups.len(), 1);
+    assert_eq!(fs::read(&backups[0]).unwrap(), b"0.3.2\n");
+    drop(locked);
+}
