@@ -117,3 +117,19 @@ or a signed manifest. Packaging tools support optional owner-supplied signing
 credentials; this development checkpoint creates no newly signed artifacts and
 does not close signing/Defender acceptance. Signed-manifest/publisher enforcement
 remains outstanding.
+
+### Current permission for remote stable-feed installation (development)
+
+The `node.update` stable-feed `apply` path now requires the node service's
+current saved remote-update permission before reading the feed and again after
+artifact verification, retaining the final configuration guard through selector
+publication. A saved denial or damaged configuration therefore refuses this
+path even when its applied permission snapshot still permits updates. Revocation
+during transfer leaves both selectors and installed versions unchanged; there
+is no automatic retry. Explicit artifact/repair paths retain their existing
+checks. Local-owner feed operations retain their own existing authorization.
+
+Stable-feed version, paused-feed, exact offer, artifact and prerelease checks
+remain in force. This does not authorize alpha automation, an unsolicited
+restart or a different feed, and is not physical-node or stable-release
+acceptance. Whole-updater blocking-I/O and crash/power-loss limits remain open.

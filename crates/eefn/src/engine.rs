@@ -2273,16 +2273,23 @@ impl NodeEngine {
             "check" => Ok(serde_json::to_value(
                 updater::check(manifest, &self.current_version, Duration::from_secs(30)).await?,
             )?),
-            "apply" => Ok(serde_json::to_value(
-                updater::apply_for_running(
-                    manifest,
-                    &self.install_dir,
-                    Duration::from_secs(120),
-                    "eefn",
-                    &self.current_version,
-                )
-                .await?,
-            )?),
+            "apply" => {
+                let service = self
+                    .service
+                    .as_ref()
+                    .context("remote update service unavailable")?;
+                Ok(serde_json::to_value(
+                    updater::apply_for_running_authorized(
+                        manifest,
+                        &self.install_dir,
+                        Duration::from_secs(120),
+                        "eefn",
+                        &self.current_version,
+                        || service.require_remote_update_permission(),
+                    )
+                    .await?,
+                )?)
+            }
             _ => bail!("unknown node.update action '{action}'"),
         }
     }
@@ -2859,6 +2866,41 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "broken configuration"
         );
+    }
+
+    #[tokio::test]
+    async fn feed_apply_requires_current_saved_permission_and_service_before_io() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = NodeEngine::new(false, vec![], dir.path().into())
+            .unwrap()
+            .with_update_manifest(Some(
+                dir.path().join("absent-feed.json").to_str().unwrap().into(),
+            ));
+        engine.policy.remote_updates = true;
+        let error = engine.node_update("apply", json!({})).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("remote update service unavailable"),
+            "{error:#}"
+        );
+        let path = dir.path().join("node.json");
+        let service = crate::NodeService::new(path.clone(), "feed-fixture".into());
+        engine = engine.with_service(service);
+        for config in [
+            br#"{"permissions":{"remote_updates":false}}"#.as_slice(),
+            b"{}".as_slice(),
+        ] {
+            std::fs::write(&path, config).unwrap();
+            let error = engine.node_update("apply", json!({})).await.unwrap_err();
+            assert!(error.to_string().contains("not allowed"), "{error:#}");
+            assert_eq!(std::fs::read(&path).unwrap(), config);
+        }
+        std::fs::write(&path, b"damaged configuration").unwrap();
+        assert!(engine.node_update("apply", json!({})).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"damaged configuration");
+        assert!(!dir.path().join(".update.lock").exists());
+        assert!(!dir.path().join("versions").exists());
     }
 
     #[tokio::test]
