@@ -1174,10 +1174,15 @@ pub(super) mod tests {
     #[test]
     fn a_policy_checkpoint_enters_its_write_only_after_every_check() {
         let dir = tempfile::tempdir().unwrap();
-        let store = JobStore::open(&dir.path().join("jobs.db"), 100, 1024 * 1024).unwrap();
+        let path = dir.path().join("jobs.db");
+        Connection::open(&path).unwrap();
+        let store = JobStore::open(&path, 100, 1024 * 1024).unwrap();
         let (engine, _, _, record) = fixture(store.clone());
         save(&store, &record);
         let entered = std::cell::Cell::new(0);
+        // The clock is read only after the observation recheck, before any
+        // journal query, so an unread clock shows no query ran.
+        let clocks = std::cell::Cell::new(0);
         let enter = || -> Result<()> {
             entered.set(entered.get() + 1);
             Ok(())
@@ -1198,7 +1203,10 @@ pub(super) mod tests {
                 command,
                 None,
                 &record.runtime_id,
-                || record.approved_at_ms,
+                || {
+                    clocks.set(clocks.get() + 1);
+                    record.approved_at_ms
+                },
                 current,
                 before_write,
             )
@@ -1213,7 +1221,9 @@ pub(super) mod tests {
         // An attempt whose caller already gave up runs no query once it holds
         // the journal.
         let revocation = revoke(1);
+        let before = clocks.get();
         assert!(fenced(revocation.clone(), &closed, &enter).is_err());
+        assert_eq!(clocks.get(), before);
         assert_eq!(entered.get(), 0);
         // A write fence that closed first leaves the policy approved.
         assert!(fenced(revocation.clone(), &open, &closed).is_err());
