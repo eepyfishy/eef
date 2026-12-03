@@ -211,10 +211,22 @@ impl Runtime {
         }
         let command = &request.command;
         command.validate()?;
+        // Journal reads run on bounded native readers and approval or
+        // revocation on its own native slots, never on this async worker. A
+        // saved receipt or a Show or List view is still read while stopping.
+        let mut stopping = self.engine.shutdown_receiver();
         // Retained exact receipt reuse is inspection, including after restart,
         // expiry, revocation, definition removal or executor disconnection.
         if let PolicyCommand::Approve { operation_id, .. } = command {
-            if let Some(existing) = self.engine.store.automation_authorization(operation_id)? {
+            let lookup = operation_id.clone();
+            let retained = self
+                .engine
+                .store
+                .read_committed(&mut stopping, move |store| {
+                    store.automation_authorization(&lookup)
+                })
+                .await?;
+            if let Some(existing) = retained {
                 if existing.creation != *command {
                     bail!("Approval receipt conflicts; inspect retained policy");
                 }
@@ -236,12 +248,16 @@ impl Runtime {
             ..
         } = command
         {
-            let value = self.engine.store.automation_command(
-                eefn::automation::AutomationCommand::Show {
-                    id: definition.clone(),
-                },
-                None,
-            )?;
+            let show = eefn::automation::AutomationCommand::Show {
+                id: definition.clone(),
+            };
+            let value = self
+                .engine
+                .store
+                .read_committed(&mut stopping, move |store| {
+                    store.automation_command(show.clone(), None)
+                })
+                .await?;
             let definition: eefn::automation::Definition =
                 serde_json::from_value(value["definition"].clone())?;
             let source: Plan = serde_json::from_value(
@@ -305,13 +321,38 @@ impl Runtime {
         } else {
             None
         };
-        let mut response: PolicyReport =
-            serde_json::from_value(self.engine.store.automation_policy_checkpoint(
-                command.clone(),
-                candidate,
-                &self.instance_id,
-                eefn::protocol::now_ms(),
-            )?)?;
+        let checkpoint = if matches!(
+            command,
+            PolicyCommand::Approve { .. } | PolicyCommand::Revoke { .. }
+        ) {
+            // A new approval is refused just before its write once the
+            // coordinator stops; an exact receipt replay is still reused.
+            self.engine
+                .policy_checkpoint_before(command.clone(), candidate, self.instance_id.clone())
+                .await?
+        } else {
+            // Show and List only read.
+            let (read, runtime) = (command.clone(), self.instance_id.clone());
+            self.engine
+                .store
+                .read_committed_observed(&mut stopping, move |store, current| {
+                    // Rechecked once the journal is held: an abandoned read
+                    // runs no scan.
+                    store.automation_policy_checkpoint_fenced(
+                        read.clone(),
+                        None,
+                        &runtime,
+                        eefn::protocol::now_ms,
+                        &|| -> Result<()> {
+                            anyhow::ensure!(current(), "Journal read abandoned before its query");
+                            Ok(())
+                        },
+                        &|| -> Result<()> { anyhow::bail!("Show and List never write") },
+                    )
+                })
+                .await?
+        };
+        let mut response: PolicyReport = serde_json::from_value(checkpoint)?;
         response.runtime_id = self.instance_id.clone();
         let value = json!(response);
         if !eefn::automation_policy::confirmed(&value, command, &self.instance_id) {
@@ -412,5 +453,95 @@ mod pipeline_tests {
         changed.scope.operations[0].constraints["node_id"] = json!("other");
         assert!(validate_scope_compilation(&changed).is_err());
         assert_eq!(record.scope.operations.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod responsiveness_tests {
+    use eefn::automation_policy::{PolicyCommand, PolicyRequest};
+    use std::{sync::mpsc, time::Duration};
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn policy_reads_and_writes_leave_the_async_worker_responsive_while_the_journal_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner.json");
+        std::fs::write(&path, serde_json::to_vec(&serde_json::json!({
+            "node":{"host":"127.0.0.1","port":0,"authentication":{"allow_legacy":false}},
+            "update":{"policy":"off"},"python":{"plugins":[]},"firmware":{"repository":dir.path().join("firmware")}
+        })).unwrap()).unwrap();
+        let runtime = crate::Runtime::initialize(
+            crate::config::Config::load(Some(&path)).unwrap(),
+            dir.path().join("owner.db"),
+            false,
+        )
+        .await
+        .unwrap();
+        let uuid = || uuid::Uuid::new_v4().to_string();
+        let readers = runtime.engine.store.journal_read_capacity_available();
+        let slots = runtime
+            .engine
+            .store
+            .automation_policy_checkpoints_available();
+        for command in [
+            PolicyCommand::Show { id: uuid() },
+            PolicyCommand::Revoke {
+                id: uuid(),
+                revision: 1,
+                operation_id: uuid(),
+            },
+        ] {
+            let revoke = matches!(command, PolicyCommand::Revoke { .. });
+            let store = runtime.engine.store.clone();
+            let (ready, observed) = tokio::sync::oneshot::channel();
+            let (release, waiting) = mpsc::channel::<()>();
+            let holder = std::thread::spawn(move || {
+                store.with_test_journal_lock(|_| {
+                    ready.send(()).unwrap();
+                    let _ = waiting.recv_timeout(Duration::from_secs(10));
+                })
+            });
+            observed.await.unwrap();
+            let began = std::time::Instant::now();
+            let started = runtime.engine.store.journal_reads_started();
+            let worker = runtime.clone();
+            let request = PolicyRequest {
+                schema_version: 1,
+                expected_runtime_id: runtime.instance_id.clone(),
+                command,
+            };
+            let pending =
+                tokio::spawn(async move { worker.automation_policy_command(request).await });
+            // The command waits on a native reader or its own native write slot,
+            // so this single-threaded runtime keeps running.
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while if revoke {
+                    runtime
+                        .engine
+                        .store
+                        .automation_policy_checkpoints_available()
+                        == slots
+                } else {
+                    runtime.engine.store.journal_read_capacity_available() == readers
+                        || runtime.engine.store.journal_reads_started() == started
+                } {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the policy command never reached its native worker");
+            assert!(!pending.is_finished());
+            assert!(began.elapsed() < Duration::from_secs(1));
+            release.send(()).unwrap();
+            holder.join().unwrap();
+            let outcome = tokio::time::timeout(Duration::from_secs(10), pending)
+                .await
+                .expect("the policy command did not finish after the journal was released")
+                .unwrap();
+            // An unknown policy is a plain refusal, never an unconfirmed write.
+            let error = format!("{:#}", outcome.unwrap_err());
+            assert!(error.contains("Authorization unavailable"), "{error}");
+            assert!(!error.contains("unconfirmed"), "{error}");
+        }
+        runtime.shutdown().await;
     }
 }

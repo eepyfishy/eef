@@ -3,6 +3,26 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Automation policy command off the async worker: source verification pending
+
+`eef automation-policies` read its receipt, the definition and Show or List views, and wrote
+an approval or revocation, with synchronous journal calls on the coordinator's async worker.
+The reads now run on the bounded native journal readers; a saved approval receipt or a Show
+or List view is still read on the first attempt while the coordinator stops, and an
+abandoned Show or List read rechecks once it holds the journal and runs no scan. Approve and
+Revoke run on their own two native write slots. As before, a busy journal or a full write
+queue waits its turn; an attempt not observed before its write began wrote nothing and is
+retried with backoff until the coordinator stops. A new approval is refused once the
+coordinator is stopping, like a new grant (checked just before its write, so an exact
+receipt replay is still reused); a revocation's first attempt is still made. Every check
+runs with the journal held before the single write, so a stale, conflicting or full-storage
+refusal, or a failed statement, is reported as that refusal; an approval whose validity
+window elapsed while the journal stayed busy says so. Only a lost observation after the
+write began is reported as unconfirmed, with the instruction to inspect the exact receipt.
+New tests hold the journal and show that a Show and a Revoke each wait on their native
+worker while a single-threaded runtime stays responsive, and that the write is entered only
+after every check and exactly once. Fresh full hosted verification is required.
+
 ## Interpreter usage busy report and expired journal reads: source verification pending
 
 `eef interpreter-policies usage` waited on a busy journal for up to 15 seconds and then
@@ -22,7 +42,7 @@ Fresh full hosted verification is required.
 
 ## Automation occurrence command off the async worker: source verification pending
 
-`eef automations occurrence` (and the scheduled launch's reservation step) read the
+`eef automation-occurrences` (and the scheduled launch's reservation step) read the
 reservation source and policy and wrote the reservation or archive with synchronous journal
 calls on the coordinator's async worker. The reads (including Show, List and ArchiveShow)
 now run on the bounded native journal readers; a saved reservation receipt or a Show, List

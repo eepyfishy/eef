@@ -68,6 +68,17 @@ impl std::fmt::Display for OccurrenceUnconfirmed {
 }
 impl std::error::Error for OccurrenceUnconfirmed {}
 
+/// An automation policy approval or revocation was entered but its outcome
+/// was not observed. Inspect the exact receipt before another command.
+#[derive(Debug, Default)]
+pub(crate) struct PolicyUnconfirmed;
+impl std::fmt::Display for PolicyUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("policy checkpoint unconfirmed after its journal write began")
+    }
+}
+impl std::error::Error for PolicyUnconfirmed {}
+
 /// A native write that had begun was observed to fail before its transaction
 /// committed, so it was rolled back: nothing was written. Its observed error
 /// is reported as that refusal, not as unconfirmed, with its own message.
@@ -85,6 +96,8 @@ pub(crate) fn rolled_back(error: impl Into<anyhow::Error>) -> anyhow::Error {
 }
 
 type Fence<'a> = &'a dyn Fn() -> Result<()>;
+type NativeWrite<T> =
+    Box<dyn FnOnce(&TaskEngine, Fence<'_>, Fence<'_>) -> Result<T> + Send + 'static>;
 
 impl TaskEngine {
     pub(crate) async fn abandon_reviewed_before(
@@ -96,6 +109,7 @@ impl TaskEngine {
         command.validate()?;
         self.tracking_write_before::<_, AbandonmentUnconfirmed>(
             "Abandonment",
+            "the request",
             |store| &store.tracking_abandonments,
             deadline,
             move |engine, current, before_write| {
@@ -116,6 +130,7 @@ impl TaskEngine {
         command.validate()?;
         self.tracking_write_before::<_, RecoveryUnconfirmed>(
             "Recovery",
+            "the request",
             |store| &store.tracking_recoveries,
             deadline,
             move |engine, current, before_write| {
@@ -138,21 +153,16 @@ impl TaskEngine {
         issuer: Option<String>,
     ) -> Result<serde_json::Value> {
         command.validate()?;
-        // Like the synchronous call it replaces, a busy journal or a full
-        // write queue waits its turn: an attempt that was not observed before
-        // its write began wrote nothing and is retried with backoff until the
-        // coordinator stops. Each attempt is awaited to its own bounded end.
-        let mut stop = self.shutdown_receiver();
-        let mut backoff = std::time::Duration::from_millis(20);
-        loop {
-            let (command, runtime, issuer) = (command.clone(), runtime.clone(), issuer.clone());
-            let outcome = self
-                .tracking_write_before::<_, OccurrenceUnconfirmed>(
-                    "Occurrence checkpoint",
-                    |store| &store.occurrence_checkpoints,
-                    // Covers the wait for the journal and the transaction itself.
-                    Instant::now() + std::time::Duration::from_secs(15),
-                    move |engine, current, before_write| {
+        self.owner_checkpoint_retrying::<_, OccurrenceUnconfirmed>(
+            "Occurrence checkpoint",
+            |store| &store.occurrence_checkpoints,
+            "Coordinator is stopping; occurrence checkpoint abandoned before storage",
+            || {
+                let (command, runtime, issuer) = (command.clone(), runtime.clone(), issuer.clone());
+                Box::new(
+                    move |engine: &TaskEngine,
+                          current: &dyn Fn() -> Result<()>,
+                          before_write: &dyn Fn() -> Result<()>| {
                         current()?;
                         engine.occurrence_write_fenced(
                             command,
@@ -163,6 +173,90 @@ impl TaskEngine {
                         )
                     },
                 )
+            },
+        )
+        .await
+    }
+
+    /// An automation policy approval or revocation, on its own native slots
+    /// with the same retry and outcome rules as [`Self::occurrence_checkpoint_before`].
+    /// Every check runs with the journal held before the single write; only a
+    /// lost observation after that write began is [`PolicyUnconfirmed`].
+    pub(crate) async fn policy_checkpoint_before(
+        &self,
+        command: eefn::automation_policy::PolicyCommand,
+        candidate: Option<eefn::automation_policy::Authorization>,
+        runtime: String,
+    ) -> Result<serde_json::Value> {
+        command.validate()?;
+        self.owner_checkpoint_retrying::<_, PolicyUnconfirmed>(
+            "Policy checkpoint",
+            |store| &store.automation_policy_checkpoints,
+            "Coordinator is stopping; policy checkpoint abandoned before storage",
+            || {
+                let (command, candidate, runtime) =
+                    (command.clone(), candidate.clone(), runtime.clone());
+                Box::new(
+                    move |engine: &TaskEngine,
+                          current: &dyn Fn() -> Result<()>,
+                          before_write: &dyn Fn() -> Result<()>| {
+                        current()?;
+                        let approve = matches!(
+                            command,
+                            eefn::automation_policy::PolicyCommand::Approve { .. }
+                        );
+                        let stopping = engine.shutdown_receiver();
+                        // Like a new grant, a new approval is not written once
+                        // the coordinator stops; a revocation still is.
+                        let admitted = || -> Result<()> {
+                            if approve && *stopping.borrow() {
+                                anyhow::bail!("Coordinator is stopping; no new policy approval");
+                            }
+                            before_write()
+                        };
+                        engine.store.automation_policy_checkpoint_fenced(
+                            command,
+                            candidate,
+                            &runtime,
+                            eefn::protocol::now_ms,
+                            current,
+                            &admitted,
+                        )
+                    },
+                )
+            },
+        )
+        .await
+    }
+
+    /// Owner automation checkpoints wait their turn like the synchronous calls
+    /// they replace: an attempt not observed before its write began (or refused
+    /// as busy before any check) wrote nothing and is retried with backoff
+    /// until the coordinator stops. Each attempt is awaited to its bounded end.
+    async fn owner_checkpoint_retrying<T, M>(
+        &self,
+        label: &'static str,
+        queue: fn(&JobStore) -> &Queue,
+        stopping: &'static str,
+        attempt: impl Fn() -> NativeWrite<T>,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        M: std::error::Error + Default + Send + Sync + 'static,
+    {
+        let mut stop = self.shutdown_receiver();
+        let mut backoff = std::time::Duration::from_millis(20);
+        loop {
+            let outcome = self
+                .tracking_write_before::<_, M>(
+                    label,
+                    // These commands have exact receipts, not requests.
+                    "the exact receipt",
+                    queue,
+                    // Covers the wait for the journal and the write itself.
+                    Instant::now() + std::time::Duration::from_secs(15),
+                    attempt(),
+                )
                 .await;
             match outcome {
                 Err(error)
@@ -171,15 +265,13 @@ impl TaskEngine {
                 other => return other,
             }
             if *stop.borrow() {
-                anyhow::bail!(
-                    "Coordinator is stopping; occurrence checkpoint abandoned before storage"
-                );
+                anyhow::bail!(stopping);
             }
             tokio::select! {
                 biased;
                 changed = stop.changed() => {
                     if changed.is_err() || *stop.borrow() {
-                        anyhow::bail!("Coordinator is stopping; occurrence checkpoint abandoned before storage")
+                        anyhow::bail!(stopping)
                     }
                 }
                 _ = tokio::time::sleep(backoff) => {}
@@ -236,6 +328,7 @@ impl TaskEngine {
             } else {
                 self.tracking_write_before::<_, DriverCheckpointUnconfirmed>(
                     "Driver checkpoint",
+                    "the request",
                     |store| &store.driver_checkpoints,
                     Instant::now() + std::time::Duration::from_secs(5),
                     move |engine, current, before_write| {
@@ -290,6 +383,7 @@ impl TaskEngine {
     async fn tracking_write_before<T, M>(
         &self,
         label: &'static str,
+        inspect: &'static str,
         queue: fn(&JobStore) -> &Queue,
         deadline: Instant,
         write: impl FnOnce(&TaskEngine, Fence<'_>, Fence<'_>) -> Result<T> + Send + 'static,
@@ -358,7 +452,7 @@ impl TaskEngine {
             Err(error) if entered && error.downcast_ref::<WriteRolledBack>().is_none() => {
                 let unconfirmed = anyhow::Error::new(M::default());
                 Err(unconfirmed.context(format!(
-                    "{label} unconfirmed after its journal write began ({error:#}); inspect the request before another command"
+                    "{label} unconfirmed after its journal write began ({error:#}); inspect {inspect} before another command"
                 )))
             }
             Err(error) => Err(error),
@@ -376,6 +470,9 @@ impl super::super::JobStore {
     }
     pub(crate) fn occurrence_checkpoints_available(&self) -> usize {
         self.occurrence_checkpoints.slots.available_permits()
+    }
+    pub(crate) fn automation_policy_checkpoints_available(&self) -> usize {
+        self.automation_policy_checkpoints.slots.available_permits()
     }
     pub(crate) fn driver_checkpoints_available(&self) -> usize {
         self.driver_checkpoints.slots.available_permits()

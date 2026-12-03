@@ -170,6 +170,11 @@ impl Queue {
         // Occurrence reservation/archive cannot consume driver or Stop slots.
         Self::with_capacity(2)
     }
+    pub(super) fn for_automation_policy_checkpoints() -> Self {
+        // Automation policy approval/revocation cannot consume occurrence,
+        // driver or Stop slots.
+        Self::with_capacity(2)
+    }
     pub(super) fn for_finite_retirements() -> Self {
         // Runner retirement waits for a slot rather than being refused.
         Self::with_capacity(8)

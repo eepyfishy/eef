@@ -1741,6 +1741,8 @@ mod tests {
             tracking_recoveries: super::job_finalizations::Queue::for_tracking_recoveries(),
             driver_checkpoints: super::job_finalizations::Queue::for_driver_checkpoints(),
             occurrence_checkpoints: super::job_finalizations::Queue::for_occurrence_checkpoints(),
+            automation_policy_checkpoints:
+                super::job_finalizations::Queue::for_automation_policy_checkpoints(),
             interpreter_checkpoints: super::job_finalizations::Queue::for_interpreter_checkpoints(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         };

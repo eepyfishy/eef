@@ -129,6 +129,7 @@ impl JobStore {
         connection: &Connection,
         record: &Authorization,
         new: bool,
+        before_write: &dyn Fn() -> Result<()>,
     ) -> Result<()> {
         let PolicyCommand::Approve { definition, .. } = &record.creation else {
             bail!("Missing policy command");
@@ -169,11 +170,20 @@ impl JobStore {
                 bail!("Job/definition/authorization storage is full; no policy saved");
             }
         }
+        let reserved = i64::try_from(reserve(record))?;
+        // Every check above passed: the transaction below is the write. An
+        // error before its commit wrote nothing and stays a refusal; a failed
+        // commit may have been saved and stays unconfirmed.
+        before_write()?;
+        let transaction = connection
+            .unchecked_transaction()
+            .map_err(super::rolled_back)?;
         if new {
-            connection.execute("INSERT INTO automation_authorizations(authorization_id,record_json,reserved_bytes) VALUES (?1,?2,?3)",params![record.id,encoded,i64::try_from(reserve(record))?])?;
+            transaction.execute("INSERT INTO automation_authorizations(authorization_id,record_json,reserved_bytes) VALUES (?1,?2,?3)",params![record.id,encoded,reserved]).map_err(super::rolled_back)?;
         } else {
-            connection.execute("UPDATE automation_authorizations SET record_json=?2,reserved_bytes=?3 WHERE authorization_id=?1",params![record.id,encoded,i64::try_from(reserve(record))?])?;
+            transaction.execute("UPDATE automation_authorizations SET record_json=?2,reserved_bytes=?3 WHERE authorization_id=?1",params![record.id,encoded,reserved]).map_err(super::rolled_back)?;
         }
+        transaction.commit()?;
         Ok(())
     }
     pub(crate) fn automation_policy_checkpoint(
@@ -183,9 +193,32 @@ impl JobStore {
         runtime: &str,
         now: u64,
     ) -> Result<serde_json::Value> {
+        self.automation_policy_checkpoint_fenced(
+            command,
+            candidate,
+            runtime,
+            || now,
+            &|| Ok(()),
+            &|| Ok(()),
+        )
+    }
+    /// The policy checkpoint with observation fences: `current` is rechecked
+    /// once the journal is held, `clock` is read then, and `before_write` marks
+    /// the single write after every check passed.
+    pub(crate) fn automation_policy_checkpoint_fenced(
+        &self,
+        command: PolicyCommand,
+        candidate: Option<Authorization>,
+        runtime: &str,
+        clock: impl Fn() -> u64,
+        current: &dyn Fn() -> Result<()>,
+        before_write: &dyn Fn() -> Result<()>,
+    ) -> Result<serde_json::Value> {
         command.validate()?;
         eefn::job_commands::validate_operation_id(runtime)?;
         let connection = self.connection.lock().expect("job journal");
+        current()?;
+        let now = clock();
         let retained = records(&connection)?;
         let mut result = None;
         let mut items = Vec::new();
@@ -245,13 +278,17 @@ impl JobStore {
                         || record.runtime_id != runtime
                         || record.generation != current + 1
                         || now < record.approved_at_ms
-                        || now >= record.expires_at_ms
                     {
                         bail!(
                             "Definition/generation/runtime/validity changed before policy checkpoint"
                         );
                     }
-                    self.save_authorization(&connection, &record, true)?;
+                    if now >= record.expires_at_ms {
+                        bail!(
+                            "Approval validity elapsed before its checkpoint; nothing was saved, approve again with a new operation id"
+                        );
+                    }
+                    self.save_authorization(&connection, &record, true, before_write)?;
                     result = Some(record);
                 }
             }
@@ -282,7 +319,7 @@ impl JobStore {
                         revoked_at_ms: now,
                         runtime_id: runtime.into(),
                     });
-                    self.save_authorization(&connection, &record, false)?;
+                    self.save_authorization(&connection, &record, false, before_write)?;
                 }
                 result = Some(record);
             }
@@ -1132,5 +1169,62 @@ pub(super) mod tests {
                 .unwrap()["authorization"]["state"],
             "revoked"
         );
+    }
+
+    #[test]
+    fn a_policy_checkpoint_enters_its_write_only_after_every_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::open(&dir.path().join("jobs.db"), 100, 1024 * 1024).unwrap();
+        let (engine, _, _, record) = fixture(store.clone());
+        save(&store, &record);
+        let entered = std::cell::Cell::new(0);
+        let enter = || -> Result<()> {
+            entered.set(entered.get() + 1);
+            Ok(())
+        };
+        let open = || -> Result<()> { Ok(()) };
+        let closed = || -> Result<()> { Err(anyhow::anyhow!("observation closed")) };
+        let state = || {
+            store
+                .automation_authorization(&record.id)
+                .unwrap()
+                .unwrap()
+                .state
+        };
+        let fenced = |command: PolicyCommand,
+                      current: &dyn Fn() -> Result<()>,
+                      before_write: &dyn Fn() -> Result<()>| {
+            store.automation_policy_checkpoint_fenced(
+                command,
+                None,
+                &record.runtime_id,
+                || record.approved_at_ms,
+                current,
+                before_write,
+            )
+        };
+        let revoke = |revision| PolicyCommand::Revoke {
+            id: record.id.clone(),
+            revision,
+            operation_id: uuid::Uuid::new_v4().to_string(),
+        };
+        // A stale revision is refused by the checks: the write never begins.
+        assert!(fenced(revoke(2), &open, &enter).is_err());
+        // An attempt whose caller already gave up runs no query once it holds
+        // the journal.
+        let revocation = revoke(1);
+        assert!(fenced(revocation.clone(), &closed, &enter).is_err());
+        assert_eq!(entered.get(), 0);
+        // A write fence that closed first leaves the policy approved.
+        assert!(fenced(revocation.clone(), &open, &closed).is_err());
+        assert_eq!(state(), "approved");
+        // The revocation then enters its single write exactly once.
+        fenced(revocation.clone(), &open, &enter).unwrap();
+        assert_eq!(entered.get(), 1);
+        assert_eq!(state(), "revoked");
+        // Its exact replay is receipt reuse, with no second write.
+        assert_eq!(fenced(revocation, &open, &enter).unwrap()["reused"], true);
+        assert_eq!(entered.get(), 1);
+        drop(engine);
     }
 }

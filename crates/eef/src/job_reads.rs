@@ -220,7 +220,7 @@ impl JobStore {
     /// Read a view whose state was already committed. The first bounded attempt
     /// is not ended by shutdown, so a saved outcome is still returned while the
     /// coordinator stops; only an unobserved first attempt falls back to
-    /// [`Self::read_retrying`], which shutdown does end.
+    /// bounded retries that shutdown does end, as in [`Self::read_retrying`].
     pub(crate) async fn read_committed<T, F>(
         self: &Arc<Self>,
         stop: &mut tokio::sync::watch::Receiver<bool>,
@@ -230,17 +230,43 @@ impl JobStore {
         T: Send + 'static,
         F: Fn(&JobStore) -> Result<T> + Clone + Send + 'static,
     {
+        self.read_committed_observed(stop, move |store, _| read(store))
+            .await
+    }
+
+    /// [`Self::read_committed`] for a read that also rechecks `current` once
+    /// it holds the journal, so an abandoned attempt runs no query.
+    pub(crate) async fn read_committed_observed<T, F>(
+        self: &Arc<Self>,
+        stop: &mut tokio::sync::watch::Receiver<bool>,
+        read: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: Fn(&JobStore, &dyn Fn() -> bool) -> Result<T> + Clone + Send + 'static,
+    {
         let first = read.clone();
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
         let outcome = self
             .read_before(deadline, move |store, current| {
                 anyhow::ensure!(current(), "Journal read abandoned before its query");
-                first(store)
+                first(store, current)
             })
             .await;
         match outcome {
             Err(error) if error.downcast_ref::<JournalReadUnobserved>().is_some() => {
-                self.read_retrying(stop, read).await
+                // Later attempts are ended by shutdown, like read_retrying.
+                retry_unobserved(stop, || {
+                    let read = read.clone();
+                    self.read_before(
+                        Instant::now() + std::time::Duration::from_secs(5),
+                        move |store, current| {
+                            anyhow::ensure!(current(), "Journal read abandoned before its query");
+                            read(store, current)
+                        },
+                    )
+                })
+                .await
             }
             other => other,
         }
