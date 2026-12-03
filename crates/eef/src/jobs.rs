@@ -32,8 +32,10 @@ pub(crate) use job_finalizations::InterpretationUnconfirmed;
 pub(crate) use job_finalizations::OwnerPolicyAuthority;
 pub(crate) use job_finalizations::Slot as WorkloadFinalSlot;
 pub(crate) use job_finalizations::StopCheckpoint as WorkloadStopCheckpoint;
+#[cfg(test)]
+pub(crate) use job_finalizations::WriteRolledBack;
 pub(crate) use job_finalizations::{
-    AbandonmentUnconfirmed, DriverCheckpointUnconfirmed, RecoveryUnconfirmed,
+    AbandonmentUnconfirmed, DriverCheckpointUnconfirmed, RecoveryUnconfirmed, rolled_back,
 };
 pub(crate) use job_reads::JournalReadUnobserved;
 #[path = "interpreter_allowance_store.rs"]
@@ -127,6 +129,7 @@ pub struct JobStore {
     tracking_abandonments: job_finalizations::Queue,
     tracking_recoveries: job_finalizations::Queue,
     driver_checkpoints: job_finalizations::Queue,
+    occurrence_checkpoints: job_finalizations::Queue,
     interpreter_checkpoints: job_finalizations::Queue,
     // Must remain after connection and file lock: field drop order releases
     // both before announcing retirement. The receiver owns no journal/lease.
@@ -328,6 +331,7 @@ impl JobStore {
             tracking_abandonments: job_finalizations::Queue::for_tracking_abandonments(),
             tracking_recoveries: job_finalizations::Queue::for_tracking_recoveries(),
             driver_checkpoints: job_finalizations::Queue::for_driver_checkpoints(),
+            occurrence_checkpoints: job_finalizations::Queue::for_occurrence_checkpoints(),
             interpreter_checkpoints: job_finalizations::Queue::for_interpreter_checkpoints(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         });

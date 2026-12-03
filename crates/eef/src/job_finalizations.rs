@@ -52,8 +52,10 @@ pub(crate) use interpretation_transitions::InterpretationUnconfirmed;
 mod finite_admissions;
 #[path = "job_tracking_abandonments.rs"]
 mod tracking_abandonments;
+#[cfg(test)]
+pub(crate) use tracking_abandonments::WriteRolledBack;
 pub(crate) use tracking_abandonments::{
-    AbandonmentUnconfirmed, DriverCheckpointUnconfirmed, RecoveryUnconfirmed,
+    AbandonmentUnconfirmed, DriverCheckpointUnconfirmed, RecoveryUnconfirmed, rolled_back,
 };
 #[path = "job_interpreter_checkpoints.rs"]
 mod interpreter_checkpoints;
@@ -163,6 +165,10 @@ impl Queue {
     pub(super) fn for_driver_checkpoints() -> Self {
         // Driver stop/grant checkpoints cannot consume tracking or Stop slots.
         Self::with_capacity(4)
+    }
+    pub(super) fn for_occurrence_checkpoints() -> Self {
+        // Occurrence reservation/archive cannot consume driver or Stop slots.
+        Self::with_capacity(2)
     }
     pub(super) fn for_finite_retirements() -> Self {
         // Runner retirement waits for a slot rather than being refused.

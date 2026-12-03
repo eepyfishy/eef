@@ -364,6 +364,40 @@ impl JobStore {
         issuer: Option<&str>,
         clock: impl Fn() -> u64,
     ) -> Result<serde_json::Value> {
+        self.occurrence_checkpoint_fenced_clock(
+            command,
+            runtime,
+            issuer,
+            clock,
+            &|write: &mut dyn FnMut() -> Result<()>| write(),
+        )
+    }
+    /// The reservation/archive checkpoint with a write gate, run with the
+    /// journal held once all checks passed, around the journal transaction.
+    /// An error before commit is marked as rolled back.
+    pub(crate) fn occurrence_checkpoint_fenced(
+        &self,
+        command: OccurrenceCommand,
+        runtime: &str,
+        issuer: Option<&str>,
+        gate: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<serde_json::Value> {
+        self.occurrence_checkpoint_fenced_clock(
+            command,
+            runtime,
+            issuer,
+            eefn::protocol::now_ms,
+            gate,
+        )
+    }
+    fn occurrence_checkpoint_fenced_clock(
+        &self,
+        command: OccurrenceCommand,
+        runtime: &str,
+        issuer: Option<&str>,
+        clock: impl Fn() -> u64,
+        gate: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<serde_json::Value> {
         command.validate()?;
         eefn::automation_occurrence::uuid(runtime)?;
         let connection = self.connection.lock().expect("job journal");
@@ -371,7 +405,7 @@ impl JobStore {
         let (mut reservation, mut items, mut next, mut reused) = (None, Vec::new(), None, false);
         match &command {
             OccurrenceCommand::Archive { .. } | OccurrenceCommand::ArchiveShow { .. } => {
-                return archives::checkpoint(self, &connection, &command, runtime, clock);
+                return archives::checkpoint(self, &connection, &command, runtime, clock, gate);
             }
             OccurrenceCommand::Show { id } => {
                 reservation = Some(row(&connection, id)?.context("Occurrence unavailable")?);
@@ -550,40 +584,50 @@ impl JobStore {
                     validate_record(&connection, &record)?;
                     let encoded = serde_json::to_string(&plan)?;
                     let raw = serde_json::to_string(&record)?;
-                    let transaction = connection.unchecked_transaction()?;
-                    self.check_size(&transaction, job, encoded.len(), reserve(&plan))?;
-                    transaction.execute("UPDATE durable_jobs SET plan_json=?2,updated_ms=?3,reserved_bytes=?4 WHERE job_id=?1", params![job, encoded, i64::try_from(plan.updated_at_ms)?, i64::try_from(reserve(&plan))?])?;
-                    if automations::count(&transaction)? >= self.max_count {
-                        bail!("Job/automation history is full; reservation not saved");
-                    }
-                    let job_bytes: i64 = transaction.query_row("SELECT COALESCE(SUM(length(CAST(plan_json AS BLOB))+reserved_bytes),0) FROM durable_jobs", [], |r|r.get(0))?;
-                    let used = usize::try_from(job_bytes)?
-                        .checked_add(automations::definition_bytes(&transaction)?)
-                        .context("Storage overflow")?;
-                    if raw.len() > self.max_bytes.saturating_sub(used) {
-                        bail!(
-                            "Job/automation storage is full; approval and reservation rolled back"
-                        );
-                    }
-                    transaction.execute("INSERT INTO automation_occurrences(reservation_id,job_id,record_json) VALUES (?1,?2,?3)", params![record.id, job, raw])?;
-                    validate_job(&transaction, &plan)?;
-                    validate_all(&transaction)?;
-                    let commit_time = clock();
-                    if commit_time < now
-                        || !policy_record.current_at(
-                            runtime,
-                            issuer,
-                            generation,
-                            &source,
-                            commit_time,
-                        )
-                        || duration > policy_record.expires_at_ms.saturating_sub(commit_time)
-                    {
-                        bail!(
-                            "Clock changed or policy expired before reservation commit; rolled back"
-                        );
-                    }
-                    transaction.commit()?;
+                    gate(&mut || {
+                        let transaction = connection
+                            .unchecked_transaction()
+                            .map_err(super::rolled_back)?;
+                        let checked = (|| -> Result<()> {
+                            self.check_size(&transaction, job, encoded.len(), reserve(&plan))?;
+                            transaction.execute("UPDATE durable_jobs SET plan_json=?2,updated_ms=?3,reserved_bytes=?4 WHERE job_id=?1", params![job, encoded, i64::try_from(plan.updated_at_ms)?, i64::try_from(reserve(&plan))?])?;
+                            if automations::count(&transaction)? >= self.max_count {
+                                bail!("Job/automation history is full; reservation not saved");
+                            }
+                            let job_bytes: i64 = transaction.query_row("SELECT COALESCE(SUM(length(CAST(plan_json AS BLOB))+reserved_bytes),0) FROM durable_jobs", [], |r|r.get(0))?;
+                            let used = usize::try_from(job_bytes)?
+                                .checked_add(automations::definition_bytes(&transaction)?)
+                                .context("Storage overflow")?;
+                            if raw.len() > self.max_bytes.saturating_sub(used) {
+                                bail!(
+                                    "Job/automation storage is full; approval and reservation rolled back"
+                                );
+                            }
+                            transaction.execute("INSERT INTO automation_occurrences(reservation_id,job_id,record_json) VALUES (?1,?2,?3)", params![record.id, job, raw])?;
+                            validate_job(&transaction, &plan)?;
+                            validate_all(&transaction)?;
+                            let commit_time = clock();
+                            if commit_time < now
+                                || !policy_record.current_at(
+                                    runtime,
+                                    issuer,
+                                    generation,
+                                    &source,
+                                    commit_time,
+                                )
+                                || duration
+                                    > policy_record.expires_at_ms.saturating_sub(commit_time)
+                            {
+                                bail!(
+                                    "Clock changed or policy expired before reservation commit; rolled back"
+                                );
+                            }
+                            Ok(())
+                        })();
+                        checked.map_err(super::rolled_back)?;
+                        transaction.commit()?;
+                        Ok(())
+                    })?;
                     reservation = Some(record);
                 }
             }
@@ -1467,7 +1511,18 @@ mod tests {
                     }
                 },
             );
-            assert!(result.unwrap_err().to_string().contains("rolled back"));
+            let error = result.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("Clock changed or policy expired before reservation commit"),
+                "{error:#}"
+            );
+            assert!(
+                error
+                    .downcast_ref::<super::super::WriteRolledBack>()
+                    .is_some()
+            );
             assert_eq!(json!(store.get(&job.plan_id).unwrap()), before);
             assert_eq!(store.usage().unwrap()["occurrence_count"], 0);
             assert_eq!(

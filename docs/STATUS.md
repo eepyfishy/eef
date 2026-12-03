@@ -3,6 +3,24 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Automation occurrence command off the async worker: source verification pending
+
+`eef automations occurrence` (and the scheduled launch's reservation step) read the
+reservation source and policy and wrote the reservation or archive with synchronous journal
+calls on the coordinator's async worker. The reads (including Show, List and ArchiveShow)
+now run on the bounded native journal readers; a saved reservation receipt or a Show, List
+or ArchiveShow view is still read on the first attempt while the coordinator stops. Reserve
+and Archive run on their own two native write slots, journal first: the stopping and
+active-job checks run under the bounded admission lock while the journal is held, just
+before the transaction. As before, a busy journal or a full write queue waits its turn; an
+attempt not observed before its write began wrote nothing and is retried with backoff until
+the coordinator stops. A check that fails inside the transaction is rolled back and reported
+as that refusal. Only a lost observation after the transaction began is reported as
+unconfirmed, with the instruction to inspect the exact receipt and never replace or retry it
+automatically. A new test holds the journal and shows that a Show and an Archive each wait
+on their native worker while a single-threaded runtime stays responsive. Fresh full hosted
+verification is required.
+
 ## Scheduled trigger launch reads off the async worker: source verification pending
 
 A scheduled trigger launch read its trigger, schedule, policy and definition with

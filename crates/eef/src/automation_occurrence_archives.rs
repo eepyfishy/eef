@@ -138,6 +138,7 @@ pub(super) fn checkpoint(
     command: &OccurrenceCommand,
     runtime: &str,
     clock: impl Fn() -> u64,
+    gate: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
 ) -> Result<serde_json::Value> {
     let (archive, reused) = match command {
         OccurrenceCommand::ArchiveShow { id } => (
@@ -188,27 +189,40 @@ pub(super) fn checkpoint(
                 archive.validate()?;
                 let raw = serde_json::to_string(&archive)?;
                 let old_cost: i64 = connection.query_row("SELECT length(CAST(plan_json AS BLOB))+reserved_bytes FROM durable_jobs WHERE job_id=?1", [job], |r|r.get(0))?;
-                let transaction = connection.unchecked_transaction()?;
-                transaction.execute("INSERT INTO automation_occurrence_archives(archive_id,reservation_id,job_id,record_json) VALUES (?1,?2,?3,?4)", params![archive.id,reservation,job,raw])?;
-                if transaction.execute("DELETE FROM durable_jobs WHERE job_id=?1", [job])? != 1 {
-                    bail!("Terminal job changed before archive checkpoint");
-                }
-                if raw.len() > usize::try_from(old_cost)? {
-                    let jobs: i64 = transaction.query_row("SELECT COALESCE(SUM(length(CAST(plan_json AS BLOB))+reserved_bytes),0) FROM durable_jobs", [], |r|r.get(0))?;
-                    let total = usize::try_from(jobs)?
-                        .checked_add(automations::definition_bytes(&transaction)?)
-                        .context("Archive storage overflow")?;
-                    if total > store.max_bytes {
-                        bail!("Archive metadata exceeds storage quota; terminal job retained");
-                    }
-                }
-                // One archive replaces one job, with no new count allowance.
-                validate_record(&transaction, &archive)?;
-                super::validate_all(&transaction)?;
-                if clock() < now {
-                    bail!("Clock moved backwards before archive commit; job retained");
-                }
-                transaction.commit()?;
+                gate(&mut || {
+                    let transaction = connection
+                        .unchecked_transaction()
+                        .map_err(super::super::rolled_back)?;
+                    let checked = (|| -> Result<()> {
+                        transaction.execute("INSERT INTO automation_occurrence_archives(archive_id,reservation_id,job_id,record_json) VALUES (?1,?2,?3,?4)", params![archive.id,reservation,job,raw])?;
+                        if transaction.execute("DELETE FROM durable_jobs WHERE job_id=?1", [job])?
+                            != 1
+                        {
+                            bail!("Terminal job changed before archive checkpoint");
+                        }
+                        if raw.len() > usize::try_from(old_cost)? {
+                            let jobs: i64 = transaction.query_row("SELECT COALESCE(SUM(length(CAST(plan_json AS BLOB))+reserved_bytes),0) FROM durable_jobs", [], |r|r.get(0))?;
+                            let total = usize::try_from(jobs)?
+                                .checked_add(automations::definition_bytes(&transaction)?)
+                                .context("Archive storage overflow")?;
+                            if total > store.max_bytes {
+                                bail!(
+                                    "Archive metadata exceeds storage quota; terminal job retained"
+                                );
+                            }
+                        }
+                        // One archive replaces one job, with no new count allowance.
+                        validate_record(&transaction, &archive)?;
+                        super::validate_all(&transaction)?;
+                        if clock() < now {
+                            bail!("Clock moved backwards before archive commit; job retained");
+                        }
+                        Ok(())
+                    })();
+                    checked.map_err(super::super::rolled_back)?;
+                    transaction.commit()?;
+                    Ok(())
+                })?;
                 (archive, false)
             }
         }

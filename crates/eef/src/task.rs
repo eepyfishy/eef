@@ -1621,39 +1621,46 @@ impl TaskEngine {
             None => self.store.edit_gated(id, event, checked, gate),
         }
     }
-    pub(crate) fn reserve_occurrence(
+    /// Occurrence reservation or archive, journal first: the closing and
+    /// active-driver checks run under the bounded admission lock while the
+    /// journal is held, immediately before the transaction begins.
+    pub(crate) fn occurrence_write_fenced(
         &self,
         command: eefn::automation_occurrence::OccurrenceCommand,
         runtime: &str,
-        issuer: &str,
+        issuer: Option<&str>,
+        current: &dyn Fn() -> Result<()>,
+        before_write: &dyn Fn() -> Result<()>,
     ) -> Result<serde_json::Value> {
-        let active = self.active.lock().expect("active jobs");
-        if active.closing {
-            bail!("Coordinator is stopping; no new occurrence reservation");
-        }
-        if matches!(&command,eefn::automation_occurrence::OccurrenceCommand::Reserve { job, .. } if active.contains(job))
-        {
-            bail!("Cannot reserve an active job");
-        }
-        self.store
-            .occurrence_checkpoint_now(command, runtime, Some(issuer))
-    }
-    pub(crate) fn archive_occurrence(
-        &self,
-        command: eefn::automation_occurrence::OccurrenceCommand,
-        runtime: &str,
-    ) -> Result<serde_json::Value> {
-        let active = self.active.lock().expect("active jobs");
-        if active.closing {
-            bail!("Coordinator is stopping; no new archive checkpoint");
-        }
-        let eefn::automation_occurrence::OccurrenceCommand::Archive { job, .. } = &command else {
-            bail!("Expected exact occurrence archive command");
+        use eefn::automation_occurrence::OccurrenceCommand;
+        let (job, reserve) = match &command {
+            OccurrenceCommand::Reserve { job, .. } => (job.clone(), true),
+            OccurrenceCommand::Archive { job, .. } => (job.clone(), false),
+            _ => bail!("Only reservation and archive are occurrence writes"),
         };
-        if active.contains(job) {
-            bail!("Cannot archive a job still owned by an active driver");
+        if reserve && issuer.is_none() {
+            bail!("Reservation needs independently checked current providers/issuer");
         }
-        self.store.occurrence_checkpoint_now(command, runtime, None)
+        let gate = |write: &mut dyn FnMut() -> Result<()>| -> Result<()> {
+            let active = self.lock_active_bounded()?;
+            if active.closing {
+                if reserve {
+                    bail!("Coordinator is stopping; no new occurrence reservation");
+                }
+                bail!("Coordinator is stopping; no new archive checkpoint");
+            }
+            if active.contains(&job) {
+                if reserve {
+                    bail!("Cannot reserve an active job");
+                }
+                bail!("Cannot archive a job still owned by an active driver");
+            }
+            current()?;
+            before_write()?;
+            write()
+        };
+        self.store
+            .occurrence_checkpoint_fenced(command, runtime, issuer, &gate)
     }
     pub(crate) fn begin_trigger_launch(&self, id: &str, runtime: &str) -> Result<bool> {
         let active = self.active.lock().expect("active jobs");

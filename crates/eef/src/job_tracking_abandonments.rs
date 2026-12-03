@@ -56,6 +56,34 @@ impl std::fmt::Display for DriverCheckpointUnconfirmed {
 }
 impl std::error::Error for DriverCheckpointUnconfirmed {}
 
+/// An occurrence reservation or archive was entered but its outcome was not
+/// observed. It may or may not be saved; inspect the exact receipt before
+/// another command, never replace or retry it automatically.
+#[derive(Debug, Default)]
+pub(crate) struct OccurrenceUnconfirmed;
+impl std::fmt::Display for OccurrenceUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("occurrence checkpoint unconfirmed after its journal write began")
+    }
+}
+impl std::error::Error for OccurrenceUnconfirmed {}
+
+/// A native write that had begun was observed to fail before its transaction
+/// committed, so it was rolled back: nothing was written. Its observed error
+/// is reported as that refusal, not as unconfirmed, with its own message.
+#[derive(Debug)]
+pub(crate) struct WriteRolledBack(anyhow::Error);
+impl std::fmt::Display for WriteRolledBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+impl std::error::Error for WriteRolledBack {}
+/// Marks an error raised before a journal transaction committed.
+pub(crate) fn rolled_back(error: impl Into<anyhow::Error>) -> anyhow::Error {
+    anyhow::Error::new(WriteRolledBack(error.into()))
+}
+
 type Fence<'a> = &'a dyn Fn() -> Result<()>;
 
 impl TaskEngine {
@@ -96,6 +124,68 @@ impl TaskEngine {
             },
         )
         .await
+    }
+
+    /// An occurrence reservation or archive on its own native slots, never on an
+    /// async worker. Attempts unobserved before write entry wrote nothing and are
+    /// retried until the coordinator stops; a check that fails inside the
+    /// transaction is rolled back and stays a plain refusal; only a lost
+    /// observation of the commit is [`OccurrenceUnconfirmed`].
+    pub(crate) async fn occurrence_checkpoint_before(
+        &self,
+        command: eefn::automation_occurrence::OccurrenceCommand,
+        runtime: String,
+        issuer: Option<String>,
+    ) -> Result<serde_json::Value> {
+        command.validate()?;
+        // Like the synchronous call it replaces, a busy journal or a full
+        // write queue waits its turn: an attempt that was not observed before
+        // its write began wrote nothing and is retried with backoff until the
+        // coordinator stops. Each attempt is awaited to its own bounded end.
+        let mut stop = self.shutdown_receiver();
+        let mut backoff = std::time::Duration::from_millis(20);
+        loop {
+            let (command, runtime, issuer) = (command.clone(), runtime.clone(), issuer.clone());
+            let outcome = self
+                .tracking_write_before::<_, OccurrenceUnconfirmed>(
+                    "Occurrence checkpoint",
+                    |store| &store.occurrence_checkpoints,
+                    // Covers the wait for the journal and the transaction itself.
+                    Instant::now() + std::time::Duration::from_secs(15),
+                    move |engine, current, before_write| {
+                        current()?;
+                        engine.occurrence_write_fenced(
+                            command,
+                            &runtime,
+                            issuer.as_deref(),
+                            current,
+                            before_write,
+                        )
+                    },
+                )
+                .await;
+            match outcome {
+                Err(error)
+                    if error.downcast_ref::<WriteUnobserved>().is_some()
+                        || error.downcast_ref::<crate::task::AdmissionBusy>().is_some() => {}
+                other => return other,
+            }
+            if *stop.borrow() {
+                anyhow::bail!(
+                    "Coordinator is stopping; occurrence checkpoint abandoned before storage"
+                );
+            }
+            tokio::select! {
+                biased;
+                changed = stop.changed() => {
+                    if changed.is_err() || *stop.borrow() {
+                        anyhow::bail!("Coordinator is stopping; occurrence checkpoint abandoned before storage")
+                    }
+                }
+                _ = tokio::time::sleep(backoff) => {}
+            }
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(1));
+        }
     }
 
     /// A reviewed execution driver's checkpoint (stop settlement or grant
@@ -264,7 +354,8 @@ impl TaskEngine {
         };
         match observed.and_then(|result| result) {
             Ok(written) => Ok(written),
-            Err(error) if entered => {
+            // Observed and rolled back before commit: a definite refusal.
+            Err(error) if entered && error.downcast_ref::<WriteRolledBack>().is_none() => {
                 let unconfirmed = anyhow::Error::new(M::default());
                 Err(unconfirmed.context(format!(
                     "{label} unconfirmed after its journal write began ({error:#}); inspect the request before another command"
@@ -282,6 +373,9 @@ impl super::super::JobStore {
     }
     pub(crate) fn tracking_recoveries_available(&self) -> usize {
         self.tracking_recoveries.slots.available_permits()
+    }
+    pub(crate) fn occurrence_checkpoints_available(&self) -> usize {
+        self.occurrence_checkpoints.slots.available_permits()
     }
     pub(crate) fn driver_checkpoints_available(&self) -> usize {
         self.driver_checkpoints.slots.available_permits()
