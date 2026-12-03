@@ -97,7 +97,7 @@ fn missing_invalid_overflow_and_ambiguous_catalog_metadata_do_not_invent_capacit
 async fn cancelled_inspection_keeps_native_slot_and_never_queues_more_sampling() {
     let slots = Arc::new(Semaphore::new(1));
     let (entered, started) = tokio::sync::oneshot::channel();
-    let (release, held) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
     let waiting = tokio::spawn(on_worker(slots.clone(), move || {
         let _ = entered.send(());
         let _ = held.recv();
