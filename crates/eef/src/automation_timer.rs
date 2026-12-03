@@ -475,9 +475,17 @@ impl TimerManager {
                             let worker = runtime.clone();
                             let timeout = manager.timeout;
                             pending.spawn(async move {
-                                let result = match tokio::time::timeout(timeout,worker.launch_automation_trigger(&trigger.id)).await {
-                                    Ok(result) => result,
-                                    Err(_) => { let _=worker.engine.store.trigger_interrupt_now(&trigger.id,"launch_failed"); Err(anyhow::anyhow!("Trigger launch timed out; inspect exact retained IDs, no retry")) }
+                                // Only the launch step is under the timeout. Its journal
+                                // reads come first, separately bounded, and the report of
+                                // an already decided launch is read after it, so neither a
+                                // slow read nor a slow report becomes a timed-out launch.
+                                let result = match worker.trigger_launch_source(&trigger.id).await {
+                                    Err(error) => Err(error),
+                                    Ok(source) => match tokio::time::timeout(timeout,worker.launch_automation_trigger(source)).await {
+                                        Ok(Ok((launched_trigger, reused))) => worker.trigger_launch_inspection(&launched_trigger, reused).await,
+                                        Ok(Err(error)) => Err(error),
+                                        Err(_) => { let _=worker.engine.store.trigger_interrupt_now(&trigger.id,"launch_failed"); Err(anyhow::anyhow!("Trigger launch timed out; inspect exact retained IDs, no retry")) }
+                                    },
                                 };
                                 (id,result)
                             });

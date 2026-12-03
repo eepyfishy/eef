@@ -3,6 +3,25 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Scheduled trigger launch reads off the async worker: source verification pending
+
+A scheduled trigger launch read its trigger, schedule, policy and definition with
+synchronous journal queries on the coordinator's async worker, inside the timer's launch
+timeout. Those reads now happen first, together on one bounded native journal reader, before
+the launch timeout starts; the configured launch timeout now covers only the launch step.
+Like the synchronous reads they replace, the first bounded attempt is not ended by shutdown,
+and the read phase is bounded to 10 seconds. A read phase that cannot complete starts and
+writes nothing: the schedule stays in flight with no job, and the timer's next poll
+interrupts it as job_unresolved on its blocking worker (or shutdown interrupts it), with no
+refusal claimed and nothing retried. Errors from the policy and definition reads themselves
+still reach the launch step and are recorded as a refusal before launch, as before. The
+launch report is read after the timeout, bounded to 10 seconds, so a slow report read can no
+longer turn an already decided launch into a timed-out interruption; an unreadable report
+says that the launch step already finished and nothing was retried. A new test holds the
+journal and shows that the read phase waits on a native reader while a single-threaded
+runtime stays responsive. The launch's begin, refusal and interruption checkpoints remain
+synchronous writes; they are on the fix list. Fresh full hosted verification is required.
+
 ## Explicit node selection outside the origin's disclosure (gate 4): source verification pending
 
 A new end-to-end test runs a real coordinator with three authenticated nodes: the origin,

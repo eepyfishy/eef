@@ -2,7 +2,7 @@
 //! The bounded timer owns triggering; there is no independent workload runner.
 use crate::{
     Runtime,
-    jobs::automation_schedules::{State, Trigger},
+    jobs::automation_schedules::{Schedule, State, Trigger},
 };
 use anyhow::{Context, Result, bail};
 use eefn::{
@@ -12,18 +12,95 @@ use eefn::{
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+/// The journal state a trigger launch needs, read together on one native
+/// reader before the launch timeout starts. Each record is validated by its
+/// own query; the launch step's admission fence still revalidates.
+pub(crate) struct LaunchSource {
+    trigger: Trigger,
+    schedule: Schedule,
+    /// The policy and definition reads, only when the schedule still owns
+    /// fresh admission. Their own errors stay with the launch step, which
+    /// records them as a refusal before launch, as before.
+    fresh: Option<(
+        Result<Option<eefn::automation_policy::Authorization>>,
+        Result<Value>,
+    )>,
+}
+
+fn owns_fresh_admission(schedule: &Schedule, trigger: &str, runtime: &str) -> bool {
+    schedule.launch_started_at_ms.is_none()
+        && schedule.active_trigger.as_deref() == Some(trigger)
+        && schedule.state == State::InFlight
+        && schedule.runtime_id == runtime
+}
+
 impl Runtime {
-    pub(crate) async fn launch_automation_trigger(&self, id: &str) -> Result<Value> {
-        let t = self.engine.store.trigger_get(id)?;
-        let schedule = self.engine.store.schedule_get(&t.schedule_id)?;
-        if schedule.launch_started_at_ms.is_some()
-            || schedule.active_trigger.as_deref() != Some(id)
-            || schedule.state != State::InFlight
-            || schedule.runtime_id != self.instance_id
-        {
-            return self.trigger_launch_inspection(&t, true);
+    /// The read phase of a trigger launch, run before the launch timeout (which
+    /// now covers only the launch step). All journal reads happen here on the
+    /// bounded native readers, never on this async worker. The first bounded
+    /// attempt is not ended by shutdown, like the synchronous reads it replaces;
+    /// the whole phase is bounded to 10 seconds. A read that cannot be completed
+    /// starts nothing and writes nothing here: the schedule stays in flight
+    /// with no job, and the timer's next poll interrupts it as job_unresolved
+    /// on its blocking worker (or shutdown interrupts it). No refusal is
+    /// claimed and nothing is retried.
+    pub(crate) async fn trigger_launch_source(&self, id: &str) -> Result<LaunchSource> {
+        let mut stopping = self.engine.shutdown_receiver();
+        let (trigger, runtime) = (id.to_owned(), self.instance_id.clone());
+        let read = self
+            .engine
+            .store
+            .read_committed(&mut stopping, move |store| {
+                let t = store.trigger_get(&trigger)?;
+                let schedule = store.schedule_get(&t.schedule_id)?;
+                let fresh = if owns_fresh_admission(&schedule, &t.id, &runtime) {
+                    let policy = store.automation_authorization(&schedule.creation.policy);
+                    let value = store.automation_command(
+                        eefn::automation::AutomationCommand::Show {
+                            id: schedule.definition_id.clone(),
+                        },
+                        None,
+                    );
+                    Some((policy, value))
+                } else {
+                    None
+                };
+                Ok(LaunchSource {
+                    trigger: t,
+                    schedule,
+                    fresh,
+                })
+            });
+        match tokio::time::timeout(std::time::Duration::from_secs(10), read).await {
+            Ok(outcome) => {
+                outcome.context("Trigger launch source unavailable; nothing was started or retried")
+            }
+            Err(_) => Err(anyhow::anyhow!(
+                "Trigger launch source read timed out; nothing was started or retried"
+            )),
         }
-        let outcome = self.launch_fresh_trigger(&t).await;
+    }
+
+    /// The bounded launch step, run under the timer's launch timeout with the
+    /// snapshot from [`Self::trigger_launch_source`]. It returns the trigger and
+    /// whether the launch was reused; the caller reports the saved outcome with
+    /// [`Self::trigger_launch_inspection`] after the timeout, so a slow report
+    /// read can never turn a committed launch into a timed-out one.
+    pub(crate) async fn launch_automation_trigger(
+        &self,
+        source: LaunchSource,
+    ) -> Result<(Trigger, bool)> {
+        let LaunchSource {
+            trigger: t,
+            schedule,
+            fresh,
+        } = source;
+        let Some((policy, value)) = fresh else {
+            return Ok((t, true));
+        };
+        let outcome = self
+            .launch_fresh_trigger(&t, &schedule, policy, value)
+            .await;
         let launched = match outcome {
             Ok(launched) => launched,
             Err(error) => {
@@ -43,30 +120,18 @@ impl Runtime {
                 return Err(error);
             }
         };
-        self.trigger_launch_inspection(&t, !launched)
+        Ok((t, !launched))
     }
-    async fn launch_fresh_trigger(&self, t: &Trigger) -> Result<bool> {
-        let schedule = self.engine.store.schedule_get(&t.schedule_id)?;
-        if schedule.launch_started_at_ms.is_some() {
-            return Ok(false);
-        }
-        if schedule.runtime_id != self.instance_id
-            || schedule.state != State::InFlight
-            || schedule.active_trigger.as_deref() != Some(&t.id)
-        {
-            bail!("Trigger no longer owns fresh admission authority");
-        }
-        let policy = self
-            .engine
-            .store
-            .automation_authorization(&schedule.creation.policy)?
-            .context("Policy missing")?;
-        let value = self.engine.store.automation_command(
-            eefn::automation::AutomationCommand::Show {
-                id: schedule.definition_id.clone(),
-            },
-            None,
-        )?;
+    async fn launch_fresh_trigger(
+        &self,
+        t: &Trigger,
+        schedule: &Schedule,
+        policy: Result<Option<eefn::automation_policy::Authorization>>,
+        value: Result<Value>,
+    ) -> Result<bool> {
+        let mut stopping = self.engine.shutdown_receiver();
+        let policy = policy?.context("Policy missing")?;
+        let value = value?;
         let definition: eefn::automation::Definition =
             serde_json::from_value(value["definition"].clone())?;
         let source: crate::task::Plan =
@@ -137,7 +202,6 @@ impl Runtime {
         let id = submitted["plan"]["id"]
             .as_str()
             .context("Fresh compiled job missing")?;
-        let mut stopping = self.engine.shutdown_receiver();
         let compiled = self.engine.store.get_retrying(id, &mut stopping).await?;
         let reserved = self
             .automation_occurrence_command(OccurrenceRequest {
@@ -179,9 +243,30 @@ impl Runtime {
         .await?;
         Ok(true)
     }
-    fn trigger_launch_inspection(&self, t: &Trigger, reused: bool) -> Result<Value> {
-        let job = self.engine.store.trigger_job(&t.id)?;
-        let schedule = self.engine.store.schedule_get(&t.schedule_id)?;
+    pub(crate) async fn trigger_launch_inspection(
+        &self,
+        t: &Trigger,
+        reused: bool,
+    ) -> Result<Value> {
+        // A launch may already be committed: the first read is not ended by
+        // shutdown, so the saved outcome is still reported while stopping.
+        let mut stopping = self.engine.shutdown_receiver();
+        let (trigger, schedule_id) = (t.id.clone(), t.schedule_id.clone());
+        // Bounded: the launch step is already decided, so a report that cannot
+        // be read in time is an unavailable report, not a launch failure.
+        let read = self
+            .engine
+            .store
+            .read_committed(&mut stopping, move |store| {
+                Ok((
+                    store.trigger_job(&trigger)?,
+                    store.schedule_get(&schedule_id)?,
+                ))
+            });
+        let (job, schedule) = tokio::time::timeout(std::time::Duration::from_secs(10), read)
+            .await
+            .map_err(|_| anyhow::anyhow!("Trigger launch report unavailable; the launch step already finished and nothing was retried, inspect the schedule"))?
+            .context("Trigger launch report unavailable; the launch step already finished and nothing was retried, inspect the schedule")?;
         Ok(
             json!({"schema_version":1,"report_type":"automation_trigger_launch","runtime_id":self.instance_id,
             "schedule_id":t.schedule_id,"trigger_id":t.id,"request_operation_id":t.request_context.request_id(),
@@ -191,5 +276,69 @@ impl Runtime {
             "execution_requested":job.as_ref().is_some_and(|p|p.execution.is_some()),"automatically_retried":false,
             "note":"Actual retained launch/job state, not completion, readiness or remote-stop proof. Exact launch reuse never resumes partial work."}),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::mpsc, time::Duration};
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn trigger_launch_reads_leave_the_async_worker_responsive_while_the_journal_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner.json");
+        std::fs::write(&path, serde_json::to_vec(&serde_json::json!({
+            "node":{"host":"127.0.0.1","port":0,"authentication":{"allow_legacy":false}},
+            "update":{"policy":"off"},"python":{"plugins":[]},"firmware":{"repository":dir.path().join("firmware")}
+        })).unwrap()).unwrap();
+        let runtime = crate::Runtime::initialize(
+            crate::config::Config::load(Some(&path)).unwrap(),
+            dir.path().join("owner.db"),
+            false,
+        )
+        .await
+        .unwrap();
+        let store = runtime.engine.store.clone();
+        let (ready, observed) = tokio::sync::oneshot::channel();
+        let (release, waiting) = mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            store.with_test_journal_lock(|_| {
+                ready.send(()).unwrap();
+                let _ = waiting.recv_timeout(Duration::from_secs(10));
+            })
+        });
+        observed.await.unwrap();
+        let started = runtime.engine.store.journal_reads_started();
+        let capacity = runtime.engine.store.journal_read_capacity_available();
+        let began = std::time::Instant::now();
+        let worker = runtime.clone();
+        let missing = uuid::Uuid::new_v4().to_string();
+        let launch = tokio::spawn(async move { worker.trigger_launch_source(&missing).await });
+        // The read waits on a native reader, so this current-thread runtime
+        // keeps running while the journal is held.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while runtime.engine.store.journal_reads_started() == started
+                || runtime.engine.store.journal_read_capacity_available() == capacity
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the trigger read never reached a native reader");
+        // A synchronous read would have blocked this single thread until the
+        // journal was released (up to 10 seconds) and finished the launch.
+        assert!(!launch.is_finished());
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "the launch read blocked the async runtime"
+        );
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(10), launch)
+            .await
+            .expect("the trigger read did not finish after the journal was released")
+            .unwrap();
+        assert!(outcome.is_err(), "an unknown trigger must be refused");
+        runtime.shutdown().await;
     }
 }
