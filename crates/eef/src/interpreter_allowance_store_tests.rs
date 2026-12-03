@@ -1408,6 +1408,22 @@ fn saved_failure_is_observable_before_rpc_delivery_without_restoring_source_or_e
         );
         store.interpreter_report(r.id(), report.clone()).unwrap();
         let before_observation = store.usage().unwrap();
+        // An abandoned read stops once it holds the journal, before any query.
+        let abandoned = store
+            .interpreter_continuation_current_at(
+                r.id(),
+                &r.record.binding_sha256,
+                r.deadline,
+                &p,
+                &runtime,
+                &pin,
+                &|| false,
+            )
+            .unwrap_err();
+        assert!(
+            format!("{abandoned:#}").contains("abandoned before its query"),
+            "{abandoned:#}"
+        );
         let observed = store
             .interpreter_continuation_current(&r, &p, &runtime, &pin)
             .unwrap();

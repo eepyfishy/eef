@@ -1429,3 +1429,147 @@ async fn existing_scheduler_capacity_is_reserved_before_any_allowance_charge_or_
     drop(held);
     f.close().await;
 }
+
+/// Reserve one live allowance with the journal free, as the exchange does.
+async fn reserved(f: &Fixture, task: &Task, parties: &Participants) -> Reserved {
+    let Reservation::New(reserved) = f
+        .runtime()
+        .reserve_interpreter_allowance(task.clone(), f.pin.clone(), parties)
+        .await
+        .unwrap()
+    else {
+        panic!("Missing new reservation")
+    };
+    reserved
+}
+
+/// Hold the journal on another thread until released.
+fn hold_journal(
+    store: std::sync::Arc<crate::jobs::JobStore>,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (held, holding) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        store.with_test_journal_lock(|_| {
+            held.send(()).unwrap();
+            let _ = released.recv_timeout(Duration::from_secs(15));
+        })
+    });
+    holding.recv().unwrap();
+    (release, holder)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn delivery_intent_and_currency_wait_for_the_journal_without_blocking_the_runtime() {
+    let f = Fixture::new().await;
+    let task = f.task("initial").await;
+    let parties = f.participants().await;
+    let reserved = reserved(&f, &task, &parties).await;
+    let store = f.runtime().engine.store.clone();
+    for currency in [false, true] {
+        let (release, holder) = hold_journal(store.clone());
+        let started = tokio::time::Instant::now();
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::Instant::now()
+        });
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            release.send(()).unwrap();
+        });
+        if currency {
+            let record = f
+                .runtime()
+                .interpreter_continuation_current(&reserved, &f.pin, &parties)
+                .await
+                .unwrap();
+            assert_eq!(
+                record.phase,
+                crate::interpreter_allowance::Phase::DeliveryIntent
+            );
+        } else {
+            let dispatch = f
+                .runtime()
+                .interpreter_delivery_intent(&reserved, &f.pin, &parties)
+                .await
+                .unwrap();
+            assert_eq!(dispatch.grant(), &reserved.record.binding.grant);
+        }
+        let finished = tokio::time::Instant::now();
+        releaser.join().unwrap();
+        holder.join().unwrap();
+        // The timer fired while the native worker waited for the journal.
+        let fired = timer.await.unwrap();
+        assert!(fired < started + Duration::from_millis(300), "{currency}");
+        assert!(
+            finished >= started + Duration::from_millis(350),
+            "{currency}"
+        );
+    }
+    // Nothing was sent: retire the exact continuation, as its owner would.
+    store
+        .retire_interpreter_continuation(reserved.id(), &reserved.record.binding_sha256)
+        .unwrap();
+    assert_eq!(f.model.calls.load(Ordering::SeqCst), 0);
+    f.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_settings_save_while_the_delivery_intent_waits_is_not_blocked_and_refuses_the_intent() {
+    let f = Fixture::new().await;
+    let task = f.task("initial").await;
+    let parties = f.participants().await;
+    let reserved = std::sync::Arc::new(reserved(&f, &task, &parties).await);
+    let store = f.runtime().engine.store.clone();
+    let slots = store.interpreter_deliveries_available();
+    let (release, holder) = hold_journal(store.clone());
+    let (runtime, pin, intent) = (f.runtime().clone(), f.pin.clone(), reserved.clone());
+    let pending = tokio::spawn(async move {
+        runtime
+            .interpreter_delivery_intent(&intent, &pin, &parties)
+            .await
+    });
+    // Wait until the intent holds its native slot: its settings generation
+    // was captured before that, and its write now waits for the journal.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while store.interpreter_deliveries_available() == slots && !pending.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the delivery intent never reached its native slot");
+    assert!(!pending.is_finished(), "the intent must still be waiting");
+    // The settings fence is not held across the journal wait, so this save
+    // finishes while the journal is still held and the intent still waits.
+    save_unrelated_settings(&f.runtime().config);
+    assert!(
+        !pending.is_finished(),
+        "the intent must not finish before the journal is released"
+    );
+    release.send(()).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(10), pending)
+        .await
+        .expect("the intent did not finish after the journal was released")
+        .unwrap()
+        .unwrap_err();
+    holder.join().unwrap();
+    assert!(
+        format!("{error:#}").contains("Saved coordinator settings changed"),
+        "{error:#}"
+    );
+    assert!(!format!("{error:#}").contains("unconfirmed"), "{error:#}");
+    // The refused intent wrote nothing: the reservation is still unsent.
+    let record = store
+        .interpreter_allowance_records()
+        .unwrap()
+        .0
+        .into_iter()
+        .find(|r| r.id() == reserved.id())
+        .unwrap();
+    assert_eq!(record.phase, crate::interpreter_allowance::Phase::Reserved);
+    store
+        .retire_interpreter_continuation(reserved.id(), &reserved.record.binding_sha256)
+        .unwrap();
+    assert_eq!(f.model.calls.load(Ordering::SeqCst), 0);
+    f.close().await;
+}

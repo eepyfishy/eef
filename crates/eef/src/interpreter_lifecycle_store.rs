@@ -85,10 +85,12 @@ impl JobStore {
             permit,
             runtime,
             pin,
+            &|| true,
         )
     }
     /// The same currency check by the continuation's identity, so it can run
     /// on a native reader while the async owner keeps its continuation.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn interpreter_continuation_current_at(
         &self,
         id: &str,
@@ -97,8 +99,14 @@ impl JobStore {
         permit: &Permit,
         runtime: &str,
         pin: &PolicyPin,
+        current: &dyn Fn() -> bool,
     ) -> Result<Record> {
         let connection = self.connection.lock().expect("job journal");
+        // Rechecked once the journal is held: an abandoned read runs no query.
+        ensure!(
+            current(),
+            "Interpreter currency read abandoned before its query"
+        );
         let record = retained(&connection, id, binding)?;
         // Final failure is an observable outcome, never a new continuation or a
         // successful completion. Keep checking policy, participants and source.

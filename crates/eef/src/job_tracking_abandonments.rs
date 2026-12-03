@@ -524,6 +524,9 @@ impl super::super::JobStore {
     pub(crate) fn occurrence_checkpoints_available(&self) -> usize {
         self.occurrence_checkpoints.slots.available_permits()
     }
+    pub(crate) fn interpreter_deliveries_available(&self) -> usize {
+        self.interpreter_deliveries.slots.available_permits()
+    }
     pub(crate) fn automation_policy_checkpoints_available(&self) -> usize {
         self.automation_policy_checkpoints.slots.available_permits()
     }

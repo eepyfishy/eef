@@ -24,8 +24,12 @@ the continuation. The stop intent and the stop observation run on a blocking wor
 intent is still saved before the one stop send and the observation after it. The ordering of
 the journal and the settings fence is unchanged. Still synchronous on the async worker: the
 exchange's reservation, its not-sent/report/retirement records and the continuation's own
-checks. No new test: the existing store tests cover the same checks, now reached by the
-continuation's identity. Fresh full hosted verification is required.
+checks. Two new single-threaded runtime tests hold the journal: the delivery intent and the
+currency check each wait on their native worker while a timer keeps firing, and a settings
+save made while the delivery intent waits is not blocked by the held journal and refuses
+that intent, which then leaves the reservation unsent. The currency check now also rechecks
+once it holds the journal, so an abandoned read runs no query; a store test covers that
+recheck. Fresh full hosted verification is required.
 
 ## Automation policy command off the async worker: source verification pending
 

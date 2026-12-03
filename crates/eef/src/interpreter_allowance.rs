@@ -544,15 +544,15 @@ impl crate::Runtime {
         // Like the synchronous check it replaces, the first bounded attempt
         // still answers while the coordinator stops.
         let mut stopping = self.engine.shutdown_receiver();
-        let read = self
-            .engine
-            .store
-            .read_committed(&mut stopping, move |store| {
-                let record = store.interpreter_continuation_current_at(
-                    &id, &binding, deadline, &permit, &runtime, &pin,
-                )?;
-                config.unchanged_since(generation, || Ok(record))
-            });
+        let read =
+            self.engine
+                .store
+                .read_committed_observed(&mut stopping, move |store, current| {
+                    let record = store.interpreter_continuation_current_at(
+                        &id, &binding, deadline, &permit, &runtime, &pin, current,
+                    )?;
+                    config.unchanged_since(generation, || Ok(record))
+                });
         // A busy journal never holds the exchange past its original deadline.
         // Boxed so the read state is not embedded in the exchange future.
         tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), Box::pin(read))
