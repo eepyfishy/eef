@@ -7,12 +7,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[path = "model_capacity.rs"]
+mod capacity;
+
 #[derive(Debug, Subcommand)]
 pub enum NodeModelsAction {
     #[command(flatten)]
     Selection(crate::model_cli::ModelsAction),
     /// Inspect installed models, the configured catalog and backend storage limits.
     Installed,
+    /// Compare catalog estimates with this node's sampled CPU, RAM and model-drive space; no model work.
+    Fit,
     /// Inspect an installed Ollama model's reported capabilities, without loading it.
     Inspect {
         #[arg(long)]
@@ -44,6 +49,7 @@ pub enum NodeModelsAction {
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DownloadCommand {
     Installed {},
+    Fit {},
     Inspect { model: String },
     Plan { model: String },
     Install { model: String, operation_id: String },
@@ -82,6 +88,7 @@ impl NodeModelsAction {
         Some(match self {
             Self::Selection(_) => return None,
             Self::Installed => DownloadCommand::Installed {},
+            Self::Fit => DownloadCommand::Fit {},
             Self::Inspect { model } => DownloadCommand::Inspect {
                 model: model.clone(),
             },
@@ -117,6 +124,7 @@ impl NodeService {
             .operation_id()
             .filter(|id| id.len() == 36)
             .map(str::to_owned);
+        let capacity_inspection = matches!(&request.command, DownloadCommand::Fit {});
         let result = async {
             if request.schema_version != 1 || request.expected_node_id != self.node_id {
                 bail!("download command does not match this node or schema");
@@ -124,6 +132,7 @@ impl NodeService {
             request.command.validate()?;
             match request.command {
                 DownloadCommand::Installed {} => Ok(json!({"inventory":crate::model_manager::list(self).await?})),
+                DownloadCommand::Fit {} => Ok(json!({"fit":capacity::report(self.clone()).await?})),
                 DownloadCommand::Inspect { model } => Ok(json!({"model":crate::model_manager::inspect(self, json!({"id":model})).await?})),
                 DownloadCommand::Plan { model } => Ok(json!({"plan":crate::model_manager::install_plan(self, &model).await?})),
                 DownloadCommand::Install { model, operation_id } => {
@@ -168,8 +177,16 @@ impl NodeService {
         report["report_type"] = json!("model_download");
         report["node_id"] = json!(self.node_id);
         report["operation_id"] = json!(id);
-        report["retention"] = json!("durable_receipts");
-        report["progress_retention"] = json!("live_only");
+        report["retention"] = json!(if capacity_inspection {
+            "not_retained"
+        } else {
+            "durable_receipts"
+        });
+        report["progress_retention"] = json!(if capacity_inspection {
+            "not_applicable"
+        } else {
+            "live_only"
+        });
         report
     }
 }

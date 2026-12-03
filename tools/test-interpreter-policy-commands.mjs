@@ -69,6 +69,24 @@ try{
  launch('eefn',nodeFile,['--no-ui']);
  await until(async()=>(await get(eef+'/api/diagnostics')).initialized,'coordinator');
  await until(async()=>(await get(node+'/api/status')).node_id===id,'standalone node');
+ // Read-only hardware/catalog evidence through the actual shipping CLI.
+ step('model-capacity');
+ const beforeCapacity=await readFile(nodeFile);
+ const {readdir:readCapacityEntries}=await import('node:fs/promises');
+ const capacityEntries=async()=>{try{return (await readCapacityEntries(join(scratch,'models'))).sort();}catch(error){if(error.code==='ENOENT')return null;throw error;}};
+ const beforeCapacityFiles=await capacityEntries();
+ const capacity=await local(['models','fit']);
+ assert.equal(capacity.report_type,'model_download');assert.equal(capacity.success,true);
+ assert.equal(capacity.retention,'not_retained');assert.equal(capacity.progress_retention,'not_applicable');
+ assert.equal(capacity.operation_id,null);assert.equal(capacity.fit.schema_version,1);
+ assert.equal(capacity.fit.report_type,'model_capacity');assert.equal(capacity.fit.scope,'this_node_catalog_snapshot');
+ assert(Array.isArray(capacity.fit.candidates)&&capacity.fit.candidates.length<=64);
+ for(const flag of ['default_model_selected','selection_changed','download_started','model_loaded','network_requested','execution_authorized','restart_requested','resources_reserved','storage_policy_checked','runtime_fit_verified'])assert.equal(capacity.fit[flag],false,flag);
+ for(const candidate of capacity.fit.candidates){assert.equal(candidate.runtime_fit_verified,false);assert.equal(candidate.ollama_storage,'provider_managed_unknown');for(const field of ['system_ram','cpu_parallelism','uncached_gguf_download'])assert(['unknown','insufficient','within_sampled_capacity'].includes(candidate[field].status));}
+ assert.deepEqual(await readFile(nodeFile),beforeCapacity,'Capacity inspection must not rewrite configuration');
+ assert.deepEqual(await capacityEntries(),beforeCapacityFiles,'Capacity inspection must not create or change cached model entries');
+ assert.equal(calls.length,0,'Capacity inspection must not query the model provider');
+ console.log('Read-only model capacity command validation passed.');
  step('unprovisioned-policy');
  await checkInterpreterPolicyUnavailable({owner,nodeId:id});
  step('private-pairing');
