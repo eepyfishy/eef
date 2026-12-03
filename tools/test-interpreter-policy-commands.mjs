@@ -48,6 +48,23 @@ try{
   dashboard:{enabled:true,ui_enabled:false,host:'127.0.0.1',port:api},
   models:{provider:'llamacpp',ollama:{base_url:'http://127.0.0.1:'+inventoryPort,selected:[]},llamacpp:{slots:[]}}});
  await writeFile(nodeFile,JSON.stringify(config));
+ // Exercise the real shipping CLI before a local node API exists. Assistant
+ // inspection is offline and binding is unavailable; neither may rewrite config.
+ step('offline-assistant');
+ const beforeAssistant=await readFile(nodeFile);
+ const assistant=await local(['assistant','show']);
+ assert.equal(assistant.schema_version,1);assert.equal(assistant.report_type,'assistant_slot');
+ assert.equal(assistant.success,true);assert.equal(assistant.bound,null);
+ assert.deepEqual(assistant.registered_providers,[]);assert.equal(assistant.automatic_install,false);
+ assert.equal(Object.hasOwn(assistant,'installed'),false,'No unchecked installation claim');
+ const assistantText=await local(['assistant','show'],true,true);
+ assert(assistantText.out.replaceAll('\r\n','\n').startsWith("eef = eve's extensible framework\n"));
+ const unavailable=await local(['assistant','bind','--provider','test-assistant'],false);
+ assert.equal(unavailable.success,false);assert.equal(typeof unavailable.error,'string');
+ assert.match(unavailable.error,/regist/i);
+ assert.deepEqual(await readFile(nodeFile),beforeAssistant,'Offline assistant commands must not rewrite node configuration');
+ console.log('Offline assistant command validation passed.');
+ step('startup');
  launch('eef',ownerFile,['--database',join(scratch,'jobs.db'),'--no-brain','--no-ui'],{EEF_NODE_PSK:randomBytes(24).toString('hex')});
  launch('eefn',nodeFile,['--no-ui']);
  await until(async()=>(await get(eef+'/api/diagnostics')).initialized,'coordinator');
