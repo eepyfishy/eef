@@ -15,11 +15,24 @@ use crate::Runtime;
 use crate::assistant::ResponseRule;
 
 #[derive(Debug)]
-struct ApiError(anyhow::Error);
+struct ApiError(anyhow::Error, bool);
 
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
-        Self(error)
+        Self(error, false)
+    }
+}
+
+impl ApiError {
+    /// For read-only handlers only: a journal read that was never observed
+    /// changed nothing, so the client may show that the command can simply be
+    /// run again. A mutation's unobserved read may follow a saved write, so
+    /// mutations never get this code.
+    fn read_only(error: anyhow::Error) -> Self {
+        let busy = error
+            .downcast_ref::<crate::jobs::JournalReadUnobserved>()
+            .is_some();
+        Self(error, busy)
     }
 }
 
@@ -37,7 +50,12 @@ impl IntoResponse for ApiError {
             )
                 .into_response();
         }
-        (StatusCode::BAD_REQUEST, Json(json!({"success": false, "error": self.0.to_string(), "error_type": "RequestError"}))).into_response()
+        let mut body =
+            json!({"success": false, "error": self.0.to_string(), "error_type": "RequestError"});
+        if self.1 {
+            body["error_code"] = json!("journal_busy");
+        }
+        (StatusCode::BAD_REQUEST, Json(body)).into_response()
     }
 }
 
@@ -418,7 +436,12 @@ async fn interpreter_usage(
     State(runtime): State<Arc<Runtime>>,
     Json(request): Json<crate::interpreter_usage::Request>,
 ) -> ApiResult<Value> {
-    Ok(Json(runtime.interpreter_usage(request).await?))
+    Ok(Json(
+        runtime
+            .interpreter_usage(request)
+            .await
+            .map_err(ApiError::read_only)?,
+    ))
 }
 async fn automation_occurrence_command(
     State(runtime): State<Arc<Runtime>>,
@@ -1027,6 +1050,39 @@ fn _assert_result_send(_: Result<()>) {}
 #[cfg(test)]
 mod job_inspection_tests {
     use super::*;
+
+    async fn error_body(error: ApiError) -> Value {
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_a_read_only_unobserved_journal_read_is_reported_as_journal_busy() {
+        let unobserved = || {
+            anyhow::Error::new(crate::jobs::JournalReadUnobserved)
+                .context("Interpreter usage unavailable while the journal stays busy; run it again")
+        };
+        let busy = error_body(ApiError::read_only(unobserved())).await;
+        assert_eq!(busy["error_code"], "journal_busy");
+        assert_eq!(
+            busy["error"],
+            "Interpreter usage unavailable while the journal stays busy; run it again"
+        );
+        // Any other handler's unobserved read, which may follow a saved
+        // write, and a read-only handler's real refusal carry no such code.
+        for error in [
+            ApiError::from(unobserved()),
+            ApiError::read_only(anyhow::anyhow!("Policy missing")),
+        ] {
+            let refused = error_body(error).await;
+            assert!(refused.get("error_code").is_none(), "{refused}");
+            assert_eq!(refused["error_type"], "RequestError");
+        }
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn public_history_handlers_keep_timers_live_and_cancelled_reads_owned_under_contention() {

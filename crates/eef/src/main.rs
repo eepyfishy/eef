@@ -304,6 +304,18 @@ enum ModelsCommand {
 mod credential_cli_tests {
     use super::*;
     #[test]
+    fn only_a_read_only_journal_busy_refusal_is_reported_as_busy() {
+        let busy = serde_json::json!({"success":false,"error_code":"journal_busy"});
+        assert_eq!(rejection_code(false, &busy), "coordinator_busy");
+        assert_eq!(rejection_code(true, &busy), "automation_rejected");
+        let other = serde_json::json!({"success":false,"error":"Policy missing"});
+        assert_eq!(rejection_code(false, &other), "automation_rejected");
+        assert_eq!(
+            rejection_code(false, &serde_json::Value::Null),
+            "automation_rejected"
+        );
+    }
+    #[test]
     fn interpreter_usage_cli_pins_policy_and_bounded_sequence_page() {
         let id = uuid::Uuid::new_v4().to_string();
         let args = Args::try_parse_from([
@@ -1714,7 +1726,10 @@ async fn owner_automation_exchange(
             .await
             .map_err(|_| "automation_reply_unconfirmed")?;
         if !response.status().is_success() {
-            return Err("automation_rejected");
+            let body = eefn::model_manager::bounded_json(response)
+                .await
+                .unwrap_or_default();
+            return Err(rejection_code(mutation, &body));
         }
         let report = eefn::model_manager::bounded_json(response)
             .await
@@ -1735,6 +1750,16 @@ async fn owner_automation_exchange(
         "outcome_unknown":!success && sending_attempted && mutation,"error_code":error_code,"result":result,
         "timers_started":false,"execution_authorized":false,"dispatched":false,"automatically_retried":false,
         "note":"Private automation checkpoints only, never timers or execution. Inspect the exact receipt after uncertainty. No new receipt, fallback or automatic retry."})
+}
+
+/// A refused read-only command whose journal read was never observed changed
+/// nothing and can be run again. A mutation stays a plain rejection.
+fn rejection_code(mutation: bool, body: &serde_json::Value) -> &'static str {
+    if !mutation && body["error_code"] == "journal_busy" {
+        "coordinator_busy"
+    } else {
+        "automation_rejected"
+    }
 }
 
 async fn remote_camera_cli(
@@ -3438,6 +3463,17 @@ async fn run_application(
                         println!(
                             "Interpreter routing unavailable. Inspect interpreter-policies show and node diagnostics. No model call was requested."
                         );
+                    } else if value["report_type"] == "owner_interpreter_usage" {
+                        if value["error_code"] == "coordinator_busy" {
+                            println!(
+                                "Interpreter usage unavailable while the journal stays busy; run it again. Nothing was changed."
+                            );
+                        } else {
+                            println!(
+                                "Interpreter usage unavailable ({}). Nothing was changed.",
+                                value["error_code"].as_str().unwrap_or("unconfirmed")
+                            );
+                        }
                     } else {
                         println!(
                             "Interpreter policy outcome unconfirmed. Inspect policy history and receipt {} before another approval. No automatic retry or model call was requested.",

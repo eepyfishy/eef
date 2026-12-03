@@ -160,6 +160,16 @@ impl JobStore {
             let current = || !reply.is_closed() && std::time::Instant::now() < original_end;
             if !current() {
                 // A queued abandoned/expired read cannot start a later query.
+                // Its caller, if still waiting, sees an unobserved read rather
+                // than a closed channel.
+                // Release journal ownership (the store and anything the read
+                // captured) before waking a caller that may retire it.
+                drop(read);
+                drop(slot);
+                drop(store);
+                let _ = reply.send(Err(unobserved(
+                    "Journal read deadline elapsed before its query",
+                )));
                 return;
             }
             #[cfg(test)]
@@ -287,7 +297,7 @@ impl JobStore {
 /// backoff. Shutdown ends the wait before an attempt, during an attempt that is
 /// still waiting (the native reader then skips the abandoned query) and during
 /// backoff. Any other outcome, success or real error, returns at once.
-async fn retry_unobserved<T, Fut>(
+pub(super) async fn retry_unobserved<T, Fut>(
     stop: &mut tokio::sync::watch::Receiver<bool>,
     mut attempt: impl FnMut() -> Fut,
 ) -> Result<T>

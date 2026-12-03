@@ -3,6 +3,23 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Interpreter usage busy report and expired journal reads: source verification pending
+
+`eef interpreter-policies usage` waited on a busy journal for up to 15 seconds and then
+failed with "run it again", but the command line mapped every coordinator refusal to
+`automation_rejected` and printed the interpreter policy "outcome unconfirmed" text. The
+coordinator now marks the usage report's own refusal when its journal read was never
+observed with `error_code: journal_busy`; no other handler gets that code, because a
+mutation's unobserved read may follow a saved write. The command line reports it as
+`coordinator_busy` for read-only commands only and prints "Interpreter usage unavailable
+while the journal stays busy; run it again. Nothing was changed." Each usage read attempt
+now rechecks that its caller is still waiting once it holds the journal, so an abandoned
+attempt never runs its queries. A queued journal read whose deadline passed before it
+started now answers "unobserved" (and releases journal ownership first) instead of closing
+its reply, which a still-waiting caller saw as "Journal read worker unavailable" rather than
+as a retryable busy read. New tests cover the coordinator code and the command-line mapping.
+Fresh full hosted verification is required.
+
 ## Automation occurrence command off the async worker: source verification pending
 
 `eef automations occurrence` (and the scheduled launch's reservation step) read the

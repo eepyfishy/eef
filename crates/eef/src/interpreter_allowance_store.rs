@@ -376,12 +376,24 @@ pub(super) fn interrupt_on_open(store: &JobStore) -> Result<()> {
 }
 
 impl JobStore {
+    #[cfg(test)]
     pub(crate) fn interpreter_usage(
         &self,
         options: &crate::interpreter_usage::Options,
         runtime: &str,
     ) -> Result<serde_json::Value> {
+        self.interpreter_usage_observed(options, runtime, &|| true)
+    }
+    /// `current` is rechecked once the journal is held, so an attempt whose
+    /// caller already gave up never runs its queries.
+    fn interpreter_usage_observed(
+        &self,
+        options: &crate::interpreter_usage::Options,
+        runtime: &str,
+        current: &dyn Fn() -> bool,
+    ) -> Result<serde_json::Value> {
         let connection = self.connection.lock().expect("job journal");
+        anyhow::ensure!(current(), "Interpreter usage abandoned before its query");
         let policies = interpreter_policies::records(&connection)?;
         let (records, accounts) = snapshot(&connection)?;
         crate::interpreter_usage::report(options, runtime, &policies, records, accounts)
@@ -394,8 +406,15 @@ impl JobStore {
         runtime: String,
         stop: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<serde_json::Value> {
-        self.read_retrying(stop, move |store| {
-            store.interpreter_usage(&options, &runtime)
+        super::job_reads::retry_unobserved(stop, || {
+            let (options, runtime) = (options.clone(), runtime.clone());
+            self.read_before(
+                tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+                move |store, current| {
+                    anyhow::ensure!(current(), "Journal read abandoned before its query");
+                    store.interpreter_usage_observed(&options, &runtime, current)
+                },
+            )
         })
         .await
     }

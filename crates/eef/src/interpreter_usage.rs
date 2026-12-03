@@ -102,7 +102,11 @@ impl Runtime {
                 .interpreter_usage_retrying(request.command, runtime, &mut stopping);
         tokio::time::timeout(std::time::Duration::from_secs(15), read)
             .await
-            .context("Interpreter usage unavailable while the journal stays busy; run it again")?
+            .map_err(|_| {
+                anyhow::Error::new(crate::jobs::JournalReadUnobserved).context(
+                    "Interpreter usage unavailable while the journal stays busy; run it again",
+                )
+            })?
     }
 }
 pub(crate) fn report(
