@@ -133,3 +133,17 @@ Stable-feed version, paused-feed, exact offer, artifact and prerelease checks
 remain in force. This does not authorize alpha automation, an unsolicited
 restart or a different feed, and is not physical-node or stable-release
 acceptance. Whole-updater blocking-I/O and crash/power-loss limits remain open.
+
+### Live restart-needed hints after a remote feed update (development)
+
+A successful remote stable-feed `node.update` apply now records the staged
+`installed_version`, `restart_required` and `pending_restart` hints in the running
+node's live status, matching explicit update/repair. The running app version
+stays separate from the staged version. Saved denial and update refusal leave
+the prior live hints unchanged. The response still uses the existing
+`UpdateApplied` shape; this records a needed restart, not a restart request.
+
+Current saved permission, final authorization guard, stable-only feed/artifact
+checks, selector recovery and owner settings stay in force. These live hints
+do not replace inspecting installed selectors after an uncertain result, and
+do not establish physical update/restart, crash/power-loss or stable acceptance.
