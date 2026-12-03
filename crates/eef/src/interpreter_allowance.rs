@@ -523,15 +523,45 @@ impl crate::Runtime {
             &permit,
             "Interpreter authentication changed during continuation",
         )?;
-        // Read-only currency: no settings fence across the journal read; a save
-        // that began meanwhile makes this observation stale instead.
-        let record = self.engine.store.interpreter_continuation_current(
-            reserved,
-            &permit,
-            self.runtime_id(),
-            pin,
-        )?;
-        self.config.unchanged_since(generation, || Ok(record))
+        // Read-only currency on bounded native readers, never this async
+        // worker. No settings fence across the journal wait: a save that began
+        // meanwhile makes this observation stale instead.
+        let (id, binding, deadline) = (
+            reserved.id().to_owned(),
+            reserved.record.binding_sha256.clone(),
+            reserved.deadline,
+        );
+        let permit = std::sync::Arc::new(permit);
+        let (pin, runtime, config) = (
+            pin.clone(),
+            self.runtime_id().to_owned(),
+            self.config.clone(),
+        );
+        ensure!(
+            Instant::now() < deadline,
+            "Interpreter continuation is no longer current"
+        );
+        // Like the synchronous check it replaces, the first bounded attempt
+        // still answers while the coordinator stops.
+        let mut stopping = self.engine.shutdown_receiver();
+        let read = self
+            .engine
+            .store
+            .read_committed(&mut stopping, move |store| {
+                let record = store.interpreter_continuation_current_at(
+                    &id, &binding, deadline, &permit, &runtime, &pin,
+                )?;
+                config.unchanged_since(generation, || Ok(record))
+            });
+        // A busy journal never holds the exchange past its original deadline.
+        // Boxed so the read state is not embedded in the exchange future.
+        tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), Box::pin(read))
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "Interpreter continuation is no longer current: its original deadline was reached while the journal stayed busy"
+                )
+            })?
     }
     /// Saved authentication must still name the permit's issuer. Returns the
     /// save generation for the later recheck; holds no fence on return.
@@ -592,14 +622,58 @@ impl crate::Runtime {
             &permit,
             "Interpreter authentication changed before delivery intent",
         )?;
-        self.engine.store.interpreter_delivery_intent_fenced(
-            reserved,
-            &permit,
-            self.runtime_id(),
-            pin,
-            &|commit: &mut dyn FnMut() -> Result<()>| {
-                self.config.unchanged_since(generation, || commit())
-            },
-        )
+        // The write runs on its own native slots, never this async worker,
+        // waiting its turn while the journal is busy but never past the
+        // original deadline. The settings fence is rechecked by generation
+        // inside that write, never held across the journal wait. A refusal
+        // before the write sends nothing; an unconfirmed intent sends nothing
+        // and is retired with the continuation.
+        let (id, binding, deadline) = (
+            reserved.id().to_owned(),
+            reserved.record.binding_sha256.clone(),
+            reserved.deadline,
+        );
+        let permit = std::sync::Arc::new(permit);
+        let (pin, runtime, config) = (
+            pin.clone(),
+            self.runtime_id().to_owned(),
+            self.config.clone(),
+        );
+        let until = tokio::time::Instant::from_std(deadline);
+        // Boxed so the retry state is not embedded in the exchange future.
+        // The permit's freshness is rechecked inside the write itself.
+        Box::pin(self.engine.interpreter_delivery_before(until, || {
+            let (id, binding, permit) = (id.clone(), binding.clone(), permit.clone());
+            let (pin, runtime, config) = (pin.clone(), runtime.clone(), config.clone());
+            Box::new(
+                move |engine: &crate::task::TaskEngine,
+                      current: &dyn Fn() -> Result<()>,
+                      before_write: &dyn Fn() -> Result<()>| {
+                    current()?;
+                    let stopping = engine.shutdown_receiver();
+                    engine.store.interpreter_delivery_intent_at(
+                        &id,
+                        &binding,
+                        deadline,
+                        &permit,
+                        &runtime,
+                        &pin,
+                        current,
+                        &|commit: &mut dyn FnMut() -> Result<()>| {
+                            config.unchanged_since(generation, || {
+                                // No new delivery intent once the coordinator stops.
+                                ensure!(
+                                    !*stopping.borrow(),
+                                    "Coordinator is stopping; no interpreter delivery intent"
+                                );
+                                before_write()?;
+                                commit()
+                            })
+                        },
+                    )
+                },
+            )
+        }))
+        .await
     }
 }

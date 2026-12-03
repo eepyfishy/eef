@@ -308,18 +308,28 @@ impl Runtime {
     async fn stop_interpreter_exchange(&self, reserved: &Reserved) {
         // Control-plane cancellation has its own existing bounded RPC. It never
         // renews the inference lease or provides another execution continuation.
+        // Both journal writes run on a blocking worker, never this async
+        // worker; the intent is still saved before the one stop send and the
+        // observation after it. As before, a caller that goes away after the
+        // intent was saved may leave its send undone; the record then keeps
+        // the stop outcome unknown.
+        let (id, binding) = (
+            reserved.id().to_owned(),
+            reserved.record.binding_sha256.clone(),
+        );
         let result = async {
-            if let Some(grant) = self
-                .engine
-                .store
-                .interpreter_stop_intent(reserved.id(), &reserved.record.binding_sha256)?
-            {
+            let (store, i, b) = (self.engine.store.clone(), id.clone(), binding.clone());
+            let intent = tokio::task::spawn_blocking(move || store.interpreter_stop_intent(&i, &b))
+                .await
+                .context("Interpreter stop intent worker failed")??;
+            if let Some(grant) = intent {
                 let report = self.node_server.stop_grant(&grant).await?;
-                self.engine.store.interpreter_stop_observed(
-                    reserved.id(),
-                    &reserved.record.binding_sha256,
-                    report,
-                )?;
+                let store = self.engine.store.clone();
+                tokio::task::spawn_blocking(move || {
+                    store.interpreter_stop_observed(&id, &binding, report)
+                })
+                .await
+                .context("Interpreter stop observation worker failed")??;
             }
             anyhow::Ok(())
         }

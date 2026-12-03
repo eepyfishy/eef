@@ -1743,6 +1743,7 @@ mod tests {
             occurrence_checkpoints: super::job_finalizations::Queue::for_occurrence_checkpoints(),
             automation_policy_checkpoints:
                 super::job_finalizations::Queue::for_automation_policy_checkpoints(),
+            interpreter_deliveries: super::job_finalizations::Queue::for_interpreter_deliveries(),
             interpreter_checkpoints: super::job_finalizations::Queue::for_interpreter_checkpoints(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         };

@@ -131,6 +131,7 @@ pub struct JobStore {
     driver_checkpoints: job_finalizations::Queue,
     occurrence_checkpoints: job_finalizations::Queue,
     automation_policy_checkpoints: job_finalizations::Queue,
+    interpreter_deliveries: job_finalizations::Queue,
     interpreter_checkpoints: job_finalizations::Queue,
     // Must remain after connection and file lock: field drop order releases
     // both before announcing retirement. The receiver owns no journal/lease.
@@ -335,6 +336,7 @@ impl JobStore {
             occurrence_checkpoints: job_finalizations::Queue::for_occurrence_checkpoints(),
             automation_policy_checkpoints:
                 job_finalizations::Queue::for_automation_policy_checkpoints(),
+            interpreter_deliveries: job_finalizations::Queue::for_interpreter_deliveries(),
             interpreter_checkpoints: job_finalizations::Queue::for_interpreter_checkpoints(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         });

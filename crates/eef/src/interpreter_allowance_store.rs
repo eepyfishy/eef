@@ -751,6 +751,7 @@ impl JobStore {
         commit_once(transaction, fence)?;
         Ok(Reservation::New(reserved))
     }
+    #[cfg(test)]
     pub(crate) fn interpreter_delivery_intent(
         &self,
         reserved: &Reserved,
@@ -767,6 +768,7 @@ impl JobStore {
         )
     }
     /// Delivery intent commits only inside `fence`; a refusal rolls it back.
+    #[cfg(test)]
     pub(crate) fn interpreter_delivery_intent_fenced(
         &self,
         reserved: &Reserved,
@@ -775,18 +777,45 @@ impl JobStore {
         pin: &PolicyPin,
         fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<Dispatch> {
+        self.interpreter_delivery_intent_at(
+            reserved.id(),
+            &reserved.record.binding_sha256,
+            reserved.deadline,
+            permit,
+            runtime,
+            pin,
+            &|| Ok(()),
+            fence,
+        )
+    }
+    /// The same delivery intent by the continuation's identity, so it can run
+    /// on a native checkpoint slot while the async owner keeps its continuation.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn interpreter_delivery_intent_at(
+        &self,
+        id: &str,
+        binding: &str,
+        deadline: Instant,
+        permit: &Permit,
+        runtime: &str,
+        pin: &PolicyPin,
+        current: &dyn Fn() -> Result<()>,
+        fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<Dispatch> {
         let mut connection = self.connection.lock().expect("job journal");
+        // Rechecked once the journal is held: an abandoned attempt runs no scan.
+        current()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let records = snapshot(&transaction)?.0;
         let old = records
             .iter()
-            .find(|r| r.id() == reserved.id())
+            .find(|r| r.id() == id)
             .context("Interpreter reservation unavailable")?;
         if old.phase != Phase::Reserved
-            || old.binding_sha256 != reserved.record.binding_sha256
+            || old.binding_sha256 != binding
             || old.binding.runtime_id != runtime
-            || Instant::now() >= reserved.deadline
+            || Instant::now() >= deadline
         {
             bail!("Interpreter reservation changed, expired or belongs to another runtime")
         }
@@ -801,7 +830,7 @@ impl JobStore {
         commit_once(transaction, fence)?;
         Ok(Dispatch {
             grant: record.binding.grant,
-            deadline: reserved.deadline,
+            deadline,
         })
     }
     pub(crate) fn interpreter_not_sent(&self, reserved: Reserved) -> Result<Record> {

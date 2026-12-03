@@ -70,6 +70,7 @@ impl JobStore {
             |write: &mut dyn FnMut() -> Result<()>| fence(write),
         )
     }
+    #[cfg(test)]
     pub(crate) fn interpreter_continuation_current(
         &self,
         reserved: &Reserved,
@@ -77,15 +78,35 @@ impl JobStore {
         runtime: &str,
         pin: &PolicyPin,
     ) -> Result<Record> {
+        self.interpreter_continuation_current_at(
+            reserved.id(),
+            &reserved.record.binding_sha256,
+            reserved.deadline,
+            permit,
+            runtime,
+            pin,
+        )
+    }
+    /// The same currency check by the continuation's identity, so it can run
+    /// on a native reader while the async owner keeps its continuation.
+    pub(crate) fn interpreter_continuation_current_at(
+        &self,
+        id: &str,
+        binding: &str,
+        deadline: Instant,
+        permit: &Permit,
+        runtime: &str,
+        pin: &PolicyPin,
+    ) -> Result<Record> {
         let connection = self.connection.lock().expect("job journal");
-        let record = retained(&connection, reserved.id(), &reserved.record.binding_sha256)?;
+        let record = retained(&connection, id, binding)?;
         // Final failure is an observable outcome, never a new continuation or a
         // successful completion. Keep checking policy, participants and source.
         let final_observation = record.phase == Phase::Final && record.report.is_some();
         if !(matches!(record.phase, Phase::DeliveryIntent | Phase::Accepted) || final_observation)
             || record.stop.is_some()
             || record.binding.runtime_id != runtime
-            || Instant::now() >= reserved.deadline
+            || Instant::now() >= deadline
         {
             bail!("Interpreter continuation is no longer current")
         }

@@ -68,6 +68,17 @@ impl std::fmt::Display for OccurrenceUnconfirmed {
 }
 impl std::error::Error for OccurrenceUnconfirmed {}
 
+/// An interpreter delivery intent was entered but its outcome was not
+/// observed. Nothing is sent; the continuation is retired.
+#[derive(Debug, Default)]
+pub(crate) struct InterpreterDeliveryUnconfirmed;
+impl std::fmt::Display for InterpreterDeliveryUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("interpreter delivery intent unconfirmed after its journal write began")
+    }
+}
+impl std::error::Error for InterpreterDeliveryUnconfirmed {}
+
 /// An automation policy approval or revocation was entered but its outcome
 /// was not observed. Inspect the exact receipt before another command.
 #[derive(Debug, Default)]
@@ -96,7 +107,7 @@ pub(crate) fn rolled_back(error: impl Into<anyhow::Error>) -> anyhow::Error {
 }
 
 type Fence<'a> = &'a dyn Fn() -> Result<()>;
-type NativeWrite<T> =
+pub(crate) type NativeWrite<T> =
     Box<dyn FnOnce(&TaskEngine, Fence<'_>, Fence<'_>) -> Result<T> + Send + 'static>;
 
 impl TaskEngine {
@@ -155,8 +166,11 @@ impl TaskEngine {
         command.validate()?;
         self.owner_checkpoint_retrying::<_, OccurrenceUnconfirmed>(
             "Occurrence checkpoint",
+            // These commands have exact receipts, not requests.
+            "the exact receipt",
             |store| &store.occurrence_checkpoints,
             "Coordinator is stopping; occurrence checkpoint abandoned before storage",
+            None,
             || {
                 let (command, runtime, issuer) = (command.clone(), runtime.clone(), issuer.clone());
                 Box::new(
@@ -191,8 +205,10 @@ impl TaskEngine {
         command.validate()?;
         self.owner_checkpoint_retrying::<_, PolicyUnconfirmed>(
             "Policy checkpoint",
+            "the exact receipt",
             |store| &store.automation_policy_checkpoints,
             "Coordinator is stopping; policy checkpoint abandoned before storage",
+            None,
             || {
                 let (command, candidate, runtime) =
                     (command.clone(), candidate.clone(), runtime.clone());
@@ -229,15 +245,41 @@ impl TaskEngine {
         .await
     }
 
-    /// Owner automation checkpoints wait their turn like the synchronous calls
-    /// they replace: an attempt not observed before its write began (or refused
-    /// as busy before any check) wrote nothing and is retried with backoff
-    /// until the coordinator stops. Each attempt is awaited to its bounded end.
+    /// An interpreter delivery intent on its own native slots, with the same
+    /// retry and outcome rules as [`Self::occurrence_checkpoint_before`],
+    /// never past the original interpreter deadline `until`.
+    pub(crate) async fn interpreter_delivery_before<T: Send + 'static>(
+        &self,
+        until: Instant,
+        attempt: impl Fn() -> NativeWrite<T>,
+    ) -> Result<T> {
+        self.owner_checkpoint_retrying::<_, InterpreterDeliveryUnconfirmed>(
+            "Interpreter delivery intent",
+            "the request and its interpreter attempt",
+            |store| &store.interpreter_deliveries,
+            "Coordinator is stopping; interpreter delivery intent abandoned before storage",
+            Some((
+                until,
+                "Original interpreter deadline reached before the delivery intent was observed; nothing was sent",
+            )),
+            attempt,
+        )
+        .await
+    }
+
+    /// Owner automation and interpreter delivery checkpoints wait their turn
+    /// like the synchronous calls they replace: an attempt not observed before
+    /// its write began (or refused as busy before any check) wrote nothing and
+    /// is retried with backoff until the coordinator stops or the optional end
+    /// `until` is reached. Each attempt is bounded by that end and awaited to
+    /// its own bounded end.
     async fn owner_checkpoint_retrying<T, M>(
         &self,
         label: &'static str,
+        inspect: &'static str,
         queue: fn(&JobStore) -> &Queue,
         stopping: &'static str,
+        until: Option<(Instant, &'static str)>,
         attempt: impl Fn() -> NativeWrite<T>,
     ) -> Result<T>
     where
@@ -246,15 +288,18 @@ impl TaskEngine {
     {
         let mut stop = self.shutdown_receiver();
         let mut backoff = std::time::Duration::from_millis(20);
+        // An overall end, if any, bounds each attempt's own deadline, so every
+        // attempt is still awaited to its bounded end and classified.
+        let end = until.map(|(end, _)| end);
         loop {
+            let bound = Instant::now() + std::time::Duration::from_secs(15);
             let outcome = self
                 .tracking_write_before::<_, M>(
                     label,
-                    // These commands have exact receipts, not requests.
-                    "the exact receipt",
+                    inspect,
                     queue,
                     // Covers the wait for the journal and the write itself.
-                    Instant::now() + std::time::Duration::from_secs(15),
+                    end.map_or(bound, |end| end.min(bound)),
                     attempt(),
                 )
                 .await;
@@ -267,6 +312,14 @@ impl TaskEngine {
             if *stop.borrow() {
                 anyhow::bail!(stopping);
             }
+            let mut pause = backoff;
+            if let Some((end, ended)) = until {
+                let now = Instant::now();
+                if now >= end {
+                    anyhow::bail!(ended);
+                }
+                pause = pause.min(end - now);
+            }
             tokio::select! {
                 biased;
                 changed = stop.changed() => {
@@ -274,7 +327,7 @@ impl TaskEngine {
                         anyhow::bail!(stopping)
                     }
                 }
-                _ = tokio::time::sleep(backoff) => {}
+                _ = tokio::time::sleep(pause) => {}
             }
             backoff = (backoff * 2).min(std::time::Duration::from_secs(1));
         }

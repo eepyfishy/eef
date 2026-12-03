@@ -3,6 +3,30 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Interpreter exchange journal access off the async worker: source verification pending
+
+During a network interpreter exchange, the continuation currency check, the delivery intent
+and the stop record touched the journal synchronously on the coordinator's async worker. The
+currency check now runs on the bounded native journal readers; its first attempt still
+answers while the coordinator stops, a busy journal is retried but never past the original
+interpreter deadline, and the saved-settings generation is checked there after the read, as
+before: no settings fence is held across the journal wait. The delivery intent runs on its
+own two native write slots; like the synchronous call it replaces, a busy journal or a full
+queue waits its turn, retried until the coordinator stops or the original deadline is
+reached, and every attempt is bounded by that deadline and awaited to its end. An abandoned
+attempt rechecks once it holds the journal and runs no scan. The settings fence is rechecked
+by generation inside that write, just before its commit, and no new delivery intent is
+written once the coordinator stops. The participants' freshness is checked inside that
+write, so an attempt that waited past it is refused. A refusal before the write sends
+nothing. As before, an intent that was saved but not sent (a lost observation after the
+write began, or a job Stop found after it) sends nothing and is retired as interrupted with
+the continuation. The stop intent and the stop observation run on a blocking worker; the
+intent is still saved before the one stop send and the observation after it. The ordering of
+the journal and the settings fence is unchanged. Still synchronous on the async worker: the
+exchange's reservation, its not-sent/report/retirement records and the continuation's own
+checks. No new test: the existing store tests cover the same checks, now reached by the
+continuation's identity. Fresh full hosted verification is required.
+
 ## Automation policy command off the async worker: source verification pending
 
 `eef automation-policies` read its receipt, the definition and Show or List views, and wrote
