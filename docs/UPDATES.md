@@ -155,8 +155,11 @@ the bounded payload and check bundle metadata on a native worker after transfer.
 The existing exclusive installation lock still admits one updater per
 installation across processes. Native preparation and its result own that lock;
 cancelling observation cannot admit another updater while native work or staging
-cleanup continues. An unobserved prepared result cleans staging before releasing
-its lock. Preparation never publishes a version or changes selectors. A successful
+cleanup continues. Dropping an unobserved prepared result attempts staging
+cleanup before releasing its lock. Cleanup can fail, for example when a file is
+locked, and leave unselected incoming files behind. Cancellation does not confirm
+successful removal; this change adds no cleanup receipt or automatic retry.
+Preparation never publishes a version or changes selectors. A successful
 result keeps the same installation lock until the existing final permission check
 and selector activation finish. Independent installations retain their existing
 update behavior; no new global quota or automatic retry is introduced.
