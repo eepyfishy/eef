@@ -603,12 +603,31 @@ impl NodeService {
     pub async fn observe_update_feed(&self, url: &str) -> Result<crate::updater::UpdateCheck> {
         let result =
             crate::updater::check(url, crate::VERSION, std::time::Duration::from_secs(30)).await;
-        self.live.lock().unwrap()["update"] = match &result {
+        let mut live = self.live.lock().unwrap();
+        // A staged update stays visible until the restart: a later feed check
+        // replaces the check fields, never the staged version and restart hints.
+        let staged = live["pending_restart"] == true;
+        let installed = live["update"].get("installed_version").cloned();
+        let restart = live["update"].get("restart_required").cloned();
+        live["update"] = match &result {
             Ok(check) => json!(check),
             Err(_) => {
                 json!({"current_version":crate::VERSION,"update_available":false,"check_unconfirmed":true})
             }
         };
+        if staged {
+            if let Some(installed) = installed {
+                // The feed's version is already staged; only a restart is left.
+                if live["update"]["latest_version"] == installed {
+                    live["update"]["update_available"] = json!(false);
+                }
+                live["update"]["installed_version"] = installed;
+            }
+            if let Some(restart) = restart {
+                live["update"]["restart_required"] = restart;
+            }
+        }
+        drop(live);
         result
     }
 

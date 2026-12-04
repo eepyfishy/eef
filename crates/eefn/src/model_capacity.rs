@@ -152,11 +152,10 @@ pub(super) async fn report(service: Arc<NodeService>) -> Result<Value> {
     let slots = SLOTS.get_or_init(|| Arc::new(Semaphore::new(1))).clone();
     on_worker(slots, move || {
         let config = service.read_config()?;
-        let bundled: Value =
-            serde_json::from_str(include_str!("../../../config/model-catalog.json"))?;
-        let catalog = config.get("model_catalog").unwrap_or(&bundled);
+        // The same catalog selection as install-plan and inventory.
+        let catalog = crate::model_manager::catalog(&config);
         let sample = Sample::collect(&service.model_directory());
-        assess(catalog, sample, crate::protocol::now_ms())
+        assess(&catalog, sample, crate::protocol::now_ms())
     })
     .await
 }

@@ -91,5 +91,31 @@ async fn successful_remote_feed_apply_records_staged_version_and_restart_hints_o
         "Running version remains distinct from the staged update"
     );
     assert_eq!(std::fs::read(config_path).unwrap(), saved);
-    assert_eq!(std::fs::read(feed).unwrap(), feed_before);
+    assert_eq!(std::fs::read(&feed).unwrap(), feed_before);
+
+    // A later feed check keeps the staged version and restart hints, and does
+    // not offer the already staged version again.
+    let check = service
+        .observe_update_feed(feed.to_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(check.latest_version, "99.0.0");
+    let live = service.live.lock().unwrap().clone();
+    assert_eq!(live["pending_restart"], true);
+    assert_eq!(live["update"]["installed_version"], "99.0.0");
+    assert_eq!(live["update"]["restart_required"], true);
+    assert_eq!(live["update"]["latest_version"], "99.0.0");
+    assert_eq!(live["update"]["update_available"], false);
+    // A failed check keeps them too.
+    std::fs::write(&feed, b"not a feed").unwrap();
+    assert!(
+        service
+            .observe_update_feed(feed.to_str().unwrap())
+            .await
+            .is_err()
+    );
+    let live = service.live.lock().unwrap().clone();
+    assert_eq!(live["update"]["check_unconfirmed"], true);
+    assert_eq!(live["update"]["installed_version"], "99.0.0");
+    assert_eq!(live["update"]["restart_required"], true);
 }
