@@ -1511,6 +1511,8 @@ async fn delivery_intent_and_currency_wait_for_the_journal_without_blocking_the_
         .retire_interpreter_continuation(reserved.id(), &reserved.record.binding_sha256)
         .unwrap();
     assert_eq!(f.model.calls.load(Ordering::SeqCst), 0);
+    // The journal retires only once this test's store handle is gone.
+    drop(store);
     f.close().await;
 }
 
@@ -1572,5 +1574,7 @@ async fn a_settings_save_while_the_delivery_intent_waits_is_not_blocked_and_refu
         .retire_interpreter_continuation(reserved.id(), &reserved.record.binding_sha256)
         .unwrap();
     assert_eq!(f.model.calls.load(Ordering::SeqCst), 0);
+    // The journal retires only once this test's store handle is gone.
+    drop(store);
     f.close().await;
 }
