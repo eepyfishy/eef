@@ -1614,7 +1614,7 @@ async fn the_reservation_waits_for_the_journal_off_the_async_worker_and_a_settin
     // is not blocked by it, and that reservation then commits nothing.
     let second = f.task("initial").await;
     let job = second.snapshot.job_id.clone();
-    let slots = store.interpreter_deliveries_available();
+    let slots = store.interpreter_reservations_available();
     let (release, holder) = hold_journal(store.clone());
     let (runtime, pin) = (f.runtime().clone(), f.pin.clone());
     let pending = tokio::spawn(async move {
@@ -1623,7 +1623,7 @@ async fn the_reservation_waits_for_the_journal_off_the_async_worker_and_a_settin
             .await
     });
     tokio::time::timeout(Duration::from_secs(5), async {
-        while store.interpreter_deliveries_available() == slots && !pending.is_finished() {
+        while store.interpreter_reservations_available() == slots && !pending.is_finished() {
             tokio::task::yield_now().await;
         }
     })

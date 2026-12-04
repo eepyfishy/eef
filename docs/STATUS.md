@@ -6,14 +6,16 @@ verification boundaries at their own checkpoint, not claims about later code.
 ## Interpreter reservation off the async worker: source verification pending
 
 The interpreter exchange's reservation was the last journal write of the exchange made
-synchronously on the coordinator's async worker. It now runs on the interpreter checkpoint's
-two native write slots, shared with the delivery intent. Like the synchronous call it
-replaces, a busy journal or a full queue waits its turn until the coordinator stops; no new
-reservation commits once it stops. The saved-settings generation is rechecked inside the write
-and no settings fence is held across the journal wait. Retained-receipt reuse never enters the
-write. A refusal before the write commits nothing; a reservation whose write began but whose
-outcome was not observed is reported as unconfirmed, nothing is sent, the same source is
-reported from history, and the journal marks it not sent when it is next opened. The other
+synchronously on the coordinator's async worker. It now runs on its own two native write
+slots, separate from the delivery intent's. A busy journal or a full queue waits its turn,
+retried until the coordinator stops (an attempt already submitted is awaited to its own
+15-second bound), and no new reservation commits once it stops. An abandoned attempt runs no
+scan once it holds the journal. The saved-settings generation is rechecked inside the write and
+no settings fence is held across the journal wait, so any saved-settings write during that wait
+refuses the reservation, as before. Retained-receipt reuse never enters the write. A refusal
+before the write commits nothing. A reservation saved after its caller stopped observing is
+reported as unconfirmed, nothing is sent, and it is marked not sent in the same native job; if
+that fails, the journal marks it not sent when it is next opened. The other
 exchange records were already off the async worker: the report checkpoint runs on the gateway's
 blocking report workers, retirement on the bounded finalizer, and the continuation's own checks
 are in memory. A new single-threaded runtime test holds the journal: the reservation waits while

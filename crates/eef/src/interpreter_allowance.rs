@@ -597,11 +597,13 @@ impl crate::Runtime {
             &permit,
             "Interpreter authentication changed before reservation",
         )?;
-        // The write runs on the interpreter checkpoint's native slots, never
-        // this async worker, waiting its turn while the journal is busy until
-        // the coordinator stops. The settings fence is not held across the
-        // journal wait: the new reservation commits only if no saved-settings
-        // write began since. Retained-receipt reuse never enters the write.
+        // The write runs on the reservation's own native slots, never this
+        // async worker, waiting its turn while the journal is busy until the
+        // coordinator stops; no new reservation commits once it stops. The
+        // settings fence is not held across the journal wait: the reservation
+        // commits only if no saved-settings write began since. Retained-receipt
+        // reuse never enters the write. A reservation saved after its caller
+        // stopped observing is marked not sent in the same native job.
         let (task, permit) = (std::sync::Arc::new(task), std::sync::Arc::new(permit));
         let (runtime, config) = (self.runtime_id().to_owned(), self.config.clone());
         // Boxed so the retry state is not embedded in the exchange future.
@@ -614,12 +616,13 @@ impl crate::Runtime {
                       before_write: &dyn Fn() -> Result<()>| {
                     current()?;
                     let stopping = engine.shutdown_receiver();
-                    engine.store.reserve_interpreter_allowance_fenced(
+                    let reservation = engine.store.reserve_interpreter_allowance_fenced(
                         (*task).clone(),
                         &pin,
                         &permit,
                         &runtime,
                         maximum_execution_ms,
+                        &|| current().is_ok(),
                         &|commit: &mut dyn FnMut() -> Result<()>| {
                             config.unchanged_since(generation, || {
                                 // No new reservation once the coordinator stops.
@@ -631,7 +634,25 @@ impl crate::Runtime {
                                 commit()
                             })
                         },
-                    )
+                    )?;
+                    if let (Reservation::New(reserved), Err(ended)) = (&reservation, current()) {
+                        // Nobody will continue this reservation: retire it now
+                        // so it holds no allowance slot or source claim.
+                        return Err(match engine
+                            .store
+                            .retire_interpreter_continuation(
+                                reserved.id(),
+                                &reserved.record.binding_sha256,
+                            ) {
+                            Ok(_) => ended.context(
+                                "Interpreter reservation saved after its caller left; marked not sent",
+                            ),
+                            Err(error) => ended.context(format!(
+                                "Interpreter reservation saved after its caller left and could not be marked not sent ({error:#}); it is marked when the journal is next opened"
+                            )),
+                        });
+                    }
+                    Ok(reservation)
                 },
             )
         }))

@@ -80,8 +80,9 @@ impl std::fmt::Display for InterpreterDeliveryUnconfirmed {
 impl std::error::Error for InterpreterDeliveryUnconfirmed {}
 
 /// An interpreter reservation was entered but its outcome was not observed.
-/// Nothing is sent; a saved reservation is marked not sent when the journal
-/// is next opened, and the same source is reported from history meanwhile.
+/// Nothing is sent. A reservation saved after its caller stopped observing is
+/// marked not sent in the same native job; if that fails, it is marked not
+/// sent when the journal is next opened.
 #[derive(Debug, Default)]
 pub(crate) struct InterpreterReservationUnconfirmed;
 impl std::fmt::Display for InterpreterReservationUnconfirmed {
@@ -279,9 +280,10 @@ impl TaskEngine {
         .await
     }
 
-    /// An interpreter reservation on the same native slots as the delivery
-    /// intent, with the same retry and outcome rules, ended only when the
-    /// coordinator stops, like the synchronous call it replaces.
+    /// An interpreter reservation on its own native slots, with the same
+    /// retry and outcome rules as the delivery intent. Waiting for a busy
+    /// journal is retried until the coordinator stops; an attempt already
+    /// submitted is still awaited to its own bounded end.
     pub(crate) async fn interpreter_reservation_before<T: Send + 'static>(
         &self,
         attempt: impl Fn() -> NativeWrite<T>,
@@ -289,7 +291,7 @@ impl TaskEngine {
         self.owner_checkpoint_retrying::<_, InterpreterReservationUnconfirmed>(
             "Interpreter reservation",
             "the request and its interpreter attempt",
-            |store| &store.interpreter_deliveries,
+            |store| &store.interpreter_reservations,
             "Coordinator is stopping; interpreter reservation abandoned before storage",
             None,
             attempt,
@@ -553,6 +555,9 @@ impl super::super::JobStore {
     }
     pub(crate) fn occurrence_checkpoints_available(&self) -> usize {
         self.occurrence_checkpoints.slots.available_permits()
+    }
+    pub(crate) fn interpreter_reservations_available(&self) -> usize {
+        self.interpreter_reservations.slots.available_permits()
     }
     pub(crate) fn interpreter_deliveries_available(&self) -> usize {
         self.interpreter_deliveries.slots.available_permits()

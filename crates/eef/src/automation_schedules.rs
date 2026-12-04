@@ -1744,6 +1744,8 @@ mod tests {
             automation_policy_checkpoints:
                 super::job_finalizations::Queue::for_automation_policy_checkpoints(),
             interpreter_deliveries: super::job_finalizations::Queue::for_interpreter_deliveries(),
+            interpreter_reservations: super::job_finalizations::Queue::for_interpreter_reservations(
+            ),
             interpreter_checkpoints: super::job_finalizations::Queue::for_interpreter_checkpoints(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         };

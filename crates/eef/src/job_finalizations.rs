@@ -170,9 +170,14 @@ impl Queue {
         // Occurrence reservation/archive cannot consume driver or Stop slots.
         Self::with_capacity(2)
     }
+    pub(super) fn for_interpreter_reservations() -> Self {
+        // Reservations waiting on a busy journal cannot take the delivery
+        // intent's slots, which have the original deadline to meet.
+        Self::with_capacity(2)
+    }
     pub(super) fn for_interpreter_deliveries() -> Self {
-        // The reservation and delivery intent before an interpreter send
-        // cannot consume result, recovery, claim or Stop slots.
+        // A delivery intent before an interpreter send cannot consume result,
+        // recovery, claim, reservation or Stop slots.
         Self::with_capacity(2)
     }
     pub(super) fn for_automation_policy_checkpoints() -> Self {

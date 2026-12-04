@@ -525,11 +525,14 @@ impl JobStore {
             permit,
             runtime,
             maximum_execution_ms,
+            &|| true,
             &|commit: &mut dyn FnMut() -> Result<()>| commit(),
         )
     }
     /// The new reservation commits only inside `fence`; a refusal there rolls
-    /// the whole transaction back. Retained-receipt reuse never calls it.
+    /// the whole transaction back. Retained-receipt reuse never calls it. An
+    /// abandoned attempt (`current` false once the journal is held) runs no scan.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn reserve_interpreter_allowance_fenced(
         &self,
         task: Task,
@@ -537,6 +540,7 @@ impl JobStore {
         permit: &Permit,
         runtime: &str,
         maximum_execution_ms: Option<u64>,
+        current: &dyn Fn() -> bool,
         fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<Reservation> {
         if maximum_execution_ms.is_some_and(|v| !(1..=eefn::grants::MAX_DURATION_MS).contains(&v)) {
@@ -545,6 +549,10 @@ impl JobStore {
         task.validate()?;
         eefn::interpreter_policy::uuid(runtime)?;
         let mut connection = self.connection.lock().expect("job journal");
+        ensure!(
+            current(),
+            "Interpreter reservation abandoned before its scan"
+        );
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let (records, accounts) = snapshot(&transaction)?;
