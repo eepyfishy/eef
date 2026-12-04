@@ -3,7 +3,39 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
-## Scheduled trigger launch checkpoints off the async worker: source verification pending
+## Lost trigger launch interruption off the async worker: source verification pending
+
+When a scheduled trigger's launch task was lost (it panicked), the timer interrupted every
+schedule still launching, including healthy launches, as launch_failed with synchronous
+journal writes on its async loop. The timer now keeps each launch task's schedule and trigger
+by task ID, so a lost task interrupts only its own trigger, and only while that exact trigger
+is still in flight and its launch has not started (a schedule that settled or claimed a new
+trigger meanwhile is left alone; a started launch is left to the timer's poll, which settles
+it or interrupts it as job_unresolved from its job). The interruption is a fenced native
+write on the trigger failure record slots, run as its own task in the timer's launch set; the
+schedule stays marked as launching until that record is observed, so the timer's poll does not
+act on it meanwhile. A lost record task is logged and not repeated.
+
+The ten-second limit on a failed launch's refusal or interruption record (from `a5f5662`) is
+removed: an attempt still waiting for the journal at that limit wrote nothing, so a refusal
+could be lost and the schedule later interrupted as job_unresolved. Like the synchronous
+writes they replaced, these records (and the lost-launch record) now wait for a busy
+journal, retried until the coordinator stops; the first attempt still runs after the shutdown
+signal. A launch start that is interrupted right after its commit (caller gone or shutdown)
+is still reported as unconfirmed, though its interruption was saved. If the timer
+itself closes first, the record task is dropped with the other launch tasks and the timer's
+close interrupts the schedule as shutdown instead. A new runtime test shows that the record
+leaves a settled schedule, a newer trigger and a started launch untouched and interrupts its
+own trigger once, after shutdown begins, on the failure slots. The timer branch itself (a panicking launch
+task) has no dedicated test.
+
+The eef node test `bounded_final_wait_keeps_control_responsive_and_cannot_restore_execution`
+failed once on a hosted Windows runner (core 47403529501, first round): its helper waited
+five seconds for the eventual unknown state after releasing the held journal. That wait is
+a fallback for an eventual state, not a latency check, and is now thirty seconds. No race in
+the code under test was found. Fresh full hosted verification is required.
+
+## Scheduled trigger launch checkpoints off the async worker: hosted verification passed
 
 A scheduled trigger's launch start, its refusal before launch and its interruption after a
 failed or timed-out launch were synchronous journal writes on the coordinator's async worker
@@ -32,10 +64,11 @@ nothing when abandoned before its query or refused in its fence, that a failure 
 launch start is the refusal (saved once) and after it only the interruption; a new
 single-threaded runtime test holds the journal and shows that the launch start waits on its
 own slot without blocking the runtime, and that after shutdown no launch starts while the
-failure record is still saved. The timer's job_unresolved and lost-task interruptions remain
-synchronous. Fresh full hosted verification is required.
+failure record is still saved. The timer's job_unresolved interruption already runs on its
+blocking poll worker; its lost-task interruption remained synchronous. Source `a5f5662`: core
+47431054321 (2156/2126/2051/2051) and apps 47431057044 passed. Not physical or stable acceptance.
 
-## Time limit for the interpreter stop records: source verification pending
+## Time limit for the interpreter stop records: hosted verification passed
 
 When an interpreter exchange fails, its stop intent and stop observation were already written
 on a blocking worker, but the exchange waited for each without limit while the journal stayed
@@ -56,7 +89,8 @@ stays busy) may not yet show a late stop. A new single-threaded runtime test hol
 the journal: the stop intent of a reservation waits while a timer keeps firing, ends at the
 limit as unconfirmed, and once the journal is released the follow-up still marks the
 never-sent reservation not sent. The delivered-record follow-up send has no dedicated test.
-Fresh full hosted verification is required.
+Source `e603479`: core 47430110499 (2154/2124/2049/2049) and apps 47430113161 passed. Not
+physical or stable acceptance.
 
 ## Interpreter reservation off the async worker: hosted verification passed
 

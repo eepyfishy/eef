@@ -1126,6 +1126,7 @@ impl JobStore {
         &self,
         id: &str,
         reason: &str,
+        unstarted_only: bool,
         observed: &dyn Fn() -> Result<()>,
         fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<Schedule> {
@@ -1134,7 +1135,10 @@ impl JobStore {
         validate_all(&connection)?;
         let t = read_trigger(&connection, id)?.context("Trigger missing")?;
         let mut s = read_schedule(&connection, &t.schedule_id)?.context("Schedule missing")?;
-        if s.state == State::InFlight && s.active_trigger.as_deref() == Some(id) {
+        if s.state == State::InFlight
+            && s.active_trigger.as_deref() == Some(id)
+            && !(unstarted_only && s.launch_started_at_ms.is_some())
+        {
             interrupted(&mut s, reason, eefn::protocol::now_ms())?;
             let tx = connection.unchecked_transaction()?;
             save_schedule(self, &tx, &mut s, false)?;
@@ -2521,7 +2525,7 @@ mod tests {
                 .unwrap_err();
             assert!(format!("{failed:#}").contains(expected));
             let interrupt = store
-                .trigger_interrupt_at(&t.id, "launch_failed", observed, fence)
+                .trigger_interrupt_at(&t.id, "launch_failed", false, observed, fence)
                 .unwrap_err();
             assert!(format!("{interrupt:#}").contains(expected));
             assert_eq!(store.schedule_get(&s.id).unwrap(), before);
@@ -2555,7 +2559,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .trigger_interrupt_at(&t.id, "launch_failed", &ok, &commit)
+                .trigger_interrupt_at(&t.id, "launch_failed", false, &ok, &commit)
                 .unwrap(),
             refused
         );
@@ -2599,11 +2603,50 @@ mod tests {
         );
         assert_eq!(
             store
-                .trigger_interrupt_at(&t.id, "other", &ok, &commit)
+                .trigger_interrupt_at(&t.id, "other", false, &ok, &commit)
                 .unwrap(),
             failed
         );
         assert_eq!(store.schedule_get(&s.id).unwrap(), failed);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_lost_launch_interrupts_only_its_own_trigger_on_the_failure_slots() {
+        let store = JobStore::in_memory().unwrap();
+        let (engine, source, p, s) = fixture(store.clone());
+        let first = claim(&store, &p, &s);
+        // A record for a trigger no longer in flight writes nothing.
+        let job = fresh(&engine, &source, &first);
+        engine.cancel(&job.plan_id).unwrap();
+        let waiting = store
+            .schedule_settle(&s.id, &p.runtime_id, &p.issuer_id, first.claimed_at_ms + 2)
+            .unwrap();
+        engine.record_lost_launch(&first.id).await.unwrap();
+        assert_eq!(store.schedule_get(&s.id).unwrap(), waiting);
+        let second = claim(&store, &p, &waiting);
+        let inflight = store.schedule_get(&s.id).unwrap();
+        engine.record_lost_launch(&first.id).await.unwrap();
+        assert_eq!(store.schedule_get(&s.id).unwrap(), inflight);
+        // Its own trigger is interrupted, also after the shutdown signal, once.
+        engine.begin_shutdown();
+        engine.record_lost_launch(&second.id).await.unwrap();
+        let lost = store.schedule_get(&s.id).unwrap();
+        assert_eq!(lost.state, State::Interrupted);
+        assert_eq!(lost.reason.as_deref(), Some("launch_failed"));
+        engine.record_lost_launch(&second.id).await.unwrap();
+        assert_eq!(store.schedule_get(&s.id).unwrap(), lost);
+        assert_eq!(store.trigger_failures_available(), 2);
+
+        // A launch that already started is left to the timer's poll.
+        let store = JobStore::in_memory().unwrap();
+        let (engine, _source, p, s) = fixture(store.clone());
+        let t = claim(&store, &p, &s);
+        store
+            .trigger_begin_launch_clock(&t.id, &p.runtime_id, || t.claimed_at_ms + 1)
+            .unwrap();
+        let started = store.schedule_get(&s.id).unwrap();
+        engine.record_lost_launch(&t.id).await.unwrap();
+        assert_eq!(store.schedule_get(&s.id).unwrap(), started);
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -421,30 +421,72 @@ impl TimerManager {
         Ok(tokio::spawn(async move {
             let mut pending = tokio::task::JoinSet::<(String, Result<serde_json::Value>)>::new();
             let mut launching = BTreeSet::<String>::new();
+            let mut tasks = std::collections::HashMap::<tokio::task::Id, LaunchTask>::new();
             let mut observed_clock_epoch = manager.clock_epoch.load(Ordering::SeqCst);
             loop {
                 tokio::time::sleep(manager.poll).await;
                 if manager.closing.load(Ordering::SeqCst) {
                     break;
                 }
-                while let Some(outcome) = pending.try_join_next() {
+                while let Some(outcome) = pending.try_join_next_with_id() {
+                    let task = match &outcome {
+                        Ok((task, _)) => *task,
+                        Err(error) => error.id(),
+                    };
+                    let owner = tasks.remove(&task);
                     match outcome {
-                        Ok((id, outcome)) => {
+                        Ok((_, (id, outcome))) => {
                             launching.remove(&id);
                             if let Err(error) = outcome {
                                 tracing::warn!(schedule_id=%id,%error,"Automatic launch stopped for inspection");
                             }
                         }
-                        Err(error) => {
-                            tracing::warn!(%error,"Automatic launch task lost; no continuation");
-                            for id in &launching {
-                                let _ = runtime
-                                    .engine
-                                    .store
-                                    .schedule_interrupt_now(id, "launch_failed");
+                        Err(error) => match owner {
+                            // A lost launch task interrupts only its own trigger, off
+                            // the async worker on the failure record slots; the
+                            // schedule stays launching until that record is observed.
+                            Some(LaunchTask {
+                                schedule,
+                                trigger,
+                                record: false,
+                            }) => {
+                                tracing::warn!(schedule_id=%schedule,%error,"Automatic launch task lost; no continuation");
+                                let worker = runtime.clone();
+                                let (id, lost_trigger) = (schedule.clone(), trigger.clone());
+                                let handle = pending.spawn(async move {
+                                    let lost = anyhow::anyhow!(
+                                        "Automatic launch task lost; its trigger is interrupted as launch_failed if still in flight, no continuation"
+                                    );
+                                    let result = match worker.engine.record_lost_launch(&lost_trigger).await {
+                                        Ok(()) => Err(lost),
+                                        Err(record) => Err(lost.context(format!(
+                                            "Automatic launch task lost; interruption unconfirmed ({record:#})"
+                                        ))),
+                                    };
+                                    (id, result)
+                                });
+                                tasks.insert(
+                                    handle.id(),
+                                    LaunchTask {
+                                        schedule,
+                                        trigger,
+                                        record: true,
+                                    },
+                                );
                             }
-                            launching.clear();
-                        }
+                            // A lost record task is not repeated.
+                            Some(LaunchTask {
+                                schedule,
+                                record: true,
+                                ..
+                            }) => {
+                                launching.remove(&schedule);
+                                tracing::warn!(schedule_id=%schedule,%error,"Lost launch record task lost; inspect the schedule, no retry");
+                            }
+                            None => {
+                                tracing::warn!(%error,"Automatic launch task lost without an owner; no continuation");
+                            }
+                        },
                     }
                 }
                 // Journal/lock processing is not an OS clock/suspend sample.
@@ -474,7 +516,12 @@ impl TimerManager {
                             launching.insert(id.clone());
                             let worker = runtime.clone();
                             let timeout = manager.timeout;
-                            pending.spawn(async move {
+                            let owner = LaunchTask {
+                                schedule: id.clone(),
+                                trigger: trigger.id.clone(),
+                                record: false,
+                            };
+                            let handle = pending.spawn(async move {
                                 // Only the launch step is under the timeout. Its journal
                                 // reads come first, separately bounded, and the report of
                                 // an already decided launch is read after it, so neither a
@@ -489,6 +536,7 @@ impl TimerManager {
                                 };
                                 (id,result)
                             });
+                            tasks.insert(handle.id(), owner);
                         }
                         Ok(_) => {}
                         Err(error) => {
@@ -503,6 +551,13 @@ impl TimerManager {
             pending.shutdown().await;
         }))
     }
+}
+/// The schedule and trigger a timer launch task (or its lost-launch record)
+/// serves, kept by task ID so a lost task interrupts only its own trigger.
+struct LaunchTask {
+    schedule: String,
+    trigger: String,
+    record: bool,
 }
 fn clock_discontinuity(before: u64, now: u64, elapsed: u64, poll: u64) -> bool {
     now < before

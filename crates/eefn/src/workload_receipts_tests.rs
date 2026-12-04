@@ -171,7 +171,9 @@ pub(super) async fn consume(ledger: &Arc<GrantLedger>, d: Definition) -> Result<
         .await
 }
 async fn wait_unknown(ledger: &GrantLedger, definition: &Definition) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    // A finite fallback for an eventual state, not a latency check: a loaded
+    // hosted Windows runner once took longer than five seconds to save it.
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if ledger.final_slots.available_permits() == 1 {
                 let receipt = ledger

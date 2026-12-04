@@ -27,10 +27,6 @@ pub(crate) struct LaunchSource {
     )>,
 }
 
-/// How long a failed launch's record is observed before it is reported
-/// unconfirmed; the record itself is not cancelled when the limit ends.
-const FAILURE_RECORD_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
-
 fn owns_fresh_admission(schedule: &Schedule, trigger: &str, runtime: &str) -> bool {
     schedule.launch_started_at_ms.is_none()
         && schedule.active_trigger.as_deref() == Some(trigger)
@@ -374,11 +370,48 @@ impl crate::task::TaskEngine {
         .await
     }
 
+    /// Interrupts the trigger whose launch task was lost (panicked), as
+    /// launch_failed, only while that exact trigger is still in flight and its
+    /// launch has not started (a started launch is left to the timer's poll,
+    /// which settles or interrupts it from its job), on the failure record
+    /// slots, waiting like [`Self::record_trigger_launch_failure`].
+    pub(crate) async fn record_lost_launch(&self, trigger: &str) -> Result<()> {
+        let id = trigger.to_owned();
+        Box::pin(
+            self.trigger_failure_record_before("Lost trigger launch record", None, || {
+                let id = id.clone();
+                Box::new(
+                    move |engine: &crate::task::TaskEngine,
+                          current: &dyn Fn() -> Result<()>,
+                          before_write: &dyn Fn() -> Result<()>| {
+                        current()?;
+                        engine
+                            .store
+                            .trigger_interrupt_at(
+                                &id,
+                                "launch_failed",
+                                true,
+                                current,
+                                &|commit: &mut dyn FnMut() -> Result<()>| {
+                                    before_write()?;
+                                    commit()
+                                },
+                            )
+                            .map(|_| ())
+                    },
+                )
+            }),
+        )
+        .await
+    }
+
     /// Records a failed launch as interrupted, with the refusal before launch
     /// when `refusal` asks and it still applies, on its own failure record
-    /// slots (a launch start waiting on a busy journal cannot take them). It is observed for at most [`FAILURE_RECORD_LIMIT`]; a record
-    /// still running then is not cancelled, and a busy journal is retried until
-    /// that limit or until the coordinator stops.
+    /// slots (a launch start waiting on a busy journal cannot take them). Like
+    /// the synchronous write it replaces, it waits for a busy journal: an
+    /// attempt not observed before its write began is retried until the
+    /// coordinator stops (its first attempt still runs after the shutdown
+    /// signal), so a refusal is not lost to a time limit.
     pub(crate) async fn record_trigger_launch_failure(
         &self,
         id: &str,
@@ -386,14 +419,8 @@ impl crate::task::TaskEngine {
         refusal: bool,
     ) -> Result<()> {
         let (id, runtime) = (id.to_owned(), runtime.to_owned());
-        let until = tokio::time::Instant::now() + FAILURE_RECORD_LIMIT;
-        Box::pin(self.trigger_failure_record_before(
-            "Trigger launch failure record",
-            Some((
-                until,
-                "Trigger launch failure record not observed within its time limit",
-            )),
-            || {
+        Box::pin(
+            self.trigger_failure_record_before("Trigger launch failure record", None, || {
                 let (id, runtime) = (id.clone(), runtime.clone());
                 Box::new(
                     move |engine: &crate::task::TaskEngine,
@@ -418,13 +445,13 @@ impl crate::task::TaskEngine {
                         } else {
                             engine
                                 .store
-                                .trigger_interrupt_at(&id, "launch_failed", current, &fence)
+                                .trigger_interrupt_at(&id, "launch_failed", false, current, &fence)
                                 .map(|_| ())
                         }
                     },
                 )
-            },
-        ))
+            }),
+        )
         .await
     }
 }
