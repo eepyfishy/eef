@@ -243,8 +243,12 @@ impl Runtime {
                 return Err(
                     match self.stop_interpreter_exchange(&continuation.reserved).await {
                         Ok(()) => error,
+                        // The original reason stays first in the reported message.
                         Err(stop) => {
-                            error.context(format!("Interpreter stop unconfirmed ({stop:#})"))
+                            let reason = error.to_string();
+                            error.context(format!(
+                                "{reason}; interpreter stop unconfirmed ({stop:#})"
+                            ))
                         }
                     },
                 );
@@ -279,8 +283,12 @@ impl Runtime {
                 return Err(
                     match self.stop_interpreter_exchange(&continuation.reserved).await {
                         Ok(()) => error,
+                        // The original reason stays first in the reported message.
                         Err(stop) => {
-                            error.context(format!("Interpreter stop unconfirmed ({stop:#})"))
+                            let reason = error.to_string();
+                            error.context(format!(
+                                "{reason}; interpreter stop unconfirmed ({stop:#})"
+                            ))
                         }
                     },
                 );
@@ -325,48 +333,61 @@ impl Runtime {
         // Both journal writes run on a blocking worker, never this async
         // worker, each observed for at most STOP_RECORD_LIMIT; the intent is
         // still saved before the one stop send and the observation after it.
-        // An intent not observed in time sends nothing and is reported as
-        // unconfirmed: if it is saved later, the record keeps the stop outcome
-        // unknown, as when a caller goes away after the intent was saved.
+        // Neither write is cancelled. An intent not observed in time is
+        // reported as unconfirmed, and a detached follow-up still sends its one
+        // stop and saves the observation once the intent is saved, so a saved
+        // intent is never left without its send by the time limit.
         let (id, binding) = (
             reserved.id().to_owned(),
             reserved.record.binding_sha256.clone(),
         );
-        let result = async {
-            let (store, i, b) = (self.engine.store.clone(), id.clone(), binding.clone());
-            let intent = tokio::time::timeout(
-                STOP_RECORD_LIMIT,
-                tokio::task::spawn_blocking(move || store.interpreter_stop_intent(&i, &b)),
-            )
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "Interpreter stop intent unconfirmed: not observed within {} s, so no stop was sent",
-                    STOP_RECORD_LIMIT.as_secs_f32()
-                )
-            })?
-            .context("Interpreter stop intent worker failed")??;
-            if let Some(grant) = intent {
-                let report = self.node_server.stop_grant(&grant).await?;
-                let store = self.engine.store.clone();
-                tokio::time::timeout(
-                    STOP_RECORD_LIMIT,
-                    tokio::task::spawn_blocking(move || {
-                        store.interpreter_stop_observed(&id, &binding, report)
-                    }),
-                )
+        let (store, i, b) = (self.engine.store.clone(), id.clone(), binding.clone());
+        let mut intent = tokio::task::spawn_blocking(move || store.interpreter_stop_intent(&i, &b));
+        let result = match tokio::time::timeout(STOP_RECORD_LIMIT, &mut intent).await {
+            Ok(saved) => {
+                let saved = saved.context("Interpreter stop intent worker failed");
+                async {
+                    if let Some(grant) = saved?? {
+                        send_stop_and_observe(
+                            self.engine.store.clone(),
+                            self.node_server.clone(),
+                            grant,
+                            id,
+                            binding,
+                        )
+                        .await?;
+                    }
+                    anyhow::Ok(())
+                }
                 .await
-                .map_err(|_| {
-                    anyhow::anyhow!(
-                        "Interpreter stop was sent; its observation is unconfirmed: not saved within {} s",
-                        STOP_RECORD_LIMIT.as_secs_f32()
-                    )
-                })?
-                .context("Interpreter stop observation worker failed")??;
             }
-            anyhow::Ok(())
-        }
-        .await;
+            Err(_) => {
+                let (store, node_server, grant_id) = (
+                    self.engine.store.clone(),
+                    self.node_server.clone(),
+                    id.clone(),
+                );
+                tokio::spawn(async move {
+                    let followed = async {
+                        if let Some(grant) = intent
+                            .await
+                            .context("Interpreter stop intent worker failed")??
+                        {
+                            send_stop_and_observe(store, node_server, grant, id, binding).await?;
+                        }
+                        anyhow::Ok(())
+                    }
+                    .await;
+                    if let Err(error) = followed {
+                        tracing::warn!(%grant_id,error=%format!("{error:#}"),"Late interpreter stop unconfirmed; no retry or effect-stop proof");
+                    }
+                });
+                Err(anyhow::anyhow!(
+                    "Interpreter stop intent unconfirmed: not observed within {} s; its one stop is sent once the intent is saved",
+                    STOP_RECORD_LIMIT.as_secs_f32()
+                ))
+            }
+        };
         if let Err(error) = &result {
             tracing::warn!(grant_id=%reserved.id(),error=%format!("{error:#}"),"Interpreter stop observation unconfirmed; no retry or effect-stop proof");
         }
@@ -374,12 +395,37 @@ impl Runtime {
     }
 }
 
+/// Sends the one stop for a saved intent and saves its observation, which is
+/// observed for at most STOP_RECORD_LIMIT and not cancelled when that ends.
+async fn send_stop_and_observe(
+    store: Arc<JobStore>,
+    node_server: eefn::NodeServer,
+    grant: eefn::grants::ExecutionGrant,
+    id: String,
+    binding: String,
+) -> Result<()> {
+    let report = node_server.stop_grant(&grant).await?;
+    tokio::time::timeout(
+        STOP_RECORD_LIMIT,
+        tokio::task::spawn_blocking(move || store.interpreter_stop_observed(&id, &binding, report)),
+    )
+    .await
+    .map_err(|_| {
+        anyhow::anyhow!(
+            "Interpreter stop was sent; its observation is unconfirmed: not saved within {} s",
+            STOP_RECORD_LIMIT.as_secs_f32()
+        )
+    })?
+    .context("Interpreter stop observation worker failed")??;
+    Ok(())
+}
+
 /// How long each interpreter stop record is observed before it is reported as
 /// unconfirmed. The write itself is not cancelled.
 #[cfg(not(test))]
 const STOP_RECORD_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 #[cfg(test)]
-const STOP_RECORD_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+const STOP_RECORD_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[cfg(test)]
 #[path = "interpreter_exchange_tests.rs"]

@@ -5,18 +5,21 @@ verification boundaries at their own checkpoint, not claims about later code.
 
 ## Time limit for the interpreter stop records: source verification pending
 
-When an interpreter exchange fails after its delivery, its stop intent and stop observation
-were already written on a blocking worker, but the exchange waited for each without limit
-while the journal stayed busy. Each record is now observed for at most ten seconds. An intent
-not observed in time sends no stop and is reported as unconfirmed; the write itself is not
-cancelled, so if it is saved later the record keeps the stop outcome unknown, as before when a
-caller left after the intent. A stop observation not saved in time is reported as sent but
-unconfirmed. The exchange's error now carries that unconfirmed stop; after a failed result
-with an unknown receipt the unconfirmed stop is logged and the saved record is reported. A new
-single-threaded runtime test holds the journal: the stop intent waits while a timer keeps
-firing, ends at the limit as unconfirmed with no stop sent, and once the journal is released
-the never-sent reservation is still marked not sent. Fresh full hosted verification is
-required.
+When an interpreter exchange fails, its stop intent and stop observation were already written
+on a blocking worker, but the exchange waited for each without limit while the journal stayed
+busy. Each record is now observed for at most ten seconds and neither write is cancelled. An
+intent not observed in time is reported as unconfirmed, and a detached follow-up still sends
+its one stop and saves the observation once the intent is saved, so the time limit never
+leaves a saved intent without its send. A stop observation not saved in time is reported as
+sent but unconfirmed. The exchange's error keeps its original reason first and adds the
+unconfirmed stop; after a failed result with an unknown receipt the unconfirmed stop is logged
+and the record read then is reported, which may not yet show a late stop. Late writes wait on
+blocking threads while the journal stays busy; new exchanges cannot reach a stop meanwhile,
+because their reservations wait for the same journal. A new single-threaded runtime test holds
+the journal: the stop intent of a reservation waits while a timer keeps firing, ends at the
+limit as unconfirmed, and once the journal is released the follow-up still marks the
+never-sent reservation not sent. The delivered-record follow-up send has no dedicated test.
+Fresh full hosted verification is required.
 
 ## Interpreter reservation off the async worker: source verification pending
 

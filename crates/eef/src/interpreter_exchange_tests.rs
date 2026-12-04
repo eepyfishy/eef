@@ -1666,7 +1666,7 @@ async fn the_reservation_waits_for_the_journal_off_the_async_worker_and_a_settin
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_stop_record_not_observed_in_time_is_reported_unconfirmed_and_sends_nothing() {
+async fn a_stop_intent_not_observed_in_time_is_reported_unconfirmed_and_still_completes() {
     let f = Fixture::new().await;
     let task = f.task("initial").await;
     let parties = f.participants().await;
@@ -1694,14 +1694,15 @@ async fn a_stop_record_not_observed_in_time_is_reported_unconfirmed_and_sends_no
         "{elapsed:?}"
     );
     assert!(
-        format!("{error:#}").contains("unconfirmed")
-            && format!("{error:#}").contains("no stop was sent"),
+        format!("{error:#}").contains("Interpreter stop intent unconfirmed")
+            && format!("{error:#}").contains("not observed within"),
         "{error:#}"
     );
     release.send(()).unwrap();
     holder.join().unwrap();
-    // The intent write itself was not cancelled: once the journal is free it
-    // still marks the never-sent reservation not sent.
+    // The intent write itself was not cancelled: once the journal is free the
+    // detached follow-up still completes it, here marking the never-sent
+    // reservation not sent (a reservation has no stop to send).
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let (records, _) = store.interpreter_allowance_records().unwrap();
