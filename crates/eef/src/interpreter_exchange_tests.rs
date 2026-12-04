@@ -1664,3 +1664,59 @@ async fn the_reservation_waits_for_the_journal_off_the_async_worker_and_a_settin
     drop(store);
     f.close().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_record_not_observed_in_time_is_reported_unconfirmed_and_sends_nothing() {
+    let f = Fixture::new().await;
+    let task = f.task("initial").await;
+    let parties = f.participants().await;
+    let reserved = reserved(&f, &task, &parties).await;
+    let store = f.runtime().engine.store.clone();
+    let (release, holder) = hold_journal(store.clone());
+    let started = tokio::time::Instant::now();
+    let timer = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::Instant::now()
+    });
+    let error = f
+        .runtime()
+        .stop_interpreter_exchange(&reserved)
+        .await
+        .unwrap_err();
+    let elapsed = started.elapsed();
+    // The stop intent waited on its blocking worker, the timer kept firing,
+    // and the wait ended at the time limit with an unconfirmed outcome.
+    let fired = timer.await.unwrap();
+    assert!(fired < started + Duration::from_millis(300));
+    assert!(elapsed >= super::STOP_RECORD_LIMIT, "{elapsed:?}");
+    assert!(
+        elapsed < super::STOP_RECORD_LIMIT + Duration::from_secs(3),
+        "{elapsed:?}"
+    );
+    assert!(
+        format!("{error:#}").contains("unconfirmed")
+            && format!("{error:#}").contains("no stop was sent"),
+        "{error:#}"
+    );
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    // The intent write itself was not cancelled: once the journal is free it
+    // still marks the never-sent reservation not sent.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let (records, _) = store.interpreter_allowance_records().unwrap();
+            if records.iter().any(|r| {
+                r.id() == reserved.id() && r.phase == crate::interpreter_allowance::Phase::NotSent
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the stop intent never finished after the journal was released");
+    assert_eq!(f.model.calls.load(Ordering::SeqCst), 0);
+    // The journal retires only once this test's store handle is gone.
+    drop(store);
+    f.close().await;
+}

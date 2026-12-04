@@ -240,8 +240,14 @@ impl Runtime {
         let reply = match reply {
             Ok(reply) => reply,
             Err(error) => {
-                self.stop_interpreter_exchange(&continuation.reserved).await;
-                return Err(error);
+                return Err(
+                    match self.stop_interpreter_exchange(&continuation.reserved).await {
+                        Ok(()) => error,
+                        Err(stop) => {
+                            error.context(format!("Interpreter stop unconfirmed ({stop:#})"))
+                        }
+                    },
+                );
             }
         };
         let checked = async {
@@ -270,13 +276,21 @@ impl Runtime {
         let (report, mut record) = match checked {
             Ok(checked) => checked,
             Err(error) => {
-                self.stop_interpreter_exchange(&continuation.reserved).await;
-                return Err(error);
+                return Err(
+                    match self.stop_interpreter_exchange(&continuation.reserved).await {
+                        Ok(()) => error,
+                        Err(stop) => {
+                            error.context(format!("Interpreter stop unconfirmed ({stop:#})"))
+                        }
+                    },
+                );
             }
         };
         if !report.success {
             if report.state == eefn::grants::ReceiptState::Unknown {
-                self.stop_interpreter_exchange(&continuation.reserved).await;
+                // An unconfirmed stop is logged; the record read next keeps
+                // whatever stop state was saved.
+                let _ = self.stop_interpreter_exchange(&continuation.reserved).await;
                 record = self.exchanged_record(continuation.reserved.id()).await?;
             }
             return Ok(Exchange::Failed(Box::new(record)));
@@ -305,40 +319,67 @@ impl Runtime {
             .context("Interpreter completion checkpoint unavailable")
     }
 
-    async fn stop_interpreter_exchange(&self, reserved: &Reserved) {
+    async fn stop_interpreter_exchange(&self, reserved: &Reserved) -> Result<()> {
         // Control-plane cancellation has its own existing bounded RPC. It never
         // renews the inference lease or provides another execution continuation.
         // Both journal writes run on a blocking worker, never this async
-        // worker; the intent is still saved before the one stop send and the
-        // observation after it. As before, a caller that goes away after the
-        // intent was saved may leave its send undone; the record then keeps
-        // the stop outcome unknown.
+        // worker, each observed for at most STOP_RECORD_LIMIT; the intent is
+        // still saved before the one stop send and the observation after it.
+        // An intent not observed in time sends nothing and is reported as
+        // unconfirmed: if it is saved later, the record keeps the stop outcome
+        // unknown, as when a caller goes away after the intent was saved.
         let (id, binding) = (
             reserved.id().to_owned(),
             reserved.record.binding_sha256.clone(),
         );
         let result = async {
             let (store, i, b) = (self.engine.store.clone(), id.clone(), binding.clone());
-            let intent = tokio::task::spawn_blocking(move || store.interpreter_stop_intent(&i, &b))
-                .await
-                .context("Interpreter stop intent worker failed")??;
+            let intent = tokio::time::timeout(
+                STOP_RECORD_LIMIT,
+                tokio::task::spawn_blocking(move || store.interpreter_stop_intent(&i, &b)),
+            )
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "Interpreter stop intent unconfirmed: not observed within {} s, so no stop was sent",
+                    STOP_RECORD_LIMIT.as_secs_f32()
+                )
+            })?
+            .context("Interpreter stop intent worker failed")??;
             if let Some(grant) = intent {
                 let report = self.node_server.stop_grant(&grant).await?;
                 let store = self.engine.store.clone();
-                tokio::task::spawn_blocking(move || {
-                    store.interpreter_stop_observed(&id, &binding, report)
-                })
+                tokio::time::timeout(
+                    STOP_RECORD_LIMIT,
+                    tokio::task::spawn_blocking(move || {
+                        store.interpreter_stop_observed(&id, &binding, report)
+                    }),
+                )
                 .await
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "Interpreter stop was sent; its observation is unconfirmed: not saved within {} s",
+                        STOP_RECORD_LIMIT.as_secs_f32()
+                    )
+                })?
                 .context("Interpreter stop observation worker failed")??;
             }
             anyhow::Ok(())
         }
         .await;
-        if let Err(error) = result {
-            tracing::warn!(grant_id=%reserved.id(),%error,"Interpreter stop observation unconfirmed; no retry or effect-stop proof");
+        if let Err(error) = &result {
+            tracing::warn!(grant_id=%reserved.id(),error=%format!("{error:#}"),"Interpreter stop observation unconfirmed; no retry or effect-stop proof");
         }
+        result
     }
 }
+
+/// How long each interpreter stop record is observed before it is reported as
+/// unconfirmed. The write itself is not cancelled.
+#[cfg(not(test))]
+const STOP_RECORD_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(test)]
+const STOP_RECORD_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[cfg(test)]
 #[path = "interpreter_exchange_tests.rs"]

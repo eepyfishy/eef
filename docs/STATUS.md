@@ -3,6 +3,21 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Time limit for the interpreter stop records: source verification pending
+
+When an interpreter exchange fails after its delivery, its stop intent and stop observation
+were already written on a blocking worker, but the exchange waited for each without limit
+while the journal stayed busy. Each record is now observed for at most ten seconds. An intent
+not observed in time sends no stop and is reported as unconfirmed; the write itself is not
+cancelled, so if it is saved later the record keeps the stop outcome unknown, as before when a
+caller left after the intent. A stop observation not saved in time is reported as sent but
+unconfirmed. The exchange's error now carries that unconfirmed stop; after a failed result
+with an unknown receipt the unconfirmed stop is logged and the saved record is reported. A new
+single-threaded runtime test holds the journal: the stop intent waits while a timer keeps
+firing, ends at the limit as unconfirmed with no stop sent, and once the journal is released
+the never-sent reservation is still marked not sent. Fresh full hosted verification is
+required.
+
 ## Interpreter reservation off the async worker: source verification pending
 
 The interpreter exchange's reservation was the last journal write of the exchange made
