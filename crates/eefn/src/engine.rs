@@ -2249,10 +2249,7 @@ impl NodeEngine {
                 )
                 .await?
             };
-            let mut live = service.live.lock().unwrap();
-            live["pending_restart"] = json!(true);
-            live["update"]["installed_version"] = json!(applied.new_version);
-            live["update"]["restart_required"] = json!(true);
+            service.record_staged_update(&applied.new_version);
             return Ok(
                 json!({"schema_version":1,"report_type":if action == "repair_explicit" {"explicit_repair"} else {"explicit_update"},
                 "success":true,"node_id":service.node_id,"request_id":request.request_id,
@@ -2287,10 +2284,7 @@ impl NodeEngine {
                     || service.require_remote_update_permission(),
                 )
                 .await?;
-                let mut live = service.live.lock().unwrap();
-                live["pending_restart"] = json!(true);
-                live["update"]["installed_version"] = json!(applied.new_version);
-                live["update"]["restart_required"] = json!(true);
+                service.record_staged_update(&applied.new_version);
                 Ok(serde_json::to_value(applied)?)
             }
             _ => bail!("unknown node.update action '{action}'"),

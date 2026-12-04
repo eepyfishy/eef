@@ -601,34 +601,45 @@ impl NodeService {
     }
 
     pub async fn observe_update_feed(&self, url: &str) -> Result<crate::updater::UpdateCheck> {
-        let result =
+        let mut result =
             crate::updater::check(url, crate::VERSION, std::time::Duration::from_secs(30)).await;
         let mut live = self.live.lock().unwrap();
         // A staged update stays visible until the restart: a later feed check
-        // replaces the check fields, never the staged version and restart hints.
-        let staged = live["pending_restart"] == true;
-        let installed = live["update"].get("installed_version").cloned();
-        let restart = live["update"].get("restart_required").cloned();
+        // replaces the check fields, never the staged version and restart hint,
+        // and offers only a version newer than the staged one.
+        let staged = (live["update"]["restart_required"] == true)
+            .then(|| {
+                live["update"]["installed_version"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .flatten();
+        if let (Ok(check), Some(installed)) = (&mut result, &staged)
+            && !crate::updater::is_newer(&check.latest_version, installed)
+        {
+            check.update_available = false;
+        }
         live["update"] = match &result {
             Ok(check) => json!(check),
             Err(_) => {
                 json!({"current_version":crate::VERSION,"update_available":false,"check_unconfirmed":true})
             }
         };
-        if staged {
-            if let Some(installed) = installed {
-                // The feed's version is already staged; only a restart is left.
-                if live["update"]["latest_version"] == installed {
-                    live["update"]["update_available"] = json!(false);
-                }
-                live["update"]["installed_version"] = installed;
-            }
-            if let Some(restart) = restart {
-                live["update"]["restart_required"] = restart;
-            }
+        if let Some(installed) = staged {
+            live["update"]["installed_version"] = json!(installed);
+            live["update"]["restart_required"] = json!(true);
         }
         drop(live);
         result
+    }
+
+    /// Records a staged update in the live status until the restart, the same
+    /// way for every apply path.
+    pub fn record_staged_update(&self, version: &str) {
+        let mut live = self.live.lock().unwrap();
+        live["pending_restart"] = json!(true);
+        live["update"]["installed_version"] = json!(version);
+        live["update"]["restart_required"] = json!(true);
     }
 
     pub async fn apply_update(&self) -> Result<Value> {
@@ -647,7 +658,7 @@ impl NodeService {
             &check,
         )
         .await?;
-        self.live.lock().unwrap()["pending_restart"] = json!(true);
+        self.record_staged_update(&result.new_version);
         Ok(json!(result))
     }
 

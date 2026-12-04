@@ -4942,8 +4942,7 @@ fn start_update_monitor(
                         .await
                         {
                             Ok(applied) => {
-                                dashboard.live.lock().unwrap()["pending_restart"] =
-                                    serde_json::json!(true);
+                                dashboard.record_staged_update(&applied.new_version);
                                 warn!(version = %applied.new_version, "eef node update installed; restart required");
                                 return;
                             }

@@ -100,12 +100,33 @@ async fn successful_remote_feed_apply_records_staged_version_and_restart_hints_o
         .await
         .unwrap();
     assert_eq!(check.latest_version, "99.0.0");
+    // The returned check agrees with the status, so no caller re-applies it.
+    assert!(!check.update_available);
+    assert!(check.require_available().is_err());
     let live = service.live.lock().unwrap().clone();
     assert_eq!(live["pending_restart"], true);
     assert_eq!(live["update"]["installed_version"], "99.0.0");
     assert_eq!(live["update"]["restart_required"], true);
     assert_eq!(live["update"]["latest_version"], "99.0.0");
     assert_eq!(live["update"]["update_available"], false);
+    // An older feed version than the staged one is not offered either, and a
+    // newer one is.
+    for (version, offered) in [("50.0.0", false), ("100.0.0", true)] {
+        let feed_manifest = crate::updater::UpdateManifest {
+            version: version.into(),
+            ..manifest.clone()
+        };
+        std::fs::write(&feed, serde_json::to_vec(&feed_manifest).unwrap()).unwrap();
+        let check = service
+            .observe_update_feed(feed.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(check.update_available, offered, "{version}");
+        let live = service.live.lock().unwrap().clone();
+        assert_eq!(live["update"]["update_available"], offered, "{version}");
+        assert_eq!(live["update"]["installed_version"], "99.0.0");
+        assert_eq!(live["update"]["restart_required"], true);
+    }
     // A failed check keeps them too.
     std::fs::write(&feed, b"not a feed").unwrap();
     assert!(
