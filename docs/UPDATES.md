@@ -143,6 +143,16 @@ stays separate from the staged version. Saved denial and update refusal leave
 the prior live hints unchanged. The response still uses the existing
 `UpdateApplied` shape; this records a needed restart, not a restart request.
 
+Every apply path (remote feed, explicit update or repair, the local dashboard
+apply and the automatic policy) records the staged version the same way, and
+it is shown as installed, not available. Later periodic or owner feed checks
+replace the feed fields but keep the staged version and restart-needed hint
+until the restart. Known limit: these hints come from the running node's own
+apply. An offline rollback or a selection changed by another process while the
+node runs is not reflected in its live status until that node restarts; inspect
+the installed selectors in that case. A remote `node.update check` still
+compares the feed only with the running version.
+
 Current saved permission, final authorization guard, stable-only feed/artifact
 checks, selector recovery and owner settings stay in force. These live hints
 do not replace inspecting installed selectors after an uncertain result, and

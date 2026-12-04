@@ -3,6 +3,20 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Staged update restart hints kept across feed checks: hosted verification passed
+
+Combined candidate `90b3cba` (Codex's model capacity, restart status and native
+update archive work, merged with the interpreter exchange tests). The live
+restart-needed hints added for remote feed updates were erased by the next
+periodic or owner feed check. Every apply path now records the staged version
+and restart hint the same way; feed checks keep them until the restart and show
+the staged version as installed, not available. The existing remote-apply status
+test now also runs later feed checks, including a failed one, and requires the
+hints to stay. Known limit: the hints come from the running node's own apply;
+an offline rollback while the node runs is not reflected until its restart.
+Core 47394182357 (2152/2122/2047/2047) and apps 47394183765 passed. Not physical
+update, restart or stable acceptance.
+
 ## Interpreter exchange journal access off the async worker: source verification pending
 
 During a network interpreter exchange, the continuation currency check, the delivery intent
