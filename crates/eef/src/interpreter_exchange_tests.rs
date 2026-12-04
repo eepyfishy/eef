@@ -1551,7 +1551,8 @@ async fn a_settings_save_while_the_delivery_intent_waits_is_not_blocked_and_refu
         .await
         .expect("the intent did not finish after the journal was released")
         .unwrap()
-        .unwrap_err();
+        .err()
+        .expect("the intent must be refused");
     holder.join().unwrap();
     assert!(
         format!("{error:#}").contains("Saved coordinator settings changed"),
