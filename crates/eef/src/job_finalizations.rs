@@ -171,8 +171,8 @@ impl Queue {
         Self::with_capacity(2)
     }
     pub(super) fn for_interpreter_deliveries() -> Self {
-        // A delivery intent before an interpreter send cannot consume result,
-        // recovery, claim or Stop slots.
+        // The reservation and delivery intent before an interpreter send
+        // cannot consume result, recovery, claim or Stop slots.
         Self::with_capacity(2)
     }
     pub(super) fn for_automation_policy_checkpoints() -> Self {

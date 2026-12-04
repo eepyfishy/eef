@@ -1578,3 +1578,89 @@ async fn a_settings_save_while_the_delivery_intent_waits_is_not_blocked_and_refu
     drop(store);
     f.close().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_reservation_waits_for_the_journal_off_the_async_worker_and_a_settings_save_refuses_it()
+{
+    let f = Fixture::new().await;
+    let task = f.task("initial").await;
+    let parties = f.participants().await;
+    let store = f.runtime().engine.store.clone();
+
+    // The journal is held: the reservation waits on its native slot while a
+    // timer on this single runtime thread keeps firing.
+    let (release, holder) = hold_journal(store.clone());
+    let started = tokio::time::Instant::now();
+    let timer = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::Instant::now()
+    });
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        release.send(()).unwrap();
+    });
+    let first = reserved(&f, &task, &parties).await;
+    let finished = tokio::time::Instant::now();
+    releaser.join().unwrap();
+    holder.join().unwrap();
+    let fired = timer.await.unwrap();
+    assert!(fired < started + Duration::from_millis(300));
+    assert!(finished >= started + Duration::from_millis(350));
+    store
+        .retire_interpreter_continuation(first.id(), &first.record.binding_sha256)
+        .unwrap();
+
+    // A settings save made while a second reservation waits for the journal
+    // is not blocked by it, and that reservation then commits nothing.
+    let second = f.task("initial").await;
+    let job = second.snapshot.job_id.clone();
+    let slots = store.interpreter_deliveries_available();
+    let (release, holder) = hold_journal(store.clone());
+    let (runtime, pin) = (f.runtime().clone(), f.pin.clone());
+    let pending = tokio::spawn(async move {
+        runtime
+            .reserve_interpreter_allowance(second, pin, &parties)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while store.interpreter_deliveries_available() == slots && !pending.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the reservation never reached its native slot");
+    assert!(
+        !pending.is_finished(),
+        "the reservation must still be waiting"
+    );
+    save_unrelated_settings(&f.runtime().config);
+    assert!(
+        !pending.is_finished(),
+        "the reservation must not finish before the journal is released"
+    );
+    release.send(()).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(10), pending)
+        .await
+        .expect("the reservation did not finish after the journal was released")
+        .unwrap()
+        .err()
+        .expect("the reservation must be refused");
+    holder.join().unwrap();
+    assert!(
+        format!("{error:#}").contains("Saved coordinator settings changed"),
+        "{error:#}"
+    );
+    assert!(!format!("{error:#}").contains("unconfirmed"), "{error:#}");
+    assert!(
+        store
+            .interpreter_allowance_records()
+            .unwrap()
+            .0
+            .iter()
+            .all(|r| r.binding.grant.job_id != job)
+    );
+    assert_eq!(f.model.calls.load(Ordering::SeqCst), 0);
+    // The journal retires only once this test's store handle is gone.
+    drop(store);
+    f.close().await;
+}

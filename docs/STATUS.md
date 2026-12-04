@@ -3,6 +3,23 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Interpreter reservation off the async worker: source verification pending
+
+The interpreter exchange's reservation was the last journal write of the exchange made
+synchronously on the coordinator's async worker. It now runs on the interpreter checkpoint's
+two native write slots, shared with the delivery intent. Like the synchronous call it
+replaces, a busy journal or a full queue waits its turn until the coordinator stops; no new
+reservation commits once it stops. The saved-settings generation is rechecked inside the write
+and no settings fence is held across the journal wait. Retained-receipt reuse never enters the
+write. A refusal before the write commits nothing; a reservation whose write began but whose
+outcome was not observed is reported as unconfirmed, nothing is sent, the same source is
+reported from history, and the journal marks it not sent when it is next opened. The other
+exchange records were already off the async worker: the report checkpoint runs on the gateway's
+blocking report workers, retirement on the bounded finalizer, and the continuation's own checks
+are in memory. A new single-threaded runtime test holds the journal: the reservation waits while
+a timer keeps firing, and a settings save made while a second reservation waits is not blocked
+and refuses it, leaving no record. Fresh full hosted verification is required.
+
 ## Staged update restart hints kept across feed checks: hosted verification passed
 
 Combined candidate `90b3cba` (Codex's model capacity, restart status and native

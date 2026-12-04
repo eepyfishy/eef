@@ -79,6 +79,18 @@ impl std::fmt::Display for InterpreterDeliveryUnconfirmed {
 }
 impl std::error::Error for InterpreterDeliveryUnconfirmed {}
 
+/// An interpreter reservation was entered but its outcome was not observed.
+/// Nothing is sent; a saved reservation is marked not sent when the journal
+/// is next opened, and the same source is reported from history meanwhile.
+#[derive(Debug, Default)]
+pub(crate) struct InterpreterReservationUnconfirmed;
+impl std::fmt::Display for InterpreterReservationUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("interpreter reservation unconfirmed after its journal write began")
+    }
+}
+impl std::error::Error for InterpreterReservationUnconfirmed {}
+
 /// An automation policy approval or revocation was entered but its outcome
 /// was not observed. Inspect the exact receipt before another command.
 #[derive(Debug, Default)]
@@ -262,6 +274,24 @@ impl TaskEngine {
                 until,
                 "Original interpreter deadline reached before the delivery intent was observed; nothing was sent",
             )),
+            attempt,
+        )
+        .await
+    }
+
+    /// An interpreter reservation on the same native slots as the delivery
+    /// intent, with the same retry and outcome rules, ended only when the
+    /// coordinator stops, like the synchronous call it replaces.
+    pub(crate) async fn interpreter_reservation_before<T: Send + 'static>(
+        &self,
+        attempt: impl Fn() -> NativeWrite<T>,
+    ) -> Result<T> {
+        self.owner_checkpoint_retrying::<_, InterpreterReservationUnconfirmed>(
+            "Interpreter reservation",
+            "the request and its interpreter attempt",
+            |store| &store.interpreter_deliveries,
+            "Coordinator is stopping; interpreter reservation abandoned before storage",
+            None,
             attempt,
         )
         .await

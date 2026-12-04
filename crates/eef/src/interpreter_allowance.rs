@@ -597,18 +597,45 @@ impl crate::Runtime {
             &permit,
             "Interpreter authentication changed before reservation",
         )?;
-        // The settings fence is not held across the journal wait. The new
-        // reservation commits only if no saved-settings write began since.
-        self.engine.store.reserve_interpreter_allowance_fenced(
-            task,
-            &pin,
-            &permit,
-            self.runtime_id(),
-            maximum_execution_ms,
-            &|commit: &mut dyn FnMut() -> Result<()>| {
-                self.config.unchanged_since(generation, || commit())
-            },
-        )
+        // The write runs on the interpreter checkpoint's native slots, never
+        // this async worker, waiting its turn while the journal is busy until
+        // the coordinator stops. The settings fence is not held across the
+        // journal wait: the new reservation commits only if no saved-settings
+        // write began since. Retained-receipt reuse never enters the write.
+        let (task, permit) = (std::sync::Arc::new(task), std::sync::Arc::new(permit));
+        let (runtime, config) = (self.runtime_id().to_owned(), self.config.clone());
+        // Boxed so the retry state is not embedded in the exchange future.
+        Box::pin(self.engine.interpreter_reservation_before(|| {
+            let (task, permit, pin) = (task.clone(), permit.clone(), pin.clone());
+            let (runtime, config) = (runtime.clone(), config.clone());
+            Box::new(
+                move |engine: &crate::task::TaskEngine,
+                      current: &dyn Fn() -> Result<()>,
+                      before_write: &dyn Fn() -> Result<()>| {
+                    current()?;
+                    let stopping = engine.shutdown_receiver();
+                    engine.store.reserve_interpreter_allowance_fenced(
+                        (*task).clone(),
+                        &pin,
+                        &permit,
+                        &runtime,
+                        maximum_execution_ms,
+                        &|commit: &mut dyn FnMut() -> Result<()>| {
+                            config.unchanged_since(generation, || {
+                                // No new reservation once the coordinator stops.
+                                ensure!(
+                                    !*stopping.borrow(),
+                                    "Coordinator is stopping; no interpreter reservation"
+                                );
+                                before_write()?;
+                                commit()
+                            })
+                        },
+                    )
+                },
+            )
+        }))
+        .await
     }
     pub(crate) async fn interpreter_delivery_intent(
         &self,
