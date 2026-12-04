@@ -366,27 +366,44 @@ impl Runtime {
                     self.node_server.clone(),
                     id.clone(),
                 );
+                let mut stopping = self.engine.shutdown_receiver();
+                let error = anyhow::anyhow!(
+                    "Interpreter stop intent unconfirmed: not observed within {} s; its one stop is sent once the intent is saved",
+                    STOP_RECORD_LIMIT.as_secs_f32()
+                );
+                tracing::warn!(grant_id=%id,error=%format!("{error:#}"),"Interpreter stop unconfirmed; late stop follows the intent");
                 tokio::spawn(async move {
+                    // Coordinator shutdown waits for workload registrations,
+                    // so the follow-up gives up its continuation when it
+                    // starts; the intent write itself still finishes.
+                    let joined = tokio::select! {
+                        _ = stopping.wait_for(|stopping| *stopping) => None,
+                        joined = &mut intent => Some(joined),
+                    };
+                    let Some(joined) = joined else {
+                        tracing::warn!(%grant_id,"Coordinator stopping; late interpreter stop abandoned, outcome stays unknown");
+                        drop(owned);
+                        return;
+                    };
                     let followed = async {
-                        if let Some(grant) = intent
-                            .await
-                            .context("Interpreter stop intent worker failed")??
+                        if let Some(grant) =
+                            joined.context("Interpreter stop intent worker failed")??
                         {
                             send_stop_and_observe(store, node_server, grant, id, binding).await?;
                         }
                         anyhow::Ok(())
                     }
                     .await;
-                    if let Err(error) = followed {
-                        tracing::warn!(%grant_id,error=%format!("{error:#}"),"Late interpreter stop unconfirmed; no retry or effect-stop proof");
+                    match followed {
+                        Ok(()) => tracing::info!(%grant_id, "Late interpreter stop completed"),
+                        Err(error) => {
+                            tracing::warn!(%grant_id,error=%format!("{error:#}"),"Late interpreter stop unconfirmed; no retry or effect-stop proof")
+                        }
                     }
                     // Capacity and registration end only after the late stop.
                     drop(owned);
                 });
-                return Err(anyhow::anyhow!(
-                    "Interpreter stop intent unconfirmed: not observed within {} s; its one stop is sent once the intent is saved",
-                    STOP_RECORD_LIMIT.as_secs_f32()
-                ));
+                return Err(error);
             }
         };
         if let Err(error) = &result {
@@ -402,7 +419,11 @@ impl Runtime {
 fn with_stop(error: anyhow::Error, stop: Result<()>) -> anyhow::Error {
     match stop {
         Ok(()) => error,
-        Err(stop) => anyhow::anyhow!("{error:#}; interpreter stop unconfirmed ({stop:#})"),
+        Err(stop) => {
+            // Context keeps the original error for typed checks.
+            let reason = error.to_string();
+            error.context(format!("{reason}; interpreter stop unconfirmed ({stop:#})"))
+        }
     }
 }
 
@@ -433,10 +454,7 @@ async fn send_stop_and_observe(
 
 /// How long each interpreter stop record is observed before it is reported as
 /// unconfirmed. The write itself is not cancelled.
-#[cfg(not(test))]
 const STOP_RECORD_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
-#[cfg(test)]
-const STOP_RECORD_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[cfg(test)]
 #[path = "interpreter_exchange_tests.rs"]
