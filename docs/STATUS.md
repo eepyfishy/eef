@@ -12,12 +12,11 @@ intent not observed in time is reported as unconfirmed, and a detached follow-up
 the stop (if one is needed) and saves the observation once the intent is saved. The follow-up
 owns the exchange's continuation, so its provider capacity and workload registration stay held
 until that late stop is sent, and late follow-ups stay within the workload lifetime capacity.
-When the coordinator starts stopping, the follow-up gives up the continuation at once
-(shutdown waits for workload registrations) but still sends the stop once the intent is saved;
-the continuation's retirement may then be saved before the late intent. As before, a saved
-intent can still be left without its send if the caller goes away, or if the follow-up is
-dropped with the coordinator's runtime; the record then keeps the stop outcome unknown and
-the journal marks the attempt interrupted when reopened. A stop observation not saved in
+If coordinator shutdown starts first, the follow-up gives up the continuation and its journal
+and gateway handles at once (shutdown waits for workload registrations and journal handles)
+and sends nothing; the continuation's retirement may then be saved before the late intent. As
+before when a caller goes away after its intent, the record then keeps the stop outcome
+unknown and the journal marks the attempt interrupted when reopened. A stop observation not saved in
 time is reported as sent but unconfirmed. The exchange's error keeps its original reason first
 and adds the unconfirmed stop; after a failed result with an unknown receipt the unconfirmed
 stop is only logged, and the record read then (still without a time limit while the journal

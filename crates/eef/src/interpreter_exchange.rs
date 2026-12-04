@@ -320,10 +320,10 @@ impl Runtime {
             .await
     }
 
-    /// `owned` (the continuation) holds the provider capacity and workload
-    /// registration until the stop is sent or found unnecessary, including in
-    /// a detached late follow-up, but never past the start of coordinator
-    /// shutdown, which waits for workload registrations.
+    /// `owned` (the continuation) holds the provider capacity, workload
+    /// registration and retirement until the stop records end, including in a
+    /// detached late follow-up; that follow-up gives it up when coordinator
+    /// shutdown starts first.
     async fn stop_interpreter_exchange<G: Send + 'static>(
         &self,
         id: String,
@@ -338,11 +338,10 @@ impl Runtime {
         // Neither write is cancelled. An intent not observed in time is
         // reported as unconfirmed, and a detached follow-up still sends the
         // stop (if one is needed) and saves the observation once the intent is
-        // saved, also while the coordinator stops. As before, a saved intent
-        // can still be left without its send if this caller goes away, or if
-        // the follow-up is dropped with the coordinator's runtime; the record
-        // then keeps the stop outcome unknown and the journal marks the attempt
-        // interrupted when reopened.
+        // saved, unless coordinator shutdown starts first. As before, a saved
+        // intent can then be left without its send, as when this caller goes
+        // away; the record keeps the stop outcome unknown and the journal marks
+        // the attempt interrupted when reopened.
         let (store, i, b) = (self.engine.store.clone(), id.clone(), binding.clone());
         let mut intent = tokio::task::spawn_blocking(move || store.interpreter_stop_intent(&i, &b));
         let late = match tokio::time::timeout(STOP_RECORD_LIMIT, &mut intent).await {
@@ -353,7 +352,7 @@ impl Runtime {
                     saved,
                     id.clone(),
                     binding,
-                    Some(owned),
+                    owned,
                 )
                 .await;
                 if let Err(error) = &result {
@@ -370,16 +369,18 @@ impl Runtime {
         let (store, node_server) = (self.engine.store.clone(), self.node_server.clone());
         let mut stopping = self.engine.shutdown_receiver();
         tokio::spawn(async move {
-            let mut owned = Some(owned);
+            // Shutdown waits for workload registrations and then for this
+            // journal's handles: when it starts first, the follow-up gives up
+            // the continuation and its handles and sends nothing; the intent
+            // write itself still finishes on its blocking worker.
             let saved = tokio::select! {
                 biased;
-                saved = &mut intent => saved,
-                _ = stopping.wait_for(|stopping| *stopping) => {
-                    // Shutdown waits for workload registrations: give up the
-                    // continuation, but still finish the stop for this intent.
-                    drop(owned.take());
-                    intent.await
-                }
+                saved = &mut intent => Some(saved),
+                _ = stopping.wait_for(|stopping| *stopping) => None,
+            };
+            let Some(saved) = saved else {
+                tracing::warn!(grant_id=%id,"Coordinator stopping; late interpreter stop abandoned, outcome stays unknown");
+                return;
             };
             let grant_id = id.clone();
             match stop_after_intent(store, node_server, saved, id, binding, owned).await {
@@ -406,9 +407,9 @@ fn with_stop(error: anyhow::Error, stop: Result<()>) -> anyhow::Error {
     }
 }
 
-/// Sends the one stop for a saved intent, then releases `owned`, then saves
-/// the observation, which is observed for at most STOP_RECORD_LIMIT and not
-/// cancelled when that ends.
+/// Sends the one stop for a saved intent and saves its observation, which is
+/// observed for at most STOP_RECORD_LIMIT and not cancelled when that ends.
+/// `owned` is released afterwards, so retirement follows the stop records.
 async fn stop_after_intent<G>(
     store: Arc<JobStore>,
     node_server: eefn::NodeServer,
@@ -418,29 +419,32 @@ async fn stop_after_intent<G>(
     >,
     id: String,
     binding: String,
-    owned: Option<G>,
+    owned: G,
 ) -> Result<()> {
-    let Some(grant) = saved.context("Interpreter stop intent worker failed")?? else {
-        drop(owned);
-        return Ok(());
-    };
-    let report = node_server.stop_grant(&grant).await;
-    // The stop is sent (or its send failed): capacity and registration end.
-    drop(owned);
-    let report = report?;
-    tokio::time::timeout(
-        STOP_RECORD_LIMIT,
-        tokio::task::spawn_blocking(move || store.interpreter_stop_observed(&id, &binding, report)),
-    )
-    .await
-    .map_err(|_| {
-        anyhow::anyhow!(
-            "Interpreter stop was sent; its observation is unconfirmed: not saved within {} s",
-            STOP_RECORD_LIMIT.as_secs_f32()
+    let result = async {
+        let Some(grant) = saved.context("Interpreter stop intent worker failed")?? else {
+            return Ok(());
+        };
+        let report = node_server.stop_grant(&grant).await?;
+        tokio::time::timeout(
+            STOP_RECORD_LIMIT,
+            tokio::task::spawn_blocking(move || {
+                store.interpreter_stop_observed(&id, &binding, report)
+            }),
         )
-    })?
-    .context("Interpreter stop observation worker failed")??;
-    Ok(())
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "Interpreter stop was sent; its observation is unconfirmed: not saved within {} s",
+                STOP_RECORD_LIMIT.as_secs_f32()
+            )
+        })?
+        .context("Interpreter stop observation worker failed")??;
+        anyhow::Ok(())
+    }
+    .await;
+    drop(owned);
+    result
 }
 
 /// How long each interpreter stop record is observed before it is reported as
