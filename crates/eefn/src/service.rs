@@ -601,23 +601,16 @@ impl NodeService {
     }
 
     pub async fn observe_update_feed(&self, url: &str) -> Result<crate::updater::UpdateCheck> {
-        let mut result =
+        let result =
             crate::updater::check(url, crate::VERSION, std::time::Duration::from_secs(30)).await;
         let mut live = self.live.lock().unwrap();
         // A staged update stays visible until the restart: a later feed check
         // replaces the check fields, never the staged version and restart hint.
-        // Nothing can be installed before that restart, so no version is
-        // offered and the returned check agrees with the status.
+        // The check itself is unchanged, so an install attempt before the
+        // restart still gets the installer's own pending-restart refusal.
         let staged = (live["update"]["restart_required"] == true)
-            .then(|| {
-                live["update"]["installed_version"]
-                    .as_str()
-                    .map(str::to_owned)
-            })
-            .flatten();
-        if let (Ok(check), Some(_)) = (&mut result, &staged) {
-            check.update_available = false;
-        }
+            .then(|| live["update"]["installed_version"].clone())
+            .filter(Value::is_string);
         live["update"] = match &result {
             Ok(check) => json!(check),
             Err(_) => {
@@ -625,7 +618,7 @@ impl NodeService {
             }
         };
         if let Some(installed) = staged {
-            live["update"]["installed_version"] = json!(installed);
+            live["update"]["installed_version"] = installed;
             live["update"]["restart_required"] = json!(true);
         }
         drop(live);
@@ -636,11 +629,11 @@ impl NodeService {
     /// way for every apply path.
     pub fn record_staged_update(&self, applied: &crate::updater::UpdateApplied) {
         let mut live = self.live.lock().unwrap();
-        if applied.restart {
-            live["pending_restart"] = json!(true);
-        }
+        live["pending_restart"] = json!(true);
         live["update"]["installed_version"] = json!(applied.new_version);
-        live["update"]["restart_required"] = json!(applied.restart);
+        live["update"]["restart_required"] = json!(true);
+        // The staged version is installed, not available to install.
+        live["update"]["update_available"] = json!(false);
     }
 
     pub async fn apply_update(&self) -> Result<Value> {

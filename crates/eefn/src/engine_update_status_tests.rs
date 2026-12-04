@@ -85,6 +85,7 @@ async fn successful_remote_feed_apply_records_staged_version_and_restart_hints_o
     expected["pending_restart"] = json!(true);
     expected["update"]["installed_version"] = json!("99.0.0");
     expected["update"]["restart_required"] = json!(true);
+    expected["update"]["update_available"] = json!(false);
     assert_eq!(*service.live.lock().unwrap(), expected);
     assert_eq!(
         expected["version"], "98.0.0",
@@ -93,25 +94,9 @@ async fn successful_remote_feed_apply_records_staged_version_and_restart_hints_o
     assert_eq!(std::fs::read(config_path).unwrap(), saved);
     assert_eq!(std::fs::read(&feed).unwrap(), feed_before);
 
-    // A later feed check keeps the staged version and restart hints, and does
-    // not offer the already staged version again.
-    let check = service
-        .observe_update_feed(feed.to_str().unwrap())
-        .await
-        .unwrap();
-    assert_eq!(check.latest_version, "99.0.0");
-    // The returned check agrees with the status, so no caller re-applies it.
-    assert!(!check.update_available);
-    assert!(check.require_available().is_err());
-    let live = service.live.lock().unwrap().clone();
-    assert_eq!(live["pending_restart"], true);
-    assert_eq!(live["update"]["installed_version"], "99.0.0");
-    assert_eq!(live["update"]["restart_required"], true);
-    assert_eq!(live["update"]["latest_version"], "99.0.0");
-    assert_eq!(live["update"]["update_available"], false);
-    // No other feed version is offered before the restart either: the
-    // installer refuses any install while an update is staged.
-    for version in ["50.0.0", "100.0.0"] {
+    // A later feed check keeps the staged version and restart hints, for any
+    // feed version, until the restart.
+    for version in ["99.0.0", "100.0.0"] {
         let feed_manifest = crate::updater::UpdateManifest {
             version: version.into(),
             ..manifest.clone()
@@ -121,10 +106,10 @@ async fn successful_remote_feed_apply_records_staged_version_and_restart_hints_o
             .observe_update_feed(feed.to_str().unwrap())
             .await
             .unwrap();
-        assert!(!check.update_available, "{version}");
+        assert_eq!(check.latest_version, version);
         let live = service.live.lock().unwrap().clone();
+        assert_eq!(live["pending_restart"], true);
         assert_eq!(live["update"]["latest_version"], version);
-        assert_eq!(live["update"]["update_available"], false, "{version}");
         assert_eq!(live["update"]["installed_version"], "99.0.0");
         assert_eq!(live["update"]["restart_required"], true);
     }
