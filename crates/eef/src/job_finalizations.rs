@@ -171,6 +171,15 @@ impl Queue {
         // Occurrence reservation/archive cannot consume driver or Stop slots.
         Self::with_capacity(2)
     }
+    pub(super) fn for_trigger_checkpoints() -> Self {
+        // A scheduled trigger's launch start, refusal or interruption cannot
+        // consume interpreter, occurrence, policy, result or Stop slots.
+        Self::with_capacity(2)
+    }
+    pub(super) fn for_trigger_failures() -> Self {
+        // A failed launch's record cannot wait behind launch starts.
+        Self::with_capacity(2)
+    }
     pub(super) fn for_interpreter_reservations() -> Self {
         // Reservations waiting on a busy journal cannot take the delivery
         // intent's slots, which have the original deadline to meet.

@@ -1662,13 +1662,6 @@ impl TaskEngine {
         self.store
             .occurrence_checkpoint_fenced(command, runtime, issuer, &gate)
     }
-    pub(crate) fn begin_trigger_launch(&self, id: &str, runtime: &str) -> Result<bool> {
-        let active = self.active.lock().expect("active jobs");
-        if active.closing {
-            bail!("Coordinator is stopping; no new trigger launch");
-        }
-        self.store.trigger_begin_launch(id, runtime)
-    }
     pub(crate) fn arm_schedule(
         &self,
         command: crate::jobs::automation_schedules::Arm,

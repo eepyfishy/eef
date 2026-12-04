@@ -4,7 +4,7 @@ use crate::{
     Runtime,
     jobs::automation_schedules::{Schedule, State, Trigger},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use eefn::{
     automation_occurrence::{OccurrenceCommand, OccurrenceRequest},
     request_submission::ConcreteInput,
@@ -26,6 +26,10 @@ pub(crate) struct LaunchSource {
         Result<Value>,
     )>,
 }
+
+/// How long a failed launch's record is observed before it is reported
+/// unconfirmed; the record itself is not cancelled when the limit ends.
+const FAILURE_RECORD_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn owns_fresh_admission(schedule: &Schedule, trigger: &str, runtime: &str) -> bool {
     schedule.launch_started_at_ms.is_none()
@@ -106,22 +110,41 @@ impl Runtime {
             Err(error) => {
                 // Do not turn a lost/partial local checkpoint into a new receipt or
                 // continuation. Already-issued work retains its native lease/result
-                // lifecycle. Failed interruption is also an error, not rollback proof.
+                // lifecycle. The caller records the failure after the launch
+                // timeout (see `trigger_launch_failed`), so the timeout cannot
+                // drop the record.
                 tracing::warn!(trigger_id=%t.id,%error,"Trigger launch needs inspection; no replay");
-                if !self
-                    .engine
-                    .store
-                    .trigger_record_refusal(&t.id, &self.instance_id)?
-                {
-                    self.engine
-                        .store
-                        .trigger_interrupt_now(&t.id, "launch_failed")?;
-                }
                 return Err(error);
             }
         };
         Ok((t, !launched))
     }
+    /// Records a failed launch (see [`crate::task::TaskEngine::record_trigger_launch_failure`]).
+    /// The original error stays first; a record not confirmed is added to it
+    /// and logged.
+    pub(crate) async fn trigger_launch_failed(
+        &self,
+        id: &str,
+        refusal: bool,
+        error: anyhow::Error,
+    ) -> anyhow::Error {
+        let saved = self
+            .engine
+            .record_trigger_launch_failure(id, &self.instance_id, refusal)
+            .await;
+        match saved {
+            Ok(()) => error,
+            Err(record) => {
+                tracing::warn!(trigger_id=%id,error=%format!("{record:#}"),"Trigger launch failure record unconfirmed; inspect the schedule");
+                // Context keeps the original error for typed checks.
+                let reason = error.to_string();
+                error.context(format!(
+                    "{reason}; trigger launch failure record unconfirmed ({record:#})"
+                ))
+            }
+        }
+    }
+
     async fn launch_fresh_trigger(
         &self,
         t: &Trigger,
@@ -190,7 +213,11 @@ impl Runtime {
                 bail!("Exact approved providers/issuer/grant bounds changed");
             }
         }
-        if !self.engine.begin_trigger_launch(&t.id, &self.instance_id)? {
+        if !self
+            .engine
+            .begin_trigger_launch(&t.id, &self.instance_id, eefn::protocol::now_ms)
+            .await?
+        {
             return Ok(false);
         };
         let submitted = self
@@ -276,6 +303,129 @@ impl Runtime {
             "execution_requested":job.as_ref().is_some_and(|p|p.execution.is_some()),"automatically_retried":false,
             "note":"Actual retained launch/job state, not completion, readiness or remote-stop proof. Exact launch reuse never resumes partial work."}),
         )
+    }
+}
+
+impl crate::task::TaskEngine {
+    /// The launch start on the trigger checkpoint slots, off the async
+    /// worker. A busy journal is waited for until the coordinator stops (the
+    /// launch timeout still ends the wait); no new launch starts once it stops.
+    /// A start saved after its caller left is interrupted at once, in the same
+    /// job, so no launch stays in flight without an owner.
+    pub(crate) async fn begin_trigger_launch(
+        &self,
+        id: &str,
+        runtime: &str,
+        clock: impl Fn() -> u64 + Clone + Send + 'static,
+    ) -> Result<bool> {
+        let (id, runtime) = (id.to_owned(), runtime.to_owned());
+        // Boxed so the retry state is not embedded in the launch future.
+        Box::pin(self.trigger_checkpoint_before("Trigger launch start", None, || {
+            let (id, runtime, clock) = (id.clone(), runtime.clone(), clock.clone());
+            Box::new(
+                move |engine: &crate::task::TaskEngine,
+                      current: &dyn Fn() -> Result<()>,
+                      before_write: &dyn Fn() -> Result<()>| {
+                    current()?;
+                    let stopping = engine.shutdown_receiver();
+                    let begun = engine.store.trigger_begin_launch_at(
+                        &id,
+                        &runtime,
+                        clock,
+                        current,
+                        &|commit: &mut dyn FnMut() -> Result<()>| {
+                            ensure!(
+                                !*stopping.borrow(),
+                                "Coordinator is stopping; no new trigger launch"
+                            );
+                            before_write()?;
+                            commit()
+                        },
+                    )?;
+                    if begun && *stopping.borrow() {
+                        // Shutdown began between the fence's check and the
+                        // commit: interrupt the start so nothing continues it.
+                        let stopped = anyhow::anyhow!(
+                            "Coordinator stopped as the trigger launch started; nothing was submitted"
+                        );
+                        return Err(match engine.store.trigger_interrupt_now(&id, "shutdown") {
+                            Ok(_) => stopped.context("Trigger launch start interrupted"),
+                            Err(error) => stopped.context(format!(
+                                "Trigger launch start could not be interrupted ({error:#}); it is interrupted when the journal is next opened"
+                            )),
+                        });
+                    }
+                    if let (true, Err(ended)) = (begun, current()) {
+                        return Err(
+                            match engine.store.trigger_interrupt_now(&id, "launch_failed") {
+                                Ok(_) => ended.context(
+                                    "Trigger launch start saved after its caller left; interrupted",
+                                ),
+                                Err(error) => ended.context(format!(
+                                    "Trigger launch start saved after its caller left and could not be interrupted ({error:#}); it is interrupted when the journal is next opened"
+                                )),
+                            },
+                        );
+                    }
+                    Ok(begun)
+                },
+            )
+        }))
+        .await
+    }
+
+    /// Records a failed launch as interrupted, with the refusal before launch
+    /// when `refusal` asks and it still applies, on its own failure record
+    /// slots (a launch start waiting on a busy journal cannot take them). It is observed for at most [`FAILURE_RECORD_LIMIT`]; a record
+    /// still running then is not cancelled, and a busy journal is retried until
+    /// that limit or until the coordinator stops.
+    pub(crate) async fn record_trigger_launch_failure(
+        &self,
+        id: &str,
+        runtime: &str,
+        refusal: bool,
+    ) -> Result<()> {
+        let (id, runtime) = (id.to_owned(), runtime.to_owned());
+        let until = tokio::time::Instant::now() + FAILURE_RECORD_LIMIT;
+        Box::pin(self.trigger_failure_record_before(
+            "Trigger launch failure record",
+            Some((
+                until,
+                "Trigger launch failure record not observed within its time limit",
+            )),
+            || {
+                let (id, runtime) = (id.clone(), runtime.clone());
+                Box::new(
+                    move |engine: &crate::task::TaskEngine,
+                          current: &dyn Fn() -> Result<()>,
+                          before_write: &dyn Fn() -> Result<()>| {
+                        current()?;
+                        let fence = |commit: &mut dyn FnMut() -> Result<()>| {
+                            before_write()?;
+                            commit()
+                        };
+                        if refusal {
+                            engine
+                                .store
+                                .trigger_refusal_or_interrupt_at(
+                                    &id,
+                                    &runtime,
+                                    "launch_failed",
+                                    current,
+                                    &fence,
+                                )
+                                .map(|_| ())
+                        } else {
+                            engine
+                                .store
+                                .trigger_interrupt_at(&id, "launch_failed", current, &fence)
+                                .map(|_| ())
+                        }
+                    },
+                )
+            },
+        ))
+        .await
     }
 }
 

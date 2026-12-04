@@ -79,6 +79,17 @@ impl std::fmt::Display for InterpreterDeliveryUnconfirmed {
 }
 impl std::error::Error for InterpreterDeliveryUnconfirmed {}
 
+/// A scheduled trigger checkpoint was entered but its outcome was not
+/// observed. Inspect the schedule and its exact trigger; nothing is retried.
+#[derive(Debug, Default)]
+pub(crate) struct TriggerCheckpointUnconfirmed;
+impl std::fmt::Display for TriggerCheckpointUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("trigger checkpoint unconfirmed after its journal write began")
+    }
+}
+impl std::error::Error for TriggerCheckpointUnconfirmed {}
+
 /// An interpreter reservation was entered but its outcome was not observed.
 /// Nothing is sent. A reservation that its native job sees saved after its
 /// caller stopped observing is marked not sent there; otherwise the exchange
@@ -277,6 +288,46 @@ impl TaskEngine {
                 until,
                 "Original interpreter deadline reached before the delivery intent was observed; nothing was sent",
             )),
+            attempt,
+        )
+        .await
+    }
+
+    /// A scheduled trigger checkpoint (launch start, refusal or interruption)
+    /// on its own native slots, with the same retry and outcome rules as the
+    /// interpreter reservation, ended by coordinator shutdown or `until`.
+    pub(crate) async fn trigger_checkpoint_before<T: Send + 'static>(
+        &self,
+        label: &'static str,
+        until: Option<(Instant, &'static str)>,
+        attempt: impl Fn() -> NativeWrite<T>,
+    ) -> Result<T> {
+        self.owner_checkpoint_retrying::<_, TriggerCheckpointUnconfirmed>(
+            label,
+            "the schedule and its exact trigger",
+            |store| &store.trigger_checkpoints,
+            "Coordinator is stopping; trigger checkpoint abandoned before storage",
+            until,
+            attempt,
+        )
+        .await
+    }
+
+    /// A failed launch's refusal or interruption record, on slots of its own
+    /// so launch starts waiting on a busy journal cannot starve it; otherwise
+    /// as [`Self::trigger_checkpoint_before`].
+    pub(crate) async fn trigger_failure_record_before<T: Send + 'static>(
+        &self,
+        label: &'static str,
+        until: Option<(Instant, &'static str)>,
+        attempt: impl Fn() -> NativeWrite<T>,
+    ) -> Result<T> {
+        self.owner_checkpoint_retrying::<_, TriggerCheckpointUnconfirmed>(
+            label,
+            "the schedule and its exact trigger",
+            |store| &store.trigger_failures,
+            "Coordinator is stopping; trigger failure record abandoned before storage",
+            until,
             attempt,
         )
         .await
@@ -556,6 +607,12 @@ impl super::super::JobStore {
     }
     pub(crate) fn tracking_recoveries_available(&self) -> usize {
         self.tracking_recoveries.slots.available_permits()
+    }
+    pub(crate) fn trigger_checkpoints_available(&self) -> usize {
+        self.trigger_checkpoints.slots.available_permits()
+    }
+    pub(crate) fn trigger_failures_available(&self) -> usize {
+        self.trigger_failures.slots.available_permits()
     }
     pub(crate) fn occurrence_checkpoints_available(&self) -> usize {
         self.occurrence_checkpoints.slots.available_permits()

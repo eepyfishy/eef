@@ -483,8 +483,8 @@ impl TimerManager {
                                     Err(error) => Err(error),
                                     Ok(source) => match tokio::time::timeout(timeout,worker.launch_automation_trigger(source)).await {
                                         Ok(Ok((launched_trigger, reused))) => worker.trigger_launch_inspection(&launched_trigger, reused).await,
-                                        Ok(Err(error)) => Err(error),
-                                        Err(_) => { let _=worker.engine.store.trigger_interrupt_now(&trigger.id,"launch_failed"); Err(anyhow::anyhow!("Trigger launch timed out; inspect exact retained IDs, no retry")) }
+                                        Ok(Err(error)) => Err(worker.trigger_launch_failed(&trigger.id, true, error).await),
+                                        Err(_) => Err(worker.trigger_launch_failed(&trigger.id, false, anyhow::anyhow!("Trigger launch timed out; inspect exact retained IDs, no retry")).await),
                                     },
                                 };
                                 (id,result)

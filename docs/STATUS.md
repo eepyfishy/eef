@@ -3,6 +3,38 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Scheduled trigger launch checkpoints off the async worker: source verification pending
+
+A scheduled trigger's launch start, its refusal before launch and its interruption after a
+failed or timed-out launch were synchronous journal writes on the coordinator's async worker
+(the launch start also held the coordinator's active-job lock across the write). Each is now
+one native write, committed only inside a fence, on two native slots of its own (launch starts
+and failure records have separate slots, so starts waiting on a busy journal cannot starve a
+failure record), and
+classified like the other native checkpoints: an attempt not observed before its write began
+wrote nothing and is retried with backoff, and an attempt that began but was not observed is
+reported as unconfirmed with the instruction to inspect the schedule and its exact trigger.
+The launch start waits for a busy journal until the coordinator stops or the launch timeout
+ends; no new launch starts once shutdown begins (checked inside the fence; a start that
+commits as shutdown begins is interrupted as shutdown in the same job, before anything is
+submitted, and needs inspection like any started launch). A launch start
+saved after its caller left (the timeout or the timer's close dropped it) is interrupted as
+launch_failed in the same native job, so no launch stays in flight without an owner; if that
+interruption fails, the journal interrupts it when next opened, as before. The refusal and
+interruption after a failure are now one transaction, still saved while the coordinator
+stops, recorded by the timer after the launch timeout (so the timeout can no longer drop a
+failure's refusal), and observed for at most ten seconds; a record not confirmed in time is logged and
+added to the launch error, which keeps its original reason first, and the record itself is
+not cancelled. When the timer closes during that wait, its launch tasks are dropped as before
+and a record not yet begun is not written; the timer's close then interrupts the schedule as
+shutdown, as before. New store tests show that each fenced write commits
+nothing when abandoned before its query or refused in its fence, that a failure before the
+launch start is the refusal (saved once) and after it only the interruption; a new
+single-threaded runtime test holds the journal and shows that the launch start waits on its
+own slot without blocking the runtime, and that after shutdown no launch starts while the
+failure record is still saved. The timer's job_unresolved and lost-task interruptions remain
+synchronous. Fresh full hosted verification is required.
+
 ## Time limit for the interpreter stop records: source verification pending
 
 When an interpreter exchange fails, its stop intent and stop observation were already written
@@ -26,7 +58,7 @@ limit as unconfirmed, and once the journal is released the follow-up still marks
 never-sent reservation not sent. The delivered-record follow-up send has no dedicated test.
 Fresh full hosted verification is required.
 
-## Interpreter reservation off the async worker: source verification pending
+## Interpreter reservation off the async worker: hosted verification passed
 
 The interpreter exchange's reservation was the last journal write of the exchange made
 synchronously on the coordinator's async worker. It now runs on its own two native write
@@ -48,7 +80,9 @@ exchange records were already off the async worker: the report checkpoint runs o
 blocking report workers, retirement on the bounded finalizer, and the continuation's own checks
 are in memory. A new single-threaded runtime test holds the journal: the reservation waits while
 a timer keeps firing, and a settings save made while a second reservation waits is not blocked
-and refuses it, leaving no record. Fresh full hosted verification is required.
+and refuses it, leaving no record. Source `befb170`: core 47403529501 (2153/2123/2048/2048,
+second round after an unrelated Windows timing failure) and apps 47403532068 passed. Not
+physical or stable acceptance.
 
 ## Staged update restart hints kept across feed checks: hosted verification passed
 

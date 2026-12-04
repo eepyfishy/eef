@@ -991,16 +991,33 @@ impl JobStore {
             .context("Trigger missing")?;
         source_job(&connection, &t)
     }
-    pub(crate) fn trigger_begin_launch(&self, id: &str, runtime: &str) -> Result<bool> {
-        self.trigger_begin_launch_clock(id, runtime, eefn::protocol::now_ms)
-    }
     fn trigger_begin_launch_clock(
         &self,
         id: &str,
         runtime: &str,
         clock: impl Fn() -> u64,
     ) -> Result<bool> {
+        self.trigger_begin_launch_at(
+            id,
+            runtime,
+            clock,
+            &|| Ok(()),
+            &|commit: &mut dyn FnMut() -> Result<()>| commit(),
+        )
+    }
+    /// The launch start commits only inside `fence`; a refusal there rolls it
+    /// back. An abandoned attempt (`observed` refusing once the journal is
+    /// held) reads nothing.
+    pub(crate) fn trigger_begin_launch_at(
+        &self,
+        id: &str,
+        runtime: &str,
+        clock: impl Fn() -> u64,
+        observed: &dyn Fn() -> Result<()>,
+        fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<bool> {
         let connection = self.connection.lock().expect("job journal");
+        observed()?;
         validate_all(&connection)?;
         let t = read_trigger(&connection, id)?.context("Trigger missing")?;
         let mut s = read_schedule(&connection, &t.schedule_id)?.context("Schedule missing")?;
@@ -1028,7 +1045,13 @@ impl JobStore {
         if commit < now || !current(&tx, &s, runtime, &s.issuer_id, commit)? {
             bail!("Trigger clock/policy changed before launch commit");
         }
-        tx.commit()?;
+        let mut tx = Some(tx);
+        fence(&mut || {
+            tx.take()
+                .context("Trigger launch start already committed")?
+                .commit()?;
+            Ok(())
+        })?;
         Ok(true)
     }
     pub(crate) fn schedule_interrupt_now(&self, id: &str, reason: &str) -> Result<Schedule> {
@@ -1038,6 +1061,90 @@ impl JobStore {
         if matches!(s.state, State::Waiting | State::InFlight) {
             interrupted(&mut s, reason, eefn::protocol::now_ms())?;
             save_schedule(self, &connection, &mut s, false)?;
+        }
+        Ok(s)
+    }
+    /// After a failed launch: the refusal before launch when it still applies,
+    /// otherwise the interruption, in one transaction committed only inside
+    /// `fence`. Returns whether the refusal was (or already had been) saved.
+    pub(crate) fn trigger_refusal_or_interrupt_at(
+        &self,
+        id: &str,
+        runtime: &str,
+        reason: &str,
+        observed: &dyn Fn() -> Result<()>,
+        fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<bool> {
+        let connection = self.connection.lock().expect("job journal");
+        observed()?;
+        validate_all(&connection)?;
+        let t = read_trigger(&connection, id)?.context("Trigger missing")?;
+        let mut s = read_schedule(&connection, &t.schedule_id)?.context("Schedule missing")?;
+        if s.refusal.is_some() {
+            return Ok(true);
+        }
+        let now = eefn::protocol::now_ms();
+        let refused = s.runtime_id == runtime
+            && s.state == State::InFlight
+            && s.active_trigger.as_deref() == Some(id)
+            && s.launch_started_at_ms.is_none()
+            && source_job(&connection, &t)?.is_none();
+        if refused {
+            let mut refusal = Refusal {
+                schema_version: 1,
+                trigger_id: t.id,
+                trigger_sha256: t.record_sha256,
+                runtime_id: runtime.into(),
+                observed_at_ms: now,
+                phase: "refused_before_launch".into(),
+                refusal_sha256: String::new(),
+            };
+            let mut raw = json!(refusal);
+            raw.as_object_mut().unwrap().remove("refusal_sha256");
+            refusal.refusal_sha256 = eefn::grants::definition_digest(&raw)?;
+            interrupted(&mut s, "preflight_refused", now)?;
+            s.refusal = Some(refusal);
+        } else if s.state == State::InFlight && s.active_trigger.as_deref() == Some(id) {
+            interrupted(&mut s, reason, now)?;
+        } else {
+            return Ok(false);
+        }
+        let tx = connection.unchecked_transaction()?;
+        save_schedule(self, &tx, &mut s, false)?;
+        validate_all(&tx)?;
+        let mut tx = Some(tx);
+        fence(&mut || {
+            tx.take()
+                .context("Trigger checkpoint already committed")?
+                .commit()?;
+            Ok(())
+        })?;
+        Ok(refused)
+    }
+    /// The interruption alone, committed only inside `fence`.
+    pub(crate) fn trigger_interrupt_at(
+        &self,
+        id: &str,
+        reason: &str,
+        observed: &dyn Fn() -> Result<()>,
+        fence: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<Schedule> {
+        let connection = self.connection.lock().expect("job journal");
+        observed()?;
+        validate_all(&connection)?;
+        let t = read_trigger(&connection, id)?.context("Trigger missing")?;
+        let mut s = read_schedule(&connection, &t.schedule_id)?.context("Schedule missing")?;
+        if s.state == State::InFlight && s.active_trigger.as_deref() == Some(id) {
+            interrupted(&mut s, reason, eefn::protocol::now_ms())?;
+            let tx = connection.unchecked_transaction()?;
+            save_schedule(self, &tx, &mut s, false)?;
+            let mut tx = Some(tx);
+            fence(&mut || {
+                tx.take()
+                    .context("Trigger interruption already committed")?
+                    .commit()?;
+                Ok(())
+            })?;
         }
         Ok(s)
     }
@@ -1746,6 +1853,8 @@ mod tests {
             interpreter_deliveries: super::job_finalizations::Queue::for_interpreter_deliveries(),
             interpreter_reservations: super::job_finalizations::Queue::for_interpreter_reservations(
             ),
+            trigger_checkpoints: super::job_finalizations::Queue::for_trigger_checkpoints(),
+            trigger_failures: super::job_finalizations::Queue::for_trigger_failures(),
             interpreter_checkpoints: super::job_finalizations::Queue::for_interpreter_checkpoints(),
             retired: RetirementSignal(tokio::sync::watch::channel(false).0),
         };
@@ -2377,6 +2486,207 @@ mod tests {
             stopped
         );
     }
+    #[test]
+    fn fenced_trigger_writes_commit_only_inside_their_fence_and_never_after_abandonment() {
+        let store = JobStore::in_memory().unwrap();
+        let (_engine, _source, p, s) = fixture(store.clone());
+        let t = claim(&store, &p, &s);
+        let before = store.schedule_get(&s.id).unwrap();
+        let ok = || -> Result<()> { Ok(()) };
+        let abandoned = || -> Result<()> { Err(anyhow::anyhow!("abandoned before its query")) };
+        let commit = |commit: &mut dyn FnMut() -> Result<()>| commit();
+        let refuse = |_: &mut dyn FnMut() -> Result<()>| -> Result<()> {
+            Err(anyhow::anyhow!("fence refused"))
+        };
+        let clock = || t.claimed_at_ms + 1;
+        type Observed<'a> = &'a dyn Fn() -> Result<()>;
+        type Fence<'a> = &'a dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>;
+        let cases: [(Observed, Fence, &str); 2] = [
+            (&abandoned, &commit, "abandoned before its query"),
+            (&ok, &refuse, "fence refused"),
+        ];
+        for (observed, fence, expected) in cases {
+            let begin = store
+                .trigger_begin_launch_at(&t.id, &p.runtime_id, clock, observed, fence)
+                .unwrap_err();
+            assert!(format!("{begin:#}").contains(expected));
+            let failed = store
+                .trigger_refusal_or_interrupt_at(
+                    &t.id,
+                    &p.runtime_id,
+                    "launch_failed",
+                    observed,
+                    fence,
+                )
+                .unwrap_err();
+            assert!(format!("{failed:#}").contains(expected));
+            let interrupt = store
+                .trigger_interrupt_at(&t.id, "launch_failed", observed, fence)
+                .unwrap_err();
+            assert!(format!("{interrupt:#}").contains(expected));
+            assert_eq!(store.schedule_get(&s.id).unwrap(), before);
+        }
+        // Before launch, a failure is the refusal; it is saved once.
+        assert!(
+            store
+                .trigger_refusal_or_interrupt_at(
+                    &t.id,
+                    &p.runtime_id,
+                    "launch_failed",
+                    &ok,
+                    &commit
+                )
+                .unwrap()
+        );
+        let refused = store.schedule_get(&s.id).unwrap();
+        assert_eq!(refused.state, State::Interrupted);
+        assert_eq!(refused.reason.as_deref(), Some("preflight_refused"));
+        assert!(refused.refusal.is_some());
+        assert!(
+            store
+                .trigger_refusal_or_interrupt_at(
+                    &t.id,
+                    &p.runtime_id,
+                    "launch_failed",
+                    &ok,
+                    &commit
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .trigger_interrupt_at(&t.id, "launch_failed", &ok, &commit)
+                .unwrap(),
+            refused
+        );
+        assert_eq!(store.schedule_get(&s.id).unwrap(), refused);
+
+        // After the launch started, a failure is only the interruption.
+        let store = JobStore::in_memory().unwrap();
+        let (_engine, _source, p, s) = fixture(store.clone());
+        let t = claim(&store, &p, &s);
+        assert!(
+            store
+                .trigger_begin_launch_at(&t.id, &p.runtime_id, || t.claimed_at_ms + 1, &ok, &commit)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .trigger_begin_launch_at(&t.id, &p.runtime_id, || t.claimed_at_ms + 2, &ok, &commit)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .trigger_refusal_or_interrupt_at(
+                    &t.id,
+                    &p.runtime_id,
+                    "launch_failed",
+                    &ok,
+                    &commit
+                )
+                .unwrap()
+        );
+        let failed = store.schedule_get(&s.id).unwrap();
+        assert_eq!(failed.state, State::Interrupted);
+        assert_eq!(failed.reason.as_deref(), Some("launch_failed"));
+        assert!(failed.refusal.is_none());
+        assert_eq!(failed.launch_started_at_ms, Some(t.claimed_at_ms + 1));
+        // Nothing of this trigger is in flight any more: no further write.
+        assert!(
+            !store
+                .trigger_refusal_or_interrupt_at(&t.id, &p.runtime_id, "other", &ok, &commit)
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .trigger_interrupt_at(&t.id, "other", &ok, &commit)
+                .unwrap(),
+            failed
+        );
+        assert_eq!(store.schedule_get(&s.id).unwrap(), failed);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn trigger_checkpoints_wait_for_the_journal_off_the_async_worker_and_stop_new_launches_at_shutdown()
+     {
+        use std::time::Duration;
+        let store = JobStore::in_memory().unwrap();
+        let (engine, _source, p, s) = fixture(store.clone());
+        let t = claim(&store, &p, &s);
+        let claimed = t.claimed_at_ms;
+        // A held journal keeps the launch start waiting on its own slot while
+        // the async worker stays free; it is saved once the journal is free.
+        let (ready, held) = tokio::sync::oneshot::channel();
+        let (release, waiting) = std::sync::mpsc::channel::<()>();
+        let locked = store.clone();
+        let holder = std::thread::spawn(move || {
+            locked.with_test_journal_lock(|_| {
+                ready.send(()).unwrap();
+                let _ = waiting.recv_timeout(Duration::from_secs(30));
+            })
+        });
+        held.await.unwrap();
+        let starting = engine.clone();
+        let (id, runtime) = (t.id.clone(), p.runtime_id.clone());
+        let begin = tokio::spawn(async move {
+            starting
+                .begin_trigger_launch(&id, &runtime, move || claimed + 1)
+                .await
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while store.trigger_checkpoints_available() == 2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "launch start never queued"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!begin.is_finished());
+        // The waiting start does not take a failure record's slots.
+        assert_eq!(store.trigger_failures_available(), 2);
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        assert!(begin.await.unwrap().unwrap());
+        let started = store.schedule_get(&s.id).unwrap();
+        assert_eq!(started.launch_started_at_ms, Some(claimed + 1));
+
+        // A failure after the start is recorded as the interruption alone.
+        engine
+            .record_trigger_launch_failure(&t.id, &p.runtime_id, true)
+            .await
+            .unwrap();
+        let failed = store.schedule_get(&s.id).unwrap();
+        assert_eq!(failed.reason.as_deref(), Some("launch_failed"));
+        assert!(failed.refusal.is_none());
+        assert_eq!(store.trigger_checkpoints_available(), 2);
+        assert_eq!(store.trigger_failures_available(), 2);
+
+        // Once the coordinator stops, no new launch starts and nothing is saved.
+        let store = JobStore::in_memory().unwrap();
+        let (engine, _source, p, s) = fixture(store.clone());
+        let t = claim(&store, &p, &s);
+        let before = store.schedule_get(&s.id).unwrap();
+        engine.begin_shutdown();
+        let claimed = t.claimed_at_ms;
+        let refused = engine
+            .begin_trigger_launch(&t.id, &p.runtime_id, move || claimed + 1)
+            .await
+            .unwrap_err();
+        assert!(format!("{refused:#}").contains("no new trigger launch"));
+        assert_eq!(store.schedule_get(&s.id).unwrap(), before);
+        // The failure record is still saved while the coordinator stops.
+        engine
+            .record_trigger_launch_failure(&t.id, &p.runtime_id, true)
+            .await
+            .unwrap();
+        let refused = store.schedule_get(&s.id).unwrap();
+        assert_eq!(refused.reason.as_deref(), Some("preflight_refused"));
+        assert!(refused.refusal.is_some());
+        assert_eq!(store.trigger_checkpoints_available(), 2);
+        assert_eq!(store.trigger_failures_available(), 2);
+    }
+
     #[test]
     fn marked_unadmitted_launch_survives_restart_as_unknown_not_ready_to_retry() {
         let dir = tempfile::tempdir().unwrap();
