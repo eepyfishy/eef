@@ -109,9 +109,9 @@ async fn successful_remote_feed_apply_records_staged_version_and_restart_hints_o
     assert_eq!(live["update"]["restart_required"], true);
     assert_eq!(live["update"]["latest_version"], "99.0.0");
     assert_eq!(live["update"]["update_available"], false);
-    // An older feed version than the staged one is not offered either, and a
-    // newer one is.
-    for (version, offered) in [("50.0.0", false), ("100.0.0", true)] {
+    // No other feed version is offered before the restart either: the
+    // installer refuses any install while an update is staged.
+    for version in ["50.0.0", "100.0.0"] {
         let feed_manifest = crate::updater::UpdateManifest {
             version: version.into(),
             ..manifest.clone()
@@ -121,9 +121,10 @@ async fn successful_remote_feed_apply_records_staged_version_and_restart_hints_o
             .observe_update_feed(feed.to_str().unwrap())
             .await
             .unwrap();
-        assert_eq!(check.update_available, offered, "{version}");
+        assert!(!check.update_available, "{version}");
         let live = service.live.lock().unwrap().clone();
-        assert_eq!(live["update"]["update_available"], offered, "{version}");
+        assert_eq!(live["update"]["latest_version"], version);
+        assert_eq!(live["update"]["update_available"], false, "{version}");
         assert_eq!(live["update"]["installed_version"], "99.0.0");
         assert_eq!(live["update"]["restart_required"], true);
     }

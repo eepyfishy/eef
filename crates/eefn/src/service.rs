@@ -605,8 +605,9 @@ impl NodeService {
             crate::updater::check(url, crate::VERSION, std::time::Duration::from_secs(30)).await;
         let mut live = self.live.lock().unwrap();
         // A staged update stays visible until the restart: a later feed check
-        // replaces the check fields, never the staged version and restart hint,
-        // and offers only a version newer than the staged one.
+        // replaces the check fields, never the staged version and restart hint.
+        // Nothing can be installed before that restart, so no version is
+        // offered and the returned check agrees with the status.
         let staged = (live["update"]["restart_required"] == true)
             .then(|| {
                 live["update"]["installed_version"]
@@ -614,9 +615,7 @@ impl NodeService {
                     .map(str::to_owned)
             })
             .flatten();
-        if let (Ok(check), Some(installed)) = (&mut result, &staged)
-            && !crate::updater::is_newer(&check.latest_version, installed)
-        {
+        if let (Ok(check), Some(_)) = (&mut result, &staged) {
             check.update_available = false;
         }
         live["update"] = match &result {
@@ -635,11 +634,13 @@ impl NodeService {
 
     /// Records a staged update in the live status until the restart, the same
     /// way for every apply path.
-    pub fn record_staged_update(&self, version: &str) {
+    pub fn record_staged_update(&self, applied: &crate::updater::UpdateApplied) {
         let mut live = self.live.lock().unwrap();
-        live["pending_restart"] = json!(true);
-        live["update"]["installed_version"] = json!(version);
-        live["update"]["restart_required"] = json!(true);
+        if applied.restart {
+            live["pending_restart"] = json!(true);
+        }
+        live["update"]["installed_version"] = json!(applied.new_version);
+        live["update"]["restart_required"] = json!(applied.restart);
     }
 
     pub async fn apply_update(&self) -> Result<Value> {
@@ -658,7 +659,7 @@ impl NodeService {
             &check,
         )
         .await?;
-        self.record_staged_update(&result.new_version);
+        self.record_staged_update(&result);
         Ok(json!(result))
     }
 

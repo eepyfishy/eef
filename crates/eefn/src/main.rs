@@ -4942,7 +4942,7 @@ fn start_update_monitor(
                         .await
                         {
                             Ok(applied) => {
-                                dashboard.record_staged_update(&applied.new_version);
+                                dashboard.record_staged_update(&applied);
                                 warn!(version = %applied.new_version, "eef node update installed; restart required");
                                 return;
                             }
