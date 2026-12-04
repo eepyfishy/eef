@@ -668,13 +668,19 @@ impl crate::Runtime {
         {
             return Err(error);
         }
-        // Nobody continues a reservation whose outcome was not observed.
+        // Nobody continues a reservation whose outcome was not observed. The
+        // cleanup waits for the journal on a blocking worker, observed for at
+        // most five seconds; an unobserved cleanup still finishes there, and
+        // the journal marks any remaining reservation not sent when next opened.
         let store = self.engine.store.clone();
-        let cleanup =
-            tokio::task::spawn_blocking(move || store.retire_unconfirmed_reservation(&unconfirmed))
-                .await
-                .context("Interpreter reservation cleanup worker failed")
-                .and_then(|result| result);
+        let cleanup = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || store.retire_unconfirmed_reservation(&unconfirmed)),
+        )
+        .await
+        .context("Interpreter reservation cleanup not observed within five seconds")
+        .and_then(|joined| joined.context("Interpreter reservation cleanup worker failed"))
+        .and_then(|result| result);
         Err(match cleanup {
             Ok(_) => error.context("Interpreter reservation not observed; nothing was sent and no unsent reservation remains"),
             Err(cleanup) => error.context(format!(

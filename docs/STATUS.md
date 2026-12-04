@@ -13,9 +13,14 @@ retried until the coordinator stops (an attempt already submitted is awaited to 
 scan once it holds the journal. The saved-settings generation is rechecked inside the write and
 no settings fence is held across the journal wait, so any saved-settings write during that wait
 refuses the reservation, as before. Retained-receipt reuse never enters the write. A refusal
-before the write commits nothing. A reservation saved after its caller stopped observing is
-reported as unconfirmed, nothing is sent, and it is marked not sent in the same native job; if
-that fails, the journal marks it not sent when it is next opened. The other
+before the write commits nothing. A reservation whose outcome was not observed is reported as
+unconfirmed and nothing is sent. Its native job marks it not sent if it sees the caller gone after
+saving; otherwise the exchange marks a reservation of exactly its task not sent on a blocking
+worker, observed for at most five seconds. If both miss it (a failed cleanup, or the exchange
+cancelled just as the reply arrives), the journal marks it not sent when it is next opened; until
+then it holds its allowance slot and the same source is reported from history. Like the
+synchronous call, the reservation has no overall time limit while the journal stays busy, and the
+exchange keeps its claim and capacity while it waits. The other
 exchange records were already off the async worker: the report checkpoint runs on the gateway's
 blocking report workers, retirement on the bounded finalizer, and the continuation's own checks
 are in memory. A new single-threaded runtime test holds the journal: the reservation waits while

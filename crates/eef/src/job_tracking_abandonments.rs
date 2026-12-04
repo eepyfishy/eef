@@ -80,9 +80,11 @@ impl std::fmt::Display for InterpreterDeliveryUnconfirmed {
 impl std::error::Error for InterpreterDeliveryUnconfirmed {}
 
 /// An interpreter reservation was entered but its outcome was not observed.
-/// Nothing is sent. A reservation saved after its caller stopped observing is
-/// marked not sent in the same native job; if that fails, it is marked not
-/// sent when the journal is next opened.
+/// Nothing is sent. A reservation that its native job sees saved after its
+/// caller stopped observing is marked not sent there; otherwise the exchange
+/// marks it not sent on a blocking worker after this error. If both miss it
+/// (a failed cleanup, or the exchange cancelled just as the reply arrives), the
+/// journal marks it not sent when it is next opened.
 #[derive(Debug, Default)]
 pub(crate) struct InterpreterReservationUnconfirmed;
 impl std::fmt::Display for InterpreterReservationUnconfirmed {
@@ -280,10 +282,12 @@ impl TaskEngine {
         .await
     }
 
-    /// An interpreter reservation on its own native slots, with the same
-    /// retry and outcome rules as the delivery intent. Waiting for a busy
-    /// journal is retried until the coordinator stops; an attempt already
-    /// submitted is still awaited to its own bounded end.
+    /// An interpreter reservation on its own native slots, with the delivery
+    /// intent's outcome rules. Unlike the delivery intent, which has the
+    /// original deadline, it has no overall end: like the synchronous call it
+    /// replaces, a busy journal is waited for, retried until the coordinator
+    /// stops, and an attempt already submitted is awaited to its own 15-second
+    /// bound. The exchange keeps its claim and capacity while it waits.
     pub(crate) async fn interpreter_reservation_before<T: Send + 'static>(
         &self,
         attempt: impl Fn() -> NativeWrite<T>,
