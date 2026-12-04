@@ -13,6 +13,11 @@ remote node was not updated by the alpha.9 publication.
 
 ## Verify setup and upgrade from real installers
 
+For v0.4.0 the physical installer gates use the per-user EXE setups only. MSI
+packages stay experimental and are not a v0.4.0 gate. Run every real-hardware
+check in this document together, in one batched session on both PCs, once the
+source and hosted checks for the candidate are green.
+
 1. Record the candidate installer hashes and the Windows and Defender versions
    on each PC. Use the normal Windows download and installation flow as a
    standard user. Record any publisher warning or threat detection separately.
@@ -229,8 +234,8 @@ evidence. Redact secrets, private model input, media, paths and addresses from
 shared reports. Keep loopback, fake-source and mocked-inference results separate.
 
 Use this record alongside the [remaining v0.4.0 gates](ROADMAP-CORE.md#acceptance-and-remaining-scope),
-including negative cases and real model quality. Track
-[MSI rollback](MSI-ROLLBACK-VALIDATION.md), [signing](SIGNING.md) and
+including negative cases and real model quality. Track the experimental
+[MSI rollback](MSI-ROLLBACK-VALIDATION.md) (not a v0.4.0 gate), [signing](SIGNING.md) and
 [Defender](ANTIVIRUS.md) evidence separately. See [STATUS.md](STATUS.md) for the
 currently verified source checkpoints.
 
