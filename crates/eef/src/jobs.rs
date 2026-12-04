@@ -29,6 +29,7 @@ pub(crate) use job_finalizations::CommittedIssue;
 pub(crate) use job_finalizations::GrantStopCheckpoint;
 pub(crate) use job_finalizations::InputAdmissionUnconfirmed;
 pub(crate) use job_finalizations::InterpretationUnconfirmed;
+pub(crate) use job_finalizations::InterpreterReservationUnconfirmed;
 pub(crate) use job_finalizations::OwnerPolicyAuthority;
 pub(crate) use job_finalizations::Slot as WorkloadFinalSlot;
 pub(crate) use job_finalizations::StopCheckpoint as WorkloadStopCheckpoint;

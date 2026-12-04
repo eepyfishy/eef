@@ -603,11 +603,13 @@ impl crate::Runtime {
         // settings fence is not held across the journal wait: the reservation
         // commits only if no saved-settings write began since. Retained-receipt
         // reuse never enters the write. A reservation saved after its caller
-        // stopped observing is marked not sent in the same native job.
+        // stopped observing is marked not sent, in the same native job or,
+        // when its outcome was not observed, by a cleanup off this worker.
         let (task, permit) = (std::sync::Arc::new(task), std::sync::Arc::new(permit));
+        let unconfirmed = task.clone();
         let (runtime, config) = (self.runtime_id().to_owned(), self.config.clone());
         // Boxed so the retry state is not embedded in the exchange future.
-        Box::pin(self.engine.interpreter_reservation_before(|| {
+        let outcome = Box::pin(self.engine.interpreter_reservation_before(|| {
             let (task, permit, pin) = (task.clone(), permit.clone(), pin.clone());
             let (runtime, config) = (runtime.clone(), config.clone());
             Box::new(
@@ -622,7 +624,7 @@ impl crate::Runtime {
                         &permit,
                         &runtime,
                         maximum_execution_ms,
-                        &|| current().is_ok(),
+                        current,
                         &|commit: &mut dyn FnMut() -> Result<()>| {
                             config.unchanged_since(generation, || {
                                 // No new reservation once the coordinator stops.
@@ -656,7 +658,29 @@ impl crate::Runtime {
                 },
             )
         }))
-        .await
+        .await;
+        let Err(error) = outcome else {
+            return outcome;
+        };
+        if error
+            .downcast_ref::<crate::jobs::InterpreterReservationUnconfirmed>()
+            .is_none()
+        {
+            return Err(error);
+        }
+        // Nobody continues a reservation whose outcome was not observed.
+        let store = self.engine.store.clone();
+        let cleanup =
+            tokio::task::spawn_blocking(move || store.retire_unconfirmed_reservation(&unconfirmed))
+                .await
+                .context("Interpreter reservation cleanup worker failed")
+                .and_then(|result| result);
+        Err(match cleanup {
+            Ok(_) => error.context("Interpreter reservation not observed; nothing was sent and no unsent reservation remains"),
+            Err(cleanup) => error.context(format!(
+                "Interpreter reservation not observed and its cleanup failed ({cleanup:#}); nothing was sent, and the journal marks it not sent when next opened"
+            )),
+        })
     }
     pub(crate) async fn interpreter_delivery_intent(
         &self,

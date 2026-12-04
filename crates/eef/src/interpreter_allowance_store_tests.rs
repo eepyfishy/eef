@@ -1515,6 +1515,7 @@ fn settings_save_after_issuer_read_rolls_back_reservation_and_reuse_needs_no_fen
             &p,
             &runtime,
             None,
+            &|| Ok(()),
             &|commit: &mut dyn FnMut() -> Result<()>| config.unchanged_since(stale, || commit()),
         )
         .err()
@@ -1542,6 +1543,7 @@ fn settings_save_after_issuer_read_rolls_back_reservation_and_reuse_needs_no_fen
             &p,
             &runtime,
             None,
+            &|| Ok(()),
             &|commit: &mut dyn FnMut() -> Result<()>| config.unchanged_since(fresh, || commit()),
         )
         .unwrap();
@@ -1555,6 +1557,7 @@ fn settings_save_after_issuer_read_rolls_back_reservation_and_reuse_needs_no_fen
             &p,
             &runtime,
             None,
+            &|| Ok(()),
             &|_: &mut dyn FnMut() -> Result<()>| {
                 anyhow::bail!("Reuse must not reach a commit fence")
             },
@@ -1636,6 +1639,7 @@ fn settings_saves_do_not_wait_for_a_reservation_blocked_on_the_journal() {
                 &p,
                 &runtime,
                 None,
+                &|| Ok(()),
                 &|commit: &mut dyn FnMut() -> Result<()>| {
                     config.unchanged_since(generation, || commit())
                 },

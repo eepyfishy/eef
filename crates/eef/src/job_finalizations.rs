@@ -55,7 +55,8 @@ mod tracking_abandonments;
 #[cfg(test)]
 pub(crate) use tracking_abandonments::WriteRolledBack;
 pub(crate) use tracking_abandonments::{
-    AbandonmentUnconfirmed, DriverCheckpointUnconfirmed, RecoveryUnconfirmed, rolled_back,
+    AbandonmentUnconfirmed, DriverCheckpointUnconfirmed, InterpreterReservationUnconfirmed,
+    RecoveryUnconfirmed, rolled_back,
 };
 #[path = "job_interpreter_checkpoints.rs"]
 mod interpreter_checkpoints;

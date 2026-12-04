@@ -152,6 +152,31 @@ impl JobStore {
         transaction.commit()?;
         Ok(record)
     }
+    /// Marks a never-continued reservation of exactly this task not sent, after
+    /// its caller could not observe whether it was saved. Only a `Reserved`
+    /// record is changed: nothing else can own a reservation its creator lost.
+    pub(crate) fn retire_unconfirmed_reservation(
+        &self,
+        task: &eefn::interpreter_task::Task,
+    ) -> Result<bool> {
+        let mut connection = self.connection.lock().expect("job journal");
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let Some(old) = snapshot(&transaction)?.0.into_iter().find(|r| {
+            r.phase == Phase::Reserved
+                && r.binding.grant.job_id == task.snapshot.job_id
+                && r.task().is_ok_and(|t| json!(t) == json!(task))
+        }) else {
+            return Ok(false);
+        };
+        let mut record = old.clone();
+        record.phase = Phase::NotSent;
+        increment(&mut record)?;
+        update_record(&transaction, &old, &record)?;
+        retire_initial_claim(&transaction, &record)?;
+        transaction.commit()?;
+        Ok(true)
+    }
     /// Save one send intent before the existing gateway's stop_grant call.
     /// Reading/retrying an old intent never returns another send continuation.
     pub(crate) fn interpreter_stop_intent(
