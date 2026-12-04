@@ -2278,17 +2278,20 @@ impl NodeEngine {
                     .service
                     .as_ref()
                     .context("remote update service unavailable")?;
-                Ok(serde_json::to_value(
-                    updater::apply_for_running_authorized(
-                        manifest,
-                        &self.install_dir,
-                        Duration::from_secs(120),
-                        "eefn",
-                        &self.current_version,
-                        || service.require_remote_update_permission(),
-                    )
-                    .await?,
-                )?)
+                let applied = updater::apply_for_running_authorized(
+                    manifest,
+                    &self.install_dir,
+                    Duration::from_secs(120),
+                    "eefn",
+                    &self.current_version,
+                    || service.require_remote_update_permission(),
+                )
+                .await?;
+                let mut live = service.live.lock().unwrap();
+                live["pending_restart"] = json!(true);
+                live["update"]["installed_version"] = json!(applied.new_version);
+                live["update"]["restart_required"] = json!(true);
+                Ok(serde_json::to_value(applied)?)
             }
             _ => bail!("unknown node.update action '{action}'"),
         }
@@ -3420,3 +3423,7 @@ mod tests {
         assert!(!engine.capabilities().contains(&"audio.play".into()));
     }
 }
+
+#[cfg(test)]
+#[path = "engine_update_status_tests.rs"]
+mod update_status_tests;

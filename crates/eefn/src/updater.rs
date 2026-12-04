@@ -21,6 +21,9 @@ mod installer_payload;
 #[path = "updater_activation.rs"]
 mod activation;
 
+#[path = "updater_archive.rs"]
+mod archive_preparation;
+
 // Installers contain runtimes, never model weights. Bound both declared and
 // streamed sizes, including servers that omit Content-Length.
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
@@ -436,40 +439,17 @@ async fn install_manifest<G>(
         .map(|size| size as usize)
         .unwrap_or(MAX_UPDATE_BYTES);
     let bytes = fetch_with_policy(&manifest.url, timeout, limit, https_only).await?;
-    if manifest
-        .size_bytes
-        .is_some_and(|size| size != bytes.len() as u64)
-    {
-        bail!("Update download did not match its declared size")
-    }
-    let actual = hex::encode(Sha256::digest(&bytes));
-    if !actual.eq_ignore_ascii_case(&manifest.sha256) {
-        bail!("dist zip sha256 mismatch; refusing update");
-    }
-    let staging = tempfile::Builder::new()
-        .prefix(".incoming-")
-        .tempdir_in(&versions)?;
-    extract_zip(&bytes, staging.path())?;
-    let binary = find_update_binary(staging.path(), program)?;
-    let metadata_path = binary
-        .parent()
-        .context("missing update directory")?
-        .join("bundle.json");
-    let mut metadata = Vec::new();
-    File::open(metadata_path)
-        .context("update bundle metadata unavailable")?
-        .take(65537)
-        .read_to_end(&mut metadata)?;
-    if metadata.len() > 65536 {
-        bail!("update bundle metadata is too large")
-    }
-    let metadata: serde_json::Value = serde_json::from_slice(&metadata)?;
-    if metadata["name"] != program || metadata["version"] != manifest.version {
-        bail!("update bundle product/version does not match the requested update")
-    }
+    let prepared =
+        archive_preparation::prepare(bytes, manifest.clone(), versions, program.to_owned(), lock)
+            .await?;
     // A revoked grant while downloading must not select the staged update.
     let _authorization_guard = authorize()?;
-    activation::publish(staging, &install, &manifest.version, selected.as_deref())?;
+    activation::publish(
+        prepared.value,
+        &install,
+        &manifest.version,
+        selected.as_deref(),
+    )?;
     let previous = selected;
     Ok(UpdateApplied {
         new_version: manifest.version.clone(),

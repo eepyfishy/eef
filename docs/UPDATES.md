@@ -133,3 +133,41 @@ Stable-feed version, paused-feed, exact offer, artifact and prerelease checks
 remain in force. This does not authorize alpha automation, an unsolicited
 restart or a different feed, and is not physical-node or stable-release
 acceptance. Whole-updater blocking-I/O and crash/power-loss limits remain open.
+
+### Live restart-needed hints after a remote feed update (development)
+
+A successful remote stable-feed `node.update` apply now records the staged
+`installed_version`, `restart_required` and `pending_restart` hints in the running
+node's live status, matching explicit update/repair. The running app version
+stays separate from the staged version. Saved denial and update refusal leave
+the prior live hints unchanged. The response still uses the existing
+`UpdateApplied` shape; this records a needed restart, not a restart request.
+
+Current saved permission, final authorization guard, stable-only feed/artifact
+checks, selector recovery and owner settings stay in force. These live hints
+do not replace inspecting installed selectors after an uncertain result, and
+do not establish physical update/restart, crash/power-loss or stable acceptance.
+
+### Native archive preparation and cancellation (development)
+
+Version-changing feed and explicit updates verify archive size/hash, extract
+the bounded payload and check bundle metadata on a native worker after transfer.
+The existing exclusive installation lock still admits one updater per
+installation across processes. Native preparation and its result own that lock;
+cancelling observation cannot admit another updater while native work or staging
+cleanup continues. Dropping an unobserved prepared result attempts staging
+cleanup before releasing its lock. Cleanup can fail, for example when a file is
+locked, and leave unselected incoming files behind. Cancellation does not confirm
+successful removal; this change adds no cleanup receipt or automatic retry.
+Preparation never publishes a version or changes selectors. A successful
+result keeps the same installation lock until the existing final permission check
+and selector activation finish. Independent installations retain their existing
+update behavior; no new global quota or automatic retry is introduced.
+
+This moves archive preparation off the async worker, not the entire workflow.
+Initial filesystem checks, transfer, final selector/recovery work, cleanup and
+same-version repair retain their existing limits. Final activation still holds
+the current authorization/configuration guard through synchronous disk work.
+No crash journal, power-loss guarantee or forced restart is added. Inspect
+installed state after uncertain outcomes; hosted regressions do not establish
+physical update, storage-fault or stable release acceptance.
