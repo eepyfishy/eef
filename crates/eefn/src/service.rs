@@ -620,13 +620,16 @@ impl NodeService {
         if let Some(installed) = staged {
             live["update"]["installed_version"] = installed;
             live["update"]["restart_required"] = json!(true);
+            // Shown, but not offered: nothing installs before the restart.
+            live["update"]["update_available"] = json!(false);
         }
         drop(live);
         result
     }
 
     /// Records a staged update in the live status until the restart, the same
-    /// way for every apply path.
+    /// way for every apply path. Every apply selects a new bundle, which only a
+    /// restart runs, so the restart hint is always set.
     pub fn record_staged_update(&self, applied: &crate::updater::UpdateApplied) {
         let mut live = self.live.lock().unwrap();
         live["pending_restart"] = json!(true);

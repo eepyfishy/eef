@@ -112,6 +112,7 @@ async fn successful_remote_feed_apply_records_staged_version_and_restart_hints_o
         assert_eq!(live["update"]["latest_version"], version);
         assert_eq!(live["update"]["installed_version"], "99.0.0");
         assert_eq!(live["update"]["restart_required"], true);
+        assert_eq!(live["update"]["update_available"], false);
     }
     // A failed check keeps them too.
     std::fs::write(&feed, b"not a feed").unwrap();

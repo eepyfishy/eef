@@ -4744,7 +4744,10 @@ async fn run_node(
         status["network"] = serde_json::json!(file.network);
         status["name"] = serde_json::json!(file.name);
         status["permissions"] = serde_json::json!(file.permissions);
-        status["pending_restart"] = serde_json::json!(pending);
+        // A staged update still needs the restart that an in-process runtime
+        // restart does not perform.
+        status["pending_restart"] =
+            serde_json::json!(pending || status["update"]["restart_required"] == true);
         status["setup_model_overrides"] = serde_json::json!(
             !args.selected_models.is_empty()
                 || args.ollama_url.as_ref().is_some_and(|u| !u.is_empty())
@@ -4929,6 +4932,9 @@ fn start_update_monitor(
     Ok(Some(tokio::spawn(async move {
         loop {
             match dashboard.observe_update_feed(&url).await {
+                // A staged update waits for its restart; the installer would
+                // refuse every attempt until then.
+                Ok(_) if dashboard.live.lock().unwrap()["update"]["restart_required"] == true => {}
                 Ok(check) if check.update_available => {
                     info!(current = %check.current_version, latest = %check.latest_version, %policy, "eef node update available");
                     if matches!(policy.as_str(), "auto" | "automatic") {
