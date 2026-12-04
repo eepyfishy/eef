@@ -240,18 +240,8 @@ impl Runtime {
         let reply = match reply {
             Ok(reply) => reply,
             Err(error) => {
-                return Err(
-                    match self.stop_interpreter_exchange(&continuation.reserved).await {
-                        Ok(()) => error,
-                        // The original reason stays first in the reported message.
-                        Err(stop) => {
-                            let reason = error.to_string();
-                            error.context(format!(
-                                "{reason}; interpreter stop unconfirmed ({stop:#})"
-                            ))
-                        }
-                    },
-                );
+                let stop = self.stop_continuation(continuation).await;
+                return Err(with_stop(error, stop));
             }
         };
         let checked = async {
@@ -280,26 +270,18 @@ impl Runtime {
         let (report, mut record) = match checked {
             Ok(checked) => checked,
             Err(error) => {
-                return Err(
-                    match self.stop_interpreter_exchange(&continuation.reserved).await {
-                        Ok(()) => error,
-                        // The original reason stays first in the reported message.
-                        Err(stop) => {
-                            let reason = error.to_string();
-                            error.context(format!(
-                                "{reason}; interpreter stop unconfirmed ({stop:#})"
-                            ))
-                        }
-                    },
-                );
+                let stop = self.stop_continuation(continuation).await;
+                return Err(with_stop(error, stop));
             }
         };
         if !report.success {
             if report.state == eefn::grants::ReceiptState::Unknown {
                 // An unconfirmed stop is logged; the record read next keeps
-                // whatever stop state was saved.
-                let _ = self.stop_interpreter_exchange(&continuation.reserved).await;
-                record = self.exchanged_record(continuation.reserved.id()).await?;
+                // whatever stop state was saved, which may not yet show a late
+                // stop.
+                let id = continuation.reserved.id().to_owned();
+                let _ = self.stop_continuation(continuation).await;
+                record = self.exchanged_record(&id).await?;
             }
             return Ok(Exchange::Failed(Box::new(record)));
         }
@@ -327,20 +309,37 @@ impl Runtime {
             .context("Interpreter completion checkpoint unavailable")
     }
 
-    async fn stop_interpreter_exchange(&self, reserved: &Reserved) -> Result<()> {
+    /// Consumes the continuation, so its provider capacity and workload
+    /// registration are held until the stop is sent or the attempt ends.
+    async fn stop_continuation(&self, continuation: Continuation) -> Result<()> {
+        let (id, binding) = (
+            continuation.reserved.id().to_owned(),
+            continuation.reserved.record.binding_sha256.clone(),
+        );
+        self.stop_interpreter_exchange(id, binding, continuation)
+            .await
+    }
+
+    /// `owned` (the continuation) is dropped only once the stop is sent or
+    /// the attempt ends, including in a detached late follow-up.
+    async fn stop_interpreter_exchange<G: Send + 'static>(
+        &self,
+        id: String,
+        binding: String,
+        owned: G,
+    ) -> Result<()> {
         // Control-plane cancellation has its own existing bounded RPC. It never
         // renews the inference lease or provides another execution continuation.
         // Both journal writes run on a blocking worker, never this async
         // worker, each observed for at most STOP_RECORD_LIMIT; the intent is
         // still saved before the one stop send and the observation after it.
         // Neither write is cancelled. An intent not observed in time is
-        // reported as unconfirmed, and a detached follow-up still sends its one
-        // stop and saves the observation once the intent is saved, so a saved
-        // intent is never left without its send by the time limit.
-        let (id, binding) = (
-            reserved.id().to_owned(),
-            reserved.record.binding_sha256.clone(),
-        );
+        // reported as unconfirmed, and a detached follow-up that now owns the
+        // continuation still sends its one stop and saves the observation once
+        // the intent is saved. As before, a saved intent can still be left
+        // without its send if this caller, or that follow-up at coordinator
+        // shutdown, goes away first; the record then keeps the stop outcome
+        // unknown and the journal marks the attempt interrupted when reopened.
         let (store, i, b) = (self.engine.store.clone(), id.clone(), binding.clone());
         let mut intent = tokio::task::spawn_blocking(move || store.interpreter_stop_intent(&i, &b));
         let result = match tokio::time::timeout(STOP_RECORD_LIMIT, &mut intent).await {
@@ -352,7 +351,7 @@ impl Runtime {
                             self.engine.store.clone(),
                             self.node_server.clone(),
                             grant,
-                            id,
+                            id.clone(),
                             binding,
                         )
                         .await?;
@@ -381,17 +380,29 @@ impl Runtime {
                     if let Err(error) = followed {
                         tracing::warn!(%grant_id,error=%format!("{error:#}"),"Late interpreter stop unconfirmed; no retry or effect-stop proof");
                     }
+                    // Capacity and registration end only after the late stop.
+                    drop(owned);
                 });
-                Err(anyhow::anyhow!(
+                return Err(anyhow::anyhow!(
                     "Interpreter stop intent unconfirmed: not observed within {} s; its one stop is sent once the intent is saved",
                     STOP_RECORD_LIMIT.as_secs_f32()
-                ))
+                ));
             }
         };
         if let Err(error) = &result {
-            tracing::warn!(grant_id=%reserved.id(),error=%format!("{error:#}"),"Interpreter stop observation unconfirmed; no retry or effect-stop proof");
+            tracing::warn!(grant_id=%id,error=%format!("{error:#}"),"Interpreter stop unconfirmed; no retry or effect-stop proof");
         }
+        drop(owned);
         result
+    }
+}
+
+/// The original failure stays first in the reported message; an unconfirmed
+/// stop is added after it.
+fn with_stop(error: anyhow::Error, stop: Result<()>) -> anyhow::Error {
+    match stop {
+        Ok(()) => error,
+        Err(stop) => anyhow::anyhow!("{error:#}; interpreter stop unconfirmed ({stop:#})"),
     }
 }
 

@@ -9,13 +9,16 @@ When an interpreter exchange fails, its stop intent and stop observation were al
 on a blocking worker, but the exchange waited for each without limit while the journal stayed
 busy. Each record is now observed for at most ten seconds and neither write is cancelled. An
 intent not observed in time is reported as unconfirmed, and a detached follow-up still sends
-its one stop and saves the observation once the intent is saved, so the time limit never
-leaves a saved intent without its send. A stop observation not saved in time is reported as
-sent but unconfirmed. The exchange's error keeps its original reason first and adds the
-unconfirmed stop; after a failed result with an unknown receipt the unconfirmed stop is logged
-and the record read then is reported, which may not yet show a late stop. Late writes wait on
-blocking threads while the journal stays busy; new exchanges cannot reach a stop meanwhile,
-because their reservations wait for the same journal. A new single-threaded runtime test holds
+its one stop and saves the observation once the intent is saved. The follow-up owns the
+exchange's continuation, so its provider capacity and workload registration stay held until
+that late stop is sent, and late follow-ups stay within the workload lifetime capacity. As
+before, a saved intent can still be left without its send if the caller goes away, or the
+follow-up is dropped at coordinator shutdown; the record then keeps the stop outcome unknown
+and the journal marks the attempt interrupted when reopened. A stop observation not saved in
+time is reported as sent but unconfirmed. The exchange's error keeps its original reason first
+and adds the unconfirmed stop; after a failed result with an unknown receipt the unconfirmed
+stop is only logged, and the record read then (still without a time limit while the journal
+stays busy) may not yet show a late stop. A new single-threaded runtime test holds
 the journal: the stop intent of a reservation waits while a timer keeps firing, ends at the
 limit as unconfirmed, and once the journal is released the follow-up still marks the
 never-sent reservation not sent. The delivered-record follow-up send has no dedicated test.

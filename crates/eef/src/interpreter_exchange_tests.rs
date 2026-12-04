@@ -1680,7 +1680,11 @@ async fn a_stop_intent_not_observed_in_time_is_reported_unconfirmed_and_still_co
     });
     let error = f
         .runtime()
-        .stop_interpreter_exchange(&reserved)
+        .stop_interpreter_exchange(
+            reserved.id().to_owned(),
+            reserved.record.binding_sha256.clone(),
+            (),
+        )
         .await
         .unwrap_err();
     let elapsed = started.elapsed();
