@@ -320,8 +320,10 @@ impl Runtime {
             .await
     }
 
-    /// `owned` (the continuation) is dropped only once the stop is sent or
-    /// the attempt ends, including in a detached late follow-up.
+    /// `owned` (the continuation) holds the provider capacity and workload
+    /// registration until the stop is sent or found unnecessary, including in
+    /// a detached late follow-up, but never past the start of coordinator
+    /// shutdown, which waits for workload registrations.
     async fn stop_interpreter_exchange<G: Send + 'static>(
         &self,
         id: String,
@@ -334,83 +336,60 @@ impl Runtime {
         // worker, each observed for at most STOP_RECORD_LIMIT; the intent is
         // still saved before the one stop send and the observation after it.
         // Neither write is cancelled. An intent not observed in time is
-        // reported as unconfirmed, and a detached follow-up that now owns the
-        // continuation still sends its one stop and saves the observation once
-        // the intent is saved. As before, a saved intent can still be left
-        // without its send if this caller, or that follow-up at coordinator
-        // shutdown, goes away first; the record then keeps the stop outcome
-        // unknown and the journal marks the attempt interrupted when reopened.
+        // reported as unconfirmed, and a detached follow-up still sends the
+        // stop (if one is needed) and saves the observation once the intent is
+        // saved, also while the coordinator stops. As before, a saved intent
+        // can still be left without its send if this caller goes away, or if
+        // the follow-up is dropped with the coordinator's runtime; the record
+        // then keeps the stop outcome unknown and the journal marks the attempt
+        // interrupted when reopened.
         let (store, i, b) = (self.engine.store.clone(), id.clone(), binding.clone());
         let mut intent = tokio::task::spawn_blocking(move || store.interpreter_stop_intent(&i, &b));
-        let result = match tokio::time::timeout(STOP_RECORD_LIMIT, &mut intent).await {
+        let late = match tokio::time::timeout(STOP_RECORD_LIMIT, &mut intent).await {
             Ok(saved) => {
-                let saved = saved.context("Interpreter stop intent worker failed");
-                async {
-                    if let Some(grant) = saved?? {
-                        send_stop_and_observe(
-                            self.engine.store.clone(),
-                            self.node_server.clone(),
-                            grant,
-                            id.clone(),
-                            binding,
-                        )
-                        .await?;
-                    }
-                    anyhow::Ok(())
-                }
-                .await
-            }
-            Err(_) => {
-                let (store, node_server, grant_id) = (
+                let result = stop_after_intent(
                     self.engine.store.clone(),
                     self.node_server.clone(),
+                    saved,
                     id.clone(),
-                );
-                let mut stopping = self.engine.shutdown_receiver();
-                let error = anyhow::anyhow!(
-                    "Interpreter stop intent unconfirmed: not observed within {} s; its one stop is sent once the intent is saved",
-                    STOP_RECORD_LIMIT.as_secs_f32()
-                );
-                tracing::warn!(grant_id=%id,error=%format!("{error:#}"),"Interpreter stop unconfirmed; late stop follows the intent");
-                tokio::spawn(async move {
-                    // Coordinator shutdown waits for workload registrations,
-                    // so the follow-up gives up its continuation when it
-                    // starts; the intent write itself still finishes.
-                    let joined = tokio::select! {
-                        _ = stopping.wait_for(|stopping| *stopping) => None,
-                        joined = &mut intent => Some(joined),
-                    };
-                    let Some(joined) = joined else {
-                        tracing::warn!(%grant_id,"Coordinator stopping; late interpreter stop abandoned, outcome stays unknown");
-                        drop(owned);
-                        return;
-                    };
-                    let followed = async {
-                        if let Some(grant) =
-                            joined.context("Interpreter stop intent worker failed")??
-                        {
-                            send_stop_and_observe(store, node_server, grant, id, binding).await?;
-                        }
-                        anyhow::Ok(())
-                    }
-                    .await;
-                    match followed {
-                        Ok(()) => tracing::info!(%grant_id, "Late interpreter stop completed"),
-                        Err(error) => {
-                            tracing::warn!(%grant_id,error=%format!("{error:#}"),"Late interpreter stop unconfirmed; no retry or effect-stop proof")
-                        }
-                    }
-                    // Capacity and registration end only after the late stop.
-                    drop(owned);
-                });
-                return Err(error);
+                    binding,
+                    Some(owned),
+                )
+                .await;
+                if let Err(error) = &result {
+                    tracing::warn!(grant_id=%id,error=%format!("{error:#}"),"Interpreter stop unconfirmed; no retry or effect-stop proof");
+                }
+                return result;
             }
+            Err(_) => anyhow::anyhow!(
+                "Interpreter stop intent unconfirmed: not observed within {} s; a stop, if one is needed, is sent once the intent is saved",
+                STOP_RECORD_LIMIT.as_secs_f32()
+            ),
         };
-        if let Err(error) = &result {
-            tracing::warn!(grant_id=%id,error=%format!("{error:#}"),"Interpreter stop unconfirmed; no retry or effect-stop proof");
-        }
-        drop(owned);
-        result
+        tracing::warn!(grant_id=%id,error=%format!("{late:#}"),"Interpreter stop unconfirmed; a late stop follows the intent");
+        let (store, node_server) = (self.engine.store.clone(), self.node_server.clone());
+        let mut stopping = self.engine.shutdown_receiver();
+        tokio::spawn(async move {
+            let mut owned = Some(owned);
+            let saved = tokio::select! {
+                biased;
+                saved = &mut intent => saved,
+                _ = stopping.wait_for(|stopping| *stopping) => {
+                    // Shutdown waits for workload registrations: give up the
+                    // continuation, but still finish the stop for this intent.
+                    drop(owned.take());
+                    intent.await
+                }
+            };
+            let grant_id = id.clone();
+            match stop_after_intent(store, node_server, saved, id, binding, owned).await {
+                Ok(()) => tracing::info!(%grant_id, "Late interpreter stop completed"),
+                Err(error) => {
+                    tracing::warn!(%grant_id,error=%format!("{error:#}"),"Late interpreter stop unconfirmed; no retry or effect-stop proof")
+                }
+            }
+        });
+        Err(late)
     }
 }
 
@@ -427,16 +406,28 @@ fn with_stop(error: anyhow::Error, stop: Result<()>) -> anyhow::Error {
     }
 }
 
-/// Sends the one stop for a saved intent and saves its observation, which is
-/// observed for at most STOP_RECORD_LIMIT and not cancelled when that ends.
-async fn send_stop_and_observe(
+/// Sends the one stop for a saved intent, then releases `owned`, then saves
+/// the observation, which is observed for at most STOP_RECORD_LIMIT and not
+/// cancelled when that ends.
+async fn stop_after_intent<G>(
     store: Arc<JobStore>,
     node_server: eefn::NodeServer,
-    grant: eefn::grants::ExecutionGrant,
+    saved: std::result::Result<
+        Result<Option<eefn::grants::ExecutionGrant>>,
+        tokio::task::JoinError,
+    >,
     id: String,
     binding: String,
+    owned: Option<G>,
 ) -> Result<()> {
-    let report = node_server.stop_grant(&grant).await?;
+    let Some(grant) = saved.context("Interpreter stop intent worker failed")?? else {
+        drop(owned);
+        return Ok(());
+    };
+    let report = node_server.stop_grant(&grant).await;
+    // The stop is sent (or its send failed): capacity and registration end.
+    drop(owned);
+    let report = report?;
     tokio::time::timeout(
         STOP_RECORD_LIMIT,
         tokio::task::spawn_blocking(move || store.interpreter_stop_observed(&id, &binding, report)),

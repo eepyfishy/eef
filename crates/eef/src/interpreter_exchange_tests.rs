@@ -1452,7 +1452,7 @@ fn hold_journal(
     let holder = std::thread::spawn(move || {
         store.with_test_journal_lock(|_| {
             held.send(()).unwrap();
-            let _ = released.recv_timeout(Duration::from_secs(15));
+            let _ = released.recv_timeout(Duration::from_secs(30));
         })
     });
     holding.recv().unwrap();

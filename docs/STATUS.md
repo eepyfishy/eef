@@ -9,12 +9,14 @@ When an interpreter exchange fails, its stop intent and stop observation were al
 on a blocking worker, but the exchange waited for each without limit while the journal stayed
 busy. Each record is now observed for at most ten seconds and neither write is cancelled. An
 intent not observed in time is reported as unconfirmed, and a detached follow-up still sends
-its one stop and saves the observation once the intent is saved. The follow-up owns the
-exchange's continuation, so its provider capacity and workload registration stay held until
-that late stop is sent, and late follow-ups stay within the workload lifetime capacity. As
-before, a saved intent can still be left without its send if the caller goes away; and when the
-coordinator starts stopping, the follow-up gives up its continuation (shutdown waits for
-workload registrations) and sends nothing. The record then keeps the stop outcome unknown and
+the stop (if one is needed) and saves the observation once the intent is saved. The follow-up
+owns the exchange's continuation, so its provider capacity and workload registration stay held
+until that late stop is sent, and late follow-ups stay within the workload lifetime capacity.
+When the coordinator starts stopping, the follow-up gives up the continuation at once
+(shutdown waits for workload registrations) but still sends the stop once the intent is saved;
+the continuation's retirement may then be saved before the late intent. As before, a saved
+intent can still be left without its send if the caller goes away, or if the follow-up is
+dropped with the coordinator's runtime; the record then keeps the stop outcome unknown and
 the journal marks the attempt interrupted when reopened. A stop observation not saved in
 time is reported as sent but unconfirmed. The exchange's error keeps its original reason first
 and adds the unconfirmed stop; after a failed result with an unknown receipt the unconfirmed
