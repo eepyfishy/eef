@@ -147,6 +147,9 @@ fn default_ollama_url() -> String {
     "http://127.0.0.1:11434".into()
 }
 
+/// A registered session that lasted this long resets the reconnect delay.
+const STABLE_SESSION: Duration = Duration::from_secs(10);
+
 pub struct NodeClient {
     #[cfg(test)]
     source_prepare_started: Arc<std::sync::atomic::AtomicUsize>,
@@ -332,12 +335,38 @@ impl NodeClient {
         }
     }
 
+    fn successful_connections(&self) -> u64 {
+        self.status.lock().expect("connection status")["successful_connections"]
+            .as_u64()
+            .unwrap_or(0)
+    }
+
+    /// A session that registered and later dropped ends as an error too. When
+    /// it stayed up for a while, the reconnect delay restarts at one second, so
+    /// repeated coordinator restarts do not leave a healthy node waiting up to
+    /// 30 s to return. A coordinator that drops sessions right after
+    /// registration still backs off.
+    fn retry_backoff(backoff: f64, connected_during_attempt: bool, attempt: Duration) -> f64 {
+        if connected_during_attempt && attempt >= STABLE_SESSION {
+            1.0
+        } else {
+            backoff
+        }
+    }
+
     pub async fn run(&self) -> Result<()> {
         let mut backoff = 1.0_f64;
         loop {
+            let connections = self.successful_connections();
+            let started = Instant::now();
             match self.connect_once().await {
                 Ok(()) => backoff = 1.0,
                 Err(error) => {
+                    backoff = Self::retry_backoff(
+                        backoff,
+                        self.successful_connections() > connections,
+                        started.elapsed(),
+                    );
                     warn!(%error, backoff, "node disconnected");
                     {
                         let mut state = self.status.lock().expect("connection status");
@@ -2110,6 +2139,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(client.config.endpoints[0].priority, 100);
+    }
+
+    #[test]
+    fn reconnect_delay_restarts_after_a_session_that_had_connected() {
+        let client = probe_client("127.0.0.1:1".into());
+        assert_eq!(client.successful_connections(), 0);
+        let long = STABLE_SESSION + Duration::from_secs(1);
+        // Repeated failures without a session keep growing the delay.
+        assert_eq!(NodeClient::retry_backoff(16.4, false, long), 16.4);
+        let before = client.successful_connections();
+        let receiver = client.install_submission_channel("127.0.0.1:1");
+        drop(receiver);
+        let connected = client.successful_connections() > before;
+        assert!(connected);
+        // A registered session that later dropped (e.g. coordinator restart)
+        // reconnects after one second, not the previous 16-30 s delay.
+        assert_eq!(NodeClient::retry_backoff(16.4, connected, long), 1.0);
+        // A session dropped right after registration keeps backing off.
+        let short = STABLE_SESSION - Duration::from_secs(1);
+        assert_eq!(NodeClient::retry_backoff(16.4, connected, short), 16.4);
     }
 
     #[test]
