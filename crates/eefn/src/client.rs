@@ -149,6 +149,11 @@ fn default_ollama_url() -> String {
 
 /// A registered session that lasted this long resets the reconnect delay.
 const STABLE_SESSION: Duration = Duration::from_secs(10);
+/// Longest wait between reconnect attempts, before up to one second of jitter.
+/// Kept short so a node returns within seconds once its coordinator wakes from
+/// sleep or comes back after an outage; one failed attempt every few seconds
+/// costs a single connection try.
+const MAX_RETRY_SECONDS: f64 = 8.0;
 
 pub struct NodeClient {
     #[cfg(test)]
@@ -344,7 +349,7 @@ impl NodeClient {
     /// A session that registered and later dropped ends as an error too. When
     /// it stayed up for a while, the reconnect delay restarts at one second, so
     /// repeated coordinator restarts do not leave a healthy node waiting up to
-    /// 30 s to return. A coordinator that drops sessions right after
+    /// the capped delay to return. A coordinator that drops sessions right after
     /// registration still backs off.
     fn retry_backoff(backoff: f64, connected_during_attempt: bool, attempt: Duration) -> f64 {
         if connected_during_attempt && attempt >= STABLE_SESSION {
@@ -352,6 +357,11 @@ impl NodeClient {
         } else {
             backoff
         }
+    }
+
+    /// The next wait: doubled, capped at [`MAX_RETRY_SECONDS`], plus jitter.
+    fn next_backoff(backoff: f64, jitter: f64) -> f64 {
+        (backoff * 2.0).min(MAX_RETRY_SECONDS) + jitter.clamp(0.0, 1.0)
     }
 
     pub async fn run(&self) -> Result<()> {
@@ -374,7 +384,7 @@ impl NodeClient {
                         state["connection"]["retry_seconds"] = json!(backoff);
                     }
                     sleep(Duration::from_secs_f64(backoff)).await;
-                    backoff = (backoff * 2.0).min(30.0) + rand::random::<f64>();
+                    backoff = Self::next_backoff(backoff, rand::random::<f64>());
                 }
             }
         }
@@ -2154,11 +2164,31 @@ mod tests {
         let connected = client.successful_connections() > before;
         assert!(connected);
         // A registered session that later dropped (e.g. coordinator restart)
-        // reconnects after one second, not the previous 16-30 s delay.
+        // reconnects after one second, not the grown delay.
         assert_eq!(NodeClient::retry_backoff(16.4, connected, long), 1.0);
         // A session dropped right after registration keeps backing off.
         let short = STABLE_SESSION - Duration::from_secs(1);
         assert_eq!(NodeClient::retry_backoff(16.4, connected, short), 16.4);
+    }
+
+    #[test]
+    fn reconnect_delay_stays_short_during_a_long_outage() {
+        // Doubling from one second reaches the cap and stays there, so a node
+        // whose coordinator was asleep for minutes retries within ~9 s of wake.
+        let mut backoff = 1.0;
+        for expected in [2.0, 4.0, 8.0, 8.0, 8.0] {
+            backoff = NodeClient::next_backoff(backoff, 0.0);
+            assert_eq!(backoff, expected);
+        }
+        let mut worst = 1.0;
+        for _ in 0..100 {
+            worst = NodeClient::next_backoff(worst, 1.0);
+            assert!(worst <= MAX_RETRY_SECONDS + 1.0);
+        }
+        assert_eq!(worst, MAX_RETRY_SECONDS + 1.0);
+        // Out-of-range jitter cannot push the wait past the bound.
+        assert_eq!(NodeClient::next_backoff(8.0, 5.0), MAX_RETRY_SECONDS + 1.0);
+        assert_eq!(NodeClient::next_backoff(8.0, -5.0), MAX_RETRY_SECONDS);
     }
 
     #[test]
