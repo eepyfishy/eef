@@ -123,6 +123,8 @@ try{
   const unplannable=await fetch(node+'/api/commands/requests/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({schema_version:1,expected_node_id:id,command:{operation_id:randomUUID(),
    request:{schema_version:1,original_text:'role pick',title:'Role refusal',input:{schema_version:1,template:'generate_text',params:{prompt:'role pick'},constraints:{node_id:id,model_role:'no_such_role'}}}}})});
   const refusedText=JSON.stringify(await unplannable.json());assert.match(refusedText,/No eligible model for part .* needs a model with role no_such_role/,refusedText);
+  // The refused request stays as a saved review without a plan; remove it.
+  for(const job of (await nodeJobs(['list'])).data.jobs){const jobId=job.id??job.plan_id;assert(jobId,JSON.stringify(job));assert.notEqual(job.status,'awaiting_approval','a refused request is never awaiting approval');await reviewed.cleanup(jobId);}
   console.log('Model roles: reasons recorded per part; an unmatched role is refused clearly');
  }
  const infer=async(prompt='protocol fixture',limits)=>{
