@@ -233,6 +233,12 @@ jobs:
           # them or claim those omitted suites, successful package repair, model quality,
           # installer/Defender/signing or physical two-PC acceptance.
           exit 0
+      - name: Event log and stream (synthetic; two paired eef nodes, no model)
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
+        shell: powershell
+        run: |
+          node tools/test-event-stream.mjs
+          exit $LASTEXITCODE
       - name: Native EXE setup rollback (synthetic; no release acceptance)
         if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
         shell: powershell

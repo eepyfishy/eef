@@ -2572,3 +2572,8 @@ fix required for this regression to pass.
 mark nodes as owner-controlled or borrowed. The scheduler and model routing skip
 borrowed nodes unless a request names the node. Trust is coordinator-local and
 grants nothing. See [NODE-TRUST.md](NODE-TRUST.md).
+
+## Event log (v0.5 development)
+
+`eef events [--after-seq N] [--topics job.*,node.*] [--limit 100] [--follow]`
+reads the coordinator's durable event log. See EVENTS.md.

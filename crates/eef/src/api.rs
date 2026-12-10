@@ -143,6 +143,14 @@ struct LogsQuery {
     limit: Option<usize>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventsQuery {
+    after_seq: Option<u64>,
+    topics: Option<String>,
+    limit: Option<usize>,
+}
+
 pub fn router(runtime: Arc<Runtime>) -> Router {
     router_with_ui(runtime, true)
 }
@@ -319,6 +327,7 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         .route("/api/jobs/{id}", get(jobs_get).delete(jobs_remove))
         .route("/api/jobs/{id}/{action}", post(jobs_control))
         .route("/api/logs", get(logs))
+        .route("/api/events", get(events))
         .route("/api/capabilities", get(capabilities))
         .route("/api/assistant/status", get(assistant_status))
         .route("/api/assistant/execute", post(assistant_execute))
@@ -935,6 +944,211 @@ async fn jobs_control(
 
 async fn logs(State(runtime): State<Arc<Runtime>>, Query(query): Query<LogsQuery>) -> Json<Value> {
     Json(json!({"logs": runtime.bus.history(query.limit.unwrap_or(100).min(500)).await}))
+}
+
+/// GET /api/events: logged events after `after_seq`, oldest first.
+///
+/// With `Accept: text/event-stream` the response is a server-sent event stream
+/// that sends the backlog, then new events as they are logged; each event's
+/// `id` is its sequence number, so `Last-Event-ID` resumes. Without it, one
+/// JSON page. Without `after_seq` (and no `Last-Event-ID`) only the bounds are
+/// returned, or the stream starts at the latest event. A cursor the log no
+/// longer covers is refused with 410 and `event_cursor_too_old`: read current
+/// state again, then follow from `latest_seq`.
+async fn events(
+    State(runtime): State<Arc<Runtime>>,
+    headers: axum::http::HeaderMap,
+    query: Result<Query<EventsQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+    let refuse = |status: StatusCode, code: &str, error: String, extra: Value| {
+        let mut body = json!({"success":false,"error":error,"error_code":code});
+        if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+            body.extend(extra.clone());
+        }
+        (status, Json(body)).into_response()
+    };
+    let Ok(Query(query)) = query else {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "invalid_event_query",
+            "use after_seq, topics and limit only".into(),
+            json!({}),
+        );
+    };
+    let Some(log) = runtime.bus.log().cloned() else {
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "event_log_unavailable",
+            "this coordinator has no event log".into(),
+            json!({}),
+        );
+    };
+    let topics = match crate::event_log::parse_topics(query.topics.as_deref()) {
+        Ok(topics) => topics,
+        Err(error) => {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                "invalid_event_query",
+                error.to_string(),
+                json!({}),
+            );
+        }
+    };
+    let stream = headers
+        .get(axum::http::header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("text/event-stream"));
+    let last_event_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    let after = query
+        .after_seq
+        .or(if stream { last_event_id } else { None });
+    let limit = query.limit.unwrap_or(100);
+    // Subscribe before reading the backlog so nothing falls in between.
+    let mut live = log.subscribe();
+    let first = {
+        let log = log.clone();
+        let topics = topics.clone();
+        let after = if stream {
+            Some(after.unwrap_or(u64::MAX))
+        } else {
+            after
+        };
+        tokio::task::spawn_blocking(move || match after {
+            // A stream without a cursor starts at the latest event.
+            Some(u64::MAX) => {
+                log.read_after(None, &topics, limit)
+                    .map(|page| crate::event_log::Page {
+                        next_after: page.latest_seq,
+                        ..page
+                    })
+            }
+            after => log.read_after(after, &topics, limit),
+        })
+        .await
+    };
+    let page = match first {
+        Ok(Ok(page)) => page,
+        Ok(Err(error)) => {
+            if let Some(old) = error.downcast_ref::<crate::event_log::CursorTooOld>() {
+                return refuse(
+                    StatusCode::GONE,
+                    "event_cursor_too_old",
+                    error.to_string(),
+                    json!({"oldest_seq":old.oldest_seq,"latest_seq":old.latest_seq,"resync_required":true}),
+                );
+            }
+            return refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "event_log_failed",
+                format!("{error:#}"),
+                json!({}),
+            );
+        }
+        Err(error) => {
+            return refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "event_log_failed",
+                error.to_string(),
+                json!({}),
+            );
+        }
+    };
+    if !stream {
+        return Json(
+            json!({"schema_version":1,"success":true,"events":page.events,
+            "oldest_seq":page.oldest_seq,"latest_seq":page.latest_seq,"more":page.more,
+            "next_after":page.next_after}),
+        )
+        .into_response();
+    }
+    let sse = |event: &crate::event_log::LoggedEvent| {
+        SseEvent::default()
+            .id(event.seq.to_string())
+            .event("eef")
+            .json_data(event)
+            .unwrap_or_else(|_| SseEvent::default().comment("unencodable event"))
+    };
+    let resync = |error: &anyhow::Error| {
+        SseEvent::default().event("resync").data(
+            json!({"error_code":"event_cursor_too_old","error":error.to_string(),"resync_required":true})
+                .to_string(),
+        )
+    };
+    let body = async_stream_events(move |tx| async move {
+        let mut cursor = page.next_after;
+        let mut more = page.more;
+        for event in &page.events {
+            if tx.send(sse(event)).await.is_err() {
+                return;
+            }
+        }
+        loop {
+            // Backlog first, in pages; then live events.
+            while more {
+                let (log2, topics2) = (log.clone(), topics.clone());
+                let next = tokio::task::spawn_blocking(move || {
+                    log2.read_after(Some(cursor), &topics2, 500)
+                })
+                .await;
+                match next {
+                    Ok(Ok(page)) => {
+                        for event in &page.events {
+                            if tx.send(sse(event)).await.is_err() {
+                                return;
+                            }
+                        }
+                        cursor = page.next_after;
+                        more = page.more;
+                    }
+                    Ok(Err(error)) => {
+                        let _ = tx.send(resync(&error)).await;
+                        return;
+                    }
+                    Err(_) => return,
+                }
+            }
+            match live.recv().await {
+                Ok(event) if event.seq <= cursor => {}
+                Ok(event) if event.seq == cursor + 1 => {
+                    cursor = event.seq;
+                    if (topics.is_empty()
+                        || topics
+                            .iter()
+                            .any(|t| crate::event::topic_matches(t, &event.topic)))
+                        && tx.send(sse(&event)).await.is_err()
+                    {
+                        return;
+                    }
+                }
+                // A gap or a slow reader: read the missed events from the log.
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => more = true,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
+    Sse::new(body)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response()
+}
+
+/// A stream of SSE events fed by a task; the task stops when the client leaves.
+fn async_stream_events<F, Fut>(
+    producer: F,
+) -> impl futures_util::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>
+where
+    F: FnOnce(tokio::sync::mpsc::Sender<axum::response::sse::Event>) -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    tokio::spawn(producer(tx));
+    futures_util::stream::unfold(
+        rx,
+        |mut rx| async move { rx.recv().await.map(|e| (Ok(e), rx)) },
+    )
 }
 
 async fn capabilities(State(runtime): State<Arc<Runtime>>) -> Json<Value> {

@@ -123,7 +123,6 @@ impl Runtime {
         let node_server = NodeServer::with_authentication(&psk, host, port, authentication)?;
         let instance_id = node_server.runtime_id().to_owned();
 
-        let bus = EventBus::new(config.u64("logging.history", 500) as usize);
         let identity = IdentityMemory::new(config.clone());
         let memory = MutableMemory::open(
             db_path.as_ref(),
@@ -138,6 +137,20 @@ impl Runtime {
             config.u64("jobs.max_count", 500) as usize,
             config.u64("jobs.max_bytes", 64 * 1024 * 1024) as usize,
         )?;
+        // Beside the job journal, which has just confirmed the database exists.
+        let events_path = {
+            let database = db_path.as_ref().canonicalize()?;
+            database.with_file_name(format!(
+                "{}.events.sqlite",
+                database.file_name().unwrap_or_default().to_string_lossy()
+            ))
+        };
+        let event_log = Arc::new(crate::event_log::EventLog::open(
+            &events_path,
+            config.u64("events.max_count", crate::event_log::DEFAULT_MAX_EVENTS),
+        )?);
+        let bus = EventBus::new(config.u64("logging.history", 500) as usize).with_log(event_log);
+        forward_job_changes(jobs.job_changes(), bus.clone());
         let trust = crate::node_trust::NodeTrust::enforced(
             jobs.node_trust_start(&credentialed, eefn::protocol::now_ms())?,
             credentialed,
@@ -1375,6 +1388,52 @@ pub(crate) fn validate_secret(psk: &str) -> Result<()> {
         bail!("set EEF_NODE_PSK to a non-placeholder secret of at least 12 characters")
     }
     Ok(())
+}
+
+/// Publish committed job changes as `job.updated` / `job.removed`, and
+/// approval changes as `approval.recorded` / `approval.cleared`. Payloads carry
+/// identity and state only. Missed changes are announced so clients reread.
+fn forward_job_changes(
+    mut changes: tokio::sync::broadcast::Receiver<crate::jobs::JobChange>,
+    bus: EventBus,
+) {
+    tokio::spawn(async move {
+        loop {
+            match changes.recv().await {
+                Ok(change) => {
+                    let topic = if change.removed {
+                        "job.removed"
+                    } else {
+                        "job.updated"
+                    };
+                    let approval = change.approval_changed.then(|| {
+                        (
+                            if change.approval_sha256.is_some() {
+                                "approval.recorded"
+                            } else {
+                                "approval.cleared"
+                            },
+                            json!({"job_id":change.job_id,"revision":change.revision,
+                                "approval_sha256":change.approval_sha256}),
+                        )
+                    });
+                    bus.publish(topic, json!(change)).await;
+                    if let Some((topic, data)) = approval {
+                        bus.publish(topic, data).await;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                    bus.publish(
+                        "job.changes_missed",
+                        json!({"missed":missed,
+                        "note":"Some job changes were not published; read the job list again."}),
+                    )
+                    .await;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
 }
 
 fn firmware_repository(config: &Config, layout: &eefn::runtime_layout::RuntimeLayout) -> PathBuf {
