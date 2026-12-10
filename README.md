@@ -11,13 +11,13 @@ on stable v0.4 and explicit owner authorization.
 Start with the [user guide](docs/USER_GUIDE.md) for installation, node and model
 setup, a complete request walkthrough, and troubleshooting.
 
-[v0.4.0a9](https://github.com/eepyfishy/eef/releases/tag/v0.4.0a9), internal
-version `0.4.0-alpha.9`, is an opt-in Windows prerelease for two-PC testing.
-It includes wizard installers, command-first private node enrollment, and
-[reviewed requests](docs/EXECUTION-BOUNDARY.md) through the running node.
-Automatic-update feeds are paused and feed-based updates reject prereleases.
-See the [active core roadmap](docs/ROADMAP-CORE.md) for the remaining stable
-release gates and [alpha.9 notes](docs/RELEASE-0.4.0a9.md) for the tested scope.
+[v0.4.0](https://github.com/eepyfishy/eef/releases/tag/v0.4.0) is the first stable
+eef 0.4 release for Windows. It includes wizard installers, command-first private
+node enrollment, [reviewed requests](docs/EXECUTION-BOUNDARY.md) through the running
+node, and nodes that reconnect on their own after restarts, sleep and outages.
+Automatic-update feeds are paused, so install it manually; feed-based updates
+reject prereleases. See the [release notes](docs/RELEASE-0.4.0.md) for what was
+tested and what moved to v0.5.
 The builds are unsigned. Both v0.3.2 installers have unresolved Defender reports
 on a second PC; see [the investigation](docs/ANTIVIRUS.md). A passing local scan
 is not a Microsoft false-positive verdict. Do not bypass antivirus detections.

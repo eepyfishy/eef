@@ -3,6 +3,14 @@
 Newest checkpoints appear first. Earlier entries retain the implementation and
 verification boundaries at their own checkpoint, not claims about later code.
 
+## Stable v0.4.0
+
+The owner approved [v0.4.0](RELEASE-0.4.0.md) as the first stable 0.4 release on
+2026-12-10, after the two-PC hardware session on matching test builds. The release
+source is the development line with the 8-second reconnect cap and the hosted
+installer bundling. The scope the owner moved to v0.5 or skipped is listed in the
+release notes; automatic-update feeds stay paused and the installers are unsigned.
+
 ## Lost trigger launch interruption off the async worker: source verification pending
 
 When a scheduled trigger's launch task was lost (it panicked), the timer interrupted every
