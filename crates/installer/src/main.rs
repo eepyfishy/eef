@@ -628,7 +628,7 @@ fn replacement_guards(payload: &[u8], destination: &Path, product: &str) -> Resu
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => {
                 return Err(error).with_context(|| {
-                    format!("Cannot replace {}. Quit eef from its tray icon (or close the app) and check the folder's write permissions before retrying", output.display())
+                    format!("Cannot replace {}. Close the app (or choose Quit in the eef tray) and check the folder's write permissions before retrying", output.display())
                 });
             }
         }
