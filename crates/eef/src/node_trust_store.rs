@@ -293,12 +293,9 @@ mod tests {
             connection
                 .execute_batch(include_str!("../fixtures/journal-0.4.0.sql"))
                 .unwrap();
-            // One retained job, so the upgrade can be seen leaving rows alone.
+            // One retained row, so the upgrade can be seen leaving rows alone.
             connection
-                .execute(
-                    "INSERT INTO durable_jobs(job_id,plan_json,updated_ms) VALUES('kept','{}',1)",
-                    [],
-                )
+                .execute("INSERT INTO notes(note,created_at) VALUES('kept',1.0)", [])
                 .unwrap();
             columns(&connection)
         };
@@ -312,13 +309,9 @@ mod tests {
         // Every 0.4.0 table and index keeps its exact definition.
         assert_eq!(columns(&connection), before);
         let kept: String = connection
-            .query_row(
-                "SELECT plan_json FROM durable_jobs WHERE job_id='kept'",
-                [],
-                |row| row.get(0),
-            )
+            .query_row("SELECT note FROM notes", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(kept, "{}");
+        assert_eq!(kept, "kept");
         drop(connection);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -328,6 +321,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("eef-node-trust-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("journal.db");
+        let _ = std::fs::remove_file(&path);
+        // The runtime opens the database before the job journal beside it.
+        drop(Connection::open(&path).unwrap());
         {
             let store = JobStore::open(&path, 500, 64 * 1024 * 1024).unwrap();
             store.node_trust_start(&ids(&["a"]), 1).unwrap();
