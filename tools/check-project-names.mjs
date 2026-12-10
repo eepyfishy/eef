@@ -8,6 +8,7 @@ const legacy = [
  ['crates/eefn/src/model_verification.rs', 'const PREFIX: &str = "\u0045EF model verification v1\\n";'],
  ['crates/eefn/src/package_health.rs', 'marker.name == "\u0045EF"'],
  ['crates/eefn/src/setup.rs', '.join("\u0045EF Connection")'],
+ ['crates/tray/src/local_api.rs', '.join("\u0045EF Connection")'],
 ];
 
 export function violations(path, text) {

@@ -26,8 +26,8 @@ if ($manifest.toolchain -notmatch '^[0-9]+\.[0-9]+\.[0-9]+-x86_64-pc-windows-gnu
 $workspace=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $lockBlob=(& git -C $workspace rev-parse ($ExpectedSourceCommit+':Cargo.lock')).Trim()
 if ($LASTEXITCODE -ne 0 -or $manifest.cargo_lock_git_blob -cne $lockBlob) { throw 'Application lockfile revision differs from source' }
-$allowed=@('eef.exe','eefn.exe','eef-installer-stub.exe','libunwind.dll','libc++.dll','libwinpthread-1.dll')
-$required=@('eef.exe','eefn.exe','eef-installer-stub.exe')
+$allowed=@('eef.exe','eefn.exe','eef-tray.exe','eef-installer-stub.exe','libunwind.dll','libc++.dll','libwinpthread-1.dll')
+$required=@('eef.exe','eefn.exe','eef-tray.exe','eef-installer-stub.exe')
 $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($entry in $manifest.files) {
     if ($entry.name -isnot [string] -or $allowed -cnotcontains $entry.name -or -not $seen.Add($entry.name) -or $entry.sha256 -notmatch '^[0-9a-f]{64}$') { throw 'Invalid or duplicate application inventory entry' }

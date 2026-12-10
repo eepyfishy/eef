@@ -73,10 +73,12 @@ function Test-PreviousInstallerUpgrade {
     try {
         $env:APPDATA = Join-Path $scratch 'previous-appdata'
         $startup = Join-Path $env:APPDATA ('Microsoft\Windows\Start Menu\Programs\Startup\' + $StartupName)
+        $legacyName = if ($Product -eq 'eef') { 'eef Coordinator.cmd' } else { 'eef Node.cmd' }
+        $legacyStartup = Join-Path $env:APPDATA ('Microsoft\Windows\Start Menu\Programs\Startup\' + $legacyName)
         Invoke-Installer $oldInstaller $destination @($startupArgument, '--no-launch')
         $oldVersion = Read-InstalledVersion $destination $Product
         if ($oldVersion -ceq $CandidateVersion) { throw "Choose two different release versions for the $Product upgrade check" }
-        if ((Test-Path -LiteralPath $startup) -ne $expectedStartup) { throw "Prior $Product installer did not apply the requested startup choice" }
+        if (((Test-Path -LiteralPath $startup) -or (Test-Path -LiteralPath $legacyStartup)) -ne $expectedStartup) { throw "Prior $Product installer did not apply the requested startup choice" }
 
         if ($Product -eq 'eefn') {
             $node = Get-Content -Raw -LiteralPath $config | ConvertFrom-Json
@@ -90,6 +92,7 @@ function Test-PreviousInstallerUpgrade {
         if ($ExpectedSourceCommit) { Assert-InstalledProvenance $destination $Product $CandidateVersion $ExpectedSourceCommit }
         if ((Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -cne $configHash) { throw "Upgrade modified the prior $Product configuration" }
         if ((Test-Path -LiteralPath $startup) -ne $expectedStartup) { throw "Upgrade changed the prior $Product startup choice" }
+        if (Test-Path -LiteralPath $legacyStartup) { throw "Upgrade left the earlier $Product sign-in launcher in place" }
         if ((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $CandidateBinary -Algorithm SHA256).Hash) {
             throw "Upgraded $Product binary differs from the fresh installation"
         }
@@ -123,7 +126,8 @@ try {
         $configRelative = if ($name -eq 'eef') { 'config\default_identity.yaml' } else { 'config.json' }
         $config = Join-Path $destination $configRelative
         $before = (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
-        $startupName = if ($name -eq 'eef') { 'eef Coordinator.cmd' } else { 'eef Node.cmd' }
+        # Since 0.4.1 sign-in starts the eef tray through a shell link.
+        $startupName = if ($name -eq 'eef') { 'eef coordinator.lnk' } else { 'eef node.lnk' }
         $startup = Join-Path $env:APPDATA ('Microsoft\Windows\Start Menu\Programs\Startup\' + $startupName)
         if (-not (Test-Path -LiteralPath $startup)) { throw 'Opt-in startup entry was not created' }
         # Simulate a previous in-app update before a manual installer upgrade.

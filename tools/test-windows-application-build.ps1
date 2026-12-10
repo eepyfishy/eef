@@ -10,7 +10,7 @@ foreach ($case in 'valid','wrong-source','dirty-source','wrong-version','unknown
     $directory=Join-Path $scratch $case
     New-Item -ItemType Directory -Path $directory | Out-Null
     $files=@()
-    foreach ($name in 'eef.exe','eefn.exe','eef-installer-stub.exe') {
+    foreach ($name in 'eef.exe','eefn.exe','eef-tray.exe','eef-installer-stub.exe') {
         $path=Join-Path $directory $name
         [IO.File]::WriteAllText($path,'Synthetic bytes; never executed',[Text.UTF8Encoding]::new($false))
         $files+=@{name=$name;bytes=(Get-Item -LiteralPath $path).Length;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}

@@ -330,7 +330,7 @@ pub fn run(options: Options) -> Result<()> {
         );
         let startup = options
             .startup
-            .unwrap_or_else(|| super::startup_path(product).is_ok_and(|p| p.is_file()));
+            .unwrap_or_else(|| super::startup_enabled(product));
         SendMessageW(
             GetDlgItem(window, STARTUP),
             BM_SETCHECK,
@@ -482,10 +482,9 @@ unsafe extern "system" fn window_proc(
                         Page::Installing => return 0,
                         Page::Finished | Page::LaunchFailed => {
                             if state.launch {
-                                if let Err(error) = super::launch_installed(
-                                    &state.path.join(state.product.executable),
-                                    &state.path.join(state.product.config),
-                                ) {
+                                let path = &state.path;
+                                let launched = super::launch_after_install(path, state.product);
+                                if let Err(error) = launched {
                                     show_page(window, state, Page::LaunchFailed);
                                     text(
                                         window,
