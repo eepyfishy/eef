@@ -46,6 +46,9 @@ disk-full and power loss. MSI packages stay experimental.
 
 - Automatic-update feeds stay paused; install v0.4.0 manually. Feed-based
   updates never install prereleases.
+- Automatic package repair stays off unless the owner turns it on. Prerelease
+  builds refused it; this stable build lets the owner opt in, but that path has
+  not been accepted with real packages, so leave it off.
 - Nodes running a build older than this one need a manual restart to activate
   an update ([updates](UPDATES.md)).
 - The installers are unsigned. A passing local Defender scan is not a Microsoft

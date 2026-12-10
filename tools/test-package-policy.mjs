@@ -1,4 +1,4 @@
-// Command-first remote policy control against production alpha apps. Isolated
+// Command-first remote policy control against the production apps (prerelease or stable). Isolated
 import {readLoopbackCoordinatorTemplate} from './local-test-network.mjs';
 // hardlinked managed node bundle; no model, installer, artifact or external I/O.
 import assert from 'node:assert/strict';
@@ -53,7 +53,7 @@ async function saved(){return JSON.parse(await readFile(policy,'utf8'));}
 try {
  await mkdir(install);await link(join(bin,'eefn.exe'),nodeExe);
  const versionProcess=launch(nodeExe,['--version']);const versionResult=await versionProcess.result;assert.equal(versionResult.code,0);
- const version=versionResult.out.trim().split(/\s+/).at(-1);assert(version.includes('-'),'Production prerelease gate required; stable release acceptance is separate');
+ const version=versionResult.out.trim().split(/\s+/).at(-1);const stable=!version.includes('-'); // A stable build lets the owner opt in to automatic repair; its real-package acceptance is separate.
  await new Promise(r=>source.listen(0,'127.0.0.1',r));await new Promise(r=>proxy.listen(0,'127.0.0.1',r));
  const manifest=`https://127.0.0.1:${source.address().port}/public.json`;
  await writeFile(join(install,'bundle.json'),JSON.stringify({name:'eefn',version}));await writeFile(join(install,'files.sha256.json'),'[]');
@@ -86,10 +86,10 @@ try {
  assert.equal(enabled.restart_required,false);
  const off=await remote(['configure','--mode','off']);assert.equal(off.result.policy.revision,1);
  const prompt=await remote(['configure','--mode','prompt']);assert.equal(prompt.result.policy.revision,2);assert.equal(prompt.result.policy.binding.public_source,manifest);
- assert.equal(prompt.result.prerelease_automation_blocked,true);
- await local(['repair-setup','run'],false);
+ assert.equal(prompt.result.prerelease_automation_blocked,!stable);
+ if(!stable){await local(['repair-setup','run'],false);
  await absent(join(install,'.package-repair-eefn-setup.json'));
- assert.equal(networkChecks,0,'Actual alpha maintenance runner refuses before source I/O');
+ assert.equal(networkChecks,0,'Actual alpha maintenance runner refuses before source I/O');}
  assert((await cli('eef',['node','repair-setup','--node',id,'show'],true,true)).includes('shared installation maintenance policy'));
  const request={schema_version:1,node_id:id,expected_runtime_id:prompt.result.runtime_id,request_id:randomUUID(),command:{operation:'configure',previous:off.result.version,mode:'off',allow_automatic_repair:false,manifest:null}};
  const stale=await json(eef+'/api/commands/node/repair-setup-policy',request);assert.equal(stale.success,false);assert.equal((await saved()).revision,2);
@@ -98,7 +98,7 @@ try {
  request.expected_runtime_id=prompt.result.runtime_id;
  assert.equal((await response(eef+'/api/commands/node/repair-setup-policy',request,'https://untrusted.example')).status,403);
  assert.equal((await response(eef+'/api/commands/node/repair-setup-policy',{...request,padding:'x'.repeat(16384)})).status,413);
- await remote(['configure','--mode','auto','--allow-automatic-repair'],false);assert.equal((await saved()).revision,2);
+ if(!stable){await remote(['configure','--mode','auto','--allow-automatic-repair'],false);assert.equal((await saved()).revision,2);}
  for(const mode of ['drop','corrupt','prose','old']) {
   const previous=await saved(),count=writes;
   proxyMode=mode;ownerConfig=proxyIdentity;
@@ -112,11 +112,11 @@ try {
  const oldRuntime=(await remote(['show'])).result.runtime_id;
  await local(['restart']);await until(async()=>{const r=await remote(['show']);return r.success&&r.result.runtime_id!==oldRuntime;},'restarted node inspection');
  assert.equal(await readFile(policy,'utf8'),before,'restart does not replay a policy save');
- await absent(join(install,'.package-repair-eefn-setup.json'));await absent(join(install,'.package-repairs.json'));
+ if(!stable)await absent(join(install,'.package-repair-eefn-setup.json'));await absent(join(install,'.package-repairs.json'));
  const final=JSON.parse(await readFile(config,'utf8'));for(const key of ['permissions','models','custom'])assert.deepEqual(final[key],initial[key]);
- assert.equal(networkChecks,0,'Production alpha supervisor never checks source');
+ if(!stable)assert.equal(networkChecks,0,'Production alpha supervisor never checks source');
  await writeFile(join(scratch,'results.json'),JSON.stringify({passed:true,physical_two_pc:false,no_models:true,pinned_node_transport:true,
-  actual_prerelease_automation_refused:true,separate_local_consent:true,remote_self_grant_refused:true,revision_and_digest_cas:true,
+  actual_prerelease_automation_refused:!stable,stable_production_build:stable,separate_local_consent:true,remote_self_grant_refused:true,revision_and_digest_cas:true,
   stale_runtime_refused:true,lost_corrupt_prose_unsupported_no_replay:true,read_only_after_revocation:true,restart_no_replay:true,
   owner_config_preserved:true,source_connections:networkChecks,automatic_repair_success_claimed:false},null,2));
  console.log('Package policy validation passed: '+scratch);

@@ -12,7 +12,7 @@ const scratch=await mkdtemp(join(root,'.validation/package-setup-')),children=[]
 const env={...process.env,EEF_NODE_PSK:'',APPDATA:join(scratch,'appdata'),EEF_DISCOVERY_DIR:join(scratch,'discovery'),PATH:join(root,'.tooling/llvm-mingw-20260616-ucrt-x86_64/bin')+';'+process.env.PATH};
 for(const key of Object.keys(env))if(['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY'].includes(key.toUpperCase()))delete env[key];
 env.NO_PROXY='127.0.0.1,localhost';
-let connections=0,redirected=0;
+let connections=0,redirected=0,stableBuild=false;
 function server(onConnection){return createServer(socket=>{onConnection();sockets.add(socket);socket.on('close',()=>sockets.delete(socket));socket.on('error',()=>{});socket.resume();});}
 const gate=server(()=>connections++),other=server(()=>redirected++);
 function owned(path){assert(resolve(path).startsWith(resolve(scratch)+sep));return path;}
@@ -36,21 +36,24 @@ try{
   const initialFiles=await readdir(install),empty=await cli(exe,['show']);assert.equal(empty.policy.mode,'off');assert.equal(empty.scope,'invoked_executable');assert.deepEqual(await readdir(install),initialFiles);
   const human=await cli(exe,['show'],true,false);assert(human.includes('runtime health'));assert(!human.includes('signature verified'));
   const actualVersion=(await run(exe,['--version'])).out.trim().split(/\s+/).at(-1);
-  assert(actualVersion.includes('-'),'This fixture currently audits the unreleased prerelease build; a stable real-package gate is separate');
-  const blocked=await cli(exe,['configure','--mode','auto','--allow-automatic-repair'],false);assert.equal(blocked.success,false);await absent(policy);
+  // A prerelease production build must refuse automatic repair. A stable build
+  // allows the owner to opt in; its automatic path is the same one the synthetic
+  // stable-context helper exercises below. A stable real-package gate is separate.
+  const stable=!actualVersion.includes('-');stableBuild=stable;
+  if(!stable){const blocked=await cli(exe,['configure','--mode','auto','--allow-automatic-repair'],false);assert.equal(blocked.success,false);await absent(policy);}
   await writeFile(join(install,'bundle.json'),JSON.stringify({name:role,version:'1.0.0'}));await writeFile(join(install,'files.sha256.json'),'[]');
   const hint=join(install,role+'.repair-source.json');await writeFile(hint,JSON.stringify({schema_version:1,program:role,version:'1.0.0',manifest_url:source}));
   const input=action=>({schema_version:1,program:role,executable:exe,action});
   async function helper(action,fields={}){return JSON.parse((await run(fixture,[],0,{...input(action),...fields})).out);}
   const saved=await helper('configure',{mode:'prompt',expected_revision:0});assert.equal(saved.success,true);assert.equal(saved.policy.revision,1);
-  const actual=await cli(exe,['show']);assert.equal(actual.prerelease_automation_blocked,true);assert.equal(actual.policy.binding.public_source,source);
+  const actual=await cli(exe,['show']);assert.equal(actual.prerelease_automation_blocked,!stable);assert.equal(actual.policy.binding.public_source,source);
   const count=connections,checking=launch(fixture,[],input('run'));await until(()=>connections>count,'durable prompt metadata attempt '+role);
   const active=await cli(exe,['show']);assert.equal(active.records.length,1);assert.equal(active.records[0].record.phase,'checking');assert.equal(active.records[0].lease,'active');
   const oldId=active.records[0].record.id;await absent(receipt);await stop(checking);
   const retained=await readFile(state),interrupted=await cli(exe,['show']);assert.equal(interrupted.records[0].record.id,oldId);assert.equal(interrupted.records[0].lease,'released');assert.equal(interrupted.records[0].outcome_unresolved,true);
   const beforeReplay=connections,replayed=await helper('run');assert.equal(replayed.records[0].record.id,oldId);assert.equal(connections,beforeReplay);assert.deepEqual(await readFile(state),retained);
   const auto=await helper('configure',{mode:'auto',expected_revision:1});assert.equal(auto.success,true);assert.equal(auto.policy.revision,2);
-  const pre=connections;await cli(exe,['run'],false);assert.equal(connections,pre,'production alpha entrypoint cannot adopt synthetic stable fixture authority');
+  const pre=connections;if(!stable){await cli(exe,['run'],false);assert.equal(connections,pre,'production alpha entrypoint cannot adopt synthetic stable fixture authority');}
   const automatic=launch(fixture,[],input('run'));await until(()=>connections>pre,'opted-in stable-context metadata attempt '+role);
   const two=await cli(exe,['show']);assert.equal(two.records.length,2);assert.equal(two.records[0].lease,'released');assert.equal(two.records[1].lease,'active');assert.equal(two.records[0].record.id,oldId);
   const off=await cli(exe,['configure','--mode','off','--expected-revision','2']);assert.equal(off.policy.mode,'off');assert.equal(off.saved,true);
@@ -74,7 +77,7 @@ try{
   assert.equal((await cli(exe,['configure','--mode','off','--expected-revision','6'])).saved,true,'opt-out remains available when selected child cannot start');
   assert.deepEqual(await readFile(config),owner);
  }
- await writeFile(join(scratch,'results.json'),JSON.stringify({passed:true,roles:['eef','eefn'],production_prerelease_automation_blocked:true,synthetic_stable_context:true,
+ await writeFile(join(scratch,'results.json'),JSON.stringify({passed:true,roles:['eef','eefn'],production_prerelease_automation_blocked:!stableBuild,stable_production_build:stableBuild,synthetic_stable_context:true,
   real_https_metadata_entrypoint:true,public_https_descriptor_success:false,artifact_served:false,real_package_repair:false,
   durable_admission_before_network:true,per_attempt_active_and_released_leases:true,process_exit_interruption_observed:true,interrupted_intent_never_replayed:true,
   revocation_retires_owned_source_future:true,stale_policy_save_refused:true,healthy_presence_not_runtime_health:true,owner_pinned_public_source_not_redirected_by_hint:true,
