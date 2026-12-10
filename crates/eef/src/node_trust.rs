@@ -118,6 +118,7 @@ impl NodeTrust {
                 enforced: true,
                 records,
                 credentialed: credentialed.into_iter().collect(),
+                busy: BTreeMap::new(),
             })),
         }
     }
