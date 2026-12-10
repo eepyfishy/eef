@@ -34,13 +34,14 @@ try {
   }
   const probed = spec.routes.filter(r => r.probe);
   assert(probed.length >= 15, 'enough reads are probed');
+  const mismatches = [];
   for (const route of probed) {
     const query = route.query && Object.entries(route.query).some(([, q]) => q.required) ? '?' + Object.entries(route.query).filter(([, q]) => q.required).map(([k]) => k + '=llm.infer').join('&') : '';
     const {status, body} = await call(route.method, route.path + query);
-    assert.equal(status, 200, `${route.method} ${route.path}: ${JSON.stringify(body).slice(0, 300)}`);
-    const problems = validate(await schema(route.response), body);
-    assert.deepEqual(problems, [], `${route.method} ${route.path} does not match ${route.response}`);
+    if (status !== 200) { mismatches.push(`${route.method} ${route.path}: HTTP ${status} ${JSON.stringify(body).slice(0, 300)}`); continue; }
+    for (const problem of validate(await schema(route.response), body)) mismatches.push(`${route.method} ${route.path} (${route.response}) ${problem}`);
   }
+  assert.deepEqual(mismatches, [], 'every probed read answers 200 and matches its schema');
   // A refusal matches the published error shape.
   const refused = await call('GET', '/api/commands/models/route?capability=llm.infer&unknown=1');
   assert.equal(refused.status >= 400, true);

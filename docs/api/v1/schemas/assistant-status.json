@@ -12,7 +12,8 @@
       "type": "array"
     },
     "firings": {
-      "type": "array"
+      "type": "integer",
+      "minimum": 0
     }
   }
 }
