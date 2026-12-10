@@ -827,15 +827,21 @@ impl Host for WindowsHost {
 /// Deliver Ctrl+C to the role's own console: its normal clean shutdown.
 fn console_interrupt(process: u32) -> bool {
     // SAFETY: the tray has no console of its own; it attaches briefly to the
-    // role's console, and its handler ignores the event it also receives.
+    // role's console. While attached it also receives the Ctrl+C, and the
+    // handler alone did not keep it alive on a real desktop (the tray quit
+    // before stopping the second role), so it ignores Ctrl+C for that time.
+    // Roles are only started from this same supervisor thread, after the
+    // ignore flag is cleared again, so they never inherit it.
     unsafe {
         FreeConsole();
         if AttachConsole(process) == 0 {
             return false;
         }
+        SetConsoleCtrlHandler(None, 1);
         let sent = GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) != 0;
         std::thread::sleep(Duration::from_millis(200));
         FreeConsole();
+        SetConsoleCtrlHandler(None, 0);
         sent
     }
 }
