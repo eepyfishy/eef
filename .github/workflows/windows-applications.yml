@@ -4,6 +4,11 @@ on:
   push:
     branches: ['validation/packages/**']
   workflow_dispatch:
+    inputs:
+      build_installers:
+        description: 'Also bundle the eef/eefn installers from this exact app build (CI artifact only; never published)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -51,6 +56,68 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & ./tools/test-ci-windows-applications.ps1 -ExpectedSourceCommit '${{ github.sha }}' -FixtureKind interpreter-policies
+      # Optional, dispatch-only: package the exact verified applications above
+      # with the existing bundler. No Cargo build; hash-verified runtime
+      # downloads, Defender scans, probes and installer checks still run.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        if: ${{ inputs.build_installers }}
+        with:
+          python-version: '3.11.9'
+      - name: Enable Microsoft Defender on the disposable runner for release scans
+        if: ${{ inputs.build_installers }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Release validation requires Defender antivirus and real-time protection.
+          # Hosted images ship with real-time monitoring off; turn it ON here (never
+          # off, no exclusions) and refresh signatures before any scan.
+          # The image may turn protection off through Group Policy, which overrides
+          # Set-MpPreference. Show those values, then clear only the ones that
+          # DISABLE protection on this throwaway runner (nothing is excluded).
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender'
+          foreach ($key in @($policy, (Join-Path $policy 'Real-Time Protection'))) {
+              if (Test-Path -LiteralPath $key) {
+                  Write-Output "Policy values at ${key}:"
+                  Get-ItemProperty -LiteralPath $key | Select-Object * -ExcludeProperty PS* | Format-List
+                  foreach ($name in 'DisableAntiSpyware', 'DisableAntiVirus', 'DisableRealtimeMonitoring', 'DisableBehaviorMonitoring', 'DisableOnAccessProtection', 'DisableIOAVProtection') {
+                      Remove-ItemProperty -LiteralPath $key -Name $name -ErrorAction SilentlyContinue
+                  }
+              }
+          }
+          Set-MpPreference -DisableRealtimeMonitoring $false
+          Update-MpSignature
+          $deadline = (Get-Date).AddSeconds(60)
+          do { Start-Sleep -Seconds 3; $status = Get-MpComputerStatus } while (-not $status.RealTimeProtectionEnabled -and (Get-Date) -lt $deadline)
+          $status | Select-Object AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion, AMEngineVersion | Format-List
+          if (-not $status.AntivirusEnabled -or -not $status.RealTimeProtectionEnabled) {
+              throw 'Defender antivirus/real-time protection could not be enabled on this runner; installers are not built'
+          }
+      - name: Bundle installers from the verified applications (CI artifact only)
+        if: ${{ inputs.build_installers }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $staging = Join-Path $env:RUNNER_TEMP 'eef-installer-staging'
+          New-Item -ItemType Directory -Path $staging | Out-Null
+          & ./tools/bundle-windows.ps1 -ApplicationBuildDir (Resolve-Path '.validation/windows-applications').Path -SkipTests -AllowPrerelease -StagingBase $staging -ReleaseDir 'release/hosted-installers'
+          $rows = foreach ($name in 'eef-installer.exe', 'eefn-installer.exe') {
+              $file = Get-Item -LiteralPath (Join-Path 'release/hosted-installers' $name)
+              [ordered]@{ name = $name; size_bytes = $file.Length; sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+          }
+          $summary = [ordered]@{ source_commit = '${{ github.sha }}'; published = $false; signed = $false; note = 'Hosted CI installers; not published by CI, not signed, not Defender-cleared on a client'; installers = @($rows) }
+          $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath 'release/hosted-installers/installers.json' -Encoding UTF8
+          Get-Content -LiteralPath 'release/hosted-installers/installers.json'
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: ${{ inputs.build_installers }}
+        with:
+          name: windows-installers-${{ github.sha }}
+          path: |
+            release/hosted-installers/eef-installer.exe
+            release/hosted-installers/eefn-installer.exe
+            release/hosted-installers/installers.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       # Official actions/upload-artifact v6, resolved from its upstream tag.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
