@@ -164,7 +164,8 @@ impl Sampler {
         if !self.policy.enabled {
             return LocalActivity::idle();
         }
-        decide(&self.policy, &self.observe())
+        let observed = self.observe();
+        decide(&self.policy, &observed)
     }
     #[cfg(windows)]
     fn observe(&mut self) -> Observation {
