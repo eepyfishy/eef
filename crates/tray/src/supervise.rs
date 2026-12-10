@@ -65,8 +65,13 @@ enum AfterStop {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
-    Running { since: Instant, adopted: bool },
-    Waiting { until: Instant },
+    Running {
+        since: Instant,
+        adopted: bool,
+    },
+    Waiting {
+        until: Instant,
+    },
     Stopping {
         since: Instant,
         then: AfterStop,

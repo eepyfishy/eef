@@ -707,12 +707,8 @@ fn open_inside(id: u32, prefix: &str) -> Option<Process> {
         let handle = OwnedHandle::from_raw_handle(raw);
         let mut buffer = vec![0u16; 32_768];
         let mut length = buffer.len() as u32;
-        let named = QueryFullProcessImageNameW(
-            raw,
-            PROCESS_NAME_WIN32,
-            buffer.as_mut_ptr(),
-            &mut length,
-        );
+        let named =
+            QueryFullProcessImageNameW(raw, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut length);
         if named == 0 {
             return None;
         }

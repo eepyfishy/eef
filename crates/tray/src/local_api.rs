@@ -281,7 +281,8 @@ mod tests {
         let none = json!({"current_version": "0.4.1", "update_available": false});
         let text = describe_update(&none);
         assert_eq!(text, "No update found. Installed: 0.4.1.");
-        let some = json!({"current_version": "0.4.1", "update_available": true, "version": "0.4.2"});
+        let some =
+            json!({"current_version": "0.4.1", "update_available": true, "version": "0.4.2"});
         assert!(describe_update(&some).starts_with("0.4.2 is available"));
         let unknown = json!({"current_version": "0.4.1", "check_unconfirmed": true});
         let text = describe_update(&unknown);

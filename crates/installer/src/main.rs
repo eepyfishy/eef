@@ -434,8 +434,7 @@ fn recover_setup(
             None => Err(error),
             Some(legacy) => {
                 let alternate = legacy.external();
-                transaction::recover_pending(destination, name, &alternate)
-                    .map_err(|_| error)
+                transaction::recover_pending(destination, name, &alternate).map_err(|_| error)
             }
         },
         result => result,
@@ -752,13 +751,11 @@ fn launch_installed(executable: &Path, config: &Path) -> Result<()> {
 
 fn launch_with(executable: &Path, arguments: &[std::ffi::OsString]) -> Result<()> {
     let mut command = Command::new(executable);
-    command
-        .args(arguments)
-        .current_dir(
-            executable
-                .parent()
-                .context("installed executable has no directory")?,
-        );
+    command.args(arguments).current_dir(
+        executable
+            .parent()
+            .context("installed executable has no directory")?,
+    );
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -2050,16 +2047,9 @@ mod tests {
             fs::write(&legacy.startup, b"old launcher").unwrap();
             fs::write(&legacy.menu, b"old menu entry").unwrap();
             let payload = tray_fixture_payload(name);
-            let (lock, warnings) = install_files_with(
-                &payload,
-                &root,
-                name,
-                true,
-                &current,
-                Some(&legacy),
-                &None,
-            )
-            .unwrap();
+            let (lock, warnings) =
+                install_files_with(&payload, &root, name, true, &current, Some(&legacy), &None)
+                    .unwrap();
             assert!(warnings.is_empty());
             assert_eq!(fs::read(root.join("eef-tray.exe")).unwrap(), b"new tray");
             for (path, dashboard) in [(&current.startup, false), (&current.menu, true)] {
@@ -2082,16 +2072,9 @@ mod tests {
             drop(lock);
 
             // Turning sign-in start off removes the tray entry again.
-            let (lock, warnings) = install_files_with(
-                &payload,
-                &root,
-                name,
-                false,
-                &current,
-                Some(&legacy),
-                &None,
-            )
-            .unwrap();
+            let (lock, warnings) =
+                install_files_with(&payload, &root, name, false, &current, Some(&legacy), &None)
+                    .unwrap();
             assert!(warnings.is_empty());
             assert!(!current.startup.exists() && current.menu.is_file());
             drop(lock);

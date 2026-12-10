@@ -207,6 +207,9 @@ mod tests {
         let custom = ["--config".to_string(), other.display().to_string()];
         assert_eq!(tray_installation(node, &executable, &custom), None);
         let coordinator = TrayRole::Coordinator;
-        assert_eq!(tray_installation(coordinator, &executable, &arguments), None);
+        assert_eq!(
+            tray_installation(coordinator, &executable, &arguments),
+            None
+        );
     }
 }
