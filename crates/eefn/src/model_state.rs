@@ -99,18 +99,14 @@ pub fn states(models: &[Value], exact: &BTreeMap<String, ModelLifecycle>) -> Vec
             let backend = model.get("backend")?.as_str()?.to_owned();
             let model_id = model.get("model_id")?.as_str()?.to_owned();
             let metadata = model.get("model_metadata");
-            let reported = |field: &str| {
-                metadata
-                    .and_then(|m| m.get(field))
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-            };
+            let reported = |field: &str| metadata.and_then(|m| m.get(field)).cloned();
             let owned = backend == "llamacpp";
             Some(ModelState {
                 lifecycle: owned
                     .then(|| exact.get(&model_id).copied())
                     .flatten()
-                    .or_else(|| reported("lifecycle")),
-                availability: reported("availability"),
+                    .or_else(|| reported("lifecycle").and_then(|v| serde_json::from_value(v).ok())),
+                availability: reported("availability").and_then(|v| serde_json::from_value(v).ok()),
                 ownership: if owned {
                     Ownership::Owned
                 } else {
