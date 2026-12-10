@@ -837,11 +837,9 @@ fn console_interrupt(process: u32) -> bool {
         if AttachConsole(process) == 0 {
             return false;
         }
-        SetConsoleCtrlHandler(None, 1);
         let sent = GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) != 0;
         std::thread::sleep(Duration::from_millis(200));
         FreeConsole();
-        SetConsoleCtrlHandler(None, 0);
         sent
     }
 }
