@@ -4,7 +4,7 @@
 // revocation, and survival across a restart. Replay, expiry and tampering are
 // covered by the Rust tests on the same verification path.
 import assert from 'node:assert/strict';
-import {readFile,writeFile,mkdtemp,mkdir,copyFile,access} from 'node:fs/promises';
+import {readFile,writeFile,mkdtemp,mkdir,copyFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
@@ -54,7 +54,8 @@ try{
  await b(['principals','enroll','--principal-id',principal,'--code',code],false);
  await a(['principals','enroll','--principal-id',principal,'--code','0'.repeat(64)],false);
  assert.equal((await owner(['principals','show'])).principals[0].state,'pending','refused enrollments change nothing');
- await access(join(scratch,'origin','principal-keys.json')).then(()=>assert.fail('a refused enrollment keeps no key'),()=>{});
+ const kept=await readFile(join(scratch,'origin','principal-keys.json'),'utf8').then(JSON.parse,()=>({}));assert.equal(kept[principal],undefined,'a refused enrollment keeps no key');
+ assert.equal((await readFile(join(scratch,'executor','principal-keys.json'),'utf8').then(JSON.parse,()=>({})))[principal],undefined,'the wrong eef node keeps no key');
  const enrolled=await a(['principals','enroll','--principal-id',principal,'--code',code]);assert.equal(enrolled.coordinator.principal.state,'active');
  await a(['principals','enroll','--principal-id',principal,'--code',code],false);
  assert.deepEqual((await a(['principals','show'])).principal_ids,[principal]);
