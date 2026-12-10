@@ -26,6 +26,9 @@ mod setup_journal_format;
 #[path = "../../../shared/setup_state.rs"]
 #[allow(dead_code)] // Package clients use the guard; setup owns recovery itself.
 mod setup_state;
+#[path = "../../../shared/startup_link.rs"]
+#[allow(dead_code)] // The tray reads the role names; setup writes the shortcuts.
+mod startup_link;
 mod transaction;
 #[cfg(windows)]
 mod wizard;
@@ -52,6 +55,7 @@ struct Product {
     executable: &'static str,
     config: &'static str,
     startup_name: &'static str,
+    role: startup_link::TrayRole,
 }
 
 fn main() {
@@ -92,10 +96,11 @@ fn install(options: Options, progress: Progress) -> Result<Option<String>> {
         }
     };
     validate_install_destination(&executable, &install_dir, &manifest.name)?;
-    let startup_path = startup_path(product)?;
+    let tray = payload_has_tray(&payload)?;
+    let (shortcuts, legacy) = shortcut_plan(product, tray)?;
     let startup = options.startup.unwrap_or_else(|| {
         if options.quiet {
-            startup_path.is_file()
+            startup_enabled(product)
         } else {
             ask_yes_no(
                 "Startup application",
@@ -103,18 +108,18 @@ fn install(options: Options, progress: Progress) -> Result<Option<String>> {
             )
         }
     });
-    let shortcuts = Shortcuts {
-        startup: startup_path,
-        menu: app_shortcut_path(product)?,
-    };
-    let (_installation_lock, cleanup_warnings) = install_files(
+    let (_installation_lock, mut cleanup_warnings) = install_files_with(
         &payload,
         &install_dir,
         &manifest.name,
         startup,
         &shortcuts,
+        legacy.as_ref(),
         &progress,
     )?;
+    if let Some(legacy) = &legacy {
+        cleanup_warnings.extend(retire_legacy_launchers(legacy));
+    }
     let warning = (!cleanup_warnings.is_empty()).then(|| {
         format!(
             "Installation completed. Some previous-file backups could not be removed:\n{}",
@@ -125,7 +130,6 @@ fn install(options: Options, progress: Progress) -> Result<Option<String>> {
         eprintln!("{warning}");
     }
 
-    let installed_executable = install_dir.join(product.executable);
     let launch = options.launch.unwrap_or_else(|| {
         !options.quiet
             && ask_yes_no(
@@ -137,7 +141,7 @@ fn install(options: Options, progress: Progress) -> Result<Option<String>> {
             )
     });
     if launch {
-        launch_installed(&installed_executable, &install_dir.join(product.config))?;
+        launch_after_install(&install_dir, product)?;
     }
     if !options.quiet {
         show_info(&format!(
@@ -294,6 +298,7 @@ fn product(name: &str) -> Result<&'static Product> {
         executable: "eef.exe",
         config: "config/default_identity.yaml",
         startup_name: "eef Coordinator",
+        role: startup_link::TrayRole::Coordinator,
     };
     static NODE_PRODUCT: Product = Product {
         display: "eef node",
@@ -301,6 +306,7 @@ fn product(name: &str) -> Result<&'static Product> {
         executable: "eefn.exe",
         config: "config.json",
         startup_name: "eef Node",
+        role: startup_link::TrayRole::Node,
     };
     match name {
         "eef" => Ok(&COORDINATOR_PRODUCT),
@@ -334,6 +340,67 @@ struct Shortcuts {
     menu: PathBuf,
 }
 
+impl Shortcuts {
+    fn external(&self) -> [&Path; 2] {
+        [self.startup.as_path(), self.menu.as_path()]
+    }
+}
+
+/// Whether this package ships the windowless tray that replaces the earlier
+/// `.cmd` sign-in and Start menu launchers.
+fn payload_has_tray(payload: &[u8]) -> Result<bool> {
+    let mut archive = ZipArchive::new(Cursor::new(payload))?;
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index)?;
+        let relative = payload_path(entry.name())?;
+        if !entry.is_dir() && relative == Path::new(startup_link::TRAY_EXECUTABLE) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The shortcuts this setup writes, and the earlier launchers they replace.
+fn shortcut_plan(product: &Product, tray: bool) -> Result<(Shortcuts, Option<Shortcuts>)> {
+    let legacy = Shortcuts {
+        startup: startup_path(product)?,
+        menu: app_shortcut_path(product)?,
+    };
+    if !tray {
+        return Ok((legacy, None));
+    }
+    let entries = startup_link::user_entries(product.role)?;
+    let current = Shortcuts {
+        startup: entries.startup,
+        menu: entries.menu,
+    };
+    Ok((current, Some(legacy)))
+}
+
+/// Sign-in start is on when either the tray entry or an earlier launcher is
+/// present, so an upgrade keeps the owner's choice.
+fn startup_enabled(product: &Product) -> bool {
+    let current = startup_link::user_entries(product.role);
+    let current = current.is_ok_and(|entries| entries.startup.is_file());
+    current || startup_path(product).is_ok_and(|path| path.is_file())
+}
+
+/// Move the replaced `.cmd` launchers aside; returns warnings for any left.
+fn retire_legacy_launchers(legacy: &Shortcuts) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let directory = match startup_link::replaced_launchers_dir() {
+        Ok(directory) => directory,
+        Err(error) => return vec![format!("Earlier launchers were left in place: {error}")],
+    };
+    for path in legacy.external() {
+        if let Err(error) = startup_link::retire_legacy(path, &directory) {
+            warnings.push(format!("{}: {error}", path.display()));
+        }
+    }
+    warnings
+}
+
+#[cfg(test)]
 fn install_files(
     payload: &[u8],
     destination: &Path,
@@ -342,10 +409,52 @@ fn install_files(
     shortcuts: &Shortcuts,
     progress: &Progress,
 ) -> Result<(File, Vec<String>)> {
+    install_files_with(
+        payload,
+        destination,
+        name,
+        startup,
+        shortcuts,
+        None,
+        progress,
+    )
+}
+
+/// Recover an interrupted earlier setup. Its journal names the shortcut
+/// locations that setup used, which are the earlier launchers when the
+/// interrupted setup predates the tray.
+fn recover_setup(
+    destination: &Path,
+    name: &str,
+    shortcuts: &Shortcuts,
+    legacy: Option<&Shortcuts>,
+) -> Result<bool> {
+    match transaction::recover_pending(destination, name, &shortcuts.external()) {
+        Err(error) => match legacy {
+            None => Err(error),
+            Some(legacy) => {
+                let alternate = legacy.external();
+                transaction::recover_pending(destination, name, &alternate)
+                    .map_err(|_| error)
+            }
+        },
+        result => result,
+    }
+}
+
+fn install_files_with(
+    payload: &[u8],
+    destination: &Path,
+    name: &str,
+    startup: bool,
+    shortcuts: &Shortcuts,
+    legacy: Option<&Shortcuts>,
+    progress: &Progress,
+) -> Result<(File, Vec<String>)> {
     let (lock, required) = prepare_extraction(payload, destination)?;
     let _package_use = package_use::for_setup(destination)?;
-    let external = [shortcuts.startup.as_path(), shortcuts.menu.as_path()];
-    if transaction::recover_pending(destination, name, &external)? {
+    let external = shortcuts.external();
+    if recover_setup(destination, name, shortcuts, legacy)? {
         if let Some(report) = progress {
             report(4, "Recovered the previous setup operation…");
         }
@@ -520,7 +629,7 @@ fn replacement_guards(payload: &[u8], destination: &Path, product: &str) -> Resu
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => {
                 return Err(error).with_context(|| {
-                    format!("Cannot replace {}. Close the app and check the folder's write permissions before retrying", output.display())
+                    format!("Cannot replace {}. Quit eef from its tray icon (or close the app) and check the folder's write permissions before retrying", output.display())
                 });
             }
         }
@@ -576,7 +685,11 @@ fn set_startup(
     startup: &Path,
     transaction: &mut transaction::Transaction,
 ) -> Result<()> {
-    if enabled {
+    if enabled && is_tray_link(startup) {
+        fs::create_dir_all(startup.parent().expect("startup parent"))?;
+        let link = startup_link::tray_link(product.role, install_dir, false)?;
+        transaction.write(startup, &link)?;
+    } else if enabled {
         fs::create_dir_all(startup.parent().expect("startup parent"))?;
         let executable = install_dir.join(product.executable);
         let config = install_dir.join(product.config);
@@ -605,12 +718,42 @@ fn startup_path(product: &Product) -> Result<PathBuf> {
     )
 }
 
+fn is_tray_link(path: &Path) -> bool {
+    match path.extension() {
+        Some(extension) => extension.eq_ignore_ascii_case("lnk"),
+        None => false,
+    }
+}
+
+/// Start the installed role the way sign-in does: through the tray when the
+/// package has one, otherwise the application itself.
+fn launch_after_install(install_dir: &Path, product: &Product) -> Result<()> {
+    let tray = install_dir.join(startup_link::TRAY_EXECUTABLE);
+    if tray.is_file() {
+        let arguments = [
+            product.role.flag().into(),
+            install_dir.as_os_str().to_os_string(),
+            "--open-dashboard".into(),
+        ];
+        return launch_with(&tray, &arguments);
+    }
+    let executable = install_dir.join(product.executable);
+    launch_installed(&executable, &install_dir.join(product.config))
+}
+
 fn launch_installed(executable: &Path, config: &Path) -> Result<()> {
+    let arguments = [
+        "--config".into(),
+        config.as_os_str().to_os_string(),
+        "--open-dashboard".into(),
+    ];
+    launch_with(executable, &arguments)
+}
+
+fn launch_with(executable: &Path, arguments: &[std::ffi::OsString]) -> Result<()> {
     let mut command = Command::new(executable);
     command
-        .arg("--config")
-        .arg(config)
-        .arg("--open-dashboard")
+        .args(arguments)
         .current_dir(
             executable
                 .parent()
@@ -704,6 +847,12 @@ fn create_app_shortcut(
     shortcut: &Path,
     transaction: &mut transaction::Transaction,
 ) -> Result<()> {
+    if is_tray_link(shortcut) {
+        fs::create_dir_all(shortcut.parent().expect("shortcut parent"))?;
+        let link = startup_link::tray_link(product.role, directory, true)?;
+        transaction.write(shortcut, &link)?;
+        return Ok(());
+    }
     let executable = directory.join(product.executable);
     let config = directory.join(product.config);
     reject_cmd_text(&executable.to_string_lossy())?;
@@ -1841,5 +1990,111 @@ mod tests {
         select_manual_install(dir.path()).unwrap();
         fs::create_dir(dir.path().join("current.txt")).unwrap();
         assert!(select_manual_install(dir.path()).is_err());
+    }
+
+    fn tray_fixture_payload(name: &str) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        let manifest =
+            serde_json::to_vec(&serde_json::json!({"name":name,"version":"new"})).unwrap();
+        let executable = format!("{name}.exe");
+        let config = product(name).unwrap().config;
+        for (path, contents) in [
+            ("bundle.json", manifest.as_slice()),
+            (&executable, b"new application"),
+            (config, b"{}"),
+            (startup_link::TRAY_EXECUTABLE, b"new tray"),
+        ] {
+            writer.start_file(path, options).unwrap();
+            writer.write_all(contents).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn only_packages_with_the_tray_replace_the_earlier_launchers() {
+        assert!(!payload_has_tray(&setup_fixture_payload("eefn")).unwrap());
+        assert!(payload_has_tray(&tray_fixture_payload("eefn")).unwrap());
+        assert!(payload_has_tray(&tray_fixture_payload("eef")).unwrap());
+        let nested = zip_payload("runtime/eef-tray.exe", b"not the tray");
+        assert!(!payload_has_tray(&nested).unwrap());
+        assert!(is_tray_link(Path::new("a/eef node.LNK")));
+        assert!(!is_tray_link(Path::new("a/eef Node.cmd")));
+        assert!(!is_tray_link(Path::new("a/lnk")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tray_package_writes_tray_links_in_place_of_the_earlier_launchers() {
+        for name in ["eef", "eefn"] {
+            let product = product(name).unwrap();
+            let (planned, earlier) = shortcut_plan(product, false).unwrap();
+            assert!(earlier.is_none());
+            assert!(!is_tray_link(&planned.startup) && !is_tray_link(&planned.menu));
+            let (planned, earlier) = shortcut_plan(product, true).unwrap();
+            assert!(is_tray_link(&planned.startup) && is_tray_link(&planned.menu));
+            assert_eq!(earlier.unwrap().startup, startup_path(product).unwrap());
+
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("installation");
+            let current = Shortcuts {
+                startup: dir.path().join("Startup").join("entry.lnk"),
+                menu: dir.path().join("menu").join("entry.lnk"),
+            };
+            let legacy = Shortcuts {
+                startup: dir.path().join("Startup").join("entry.cmd"),
+                menu: dir.path().join("menu").join("entry.cmd"),
+            };
+            fs::create_dir_all(legacy.startup.parent().unwrap()).unwrap();
+            fs::create_dir_all(legacy.menu.parent().unwrap()).unwrap();
+            fs::write(&legacy.startup, b"old launcher").unwrap();
+            fs::write(&legacy.menu, b"old menu entry").unwrap();
+            let payload = tray_fixture_payload(name);
+            let (lock, warnings) = install_files_with(
+                &payload,
+                &root,
+                name,
+                true,
+                &current,
+                Some(&legacy),
+                &None,
+            )
+            .unwrap();
+            assert!(warnings.is_empty());
+            assert_eq!(fs::read(root.join("eef-tray.exe")).unwrap(), b"new tray");
+            for (path, dashboard) in [(&current.startup, false), (&current.menu, true)] {
+                let bytes = fs::read(path).unwrap();
+                assert_eq!(bytes[..4], [0x4c, 0, 0, 0]);
+                let arguments = startup_link::tray_arguments(product.role, &root, dashboard);
+                let arguments = arguments.unwrap();
+                let mut wide = Vec::new();
+                for unit in arguments.encode_utf16() {
+                    wide.extend_from_slice(&unit.to_le_bytes());
+                }
+                assert!(bytes.windows(wide.len()).any(|part| part == wide));
+            }
+            assert_eq!(fs::read(&legacy.startup).unwrap(), b"old launcher");
+            let retired = dir.path().join("replaced");
+            for path in legacy.external() {
+                let moved = startup_link::retire_legacy(path, &retired).unwrap();
+                assert!(!path.exists() && moved.unwrap().is_file());
+            }
+            drop(lock);
+
+            // Turning sign-in start off removes the tray entry again.
+            let (lock, warnings) = install_files_with(
+                &payload,
+                &root,
+                name,
+                false,
+                &current,
+                Some(&legacy),
+                &None,
+            )
+            .unwrap();
+            assert!(warnings.is_empty());
+            assert!(!current.startup.exists() && current.menu.is_file());
+            drop(lock);
+        }
     }
 }

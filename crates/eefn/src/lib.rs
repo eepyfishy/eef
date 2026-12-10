@@ -129,6 +129,9 @@ pub(crate) mod setup_journal_format;
 #[path = "../../../shared/setup_state.rs"]
 pub mod setup_state;
 pub mod startup;
+#[path = "../../../shared/startup_link.rs"]
+#[allow(dead_code)] // The tray and setup use the rest; the sign-in switch writes links.
+mod startup_link;
 pub mod submission;
 pub mod tls;
 pub mod updater;

@@ -61,7 +61,7 @@ try {
 } finally { $env:RUSTFLAGS=$savedRustFlags }
 & (Join-Path $PSScriptRoot 'check-windows-app-metadata.ps1') -BinaryDir $release -Version $version
 New-Item -ItemType Directory -Path $destination | Out-Null
-foreach ($name in 'eef.exe','eefn.exe','eef-installer-stub.exe') { Copy-Item -LiteralPath (Join-Path $release $name) -Destination $destination }
+foreach ($name in 'eef.exe','eefn.exe','eef-tray.exe','eef-installer-stub.exe') { Copy-Item -LiteralPath (Join-Path $release $name) -Destination $destination }
 foreach ($name in 'libunwind.dll','libc++.dll','libwinpthread-1.dll') {
     $path=Join-Path $llvm ('bin/'+$name)
     if (Test-Path -LiteralPath $path) { Copy-Item -LiteralPath $path -Destination $destination }

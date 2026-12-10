@@ -238,10 +238,10 @@ try {
     & (Join-Path $PSScriptRoot 'check-windows-app-metadata.ps1') -BinaryDir $releaseBuild -Version $version
     if ($signing) {
         & $signScript -SignToolPath $SignToolPath -CertificateThumbprint $CertificateThumbprint -TimestampUrl $TimestampUrl -Path @(
-            (Join-Path $releaseBuild 'eef.exe'), (Join-Path $releaseBuild 'eefn.exe')
+            (Join-Path $releaseBuild 'eef.exe'), (Join-Path $releaseBuild 'eefn.exe'), (Join-Path $releaseBuild 'eef-tray.exe')
         )
     }
-    foreach ($binary in @('eef.exe', 'eefn.exe', 'eef-installer-stub.exe')) {
+    foreach ($binary in @('eef.exe', 'eefn.exe', 'eef-tray.exe', 'eef-installer-stub.exe')) {
         & $scanScript -Path (Join-Path $releaseBuild $binary) -ReportPath (Join-Path $validation "$binary.scan.json")
     }
 
@@ -253,6 +253,7 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $bundle "python\plugins") | Out-Null
     Copy-Item -LiteralPath (Join-Path $releaseBuild 'eef.exe') -Destination $bundle
     Copy-Item -LiteralPath (Join-Path $releaseBuild 'eefn.exe') -Destination $bundle
+    Copy-Item -LiteralPath (Join-Path $releaseBuild 'eef-tray.exe') -Destination $bundle
     Copy-Item -LiteralPath (Join-Path $workspace "config\default_identity.yaml") -Destination (Join-Path $bundle "config")
     Copy-Item -LiteralPath (Join-Path $workspace "config\node.example.json") -Destination (Join-Path $bundle "config")
     Copy-Item -LiteralPath (Join-Path $workspace "config\python_plugins.example.yaml") -Destination (Join-Path $bundle "config")
@@ -348,12 +349,14 @@ try {
     }
 
     Copy-Item -LiteralPath (Join-Path $bundle "eef.exe") -Destination $eefPackage
+    Copy-Item -LiteralPath (Join-Path $bundle "eef-tray.exe") -Destination $eefPackage
     Copy-Item -LiteralPath (Join-Path $workspace "tools\README-coordinator.txt") -Destination (Join-Path $eefPackage "README.txt")
     New-Item -ItemType Directory -Path (Join-Path $eefPackage "config") | Out-Null
     Copy-Item -LiteralPath (Join-Path $workspace "config\default_identity.yaml") -Destination (Join-Path $eefPackage "config")
     Write-Utf8NoBom -Path (Join-Path $eefPackage "bundle.json") -Content (([ordered]@{name="eef";version=$version;architecture="x86_64-windows";runtime="rust";python="$pythonVersion-embedded"}) | ConvertTo-Json)
 
     Copy-Item -LiteralPath (Join-Path $bundle "eefn.exe") -Destination $eefnPackage
+    Copy-Item -LiteralPath (Join-Path $bundle "eef-tray.exe") -Destination $eefnPackage
     Copy-Item -LiteralPath (Join-Path $workspace "tools\README-node.txt") -Destination (Join-Path $eefnPackage "README.txt")
     Copy-Item -LiteralPath (Join-Path $workspace "config\node.example.json") -Destination (Join-Path $eefnPackage "config.json")
     $nodeTools = Join-Path $eefnPackage 'tools'
