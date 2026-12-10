@@ -196,7 +196,10 @@ mod tests {
                 previous = current;
             }
             let first = alpha_sum(&frame(size, LIGHT, 0));
-            assert!(first * 10 < alpha_sum(&logo), "the intro starts almost blank");
+            assert!(
+                first * 10 < alpha_sum(&logo),
+                "the intro starts almost blank"
+            );
         }
     }
 
