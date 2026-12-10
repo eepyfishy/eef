@@ -98,7 +98,7 @@ mod tests {
         file.write_all(b"first").unwrap();
         drop(file);
         let path = dir.path().join("eefn.log");
-        let grown = std::fs::OpenOptions::new().append(true).open(&path);
+        let grown = std::fs::OpenOptions::new().write(true).open(&path);
         grown.unwrap().set_len(ROTATE_AT + 1).unwrap();
         let mut file = open(dir.path(), "eefn").unwrap();
         file.write_all(b"second").unwrap();
