@@ -145,9 +145,11 @@ its exact definition and rows.
 
 ## Open points
 
-- A test with a real 0.4 eef node binary against this coordinator is not in CI
-  yet. Nothing node-facing changed: pairing, registration and grants are byte-for-byte
-  the 0.4 protocol. The existing pairing and reviewed-request end-to-end tests
-  are unchanged except that they mark their nodes owned.
+- Mixed versions are tested in CI (Windows headless, step "Mixed versions against
+  the released v0.4.0"): the published v0.4.0 installers are downloaded, checked
+  against their pinned SHA-256 and unpacked without installing. Then
+  `tools/test-stored-results.mjs` pairs two eef nodes, runs a reviewed request and
+  reads its stored result, once with this coordinator and 0.4.0 eef nodes and once
+  with a 0.4.0 coordinator and this source's eef nodes.
 - Whether a node on the shared key should start borrowed instead is the owner's
   choice; the current default keeps 0.4 networks working after the upgrade.
