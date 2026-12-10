@@ -186,7 +186,7 @@ mod tests {
             let logo = pixels(size, LIGHT, None);
             assert_eq!(logo.len(), size * size * 4);
             assert_eq!(frame(size, LIGHT, FRAMES - 1), logo);
-            let mut previous = vec![0; size * size * 4];
+            let mut previous = vec![0u8; size * size * 4];
             for index in 0..FRAMES {
                 let current = frame(size, LIGHT, index);
                 for (now, before) in current.chunks(4).zip(previous.chunks(4)) {
