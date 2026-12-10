@@ -188,6 +188,9 @@ impl NodeService {
             .route("/api/commands/requests/resolve", post(request_resolution))
             .route("/api/commands/requests/prepare", post(request_preparation))
             .route("/api/commands/requests/submit", post(request_submission))
+            .route("/api/commands/principals", get(principal_keys))
+            .route("/api/commands/principals/enroll", post(principal_enroll))
+            .route("/api/commands/principals/request", post(principal_request))
             .route(
                 "/api/commands/requests/save-input",
                 post(request_save_input).layer(axum::extract::DefaultBodyLimit::max(128 * 1024)),
@@ -654,6 +657,21 @@ async fn request_submission(
     Json(request): Json<crate::request_submission::ConcreteRequest>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(state.concrete_request(request).await?))
+}
+async fn principal_keys(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.principal_keys()?))
+}
+async fn principal_enroll(
+    State(state): State<Arc<NodeService>>,
+    Json(request): Json<crate::principal::EnrollRequest>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.principal_enroll(request).await?))
+}
+async fn principal_request(
+    State(state): State<Arc<NodeService>>,
+    Json(request): Json<crate::principal::SignedRequest>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.principal_request(request).await?))
 }
 async fn request_save_input(
     State(state): State<Arc<NodeService>>,

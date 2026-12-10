@@ -42,6 +42,7 @@ pub mod node_trust;
 pub mod node_workload_policy;
 mod peer_jobs;
 mod pipeline_planning;
+pub mod principals;
 pub mod process_stop_status;
 pub mod request_approval;
 pub mod request_drafts;

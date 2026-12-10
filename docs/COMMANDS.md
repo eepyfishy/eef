@@ -2572,3 +2572,11 @@ fix required for this regression to pass.
 mark nodes as owner-controlled or borrowed. The scheduler and model routing skip
 borrowed nodes unless a request names the node. Trust is coordinator-local and
 grants nothing. See [NODE-TRUST.md](NODE-TRUST.md).
+
+## v0.5 (validation branch): principals
+
+`eef principals show|create --node <id> --name <name>|revoke --id <id> --json` on
+the coordinator, and `eefn principals show|enroll --principal-id <id> --code <code>|request
+--principal-id <id> --kind <kind> --payload <json>` on the bound eef node. A
+principal identifies which automation asked; it grants nothing. See
+[PRINCIPALS.md](PRINCIPALS.md).

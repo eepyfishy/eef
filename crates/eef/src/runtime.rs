@@ -426,6 +426,22 @@ impl Runtime {
         ))
     }
 
+    /// Owner-only principal commands from the local loopback API.
+    pub fn principals_command(
+        &self,
+        request: crate::principals::PrincipalsRequest,
+    ) -> Result<Value> {
+        if request.schema_version != 1 || request.expected_runtime_id != self.instance_id {
+            bail!("principal command schema or runtime does not match")
+        }
+        crate::principals::command(
+            &self.engine.store,
+            &self.instance_id,
+            &request.command,
+            eefn::protocol::now_ms(),
+        )
+    }
+
     pub fn scheduling_status(&self) -> Result<Value> {
         self.scheduling_command(crate::scheduling::SchedulingRequest {
             schema_version: 1,
@@ -851,7 +867,59 @@ impl Runtime {
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("message");
-        let result = match kind {
+        // A principal signature is checked before anything else; a refused
+        // one stops the submission. It adds who asked, never permission.
+        let credential_transport = message["credential_transport"] == true;
+        let principal = crate::principals::verify_submission(
+            &self.engine.store,
+            &message,
+            &node_id,
+            credential_transport,
+            eefn::protocol::now_ms(),
+        );
+        let result = match (kind, principal) {
+            (_, Err(error)) => Err(error),
+            (eefn::principal::ENROLL_KIND, Ok(Some(_))) => Err(anyhow::anyhow!(
+                "Principal enrollment is never signed by a principal"
+            )),
+            (_, Ok(accepted)) => {
+                if let Some(accepted) = &accepted {
+                    self.bus.publish("principal.request", json!(accepted)).await;
+                }
+                self.submission_result(kind, &message, &node_id, &context, credential_transport)
+                    .await
+            }
+        };
+        let Some(response) = origin_submission_reply(&id, result) else {
+            warn!(%node_id, %id, "Request persistence outcome unconfirmed; origin must inspect its original receipt; no refusal or replay sent");
+            return;
+        };
+        if let Err(error) = self
+            .node_server
+            .send_submission_reply(&message, response)
+            .await
+        {
+            warn!(%node_id, %error, "could not return submission result to originating node");
+        }
+    }
+
+    async fn submission_result(
+        &self,
+        kind: &str,
+        message: &Value,
+        node_id: &str,
+        context: &eefn::context::RequestContext,
+        credential_transport: bool,
+    ) -> Result<Value> {
+        let context = context.clone();
+        match kind {
+            eefn::principal::ENROLL_KIND => crate::principals::enroll(
+                &self.engine.store,
+                node_id,
+                credential_transport,
+                &message["payload"],
+                eefn::protocol::now_ms(),
+            ),
             "automations.command" => {
                 match serde_json::from_value::<eefn::automation::AutomationCommand>(
                     message["payload"].clone(),
@@ -1208,17 +1276,6 @@ impl Runtime {
                     .job_request(kind, message["payload"].clone(), Some(context))
             }
             kind => Err(anyhow::anyhow!("unsupported submission kind '{kind}'")),
-        };
-        let Some(response) = origin_submission_reply(&id, result) else {
-            warn!(%node_id, %id, "Request persistence outcome unconfirmed; origin must inspect its original receipt; no refusal or replay sent");
-            return;
-        };
-        if let Err(error) = self
-            .node_server
-            .send_submission_reply(&message, response)
-            .await
-        {
-            warn!(%node_id, %error, "could not return submission result to originating node");
         }
     }
 

@@ -47,6 +47,8 @@ mod interpreter_policies;
 mod model_verification_intents;
 #[path = "node_trust_store.rs"]
 mod node_trust_store;
+#[path = "principal_store.rs"]
+mod principal_store;
 #[path = "setup_model_check_store.rs"]
 mod setup_model_checks;
 
@@ -307,6 +309,7 @@ impl JobStore {
         interpreter_policies::initialize(&connection)?;
         interpreter_allowances::initialize(&connection)?;
         node_trust_store::initialize(&connection)?;
+        principal_store::initialize(&connection)?;
         let columns = connection
             .prepare("PRAGMA table_info(durable_jobs)")?
             .query_map([], |r| r.get::<_, String>(1))?

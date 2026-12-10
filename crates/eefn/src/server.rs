@@ -2044,6 +2044,16 @@ impl NodeServer {
                     message["interpretation_capabilities"] = json!(interpretation_capabilities);
                     message["node_id"] = Value::String(authenticated_id.into());
                     message["gateway_session_id"] = json!(session_id.to_string());
+                    // Principal signatures are accepted only over the eef
+                    // node's own pinned-TLS session; never trust the caller's claim.
+                    let credential_transport = self
+                        .inner
+                        .connections
+                        .read()
+                        .await
+                        .get(authenticated_id)
+                        .is_some_and(|c| c.session_id == session_id && c.credential_transport);
+                    message["credential_transport"] = json!(credential_transport);
                     let _ = self.inner.events.send(NodeEvent::Submission(message));
                 }
                 Some("grant_lease_probe") => {

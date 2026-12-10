@@ -84,6 +84,7 @@ pub mod permission_commands;
 pub mod pipeline;
 pub mod pipeline_progress;
 mod pipeline_runtime;
+pub mod principal;
 mod process_cpu;
 mod process_lifetime;
 pub mod process_stop;

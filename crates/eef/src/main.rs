@@ -100,6 +100,11 @@ enum Command {
         #[command(subcommand)]
         command: eef::node_trust::NodesCommand,
     },
+    /// Principals: owner-created automation identities, each bound to one eef node.
+    Principals {
+        #[command(subcommand)]
+        command: eef::principals::PrincipalsCommand,
+    },
     /// Owner-approved control of a connected node.
     Node {
         #[command(subcommand)]
@@ -2930,6 +2935,39 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             {
                 bail!(
                     "node trust outcome unconfirmed; inspect eef nodes show before retrying. No retry was attempted"
+                )
+            }
+            return Ok(result);
+        }
+        Command::Principals { command } => {
+            command.validate()?;
+            let response = client
+                .get(format!("{base}/api/commands/principals"))
+                .send()
+                .await?;
+            let state = command_response(response).await?;
+            if state["report_type"] != "coordinator_principals" {
+                bail!("coordinator returned an invalid principals report")
+            }
+            if matches!(command, eef::principals::PrincipalsCommand::Show {}) {
+                return Ok(state);
+            }
+            let runtime_id = state["runtime_id"]
+                .as_str()
+                .context("coordinator returned no runtime ID")?;
+            let response = client
+                .post(format!("{base}/api/commands/principals"))
+                .json(
+                    &json!({"schema_version":1,"expected_runtime_id":runtime_id,"command":command}),
+                )
+                .send()
+                .await?;
+            let result = command_response(response).await?;
+            if result["report_type"] != "coordinator_principals"
+                || result["runtime_id"] != runtime_id
+            {
+                bail!(
+                    "principal outcome unconfirmed; inspect eef principals show before retrying. No retry was attempted"
                 )
             }
             return Ok(result);

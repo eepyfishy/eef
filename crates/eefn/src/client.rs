@@ -841,8 +841,11 @@ impl NodeClient {
                             let _ = command.reply.send(Err(crate::submission::SubmissionFailure::NotSent("Node is busy. This message was not sent.".into()).into()));
                             continue;
                         }
-                        let value = json!({"type":"submit","id":command.id,"node_id":self.config.node_id,
+                        let mut value = json!({"type":"submit","id":command.id,"node_id":self.config.node_id,
                             "kind":command.kind,"payload":command.payload,"operation_id":command.operation_id});
+                        if let Some(principal) = command.principal {
+                            value["principal"] = principal;
+                        }
                         // Store before writing: a failed/partial write is unknown,
                         // not permission to automatically execute the request twice.
                         replies.insert(command.id, command.reply);
