@@ -1,0 +1,112 @@
+# Node trust: owner-controlled and borrowed nodes
+
+Added in v0.5 (validation branch `validation/v0.5/slice1-owner-trust`; not released).
+
+eef splits work across PCs. Some of those PCs are your own; others may be lent to
+you for a while. Node trust records which is which, so that eef never moves work
+onto a PC you did not mark as yours.
+
+- **owner_controlled**: the scheduler and model routing may pick this node for
+  any part of any job.
+- **borrowed**: the scheduler and model routing skip this node. It runs a part
+  only when the request names it exactly.
+
+Trust is stored on the coordinator only. It is never sent to nodes, adds nothing
+to node-facing grants (they stay schema 1), and grants no permission by itself.
+A node still needs its usual permissions and grants to run anything.
+
+## Commands
+
+```
+eef nodes show --json
+eef nodes trust --node <node-id> --owned --json
+eef nodes trust --node <node-id> --borrowed --json
+```
+
+`eef nodes trust` is a local owner command (the coordinator's command API, like
+`eef credentials` and `eef scheduling`). Exactly one of `--owned` or `--borrowed`
+is required. `local` and `*` are refused. A change applies at once, with no
+restart. Setting the value a node already has changes nothing and adds no
+history entry.
+
+The report lists every node that has a trust row, has its own credential, or is
+connected, with:
+
+- `trust`: `owner_controlled` or `borrowed`.
+- `source`: where the value comes from (see below).
+- `connected`, and `schedulable` (true when the scheduler may pick the node on
+  its own).
+- `recent_changes`: the last 50 changes, oldest first. Each has the node, the
+  `previous` recorded value (`null` when the node had no row), the new `trust`,
+  the `reason` and `changed_ms`.
+
+## Where a node's trust comes from
+
+| source | meaning | trust |
+| --- | --- | --- |
+| `recorded` | a row in the trust table | as recorded |
+| `credential_default` | no row; the node has its own credential | borrowed |
+| `shared_key_default` | no row; no credential (pre-0.5 shared network key) | owner_controlled |
+| `coordinator` | the coordinator's own adapters (`local`) | owner_controlled |
+
+Rows are written by:
+
+- **The upgrade step (`upgrade_migration`).** The first time a coordinator with
+  node trust starts on a journal, every node that already has its own credential
+  is recorded as owner-controlled. This runs once per journal. A credential
+  provisioned afterwards has no row, so that node starts **borrowed**.
+- **The owner (`owner_command`)**, with `eef nodes trust`.
+- **Same-PC enrollment (`same_pc_enrollment`).** Enrolling an eef node that runs
+  on the coordinator's own PC records it as owner-controlled, unless the owner
+  already recorded a value. If that write fails, enrollment still succeeds and
+  the node stays borrowed until the owner marks it.
+
+Nodes on the pre-0.5 shared network key keep the 0.4 behaviour (schedulable)
+until the owner marks them, because anyone holding that key was already trusted
+with the whole network. Turn the shared key off (`eef credentials legacy --allow
+false`) so that every new node pairs with its own credential and starts borrowed.
+
+## What "names the node" means
+
+A borrowed node serves a part only when that part's constraints contain its exact
+`node_id`, or, for capability providers, its exact non-empty `node_name`. An
+owner-approved executor scope, an interpreter policy's provider list or a model
+tier does not count as naming. `eef models route --node <id>` names the node.
+
+Placement is decided per part each time a provider is picked, so a job whose parts
+run on several PCs is checked part by part. Nothing here assumes that a job runs on
+one node or that a model runs on one node.
+
+## Seeing the exclusion
+
+`eef models route` shows skipped borrowed nodes in `placement_observation`:
+
+- `borrowed_excluded_model_count` and `borrowed_excluded_node_count` appear only
+  when at least one matching model on a connected borrowed node was skipped, so
+  readers written for 0.4 see the same shape as before.
+- `status` is `only_borrowed_nodes_match` when no model matched except on
+  borrowed nodes (and no gate was full).
+
+## Storage
+
+Three additive tables in the coordinator's job journal, created with
+`CREATE TABLE IF NOT EXISTS`. No existing table or record changes.
+
+- `node_trust`: one row per node (at most 1024).
+- `node_trust_changes`: append-only history (at most 10000 entries). When full,
+  further changes are refused and nothing is changed.
+- `node_trust_migration`: one row recording when the upgrade step ran and how
+  many nodes it recorded.
+
+A test upgrades the journal schema written by the released eef 0.4.0
+(`crates/eef/fixtures/journal-0.4.0.sql`) and checks that every 0.4.0 table keeps
+its exact definition and rows.
+
+## Open points
+
+- A test with a real 0.4 eef node binary against this coordinator is not in CI
+  yet. Nothing node-facing changed: pairing, registration and grants are byte-for-byte
+  the 0.4 protocol. The existing pairing and reviewed-request end-to-end tests
+  are unchanged except that they mark their nodes owned.
+- Whether a node on the shared key should start borrowed instead is the owner's
+  choice; the current default keeps 0.4 networks working after the upgrade.

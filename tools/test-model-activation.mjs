@@ -77,7 +77,7 @@ try{
  start('eef',['--config',identity,'--database',join(scratch,'eef.db'),'--no-brain','--no-ui'],undefined,{EEF_NODE_PSK:randomBytes(24).toString('hex')});
  await until(async()=>(await json(eef+'/api/diagnostics')).initialized,'coordinator startup');
  const success=await fixture('success',{isolatedInstall:true});
- const invitation=await owner(['credentials','provision','--node',success.id,'--address',`127.0.0.1:${gateway}`]);await success.local(['connection','pair-stdin'],undefined,JSON.stringify(invitation));
+ const invitation=(await owner(['nodes','trust','--node',success.id,'--owned']), await owner(['credentials','provision','--node',success.id,'--address',`127.0.0.1:${gateway}`]));await success.local(['connection','pair-stdin'],undefined,JSON.stringify(invitation));
  const epoch=(await json(eef+'/api/diagnostics')).runtime_id;await owner(['restart']);await until(async()=>(await json(eef+'/api/diagnostics')).runtime_id!==epoch,'apply fixture credentials');
  await success.local(['connection','resume']);await until(async()=>(await json(eef+'/api/diagnostics')).registered_node_count===1,'pinned registration');
  success.original=(await json(success.url+'/api/diagnostics')).runtime_id;await success.local(['permissions','allow','remote-management']);

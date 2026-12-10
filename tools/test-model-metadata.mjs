@@ -106,7 +106,7 @@ try{
  if(!legacyNode){
   const coordinator=async args=>{const c=launch('eef',['--config',eefConfig,'--json',...args]),timer=setTimeout(()=>c.kill(),30000);try{const r=await c.result;assert.equal(r.code,0,r.out+r.err);return JSON.parse(r.out);}finally{clearTimeout(timer);}};
   const privateFile=join(scratch,'PRIVATE-pair.json');
-  await writeFile(privateFile,JSON.stringify(await coordinator(['credentials','provision','--node',id,'--address',`127.0.0.1:${nodePort}`])));
+  await coordinator(['nodes','trust','--node',id,'--owned']);await writeFile(privateFile,JSON.stringify(await coordinator(['credentials','provision','--node',id,'--address',`127.0.0.1:${nodePort}`])));
   await coordinator(['credentials','legacy','--allow','false']);
   const old=(await json(eef+'/api/diagnostics')).runtime_id;await coordinator(['restart']);
   await until(async()=>(await json(eef+'/api/diagnostics')).runtime_id!==old,'coordinator TLS restart');

@@ -32,7 +32,7 @@ try {
  const providerReady=async()=>{const snapshot=await json(eef+'/api/capabilities');return snapshot.providers.some(p=>p.node_id===id&&p.capability==='http.request'&&p.healthy);};
  await until(async()=>(await json(node+'/api/diagnostics')).connection_state==='connected','fixture registration');
  await until(providerReady,'initial HTTP capability registration');
- const invitation=await cli('eef',eefConfig,['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]);
+ const invitation=(await cli('eef',eefConfig,['nodes','trust','--node',id,'--owned']), await cli('eef',eefConfig,['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]));
  const privateFile=join(scratch,'PRIVATE-pair.json');await writeFile(privateFile,JSON.stringify(invitation));
  await cli('eef',eefConfig,['credentials','legacy','--allow','false']);
  let generation=(await json(eef+'/api/diagnostics')).runtime_id;await cli('eef',eefConfig,['restart']);

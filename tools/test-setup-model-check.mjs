@@ -53,7 +53,7 @@ try{
  const yaml=(await readLoopbackCoordinatorTemplate()).replace('port: 51334','port: '+web).replace('port: 51335','port: '+gateway).replace('policy: prompt','policy: off');await writeFile(identity,yaml);
  launch('eefn',['--config',config,'--no-ui']);launch('eef',['--config',identity,'--database',join(scratch,'eef.db'),'--no-brain','--no-ui'],undefined,{EEF_NODE_PSK:randomBytes(32).toString('hex')});
  await until(async()=>(await json(node+'/api/diagnostics')).runtime_id,'node');await until(async()=>(await json(eef+'/api/diagnostics')).initialized,'coordinator');
- const invite=await cli('eef',['credentials','provision','--node',id,'--address','127.0.0.1:'+gateway]);await cli('eefn',['connection','pair-stdin'],JSON.stringify(invite));
+ const invite=(await cli('eef',['nodes','trust','--node',id,'--owned']), await cli('eef',['credentials','provision','--node',id,'--address','127.0.0.1:'+gateway]));await cli('eefn',['connection','pair-stdin'],JSON.stringify(invite));
  const epoch=(await json(eef+'/api/diagnostics')).runtime_id;await cli('eef',['restart']);await until(async()=>(await json(eef+'/api/diagnostics')).runtime_id!==epoch,'private credentials');
  await cli('eefn',['connection','resume']);await until(async()=>{const status=await json(node+'/api/status');return status.connection.state==='connected'&&status.connection.transport==='pinned_tls13';},'pinned node');
  await until(async()=>(await json(eef+'/api/commands/models')).nodes.find(n=>n.node_id===id)?.models.some(m=>m.instance.model_id==='fixture'),'registered model');

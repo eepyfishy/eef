@@ -2004,7 +2004,8 @@ does not prove model readiness. State may change before actual dispatch.
 
 Unreleased development source `214b6aa` passes scoped hosted verification and
 includes `placement_observation` in this command's response. `status` is `candidates`,
-`all_matching_gates_full`, or `no_matching_model`. The second value means matching
+`all_matching_gates_full`, `only_borrowed_nodes_match` (v0.5, see
+[NODE-TRUST.md](NODE-TRUST.md)) or `no_matching_model`. `all_matching_gates_full` means matching
 connected models were excluded by a reported full node-local model request gate;
 it does not mean models are missing or need downloading. Full-gate node and model
 counts respect the same capability, role, node, backend and model filters.
@@ -2564,3 +2565,10 @@ socket, before submitting new work. It records terminal failures without replayi
 them; reconnection alone is not proof that the scheduler has a ready provider.
 Published alpha.5 reproduces the shutdown-order failure; alpha.6 includes the
 fix required for this regression to pass.
+
+## v0.5 (validation branch): node trust
+
+`eef nodes show --json` and `eef nodes trust --node <id> --owned|--borrowed --json`
+mark nodes as owner-controlled or borrowed. The scheduler and model routing skip
+borrowed nodes unless a request names the node. Trust is coordinator-local and
+grants nothing. See [NODE-TRUST.md](NODE-TRUST.md).

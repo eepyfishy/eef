@@ -90,7 +90,7 @@ try{
  step('unprovisioned-policy');
  await checkInterpreterPolicyUnavailable({owner,nodeId:id});
  step('private-pairing');
- const invitation=await owner(['credentials','provision','--node',id,'--address','127.0.0.1:'+gateway]);
+ const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address','127.0.0.1:'+gateway]));
  const privateFile=join(scratch,'PRIVATE-pairing.json');await writeFile(privateFile,JSON.stringify(invitation));
  await owner(['credentials','legacy','--allow','false']);
  const runtime=(await owner(['diagnostics'])).runtime_id;await owner(['restart']);

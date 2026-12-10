@@ -34,7 +34,7 @@ try{
    input_workflow:{prepare_on_input:false,resolve_on_answer:false,network_interpreter:false},update:{policy:'off'},dashboard:{enabled:true,ui_enabled:false,host:'127.0.0.1',port:apiPort},
    models:{provider:'llamacpp',ollama:{base_url:'http://127.0.0.1:'+inventoryPort,selected:[]},llamacpp:{slots:[]}}});
   await writeFile(file,JSON.stringify(value));const child=launch('eefn',file,['--no-ui']);await until(async()=>(await get(apiPort,'/api/status')).node_id===id,'standalone node');
-  const invitation=await owner(['credentials','provision','--node',id,'--address','127.0.0.1:'+gateway]),pairing=join(scratch,label+'-PRIVATE-pairing.json');await writeFile(pairing,JSON.stringify(invitation));nodes.push({id,file,port:apiPort,child,pairing});
+  const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address','127.0.0.1:'+gateway])),pairing=join(scratch,label+'-PRIVATE-pairing.json');await writeFile(pairing,JSON.stringify(invitation));nodes.push({id,file,port:apiPort,child,pairing});
  }
  const [origin,executor]=nodes,a=(args,success=true,plain=false)=>cli('eefn',origin.file,args,success,plain);
  await owner(['credentials','legacy','--allow','false']);await owner(['discovery','grant','--requester',origin.id,'--target',executor.id]);

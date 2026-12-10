@@ -53,7 +53,7 @@ try {
     assert.equal(localPlan.changed,false);assert.equal(localPlan.restart_requested,false);
     assert((await readFile(config)).equals(beforePlan),'setup plan must not change node settings');
     assert((await readFile(eefConfig)).equals(beforeCoordinatorPlan),'setup plan must not provision trust');
-    const invitation=await coordinator(['credentials','provision','--node',id,'--address',`127.0.0.1:${gatewayPort}`]);
+    const invitation=(await coordinator(['nodes','trust','--node',id,'--owned']), await coordinator(['credentials','provision','--node',id,'--address',`127.0.0.1:${gatewayPort}`]));
     const beforeExport=await readFile(eefConfig);
     const recovered=await coordinator(['credentials','export','--node',id,'--address',`127.0.0.1:${gatewayPort}`]);
     assert(recovered.code===invitation.code,'export must preserve the private invitation');assert.equal(recovered.private,true);

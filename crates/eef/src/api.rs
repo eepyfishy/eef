@@ -168,6 +168,7 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             "/api/commands/credentials",
             get(credential_status).post(credential_command),
         )
+        .route("/api/commands/nodes", get(nodes_status).post(nodes_command))
         .route(
             "/api/commands/setup/enrollment",
             get(enrollment_status)
@@ -725,6 +726,20 @@ async fn scheduling_command(
     Json(request): Json<crate::scheduling::SchedulingRequest>,
 ) -> ApiResult<Value> {
     Ok(Json(runtime.scheduling_command(request)?))
+}
+async fn nodes_status(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let request = crate::node_trust::NodesRequest {
+        schema_version: 1,
+        expected_runtime_id: runtime.runtime_id().to_owned(),
+        command: crate::node_trust::NodesCommand::Show {},
+    };
+    Ok(Json(runtime.nodes_command(request).await?))
+}
+async fn nodes_command(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<crate::node_trust::NodesRequest>,
+) -> ApiResult<Value> {
+    Ok(Json(runtime.nodes_command(request).await?))
 }
 async fn credential_command(
     State(runtime): State<Arc<Runtime>>,

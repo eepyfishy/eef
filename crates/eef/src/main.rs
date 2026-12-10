@@ -95,6 +95,11 @@ enum Command {
         #[command(subcommand)]
         command: ModelsCommand,
     },
+    /// Mark nodes as owner-controlled or borrowed; borrowed nodes run only work that names them.
+    Nodes {
+        #[command(subcommand)]
+        command: eef::node_trust::NodesCommand,
+    },
     /// Owner-approved control of a connected node.
     Node {
         #[command(subcommand)]
@@ -2892,6 +2897,39 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             {
                 bail!(
                     "scheduling outcome unconfirmed; inspect scheduling show before retrying. No fallback or replay was attempted"
+                )
+            }
+            return Ok(result);
+        }
+        Command::Nodes { command } => {
+            command.validate()?;
+            let response = client
+                .get(format!("{base}/api/commands/nodes"))
+                .send()
+                .await?;
+            let state = command_response(response).await?;
+            if state["report_type"] != "coordinator_node_trust" {
+                bail!("coordinator returned an invalid node trust report")
+            }
+            if matches!(command, eef::node_trust::NodesCommand::Show {}) {
+                return Ok(state);
+            }
+            let runtime_id = state["runtime_id"]
+                .as_str()
+                .context("coordinator returned no runtime ID")?;
+            let response = client
+                .post(format!("{base}/api/commands/nodes"))
+                .json(
+                    &json!({"schema_version":1,"expected_runtime_id":runtime_id,"command":command}),
+                )
+                .send()
+                .await?;
+            let result = command_response(response).await?;
+            if result["report_type"] != "coordinator_node_trust"
+                || result["runtime_id"] != runtime_id
+            {
+                bail!(
+                    "node trust outcome unconfirmed; inspect eef nodes show before retrying. No retry was attempted"
                 )
             }
             return Ok(result);

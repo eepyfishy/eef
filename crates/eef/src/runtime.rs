@@ -113,6 +113,13 @@ impl Runtime {
         if authentication.allow_legacy {
             validate_secret(&psk)?;
         }
+        // Nodes with their own credential; revoked ones included, so a later
+        // re-provisioning never makes them owner-controlled by accident.
+        let credentialed = authentication
+            .credentials
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
         let node_server = NodeServer::with_authentication(&psk, host, port, authentication)?;
         let instance_id = node_server.runtime_id().to_owned();
 
@@ -126,9 +133,19 @@ impl Runtime {
             config.u64("memory.max_working_items", 100) as usize,
         )));
         let world = WorldState::new();
+        let jobs = crate::jobs::JobStore::open(
+            db_path.as_ref(),
+            config.u64("jobs.max_count", 500) as usize,
+            config.u64("jobs.max_bytes", 64 * 1024 * 1024) as usize,
+        )?;
+        let trust = crate::node_trust::NodeTrust::enforced(
+            jobs.node_trust_start(&credentialed, eefn::protocol::now_ms())?,
+            credentialed,
+        );
         let registry = CapabilityRegistry::with_policy(
             crate::scheduling::SchedulingPolicy::parse(config.get("scheduling"))?,
-        )?;
+        )?
+        .with_trust(trust.clone());
         let policy = Value::Object(config.object("capability_policy"));
         let adapters = AdapterManager::new(registry.clone(), policy);
         let coordinator_id = config.string("coordinator.id", "").trim().to_owned();
@@ -140,7 +157,7 @@ impl Runtime {
         let coordinator_priority = i32::try_from(config.u64("coordinator.priority", 100))
             .context("coordinator.priority exceeds the supported range")?;
 
-        let model_registry = ModelRegistry::default();
+        let model_registry = ModelRegistry::with_trust(trust);
         let tiers = model_tiers(&config);
         let llm = LlmService::new(
             model_registry.clone(),
@@ -148,11 +165,6 @@ impl Runtime {
             node_server.clone(),
             bus.clone(),
         );
-        let jobs = crate::jobs::JobStore::open(
-            db_path.as_ref(),
-            config.u64("jobs.max_count", 500) as usize,
-            config.u64("jobs.max_bytes", 64 * 1024 * 1024) as usize,
-        )?;
         let engine = TaskEngine::with_store(bus.clone(), jobs);
         let dispatcher = Dispatcher::new(
             registry.clone(),
@@ -372,6 +384,46 @@ impl Runtime {
         result["runtime_id"] = json!(self.instance_id);
         result["admission"] = self.registry.admission_snapshot();
         Ok(result)
+    }
+
+    /// Local owner node trust. Placement only: grants and node records are unchanged.
+    pub async fn nodes_command(&self, request: crate::node_trust::NodesRequest) -> Result<Value> {
+        use crate::node_trust::{NodesCommand, Reason, Trust};
+        if request.schema_version != 1 || request.expected_runtime_id != self.instance_id {
+            bail!("node trust command schema or runtime does not match")
+        }
+        request.command.validate()?;
+        let changed = match &request.command {
+            NodesCommand::Show {} => false,
+            NodesCommand::Trust { node, owned, .. } => {
+                let trust = if *owned {
+                    Trust::OwnerControlled
+                } else {
+                    Trust::Borrowed
+                };
+                let change = self.engine.store.node_trust_set(
+                    node,
+                    trust,
+                    Reason::OwnerCommand,
+                    eefn::protocol::now_ms(),
+                )?;
+                self.registry.node_trust().record(node, trust);
+                change.is_some()
+            }
+        };
+        let connected = self
+            .node_server
+            .connected_nodes()
+            .await
+            .into_keys()
+            .collect::<std::collections::BTreeSet<_>>();
+        Ok(crate::node_trust::report(
+            &self.instance_id,
+            self.registry.node_trust(),
+            &connected,
+            &self.engine.store.node_trust_changes(50)?,
+            changed,
+        ))
     }
 
     pub fn scheduling_status(&self) -> Result<Value> {

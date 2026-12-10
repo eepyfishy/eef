@@ -69,7 +69,7 @@ try {
  launch(nodeExe,['--config',config,'--no-ui']);launch(join(bin,'eef.exe'),['--config',identity,'--database',join(scratch,'eef.db'),'--no-brain','--no-ui'],undefined,{EEF_NODE_PSK:randomBytes(32).toString('hex')});
  await until(async()=>(await json(node+'/api/diagnostics')).runtime_id,'node runtime');
  await until(async()=>(await json(eef+'/api/diagnostics')).initialized,'coordinator');
- const invitation=await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]);
+ const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]));
  await cli('eefn',['connection','pair-stdin'],true,false,JSON.stringify(invitation));
  const epoch=(await json(eef+'/api/diagnostics')).runtime_id;await owner(['restart']);
  await until(async()=>(await json(eef+'/api/diagnostics')).runtime_id!==epoch,'coordinator credentials adopted');

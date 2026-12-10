@@ -59,7 +59,7 @@ try{
  await local(['model-bootstrap-policy','configure','--mode','auto','--model','fixture']);
  assert.equal((await show()).automatic_setup_available,false);assert.equal(pulls,0);await assertEmpty();
  await until(async()=>(await json(eef+'/api/diagnostics')).initialized,'coordinator startup');
- const invitation=await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]);await local(['connection','pair-stdin'],true,JSON.stringify(invitation));
+ const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]));await local(['connection','pair-stdin'],true,JSON.stringify(invitation));
  const epoch=(await json(eef+'/api/diagnostics')).runtime_id;await owner(['restart']);await until(async()=>(await json(eef+'/api/diagnostics')).runtime_id!==epoch,'apply independent credentials');
  await local(['connection','resume']);await until(async()=>(await json(eef+'/api/diagnostics')).registered_node_count===1,'pinned registration');
  await remote(['configure','--enable-automation'],false);assert.equal((await show()).saved.policy.automation,undefined);assert.equal(pulls,0);

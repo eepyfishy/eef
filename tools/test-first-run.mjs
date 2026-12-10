@@ -54,7 +54,7 @@ try{
  await until(async()=>{const s=await json(eef+'/api/status');return s.world?.devices?.some(n=>n.node_id===id&&n.connected);},'normal protocol registration');
  // Automatic local registration is separately tested above. Grants require
  // explicit owner-provisioned TLS pairing, not authority inherited from discovery.
- const invitation=await cli('eef',eefConfig,['credentials','provision','--node',id,'--address',`127.0.0.1:${nodePort}`]);
+ const invitation=(await cli('eef',eefConfig,['nodes','trust','--node',id,'--owned']), await cli('eef',eefConfig,['credentials','provision','--node',id,'--address',`127.0.0.1:${nodePort}`]));
  const privateFile=join(scratch,'PRIVATE-pair.json');await writeFile(privateFile,JSON.stringify(invitation));
  await cli('eef',eefConfig,['credentials','legacy','--allow','false']);
  const initialRuntime=(await json(eef+'/api/diagnostics')).runtime_id;

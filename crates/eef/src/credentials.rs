@@ -298,6 +298,23 @@ impl crate::Runtime {
             self.pending_restart
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        // The node runs on this PC, so it is the owner's. Never override a
+        // trust value the owner already recorded.
+        let trust = self.registry.node_trust();
+        if !trust.records().contains_key(&request.node_id) {
+            let owned = crate::node_trust::Trust::OwnerControlled;
+            // Enrollment already saved its credential; a failed trust write
+            // leaves the node borrowed, which the owner can change later.
+            match self.engine.store.node_trust_set(
+                &request.node_id,
+                owned,
+                crate::node_trust::Reason::SamePcEnrollment,
+                eefn::protocol::now_ms(),
+            ) {
+                Ok(_) => trust.record(&request.node_id, owned),
+                Err(error) => tracing::warn!(%error, "same-PC node left borrowed"),
+            }
+        }
         Ok(serde_json::to_value(report)?)
     }
     pub fn local_enrollment_status(&self) -> Result<Value> {

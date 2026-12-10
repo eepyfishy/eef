@@ -55,7 +55,7 @@ try{
     await writeFile(configPath,JSON.stringify(config));launch('eefn',configPath,['--no-ui']);
     const node={id,config:configPath,url:`http://127.0.0.1:${apiPort}`};nodes.push(node);
     await until(async()=>(await json(node.url+'/api/diagnostics')).connection_state==='paused','paused API-only node');
-    const invitation=await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gatewayPort}`]);
+    const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gatewayPort}`]));
     await cli('eefn',configPath,['connection','pair-stdin'],true,JSON.stringify(invitation));
     await until(async()=>(await json(node.url+'/api/status')).connection.state==='paused','paired paused node');
   }

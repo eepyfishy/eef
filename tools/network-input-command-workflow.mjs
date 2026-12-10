@@ -152,7 +152,7 @@ export async function networkInputCommandWorkflow({legacyNodeBinary, legacyCoord
       await writeFile(file, JSON.stringify(value));
       launch('eefn', file, ['--no-ui']);
       await until(async () => (await json(api + '/api/status')).node_id === id, 'standalone node');
-      const invitation = await owner(['credentials', 'provision', '--node', id, '--address', `127.0.0.1:${gateway}`]);
+      const invitation = (await owner(['nodes', 'trust', '--node', id, '--owned']), await owner(['credentials', 'provision', '--node', id, '--address', `127.0.0.1:${gateway}`]));
       assert.equal(invitation.private, true);
       const decoded = JSON.parse(Buffer.from(invitation.code, 'base64').toString('utf8'));
       assert.equal(decoded.node_id, id);

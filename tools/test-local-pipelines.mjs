@@ -128,7 +128,7 @@ def handle(action,params):
   await writeFile(config,JSON.stringify(value));launch('eefn',config,['--no-ui'],undefined,{},python?scratch:root);const node={id,config,url:`http://127.0.0.1:${api}`};nodes.push(node);
   await until(async()=>!!(await json(node.url+'/api/diagnostics')).runtime_id,'node API');
   checkpoint('node-pair-'+role);
-  const invitation=await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]);await local(node,['connection','pair-stdin'],JSON.stringify(invitation));
+  const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]));await local(node,['connection','pair-stdin'],JSON.stringify(invitation));
  }
  checkpoint('registration');const [origin,executor]=nodes;
  await owner(['discovery','grant','--requester',origin.id,'--target',executor.id]);

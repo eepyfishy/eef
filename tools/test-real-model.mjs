@@ -51,7 +51,7 @@ try{
  launch('eefn',['--config',configPath,'--no-ui']);
  await until(async()=> (await json(node+'/api/status')).connection?.state==='connected','initial connection');
  const initial=await json(node+'/api/status');assert.equal(initial.models.length,0);
- const invitation=await cli('eef',eefConfig,['credentials','provision','--node',initial.node_id,'--address',`127.0.0.1:${nodePort}`]);
+ const invitation=(await cli('eef',eefConfig,['nodes','trust','--node',initial.node_id,'--owned']), await cli('eef',eefConfig,['credentials','provision','--node',initial.node_id,'--address',`127.0.0.1:${nodePort}`]));
  const privateFile=join(scratch,'PRIVATE-pair.json');await writeFile(privateFile,JSON.stringify(invitation));
  await cli('eef',eefConfig,['credentials','legacy','--allow','false']);
  const old=(await json(eef+'/api/diagnostics')).runtime_id;await cli('eef',eefConfig,['restart']);
