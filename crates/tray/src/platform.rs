@@ -1134,6 +1134,61 @@ mod tests {
         assert_eq!(shorten("abc", 3), "abc");
     }
 
+    const INTERRUPT_HELPER: &str = "EEF_TRAY_INTERRUPT_HELPER";
+    const INTERRUPT_TEST: &str = "platform::tests::stopping_a_role_leaves_the_tray_running";
+
+    /// Quit and Restart send Ctrl+C to a role's console; the tray must not
+    /// be stopped by it. The check runs in a child copy of this test binary
+    /// set up like the tray (normal Ctrl+C handling plus the tray's handler).
+    #[test]
+    fn stopping_a_role_leaves_the_tray_running() {
+        if std::env::var_os(INTERRUPT_HELPER).is_some() {
+            interrupt_helper();
+        }
+        let test = std::env::current_exe().unwrap();
+        let status = Command::new(test)
+            .args(["--exact", INTERRUPT_TEST, "--test-threads=1"])
+            .env(INTERRUPT_HELPER, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(0), "the tray was stopped: {status}");
+    }
+
+    fn interrupt_helper() -> ! {
+        // SAFETY: process-wide console settings, as the tray makes them.
+        unsafe {
+            SetConsoleCtrlHandler(None, 0);
+            SetConsoleCtrlHandler(Some(keep_tray_running), 1);
+        }
+        let mut role = Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        if !console_interrupt(role.id()) {
+            let _ = role.kill();
+            std::process::exit(2);
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while role.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                let _ = role.kill();
+                std::process::exit(3);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Still here after the role stopped: the Ctrl+C left us running.
+        std::process::exit(0);
+    }
+
     #[test]
     fn finds_no_instance_in_an_empty_folder() {
         let dir = tempfile::tempdir().unwrap();
