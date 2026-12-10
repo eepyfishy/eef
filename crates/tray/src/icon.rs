@@ -1,5 +1,6 @@
-//! Tray icon artwork: a round status light drawn at the system's small-icon
-//! size, so no image files are shipped. Colors follow the state.
+//! Tray icon artwork. The state is a round status light drawn at the
+//! system's small-icon size: on its own, or as a badge on the logo when the
+//! tray was built with logo icons (see `assets/icons/README.md`).
 
 use crate::view::Health;
 
@@ -13,31 +14,69 @@ pub fn color(health: Health) -> [u8; 3] {
     }
 }
 
-/// Top-down 32-bit BGRA pixels with straight alpha.
+/// Top-down 32-bit BGRA pixels with straight alpha: the status light alone,
+/// used until a logo is built into the tray.
 pub fn pixels(size: usize, health: Health) -> Vec<u8> {
-    let [red, green, blue] = color(health);
+    let mut bytes = vec![0; size * size * 4];
     let center = size as f32 / 2.0;
-    let radius = size as f32 * 0.44;
+    let light = Light {
+        x: center,
+        y: center,
+        radius: size as f32 * 0.44,
+    };
+    draw(&mut bytes, size, &light, health);
+    bytes
+}
+
+/// Put the status light as a badge in the lower right corner of a logo
+/// (top-down BGRA, straight alpha), so the state stays visible on it.
+pub fn badge(logo: &mut [u8], size: usize, health: Health) {
+    let radius = size as f32 * 0.24;
+    let light = Light {
+        x: size as f32 - radius,
+        y: size as f32 - radius,
+        radius,
+    };
+    draw(logo, size, &light, health);
+}
+
+struct Light {
+    x: f32,
+    y: f32,
+    radius: f32,
+}
+
+/// Composite a round light over the pixels ("over" with straight alpha).
+fn draw(bytes: &mut [u8], size: usize, light: &Light, health: Health) {
+    let [red, green, blue] = color(health);
     let ring = (size as f32 / 12.0).max(1.0);
-    let mut bytes = Vec::with_capacity(size * size * 4);
     for row in 0..size {
         for column in 0..size {
-            let dx = column as f32 + 0.5 - center;
-            let dy = row as f32 + 0.5 - center;
+            let dx = column as f32 + 0.5 - light.x;
+            let dy = row as f32 + 0.5 - light.y;
             let distance = (dx * dx + dy * dy).sqrt();
-            let coverage = (radius - distance + 0.5).clamp(0.0, 1.0);
-            // Darken a thin outer ring so the light reads on any taskbar color.
-            let shade = if distance > radius - ring { 0.7 } else { 1.0 };
-            let alpha = (coverage * 255.0).round() as u8;
-            if alpha == 0 {
-                bytes.extend_from_slice(&[0, 0, 0, 0]);
+            let coverage = (light.radius - distance + 0.5).clamp(0.0, 1.0);
+            if coverage <= 0.0 {
                 continue;
             }
-            let channel = |value: u8| (f32::from(value) * shade).round() as u8;
-            bytes.extend_from_slice(&[channel(blue), channel(green), channel(red), alpha]);
+            // Darken a thin outer ring so the light reads on any background.
+            let shade = if distance > light.radius - ring {
+                0.7
+            } else {
+                1.0
+            };
+            let source = [blue, green, red].map(|value| f32::from(value) * shade);
+            let at = (row * size + column) * 4;
+            let below = f32::from(bytes[at + 3]) / 255.0;
+            let alpha = coverage + below * (1.0 - coverage);
+            for channel in 0..3 {
+                let under = f32::from(bytes[at + channel]) * below * (1.0 - coverage);
+                let value = (source[channel] * coverage + under) / alpha;
+                bytes[at + channel] = value.round().clamp(0.0, 255.0) as u8;
+            }
+            bytes[at + 3] = (alpha * 255.0).round() as u8;
         }
     }
-    bytes
 }
 
 /// One-bit AND mask (rows padded to 16 bits): set where a pixel is fully
@@ -79,6 +118,23 @@ mod tests {
         let middle = 10 * 4 + 10 / 8;
         assert_eq!(mask[middle] & (0x80 >> (10 % 8)), 0);
         assert_eq!(mask[3], 0, "padding bits stay clear");
+    }
+
+    #[test]
+    fn the_badge_keeps_the_logo_and_marks_the_corner() {
+        let size = 32;
+        let mut logo = vec![0; size * size * 4];
+        for pixel in logo.chunks_mut(4) {
+            pixel.copy_from_slice(&[0x10, 0x20, 0x30, 0xff]);
+        }
+        badge(&mut logo, size, Health::Attention);
+        assert_eq!(&logo[..4], &[0x10, 0x20, 0x30, 0xff], "top left is logo");
+        let corner = ((size - 5) * size + (size - 5)) * 4;
+        assert_eq!(&logo[corner..corner + 4], &[0x2f, 0x24, 0xd1, 0xff]);
+        let mut clear = vec![0; size * size * 4];
+        badge(&mut clear, size, Health::Running);
+        assert_eq!(&clear[corner..corner + 4], &[0x43, 0xa0, 0x2e, 0xff]);
+        assert_eq!(clear[3], 0, "outside the badge stays clear");
     }
 
     #[test]

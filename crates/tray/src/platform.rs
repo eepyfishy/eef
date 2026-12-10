@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Console::{
     AttachConsole, CTRL_C_EVENT, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler,
 };
@@ -26,6 +27,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateMutexW, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
@@ -294,6 +296,10 @@ fn hand_over(launch: &Launch) -> i32 {
     }
 }
 
+/// Resource IDs of the optional logo icons (`crates/tray/build.rs`).
+const LOGO_LIGHT_ON_DARK: u16 = 101;
+const LOGO_DARK_ON_LIGHT: u16 = 102;
+
 fn icon_for(health: Health) -> HICON {
     ICONS.with(|icons| {
         let mut icons = icons.borrow_mut();
@@ -305,7 +311,13 @@ fn icon_for(health: Health) -> HICON {
         // SAFETY: the pixel and mask buffers match the requested size.
         let icon = unsafe {
             let size = GetSystemMetrics(SM_CXSMICON).clamp(16, 64) as usize;
-            let pixels = icon::pixels(size, health);
+            let pixels = match logo_pixels(size) {
+                Some(mut logo) => {
+                    icon::badge(&mut logo, size, health);
+                    logo
+                }
+                None => icon::pixels(size, health),
+            };
             let mask = icon::and_mask(size, &pixels);
             let side = size as i32;
             let module = GetModuleHandleW(std::ptr::null());
@@ -314,6 +326,90 @@ fn icon_for(health: Health) -> HICON {
         icons.push((health, icon));
         icon
     })
+}
+
+/// Forget drawn icons, for example after the taskbar theme changed.
+fn clear_icons() {
+    ICONS.with(|icons| {
+        for (_, icon) in icons.borrow_mut().drain(..) {
+            // SAFETY: icons in the cache were created by icon_for and the
+            // notification area keeps its own copy.
+            unsafe {
+                DestroyIcon(icon);
+            }
+        }
+    });
+}
+
+/// Whether the taskbar uses the light theme (a dark logo reads better).
+fn light_taskbar() -> bool {
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let name = wide("SystemUsesLightTheme");
+    let mut value = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: valid strings and an output buffer of the stated size.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut value as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    status == ERROR_SUCCESS && value == 1
+}
+
+/// The logo for the current taskbar theme as top-down BGRA pixels, when the
+/// tray was built with logo icons. Logos must be 32-bit icons with alpha.
+fn logo_pixels(size: usize) -> Option<Vec<u8>> {
+    let id = if light_taskbar() {
+        LOGO_DARK_ON_LIGHT
+    } else {
+        LOGO_LIGHT_ON_DARK
+    };
+    let side = size as i32;
+    // SAFETY: resource IDs are passed as integer resources; every handle
+    // obtained here is released before returning.
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        let name = id as usize as *const u16;
+        let logo = LoadImageW(module, name, IMAGE_ICON, side, side, LR_DEFAULTCOLOR);
+        if logo.is_null() {
+            return None;
+        }
+        let mut info = ICONINFO::default();
+        let found = GetIconInfo(logo as HICON, &mut info) != 0;
+        DestroyIcon(logo as HICON);
+        if !found {
+            return None;
+        }
+        let mut header = BITMAPINFO::default();
+        header.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        header.bmiHeader.biWidth = side;
+        header.bmiHeader.biHeight = -side;
+        header.bmiHeader.biPlanes = 1;
+        header.bmiHeader.biBitCount = 32;
+        header.bmiHeader.biCompression = BI_RGB;
+        let mut pixels = vec![0u8; size * size * 4];
+        let screen = GetDC(std::ptr::null_mut());
+        let lines = GetDIBits(
+            screen,
+            info.hbmColor,
+            0,
+            size as u32,
+            pixels.as_mut_ptr().cast(),
+            &mut header,
+            DIB_RGB_COLORS,
+        );
+        ReleaseDC(std::ptr::null_mut(), screen);
+        DeleteObject(info.hbmColor as HGDIOBJ);
+        DeleteObject(info.hbmMask as HGDIOBJ);
+        let has_alpha = pixels.chunks(4).any(|pixel| pixel[3] != 0);
+        (lines == side && has_alpha).then_some(pixels)
+    }
 }
 
 fn icon_data(window: HWND) -> NOTIFYICONDATAW {
@@ -506,6 +602,12 @@ unsafe extern "system" fn window_proc(
             WM_REFRESH => {
                 refresh(window);
                 0
+            }
+            WM_SETTINGCHANGE => {
+                // A taskbar theme change selects the other logo.
+                clear_icons();
+                refresh(window);
+                DefWindowProcW(window, message, wparam, lparam)
             }
             WM_FINISHED => {
                 let data = icon_data(window);

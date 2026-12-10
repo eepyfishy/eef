@@ -91,6 +91,13 @@ again with `--no-startup`. The self-extracting installers have no uninstaller;
 to remove eef by hand, choose **Quit** in the tray, delete the installation
 folder and the `.lnk` files listed above.
 
+## Logo
+
+The tray and program icons come from optional files in `assets/icons`
+(see its README). With the logo files present, the tray shows the logo that
+matches the taskbar theme with the state as a small colored badge; without
+them it shows the colored status light alone.
+
 ## Logs
 
 `%LOCALAPPDATA%\eef-tray\logs` holds:
