@@ -198,6 +198,7 @@ fn validate_scope_compilation(record: &Authorization) -> Result<()> {
         bindings,
         plan_sha256: String::new(),
         preparation: None,
+        selections: vec![],
     };
     planning.plan_sha256 = crate::request_planning::digest(&plan, &planning)?;
     plan.planning = Some(planning);

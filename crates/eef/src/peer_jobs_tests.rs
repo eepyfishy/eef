@@ -203,6 +203,7 @@ impl Fixture {
                     backend: None,
                 })
                 .collect(),
+            selections: vec![],
         };
         record.plan_sha256 = crate::request_planning::digest(&compiled, &record).unwrap();
         compiled.planning = Some(record);

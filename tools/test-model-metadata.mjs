@@ -114,6 +114,16 @@ try{
   const paired=await pairing.result;assert.equal(paired.code,0,paired.out+paired.err);
   await until(async()=>(await json(node+'/api/status')).execution_grants.available&&(await inventory()).nodes[0]?.models.length===2,'pinned grant session');
   reviewed=reviewedFixture(eef,node,id);
+  // Role-based picking per part: the reason is part of the reviewed plan.
+  const selection=async(input,basis)=>{const saved=await reviewed.save(input,'role pick');const plan=(await coordinator(['requests','inspect',saved.id])).plan;
+   const [chosen,...rest]=plan.planning.selections;assert.equal(rest.length,0);assert.equal(chosen.task_id,plan.tasks[0].task_id);assert.equal(chosen.basis,basis);
+   assert(chosen.candidates>=1);assert.match(chosen.note,/fixture-text|fixture-vision/);await reviewed.cleanup(saved.id);return chosen;};
+  await selection({template:'generate_text',params:{model_id:'fixture-text',prompt:'role pick'},constraints:{backend:'ollama',node_id:id}},'requested_model');
+  await selection({template:'generate_text',params:{prompt:'role pick'},constraints:{backend:'ollama',node_id:id}},'best_available');
+  const unplannable=await fetch(node+'/api/commands/requests/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({schema_version:1,expected_node_id:id,command:{operation_id:randomUUID(),
+   request:{schema_version:1,original_text:'role pick',title:'Role refusal',input:{schema_version:1,template:'generate_text',params:{prompt:'role pick'},constraints:{node_id:id,model_role:'no_such_role'}}}}})});
+  const refusedText=JSON.stringify(await unplannable.json());assert.match(refusedText,/No eligible model for part .* needs a model with role no_such_role/,refusedText);
+  console.log('Model roles: reasons recorded per part; an unmatched role is refused clearly');
  }
  const infer=async(prompt='protocol fixture',limits)=>{
   const plan=await reviewed.save({template:'generate_text',params:{model_id:'fixture-text',prompt},constraints:{backend:'ollama',node_id:id}},prompt);

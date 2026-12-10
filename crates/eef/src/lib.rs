@@ -30,6 +30,7 @@ pub mod memory;
 pub mod microphone_submission;
 pub mod model;
 pub mod model_inventory;
+pub mod model_roles;
 pub mod model_verification;
 pub mod node_camera;
 pub mod node_control;
