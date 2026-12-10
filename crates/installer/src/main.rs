@@ -725,27 +725,24 @@ fn is_tray_link(path: &Path) -> bool {
 }
 
 /// Start the installed role the way sign-in does: through the tray when the
-/// package has one, otherwise the application itself.
+/// package has one, otherwise the application itself. Neither opens the
+/// dashboard: that happens only when the person asks (the tray's Open
+/// dashboard item or an explicit `--open-dashboard` command).
 fn launch_after_install(install_dir: &Path, product: &Product) -> Result<()> {
     let tray = install_dir.join(startup_link::TRAY_EXECUTABLE);
     if tray.is_file() {
-        let arguments = [
-            product.role.flag().into(),
-            install_dir.as_os_str().to_os_string(),
-            "--open-dashboard".into(),
-        ];
-        return launch_with(&tray, &arguments);
+        return launch_with(&tray, &tray_launch_arguments(install_dir, product));
     }
     let executable = install_dir.join(product.executable);
     launch_installed(&executable, &install_dir.join(product.config))
 }
 
+fn tray_launch_arguments(install_dir: &Path, product: &Product) -> Vec<std::ffi::OsString> {
+    vec![product.role.flag().into(), install_dir.as_os_str().to_os_string()]
+}
+
 fn launch_installed(executable: &Path, config: &Path) -> Result<()> {
-    let arguments = [
-        "--config".into(),
-        config.as_os_str().to_os_string(),
-        "--open-dashboard".into(),
-    ];
+    let arguments = ["--config".into(), config.as_os_str().to_os_string()];
     launch_with(executable, &arguments)
 }
 
@@ -846,7 +843,7 @@ fn create_app_shortcut(
 ) -> Result<()> {
     if is_tray_link(shortcut) {
         fs::create_dir_all(shortcut.parent().expect("shortcut parent"))?;
-        let link = startup_link::tray_link(product.role, directory, true)?;
+        let link = startup_link::tray_link(product.role, directory, false)?;
         transaction.write(shortcut, &link)?;
         return Ok(());
     }
@@ -857,7 +854,7 @@ fn create_app_shortcut(
     transaction.write(
         shortcut,
         format!(
-            "@echo off\r\nstart \"\" /min \"{}\" --config \"{}\" --open-dashboard\r\n",
+            "@echo off\r\nstart \"\" /min \"{}\" --config \"{}\"\r\n",
             executable.display(),
             config.display()
         )
@@ -1950,6 +1947,16 @@ mod tests {
     }
 
     #[test]
+    fn starting_after_install_does_not_open_the_dashboard() {
+        for name in ["eef", "eefn"] {
+            let product = product(name).unwrap();
+            let arguments = tray_launch_arguments(Path::new(r"C:\eef"), product);
+            assert_eq!(arguments.len(), 2);
+            assert!(!arguments.iter().any(|argument| argument == "--open-dashboard"));
+        }
+    }
+
+    #[test]
     fn launch_reports_a_child_that_exits_with_a_startup_error() {
         // The Rust test harness rejects the application's --config argument.
         // This exercises a real child exit without launching an installed app.
@@ -2052,10 +2059,16 @@ mod tests {
                     .unwrap();
             assert!(warnings.is_empty());
             assert_eq!(fs::read(root.join("eef-tray.exe")).unwrap(), b"new tray");
-            for (path, dashboard) in [(&current.startup, false), (&current.menu, true)] {
+            for path in [&current.startup, &current.menu] {
                 let bytes = fs::read(path).unwrap();
                 assert_eq!(bytes[..4], [0x4c, 0, 0, 0]);
-                let arguments = startup_link::tray_arguments(product.role, &root, dashboard);
+                // Neither entry opens the dashboard by itself.
+                let opener: Vec<u8> = "--open-dashboard"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect();
+                assert!(!bytes.windows(opener.len()).any(|part| part == opener));
+                let arguments = startup_link::tray_arguments(product.role, &root, false);
                 let arguments = arguments.unwrap();
                 let mut wide = Vec::new();
                 for unit in arguments.encode_utf16() {

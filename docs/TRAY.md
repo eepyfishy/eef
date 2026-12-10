@@ -59,8 +59,12 @@ The installers create per-user shell links that start the tray:
 - `Startup\eef coordinator.lnk` / `Startup\eef node.lnk` (when "start at
   sign-in" is chosen), running `eef-tray.exe --coordinator "FOLDER"` or
   `--node "FOLDER"`.
-- `Programs\eef\eef coordinator.lnk` / `eef node.lnk`, which add
-  `--open-dashboard`.
+- `Programs\eef\eef coordinator.lnk` / `eef node.lnk`, the same command.
+
+eef never opens a browser tab by itself: not at sign-in, after setup, on
+Restart or when the tray restarts a role. The dashboard opens only from the
+tray's **Open dashboard** item or an explicit `eef --open-dashboard` /
+`eefn --open-dashboard` command.
 
 Only one tray runs per Windows account. When both roles are installed, the
 second shortcut hands its role to the tray that is already running, so the

@@ -21,6 +21,12 @@ needs the owner's approval after the hands-on test below.
 - **New o-v-o logo.** The program and installer icon, and the tray mark
   (light or dark to match the taskbar) with a small colored state badge. The
   mark builds up when the tray starts and plays back to blank on Quit.
+- **No browser tabs by themselves.** Setup, sign-in, Restart and the tray's
+  automatic restarts no longer open the dashboard; it opens from the tray's
+  Open dashboard item or an explicit `--open-dashboard` command.
+- **Quit and Restart fixed (after test.1).** On test.1 the tray itself ended
+  with the Ctrl+C it sent to stop the coordinator, leaving the eef node
+  running without it.
 - The command line is unchanged; `eef.exe` and `eefn.exe` still run directly.
 - The tray grants nothing: no pairing, permission, approval or settings
   changes beyond the eef node's existing pause switch.
