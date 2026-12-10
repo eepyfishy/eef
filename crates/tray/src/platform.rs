@@ -5,7 +5,7 @@
 //! Their output goes to log files, which keeps their (hidden) console, so the
 //! tray can stop them through the same Ctrl+C shutdown a console user gets.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Console::{
     AttachConsole, CTRL_C_EVENT, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler,
 };
@@ -33,6 +32,9 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -43,6 +45,7 @@ use windows_sys::core::BOOL;
 use crate::args::{self, Launch, RoleSpec};
 use crate::icon;
 use crate::local_api;
+use crate::logo;
 use crate::logs::{self, EventLog};
 use crate::startup_link::TrayRole;
 use crate::supervise::{Host, Supervisor};
@@ -92,8 +95,26 @@ static SHARED: OnceLock<Shared> = OnceLock::new();
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static ICON_SHOWN: AtomicBool = AtomicBool::new(false);
 
+static SESSION_ENDING: AtomicBool = AtomicBool::new(false);
+
+const TIMER_FRAME: usize = 1;
+const TIMER_EXIT_LIMIT: usize = 2;
+/// Quitting never waits longer than this for the exit animation.
+const EXIT_LIMIT_MS: u32 = 1500;
+
+/// The logo animation on the window's thread: the intro builds the mark up
+/// when the tray starts, the outro plays it back to blank when it quits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Animation {
+    Idle,
+    Intro(usize),
+    Outro(usize),
+}
+
 thread_local! {
     static ICONS: RefCell<Vec<(Health, HICON)>> = const { RefCell::new(Vec::new()) };
+    static FRAME_ICONS: RefCell<Vec<HICON>> = const { RefCell::new(Vec::new()) };
+    static ANIMATION: Cell<Animation> = const { Cell::new(Animation::Idle) };
 }
 
 fn shared() -> &'static Shared {
@@ -159,6 +180,11 @@ unsafe extern "system" fn keep_tray_running(_: u32) -> BOOL {
 }
 
 pub fn run() -> i32 {
+    // SAFETY: process-wide setting made before any window exists, so the
+    // icons are drawn at the display's real small-icon size.
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
     // SAFETY: process-wide console control settings. A parent may have
     // disabled Ctrl+C for us, and children inherit that, so restore normal
     // processing; the handler keeps the tray alive while delivering a stop.
@@ -245,6 +271,7 @@ pub fn run() -> i32 {
     send(Request::Add(launch));
     std::thread::spawn(move || supervise(received));
     // SAFETY: our window and a standard message loop on this thread.
+    animate(window, Animation::Intro(0));
     unsafe {
         show_icon(window);
         let mut message = MSG::default();
@@ -296,10 +323,23 @@ fn hand_over(launch: &Launch) -> i32 {
     }
 }
 
-/// Resource IDs of the optional logo icons (`crates/tray/build.rs`).
-const LOGO_LIGHT_ON_DARK: u16 = 101;
-const LOGO_DARK_ON_LIGHT: u16 = 102;
+fn icon_size() -> usize {
+    // SAFETY: a plain metric query.
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    size.clamp(16, 64) as usize
+}
 
+fn create_icon(size: usize, pixels: &[u8]) -> HICON {
+    let mask = icon::and_mask(size, pixels);
+    let side = size as i32;
+    // SAFETY: the pixel and mask buffers match the requested size.
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        CreateIcon(module, side, side, 1, 32, mask.as_ptr(), pixels.as_ptr())
+    }
+}
+
+/// The o-v-o logo for the taskbar theme with the state as a corner badge.
 fn icon_for(health: Health) -> HICON {
     ICONS.with(|icons| {
         let mut icons = icons.borrow_mut();
@@ -308,37 +348,110 @@ fn icon_for(health: Health) -> HICON {
                 return *icon;
             }
         }
-        // SAFETY: the pixel and mask buffers match the requested size.
-        let icon = unsafe {
-            let size = GetSystemMetrics(SM_CXSMICON).clamp(16, 64) as usize;
-            let pixels = match logo_pixels(size) {
-                Some(mut logo) => {
-                    icon::badge(&mut logo, size, health);
-                    logo
-                }
-                None => icon::pixels(size, health),
-            };
-            let mask = icon::and_mask(size, &pixels);
-            let side = size as i32;
-            let module = GetModuleHandleW(std::ptr::null());
-            CreateIcon(module, side, side, 1, 32, mask.as_ptr(), pixels.as_ptr())
-        };
+        let size = icon_size();
+        let color = logo::mark_color(light_taskbar());
+        let mut pixels = logo::pixels(size, color, None);
+        icon::badge(&mut pixels, size, health);
+        let icon = create_icon(size, &pixels);
         icons.push((health, icon));
         icon
     })
 }
 
-/// Forget drawn icons, for example after the taskbar theme changed.
-fn clear_icons() {
-    ICONS.with(|icons| {
-        for (_, icon) in icons.borrow_mut().drain(..) {
-            // SAFETY: icons in the cache were created by icon_for and the
-            // notification area keeps its own copy.
-            unsafe {
-                DestroyIcon(icon);
+/// One frame of the intro, without the badge.
+fn frame_icon(index: usize) -> HICON {
+    FRAME_ICONS.with(|frames| {
+        let mut frames = frames.borrow_mut();
+        if frames.is_empty() {
+            let size = icon_size();
+            let color = logo::mark_color(light_taskbar());
+            for index in 0..logo::FRAMES {
+                let pixels = logo::frame(size, color, index);
+                frames.push(create_icon(size, &pixels));
             }
         }
+        frames[index.min(logo::FRAMES - 1)]
+    })
+}
+
+/// Forget drawn icons, for example after the taskbar theme changed.
+fn clear_icons() {
+    let mut old = Vec::new();
+    ICONS.with(|icons| {
+        for (_, icon) in icons.borrow_mut().drain(..) {
+            old.push(icon);
+        }
     });
+    FRAME_ICONS.with(|frames| old.append(&mut frames.borrow_mut()));
+    for icon in old {
+        // SAFETY: cached icons were created by this module and the
+        // notification area keeps its own copy.
+        unsafe {
+            DestroyIcon(icon);
+        }
+    }
+}
+
+/// Start the intro (`Intro`) or the exit (`Outro`) animation.
+fn animate(window: HWND, animation: Animation) {
+    ANIMATION.with(|current| current.set(animation));
+    // SAFETY: timers on our own window.
+    unsafe {
+        SetTimer(window, TIMER_FRAME, logo::FRAME_MS, None);
+        if let Animation::Outro(_) = animation {
+            SetTimer(window, TIMER_EXIT_LIMIT, EXIT_LIMIT_MS, None);
+        }
+    }
+}
+
+fn animating() -> bool {
+    ANIMATION.with(|current| current.get() != Animation::Idle)
+}
+
+fn set_icon(window: HWND, icon: HICON) {
+    let mut data = icon_data(window);
+    data.uFlags = NIF_ICON;
+    data.hIcon = icon;
+    // SAFETY: fully initialized structure for our own icon.
+    unsafe {
+        Shell_NotifyIconW(NIM_MODIFY, &data);
+    }
+}
+
+/// Remove the icon and close the window: the tray's last step.
+fn finish(window: HWND) {
+    let data = icon_data(window);
+    // SAFETY: our own icon and window.
+    unsafe {
+        KillTimer(window, TIMER_FRAME);
+        KillTimer(window, TIMER_EXIT_LIMIT);
+        Shell_NotifyIconW(NIM_DELETE, &data);
+        DestroyWindow(window);
+    }
+}
+
+/// Show the next animation frame.
+fn next_frame(window: HWND) {
+    match ANIMATION.with(|current| current.get()) {
+        Animation::Idle => {}
+        Animation::Intro(index) if index < logo::FRAMES => {
+            set_icon(window, frame_icon(index));
+            ANIMATION.with(|current| current.set(Animation::Intro(index + 1)));
+        }
+        Animation::Intro(_) => {
+            ANIMATION.with(|current| current.set(Animation::Idle));
+            // SAFETY: our own timer; refresh draws the logo with its badge.
+            unsafe {
+                KillTimer(window, TIMER_FRAME);
+                refresh(window);
+            }
+        }
+        Animation::Outro(index) if index < logo::FRAMES => {
+            set_icon(window, frame_icon(logo::FRAMES - 1 - index));
+            ANIMATION.with(|current| current.set(Animation::Outro(index + 1)));
+        }
+        Animation::Outro(_) => finish(window),
+    }
 }
 
 /// Whether the taskbar uses the light theme (a dark logo reads better).
@@ -362,56 +475,6 @@ fn light_taskbar() -> bool {
     status == ERROR_SUCCESS && value == 1
 }
 
-/// The logo for the current taskbar theme as top-down BGRA pixels, when the
-/// tray was built with logo icons. Logos must be 32-bit icons with alpha.
-fn logo_pixels(size: usize) -> Option<Vec<u8>> {
-    let id = if light_taskbar() {
-        LOGO_DARK_ON_LIGHT
-    } else {
-        LOGO_LIGHT_ON_DARK
-    };
-    let side = size as i32;
-    // SAFETY: resource IDs are passed as integer resources; every handle
-    // obtained here is released before returning.
-    unsafe {
-        let module = GetModuleHandleW(std::ptr::null());
-        let name = id as usize as *const u16;
-        let logo = LoadImageW(module, name, IMAGE_ICON, side, side, LR_DEFAULTCOLOR);
-        if logo.is_null() {
-            return None;
-        }
-        let mut info = ICONINFO::default();
-        let found = GetIconInfo(logo as HICON, &mut info) != 0;
-        DestroyIcon(logo as HICON);
-        if !found {
-            return None;
-        }
-        let mut header = BITMAPINFO::default();
-        header.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        header.bmiHeader.biWidth = side;
-        header.bmiHeader.biHeight = -side;
-        header.bmiHeader.biPlanes = 1;
-        header.bmiHeader.biBitCount = 32;
-        header.bmiHeader.biCompression = BI_RGB;
-        let mut pixels = vec![0u8; size * size * 4];
-        let screen = GetDC(std::ptr::null_mut());
-        let lines = GetDIBits(
-            screen,
-            info.hbmColor,
-            0,
-            size as u32,
-            pixels.as_mut_ptr().cast(),
-            &mut header,
-            DIB_RGB_COLORS,
-        );
-        ReleaseDC(std::ptr::null_mut(), screen);
-        DeleteObject(info.hbmColor as HGDIOBJ);
-        DeleteObject(info.hbmMask as HGDIOBJ);
-        let has_alpha = pixels.chunks(4).any(|pixel| pixel[3] != 0);
-        (lines == side && has_alpha).then_some(pixels)
-    }
-}
-
 fn icon_data(window: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -426,7 +489,11 @@ unsafe fn show_icon(window: HWND) {
     let mut data = icon_data(window);
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = WM_TRAY;
-    data.hIcon = icon_for(view::overall(&snapshot.lines));
+    data.hIcon = if animating() {
+        frame_icon(0)
+    } else {
+        icon_for(view::overall(&snapshot.lines))
+    };
     let tip = view::tooltip(&snapshot.lines, snapshot.quitting);
     copy_wide(&mut data.szTip, &tip);
     // SAFETY: fully initialized structure for our own window.
@@ -441,8 +508,13 @@ unsafe fn refresh(window: HWND) {
     }
     let snapshot = shared().snapshot.lock().unwrap().clone();
     let mut data = icon_data(window);
-    data.uFlags = NIF_ICON | NIF_TIP;
-    data.hIcon = icon_for(view::overall(&snapshot.lines));
+    // While the logo animates, only the tooltip follows the state.
+    if animating() {
+        data.uFlags = NIF_TIP;
+    } else {
+        data.uFlags = NIF_ICON | NIF_TIP;
+        data.hIcon = icon_for(view::overall(&snapshot.lines));
+    }
     let tip = view::tooltip(&snapshot.lines, snapshot.quitting);
     copy_wide(&mut data.szTip, &tip);
     // SAFETY: fully initialized structures for our own icon.
@@ -610,9 +682,29 @@ unsafe extern "system" fn window_proc(
                 DefWindowProcW(window, message, wparam, lparam)
             }
             WM_FINISHED => {
-                let data = icon_data(window);
-                Shell_NotifyIconW(NIM_DELETE, &data);
-                DestroyWindow(window);
+                // Hide the logo by playing its intro in reverse, unless
+                // Windows is ending the session; the exit limit timer
+                // keeps this short either way.
+                let ending = SESSION_ENDING.load(Ordering::Relaxed);
+                if ICON_SHOWN.load(Ordering::Relaxed) && !ending {
+                    animate(window, Animation::Outro(0));
+                } else {
+                    finish(window);
+                }
+                0
+            }
+            WM_TIMER if wparam == TIMER_FRAME => {
+                next_frame(window);
+                0
+            }
+            WM_TIMER if wparam == TIMER_EXIT_LIMIT => {
+                finish(window);
+                0
+            }
+            WM_ENDSESSION => {
+                if wparam != 0 {
+                    SESSION_ENDING.store(true, Ordering::Relaxed);
+                }
                 0
             }
             WM_DESTROY => {

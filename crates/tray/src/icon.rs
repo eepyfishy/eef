@@ -1,6 +1,5 @@
-//! Tray icon artwork. The state is a round status light drawn at the
-//! system's small-icon size: on its own, or as a badge on the logo when the
-//! tray was built with logo icons (see `assets/icons/README.md`).
+//! The status badge: a small round light in the lower right corner of the
+//! tray logo whose color follows the state, and the icon mask helper.
 
 use crate::view::Health;
 
@@ -14,24 +13,10 @@ pub fn color(health: Health) -> [u8; 3] {
     }
 }
 
-/// Top-down 32-bit BGRA pixels with straight alpha: the status light alone,
-/// used until a logo is built into the tray.
-pub fn pixels(size: usize, health: Health) -> Vec<u8> {
-    let mut bytes = vec![0; size * size * 4];
-    let center = size as f32 / 2.0;
-    let light = Light {
-        x: center,
-        y: center,
-        radius: size as f32 * 0.44,
-    };
-    draw(&mut bytes, size, &light, health);
-    bytes
-}
-
 /// Put the status light as a badge in the lower right corner of a logo
 /// (top-down BGRA, straight alpha), so the state stays visible on it.
 pub fn badge(logo: &mut [u8], size: usize, health: Health) {
-    let radius = size as f32 * 0.24;
+    let radius = size as f32 * 0.2;
     let light = Light {
         x: size as f32 - radius,
         y: size as f32 - radius,
@@ -99,24 +84,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn draws_an_opaque_colored_light_on_a_clear_background() {
-        for size in [16, 20, 24, 32] {
-            let image = pixels(size, Health::Attention);
-            assert_eq!(image.len(), size * size * 4);
-            assert_eq!(image[3], 0, "corner must be transparent");
-            let middle = (size / 2 * size + size / 2) * 4;
-            assert_eq!(&image[middle..middle + 4], &[0x2f, 0x24, 0xd1, 0xff]);
-        }
-    }
-
-    #[test]
     fn the_mask_marks_only_transparent_pixels() {
-        let image = pixels(20, Health::Running);
+        let mut image = vec![0; 20 * 20 * 4];
+        badge(&mut image, 20, Health::Running);
         let mask = and_mask(20, &image);
         assert_eq!(mask.len(), 4 * 20);
         assert_eq!(mask[0] & 0x80, 0x80);
-        let middle = 10 * 4 + 10 / 8;
-        assert_eq!(mask[middle] & (0x80 >> (10 % 8)), 0);
+        let corner = 16 * 4 + 16 / 8;
+        assert_eq!(mask[corner] & (0x80 >> (16 % 8)), 0);
         assert_eq!(mask[3], 0, "padding bits stay clear");
     }
 

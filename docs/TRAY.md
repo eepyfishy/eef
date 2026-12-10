@@ -13,8 +13,7 @@ unchanged: `eef.exe` and `eefn.exe` still run directly from a terminal.
   installation folders, the same launch the earlier `.cmd` launchers used,
   with no console window. Their output goes to log files instead.
 - **Shows state.** The icon color and tooltip summarize both roles:
-  green running, amber connecting or starting, blue paused, gray stopped, red
-  needs attention. The menu lists each role with its current state, the reason
+  the o-v-o mark with a colored state badge (see Logo and animation). The menu lists each role with its current state, the reason
   for its last stop and, for the eef node, its connection state as reported by
   its own local status page (`/api/status`).
 - **Restarts after a crash.** If a role exits unexpectedly, the tray records
@@ -91,12 +90,27 @@ again with `--no-startup`. The self-extracting installers have no uninstaller;
 to remove eef by hand, choose **Quit** in the tray, delete the installation
 folder and the `.lnk` files listed above.
 
-## Logo
+## Logo and animation
 
-The tray and program icons come from optional files in `assets/icons`
-(see its README). With the logo files present, the tray shows the logo that
-matches the taskbar theme with the state as a small colored badge; without
-them it shows the colored status light alone.
+The tray icon is the o-v-o mark (two round lenses, a short bridge off each
+and a narrow v between). It is drawn at the display's small-icon size: a light
+mark on a dark taskbar and a dark mark on a light one, switching when the
+Windows theme changes. The state is the small colored badge in the lower right
+corner (green running, amber connecting, blue paused, gray stopped, red needs
+attention); the tooltip and menu spell it out.
+
+- **Start:** the mark builds up once (the v draws from its tip, the bridges
+  grow out of it, then each lens draws around), about 1.2 seconds, and then
+  stays.
+- **Quit:** the same animation plays in reverse to blank before the icon is
+  removed. It never delays quitting by more than 1.5 seconds and is skipped
+  when Windows is signing out or shutting down.
+
+`tools/gen_logo.py` is the design source. It writes the program icon
+(`eve-app.ico`, used by eef, eefn, the tray and both installers), the tray
+icon pair, 512 px previews and the intro frame strips into `assets/icons`.
+The tray draws the same geometry itself (`crates/tray/src/logo.rs`), so it
+stays sharp at every display scale and needs no image decoder.
 
 ## Logs
 

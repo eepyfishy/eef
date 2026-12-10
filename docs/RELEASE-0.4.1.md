@@ -18,6 +18,9 @@ needs the owner's approval after the hands-on test below.
   moves the old launchers to `%LOCALAPPDATA%\eef-tray\replaced-launchers`
   instead of deleting them. The dashboards' "start at sign-in" switch writes
   the same tray shortcut.
+- **New o-v-o logo.** The program and installer icon, and the tray mark
+  (light or dark to match the taskbar) with a small colored state badge. The
+  mark builds up when the tray starts and plays back to blank on Quit.
 - The command line is unchanged; `eef.exe` and `eefn.exe` still run directly.
 - The tray grants nothing: no pairing, permission, approval or settings
   changes beyond the eef node's existing pause switch.
@@ -26,7 +29,9 @@ needs the owner's approval after the hands-on test below.
 
 On both PCs, after installing the 0.4.1 test build over 0.4.0:
 
-1. Sign out and back in: one eef icon appears; no console windows open.
+1. Sign out and back in: one o-v-o icon appears and builds up; no console
+   windows open. Switch Windows between light and dark mode: the mark
+   follows.
 2. Hover and open the menu: each installed role shows its state; the eef node
    shows connected once it reaches the coordinator.
 3. End `eefn.exe` in Task Manager: the tray restarts it within seconds and
@@ -46,3 +51,29 @@ On both PCs, after installing the 0.4.1 test build over 0.4.0:
 - The self-extracting installers still have no uninstaller.
 - Installers remain unsigned; automatic-update feeds stay paused and never
   install prereleases.
+
+## Turning automatic updates back on (with the stable release only)
+
+The feeds stay paused for the test builds: `update/eef.json` and
+`update/eefn.json` on `main` say `"enabled": false`, and a feed never installs
+a version with a `-` suffix such as `0.4.1-test.1` (the updater reports it as
+`prerelease_blocked`). After the owner approves the 0.4.1 stable release:
+
+1. Publish the stable `v0.4.1` release with `eef-installer.exe` and
+   `eefn-installer.exe` (marked latest).
+2. Replace each paused feed file on `main` with the release's own installer:
+
+   ```json
+   {
+     "version": "0.4.1",
+     "url": "https://github.com/eepyfishy/eef/releases/download/v0.4.1/eefn-installer.exe",
+     "sha256": "<64 hex characters of that exact file>",
+     "size_bytes": <its size in bytes>
+   }
+   ```
+
+   (`eef-installer.exe` in `update/eef.json`). Take the hash and size from
+   the published asset, not from a local rebuild.
+3. Check one PC with the dashboard's **Check for updates** before others pick
+   it up on their schedule. To pause again, restore the `"enabled": false`
+   file.

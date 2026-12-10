@@ -11,6 +11,7 @@
 mod args;
 mod icon;
 mod local_api;
+mod logo;
 mod logs;
 #[cfg(windows)]
 mod platform;
