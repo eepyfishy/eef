@@ -1,0 +1,752 @@
+{
+  "schema_version": 1,
+  "api": "eef coordinator local API",
+  "base_url": "http://127.0.0.1:51334",
+  "error": "schemas/error.json",
+  "note": "Every /api route the coordinator registers is listed. contract=published routes have field-level schemas; shape_only routes are checked as JSON objects until their fields are published. The local API answers loopback callers only.",
+  "routes": [
+    {
+      "operation": "assistant_execute",
+      "method": "POST",
+      "path": "/api/assistant/execute",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "assistant_status",
+      "method": "GET",
+      "path": "/api/assistant/status",
+      "request": null,
+      "response": "schemas/assistant-status.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
+      "operation": "capabilities",
+      "method": "GET",
+      "path": "/api/capabilities",
+      "request": null,
+      "response": "schemas/capabilities.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
+      "operation": "chat",
+      "method": "POST",
+      "path": "/api/chat",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "automation_occurrence_command",
+      "method": "POST",
+      "path": "/api/commands/automation-occurrences",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "automation_policy_command",
+      "method": "POST",
+      "path": "/api/commands/automation-policies",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "automation_command",
+      "method": "POST",
+      "path": "/api/commands/automations",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "automation_schedule_command",
+      "method": "POST",
+      "path": "/api/commands/automation-schedules",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "credential_status",
+      "method": "GET",
+      "path": "/api/commands/credentials",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only",
+      "probe": true
+    },
+    {
+      "operation": "credential_command",
+      "method": "POST",
+      "path": "/api/commands/credentials",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "discovery_status",
+      "method": "GET",
+      "path": "/api/commands/discovery",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only",
+      "probe": true
+    },
+    {
+      "operation": "discovery_command",
+      "method": "POST",
+      "path": "/api/commands/discovery",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "interpreter_policy_command",
+      "method": "POST",
+      "path": "/api/commands/interpreter-policies",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "interpreter_route_preview",
+      "method": "POST",
+      "path": "/api/commands/interpreter-route",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "interpreter_usage",
+      "method": "POST",
+      "path": "/api/commands/interpreter-usage",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "process_stop_status",
+      "method": "POST",
+      "path": "/api/commands/jobs/stop-status",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "model_inventory",
+      "method": "GET",
+      "path": "/api/commands/models",
+      "query": {
+        "node_id": {},
+        "capability": {},
+        "after": {},
+        "limit": {}
+      },
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only",
+      "probe": true
+    },
+    {
+      "operation": "model_route_preview",
+      "method": "GET",
+      "path": "/api/commands/models/route",
+      "query": {
+        "capability": {
+          "required": true
+        },
+        "role": {},
+        "node_id": {},
+        "backend": {},
+        "model_id": {},
+        "output_token_budget": {},
+        "limit": {}
+      },
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_camera",
+      "method": "POST",
+      "path": "/api/commands/node/camera",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_camera_check",
+      "method": "POST",
+      "path": "/api/commands/node/camera/check",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_camera_workload_sources",
+      "method": "POST",
+      "path": "/api/commands/node/camera-workload-sources",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_model_bootstrap",
+      "method": "POST",
+      "path": "/api/commands/node/model-bootstrap-policy",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_model_lifecycle",
+      "method": "POST",
+      "path": "/api/commands/node/model-lifecycle",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_model_lifecycle_policy",
+      "method": "POST",
+      "path": "/api/commands/node/model-lifecycle-policy",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_models",
+      "method": "POST",
+      "path": "/api/commands/node/models",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "model_verification",
+      "method": "POST",
+      "path": "/api/commands/node/model-verification",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_permissions",
+      "method": "POST",
+      "path": "/api/commands/node/permissions",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_python_policy",
+      "method": "POST",
+      "path": "/api/commands/node/python",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_relay",
+      "method": "POST",
+      "path": "/api/commands/node/relay",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_package_policy",
+      "method": "POST",
+      "path": "/api/commands/node/repair-setup-policy",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_restart",
+      "method": "POST",
+      "path": "/api/commands/node/restart",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "nodes_status",
+      "method": "GET",
+      "path": "/api/commands/nodes",
+      "request": null,
+      "response": "schemas/node-trust.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
+      "operation": "nodes_command",
+      "method": "POST",
+      "path": "/api/commands/nodes",
+      "request": "schemas/object.json",
+      "response": "schemas/node-trust.json",
+      "contract": "published"
+    },
+    {
+      "operation": "node_setup",
+      "method": "POST",
+      "path": "/api/commands/node/setup",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "setup_model_check",
+      "method": "POST",
+      "path": "/api/commands/node/setup-model-check",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_vision_workload_sources",
+      "method": "POST",
+      "path": "/api/commands/node/vision-workload-sources",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_workload_policy",
+      "method": "POST",
+      "path": "/api/commands/node/workload-policy",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_workload_sources",
+      "method": "POST",
+      "path": "/api/commands/node/workload-sources",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "request_abandon",
+      "method": "POST",
+      "path": "/api/commands/requests/abandon",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "workload_approval",
+      "method": "POST",
+      "path": "/api/commands/requests/approve-session",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "request_execute",
+      "method": "POST",
+      "path": "/api/commands/requests/execute",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "request_planning",
+      "method": "POST",
+      "path": "/api/commands/requests/planning",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "request_receipt",
+      "method": "POST",
+      "path": "/api/commands/requests/receipt",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "request_recovery",
+      "method": "POST",
+      "path": "/api/commands/requests/recover-result",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "request_result",
+      "method": "POST",
+      "path": "/api/commands/requests/result",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "request_stop_receipt",
+      "method": "POST",
+      "path": "/api/commands/requests/stop-receipt",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "request_stored_result",
+      "method": "POST",
+      "path": "/api/commands/requests/stored-result",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "scheduling_status",
+      "method": "GET",
+      "path": "/api/commands/scheduling",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only",
+      "probe": true
+    },
+    {
+      "operation": "scheduling_command",
+      "method": "POST",
+      "path": "/api/commands/scheduling",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "enrollment_status",
+      "method": "GET",
+      "path": "/api/commands/setup/enrollment",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "enrollment_prepare",
+      "method": "POST",
+      "path": "/api/commands/setup/enrollment",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "enrollment_restart",
+      "method": "POST",
+      "path": "/api/commands/setup/restart",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "config_get",
+      "method": "GET",
+      "path": "/api/config",
+      "request": null,
+      "response": "schemas/config.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
+      "operation": "config_save",
+      "method": "PUT",
+      "path": "/api/config",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "device_manage",
+      "method": "POST",
+      "path": "/api/devices/{node_id}/manage",
+      "path_params": [
+        "node_id"
+      ],
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "diagnostics",
+      "method": "GET",
+      "path": "/api/diagnostics",
+      "request": null,
+      "response": "schemas/diagnostics.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
+      "operation": "diagnostic_probe",
+      "method": "POST",
+      "path": "/api/diagnostics/probe",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "firmware_generate",
+      "method": "POST",
+      "path": "/api/firmware/generate",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "firmware_list",
+      "method": "GET",
+      "path": "/api/firmware/list",
+      "request": null,
+      "response": "schemas/firmware-list.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
+      "operation": "firmware_push",
+      "method": "POST",
+      "path": "/api/firmware/push",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "jobs_list",
+      "method": "GET",
+      "path": "/api/jobs",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only",
+      "probe": true
+    },
+    {
+      "operation": "jobs_create",
+      "method": "POST",
+      "path": "/api/jobs",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "jobs_remove",
+      "method": "DELETE",
+      "path": "/api/jobs/{id}",
+      "path_params": [
+        "id"
+      ],
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "jobs_get",
+      "method": "GET",
+      "path": "/api/jobs/{id}",
+      "path_params": [
+        "id"
+      ],
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "jobs_control",
+      "method": "POST",
+      "path": "/api/jobs/{id}/{action}",
+      "path_params": [
+        "id",
+        "action"
+      ],
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "logs",
+      "method": "GET",
+      "path": "/api/logs",
+      "query": {
+        "limit": {}
+      },
+      "request": null,
+      "response": "schemas/logs.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
+      "operation": "memory",
+      "method": "GET",
+      "path": "/api/memory",
+      "request": null,
+      "response": "schemas/memory.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
+      "operation": "memory_reset",
+      "method": "POST",
+      "path": "/api/memory/reset",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "invite",
+      "method": "POST",
+      "path": "/api/network/invite",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_invoke",
+      "method": "POST",
+      "path": "/api/node/{node_id}/invoke",
+      "path_params": [
+        "node_id"
+      ],
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_status",
+      "method": "GET",
+      "path": "/api/node/status",
+      "request": null,
+      "response": "schemas/node-status.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
+      "operation": "restart",
+      "method": "POST",
+      "path": "/api/restart",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "rules_list",
+      "method": "GET",
+      "path": "/api/rules",
+      "request": null,
+      "response": "schemas/rules.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
+      "operation": "rules_create",
+      "method": "POST",
+      "path": "/api/rules",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "rules_delete",
+      "method": "DELETE",
+      "path": "/api/rules/{rule_id}",
+      "path_params": [
+        "rule_id"
+      ],
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "rules_toggle",
+      "method": "POST",
+      "path": "/api/rules/{rule_id}/toggle",
+      "path_params": [
+        "rule_id"
+      ],
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "startup_get",
+      "method": "GET",
+      "path": "/api/startup",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only",
+      "probe": true
+    },
+    {
+      "operation": "startup_set",
+      "method": "PUT",
+      "path": "/api/startup",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "status",
+      "method": "GET",
+      "path": "/api/status",
+      "request": null,
+      "response": "schemas/status.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
+      "operation": "tasks",
+      "method": "GET",
+      "path": "/api/tasks",
+      "request": null,
+      "response": "schemas/tasks.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
+      "operation": "ui_info",
+      "method": "GET",
+      "path": "/api/ui",
+      "request": null,
+      "response": "schemas/ui.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
+      "operation": "update_apply",
+      "method": "POST",
+      "path": "/api/update/apply",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "update_check",
+      "method": "POST",
+      "path": "/api/update/check",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "update_status",
+      "method": "GET",
+      "path": "/api/update/status",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only",
+      "probe": true
+    },
+    {
+      "operation": "world",
+      "method": "GET",
+      "path": "/api/world",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only",
+      "probe": true
+    }
+  ]
+}

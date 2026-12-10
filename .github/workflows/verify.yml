@@ -85,6 +85,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-report-footprint.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/test-api-schemas.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-backend-boundary.mjs
           exit $LASTEXITCODE
       - name: Interpreter evaluation guards and grading (no model execution)
@@ -233,6 +235,13 @@ jobs:
           # them or claim those omitted suites, successful package repair, model quality,
           # installer/Defender/signing or physical two-PC acceptance.
           exit 0
+      - name: Local API conformance (published schemas and Python client; no eef nodes or model)
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:EEF_TEST_PYTHON = (Get-Command python.exe -ErrorAction Stop).Source
+          node tools/test-api-conformance.mjs
+          exit $LASTEXITCODE
       - name: Native EXE setup rollback (synthetic; no release acceptance)
         if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
         shell: powershell

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eef.local/api/v1/schemas/node-status.json",
+  "title": "Gateway connections",
+  "type": "object",
+  "required": [
+    "nodes",
+    "registered",
+    "port"
+  ],
+  "properties": {
+    "nodes": {
+      "type": "array"
+    },
+    "registered": {
+      "type": "array"
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    }
+  }
+}

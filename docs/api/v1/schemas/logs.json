@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eef.local/api/v1/schemas/logs.json",
+  "title": "Recent structured events (in memory)",
+  "type": "object",
+  "required": [
+    "logs"
+  ],
+  "properties": {
+    "logs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "topic",
+          "data",
+          "timestamp_ms"
+        ],
+        "properties": {
+          "topic": {
+            "type": "string"
+          },
+          "timestamp_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}

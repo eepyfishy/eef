@@ -2,6 +2,7 @@
 
 pub mod adapters;
 pub mod api;
+pub mod api_client;
 pub mod assistant;
 pub mod audio_submission;
 pub mod automation_occurrence;
