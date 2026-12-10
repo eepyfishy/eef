@@ -738,7 +738,10 @@ fn launch_after_install(install_dir: &Path, product: &Product) -> Result<()> {
 }
 
 fn tray_launch_arguments(install_dir: &Path, product: &Product) -> Vec<std::ffi::OsString> {
-    vec![product.role.flag().into(), install_dir.as_os_str().to_os_string()]
+    vec![
+        product.role.flag().into(),
+        install_dir.as_os_str().to_os_string(),
+    ]
 }
 
 fn launch_installed(executable: &Path, config: &Path) -> Result<()> {
@@ -1952,7 +1955,11 @@ mod tests {
             let product = product(name).unwrap();
             let arguments = tray_launch_arguments(Path::new(r"C:\eef"), product);
             assert_eq!(arguments.len(), 2);
-            assert!(!arguments.iter().any(|argument| argument == "--open-dashboard"));
+            assert!(
+                !arguments
+                    .iter()
+                    .any(|argument| argument == "--open-dashboard")
+            );
         }
     }
 
