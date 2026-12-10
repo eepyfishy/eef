@@ -73,7 +73,7 @@ try{
  const deadline=Date.now()+20000;
  let pending=null;
  while(!live&&Date.now()<deadline){pending??=reader.read();const tick=await Promise.race([pending,new Promise(r=>setTimeout(()=>r(null),1000))]);if(!tick)continue;pending=null;if(tick.done)break;text+=decoder.decode(tick.value,{stream:true});
-  for(const block of text.split('\n\n').slice(0,-1)){const id=block.match(/^id: ?(\d+)/m),data=block.match(/^data: ?(.*)$/m);if(id&&data){const e=JSON.parse(data[1]);assert.equal(e.seq,Number(id[1]));assert(e.seq>all.latest_seq);if(e.data.job_id===second.id)live=e;}}}
+  for(const block of text.split('\n\n').slice(0,-1)){const id=block.match(/^id: ?(\d+)/m),data=block.match(/^data: ?(.*)$/m);if(id&&data){const e=JSON.parse(data[1]);assert.equal(e.seq,Number(id[1]));assert(e.seq>all.latest_seq);if(e.data.job_id===second.id)live??=e;}}}
  pending?.catch(()=>{});controller.abort();assert(live,'new job change arrives on the stream');assert.equal(live.topic,'job.updated');
  await until(async()=>{const lines=follow.logs().out.trim().split('\n').filter(Boolean).map(l=>JSON.parse(l));followed=lines.find(e=>e.data.job_id===second.id);return followed;},'eef events --follow prints the new change');
  assert.equal(followed.seq,live.seq);follow.kill();
