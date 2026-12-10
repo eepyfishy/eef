@@ -1,0 +1,61 @@
+# Footprint
+
+The v0.5 goal is to start as light as possible and let people add to their own
+network. This page records where 0.4 stands, so later work can show what it
+adds. CI reports the sizes on every Windows application build and fails when
+one grows past `tools/footprint-budget.json` (about 10% above 0.4.1).
+
+## Sizes
+
+Installer sizes are the published files. "Installed" is what setup writes
+before any data: the uncompressed files in the installer's payload, read by
+`node tools/report-footprint.mjs --installers DIR`.
+
+| | 0.4.0 | 0.4.1 (test.1) |
+| --- | ---: | ---: |
+| `eef-installer.exe` (coordinator) | 23.1 MiB | 23.5 MiB |
+| installed coordinator | 47.4 MiB, 57 files | 48.1 MiB, 58 files |
+| `eefn-installer.exe` (eef node) | 109.9 MiB | 110.4 MiB |
+| installed eef node | 276.4 MiB, 2313 files | 277.1 MiB, 2314 files |
+
+0.4.1 adds `eef-tray.exe` (0.7 MiB) to each package. The applications in the
+0.4.1 build: `eef.exe` 24.3 MiB, `eefn.exe` 22.6 MiB.
+
+Most of the installed eef node is the bundled Python runtime: on the Gigabyte
+its `python` folder is 211.6 MiB and `tools` 42.6 MiB of 280.4 MiB in total.
+The coordinator's `python` folder is 20.7 MiB. These are the first candidates
+for making the default install lighter (for example, fetching them only when
+a feature that needs them is turned on).
+
+## Running (Gigabyte, 0.4.1 test.1)
+
+Measured on 2026-12-10 on the Gigabyte (13th Gen Intel Core i5-13420H, 32 GB),
+coordinator and eef node both running under the tray, one remote eef node
+connected, no requests in flight. CPU is the share of one core over 60 s.
+
+| | working set | private | idle CPU | threads |
+| --- | ---: | ---: | ---: | ---: |
+| `eef.exe` | 20.6 MiB | 5.0 MiB | 0.18% | 14 |
+| `eefn.exe` | 23.6 MiB | 7.7 MiB | 0.16% | 16 |
+| `eef-tray.exe` | 15.9 MiB | 2.5 MiB | 0.10% | 4 |
+
+Start-up, from process start to the line in its log:
+
+- coordinator: API listening after 47 ms.
+- eef node: command API listening after 37 ms; model provider chosen after
+  60 ms (it probes the local model server); authenticated to the coordinator
+  after 1.4 s.
+
+The IdeaPad has not been measured yet. 0.4.0's running figures were not taken
+before the upgrade; its applications differ from 0.4.1 only by the tray.
+
+## Re-measuring
+
+- Sizes: `node tools/report-footprint.mjs --apps DIR --installers DIR
+  --budget tools/footprint-budget.json`, with the folders of a CI application
+  build and its installers.
+- Running figures: sample each process's working set and CPU time 60 s apart
+  (for example with PowerShell `Get-Process`) while idle, and read start-up
+  times from `%LOCALAPPDATA%\eef-tray\logs`.
+
+Raise a budget only on purpose, and add the reason here.
