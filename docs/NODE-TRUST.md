@@ -87,6 +87,47 @@ one node or that a model runs on one node.
 - `status` is `only_borrowed_nodes_match` when no model matched except on
   borrowed nodes (and no gate was full).
 
+## When the person at a PC is busy
+
+People don't always wait for a job to finish before starting a game. Each eef node
+(v0.5) checks every heartbeat whether the person at that PC is busy:
+
+- `fullscreen_app`: a full-screen app, game or presentation is in front.
+- `gpu_in_use`: other programs use at least `gpu_busy_percent` of one GPU
+  engine. eef's own processes, and programs in `gpu_ignored_apps` (by default
+  eef's model servers: `ollama.exe`, `ollama app.exe`, `llama-server.exe`), don't
+  count.
+- `owner_listed_app`: a program in `apps` is running.
+
+The heartbeat carries only `local_activity`:
+`{"schema_version":1,"busy":true,"reasons":["fullscreen_app"]}`. App names
+and GPU figures stay on that PC. The coordinator then gives the node no new work
+unless the work names it, exactly as for a borrowed node. When the node reports idle
+again, or disconnects, it is schedulable again. Each change publishes the event
+`node.local_activity` with the node, `busy` and `reasons`, and `eef nodes show`
+lists `busy` and `busy_reasons` for each node.
+
+Work already running on the node keeps running; pausing, moving or resuming it
+is planned for slice 2. A 0.4 eef node sends no activity and is never treated as
+busy. A signal that cannot be read counts as not busy. The coordinator's own
+adapters (`local`) are not checked.
+
+Each signal can be tuned or turned off in the eef node's config file (restart
+the eef node to apply):
+
+```json
+"local_activity": {
+  "enabled": true,
+  "fullscreen": true,
+  "gpu_busy_percent": 60,
+  "apps": ["game.exe"],
+  "gpu_ignored_apps": ["ollama.exe", "ollama app.exe", "llama-server.exe"]
+}
+```
+
+`gpu_busy_percent: 0` turns the GPU signal off; `enabled: false` turns all of
+them off. App entries are program file names, matched without regard to case.
+
 ## Storage
 
 Three additive tables in the coordinator's job journal, created with

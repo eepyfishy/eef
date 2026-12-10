@@ -137,6 +137,9 @@ pub struct NodeClientConfig {
     pub ollama_url: String,
     #[serde(default)]
     pub ollama_models: Vec<SelectedModel>,
+    /// Owner settings for reporting that the person at this PC is busy.
+    #[serde(default)]
+    pub local_activity: crate::local_activity::Policy,
 }
 
 fn default_heartbeat() -> f64 {
@@ -692,6 +695,9 @@ impl NodeClient {
         let heartbeat_id = self.config.node_id.clone();
         let heartbeat_write_failed = output_write_failed.clone();
         let heartbeat_interval = Duration::from_secs_f64(self.config.heartbeat_seconds.max(0.2));
+        let local_activity = Arc::new(std::sync::Mutex::new(crate::local_activity::Sampler::new(
+            self.config.local_activity.clone(),
+        )));
         let mut heartbeat = AbortTask(tokio::spawn(async move {
             loop {
                 let started = Instant::now();
@@ -711,6 +717,14 @@ impl NodeClient {
                 );
                 if let Some(memory) = snapshot.get("memory_availability") {
                     message["memory_availability"] = memory.clone();
+                }
+                let sampler = local_activity.clone();
+                if let Ok(activity) = tokio::task::spawn_blocking(move || {
+                    sampler.lock().expect("local activity sampler").sample()
+                })
+                .await
+                {
+                    message["local_activity"] = json!(activity);
                 }
                 if write_session_frame(
                     &heartbeat_crypto,
@@ -2144,6 +2158,7 @@ mod tests {
                 update_manifest: None,
                 ollama_url: default_ollama_url(),
                 ollama_models: vec![],
+                local_activity: Default::default(),
             },
             engine,
         )

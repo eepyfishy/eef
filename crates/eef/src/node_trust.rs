@@ -97,6 +97,8 @@ struct State {
     enforced: bool,
     records: BTreeMap<String, Trust>,
     credentialed: BTreeSet<String>,
+    /// Nodes whose last heartbeat said the person at that PC is busy.
+    busy: BTreeMap<String, Vec<eefn::local_activity::Reason>>,
 }
 
 /// Shared, cheap-to-clone view used by placement. The default view does not
@@ -129,10 +131,45 @@ impl NodeTrust {
     pub fn trust(&self, node_id: &str) -> Trust {
         self.effective(node_id).0
     }
-    /// The scheduler may pick this node for work that does not name a node.
+    /// The scheduler may pick this node for work that does not name a node:
+    /// it is owner-controlled and the person at that PC is not busy.
     pub fn schedulable(&self, node_id: &str) -> bool {
         let state = self.state.read().expect("node trust lock");
-        !state.enforced || effective(&state, node_id).0 == Trust::OwnerControlled
+        !state.enforced
+            || (effective(&state, node_id).0 == Trust::OwnerControlled
+                && !state.busy.contains_key(node_id))
+    }
+    /// Record a heartbeat's local activity. Returns true when it changed.
+    pub fn set_activity(
+        &self,
+        node_id: &str,
+        activity: &eefn::local_activity::LocalActivity,
+    ) -> bool {
+        let mut state = self.state.write().expect("node trust lock");
+        let previous = if activity.busy {
+            state.busy.insert(node_id.into(), activity.reasons.clone())
+        } else {
+            state.busy.remove(node_id)
+        };
+        previous.as_ref() != activity.busy.then_some(&activity.reasons)
+    }
+    /// A disconnected node has no current activity.
+    pub fn clear_activity(&self, node_id: &str) -> bool {
+        self.state
+            .write()
+            .expect("node trust lock")
+            .busy
+            .remove(node_id)
+            .is_some()
+    }
+    pub fn busy_reasons(&self, node_id: &str) -> Vec<eefn::local_activity::Reason> {
+        self.state
+            .read()
+            .expect("node trust lock")
+            .busy
+            .get(node_id)
+            .cloned()
+            .unwrap_or_default()
     }
     /// The node may serve a request with these constraints: it is schedulable,
     /// or the request names it exactly.
@@ -244,15 +281,17 @@ pub fn report(
         .take(MAX_RECORDS)
         .map(|node| {
             let (value, source) = trust.effective(node);
+            let busy = trust.busy_reasons(node);
             serde_json::json!({"node_id":node,"trust":value,"source":source,
-                "connected":connected.contains(node),"schedulable":trust.schedulable(node)})
+                "connected":connected.contains(node),"busy":!busy.is_empty(),"busy_reasons":busy,
+                "schedulable":trust.schedulable(node)})
         })
         .collect::<Vec<_>>();
     serde_json::json!({"schema_version":1,"report_type":"coordinator_node_trust","success":true,
         "runtime_id":runtime_id,"enforced":trust.is_enforced(),"changed":changed,
         "nodes":nodes,"nodes_truncated":known.len()>MAX_RECORDS,"recent_changes":changes,
         "execution_authorized":false,
-        "note":"Borrowed nodes are skipped by the scheduler and model routing unless a request names the node. Trust is coordinator-local and is not sent to nodes."})
+        "note":"Borrowed nodes, and nodes whose user is busy, are skipped by the scheduler and model routing unless a request names the node. Trust is coordinator-local and is not sent to nodes."})
 }
 
 #[cfg(test)]
@@ -300,6 +339,34 @@ mod tests {
         assert!(trust.permits("lent", Some("laptop"), &json!({"node_id":"lent"})));
         assert!(trust.permits("lent", Some("laptop"), &json!({"node_name":"laptop"})));
         assert!(trust.permits("lent", None, &json!({"node_id":"lent"})));
+    }
+
+    #[test]
+    fn a_busy_node_gets_no_unnamed_work_until_it_is_idle_again() {
+        use eefn::local_activity::{LocalActivity, Reason};
+        let trust = NodeTrust::enforced(BTreeMap::new(), Vec::<String>::new());
+        let gaming = LocalActivity::from_reasons([Reason::FullscreenApp].into());
+        assert!(trust.set_activity("pc", &gaming));
+        assert!(
+            !trust.set_activity("pc", &gaming),
+            "an unchanged report is not a change"
+        );
+        assert!(!trust.schedulable("pc"));
+        assert!(!trust.permits("pc", None, &json!({})));
+        assert!(trust.permits("pc", None, &json!({"node_id":"pc"})));
+        assert_eq!(trust.busy_reasons("pc"), [Reason::FullscreenApp]);
+        let both = LocalActivity::from_reasons([Reason::FullscreenApp, Reason::GpuInUse].into());
+        assert!(trust.set_activity("pc", &both));
+        assert!(trust.set_activity("pc", &LocalActivity::idle()));
+        assert!(!trust.set_activity("pc", &LocalActivity::idle()));
+        assert!(trust.schedulable("pc"));
+        trust.set_activity("pc", &gaming);
+        assert!(trust.clear_activity("pc"));
+        assert!(trust.schedulable("pc"));
+        // Registries built without a runtime ignore activity, as they ignore trust.
+        let open = NodeTrust::default();
+        open.set_activity("pc", &gaming);
+        assert!(open.schedulable("pc"));
     }
 
     #[test]

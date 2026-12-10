@@ -3681,6 +3681,8 @@ struct FileConfig {
     permissions: NodePolicy,
     #[serde(default = "enabled")]
     connection_enabled: bool,
+    #[serde(default)]
+    local_activity: eefn::local_activity::Policy,
 }
 
 impl Default for FileConfig {
@@ -4438,6 +4440,7 @@ async fn run_node(
     let component_layout = eefn::runtime_layout::RuntimeLayout::current()?;
     let development_root = std::env::current_dir().ok();
     file.model_lifecycle.validate()?;
+    file.local_activity.validate()?;
     merge_args(&mut file, &args);
     file.network.validate()?;
 
@@ -4801,6 +4804,7 @@ async fn run_node(
                         .and_then(|update| update.manifest_url.clone()),
                     ollama_url,
                     ollama_models: active_ollama_models,
+                    local_activity: file.local_activity.clone(),
                 },
                 engine.clone(),
             )?

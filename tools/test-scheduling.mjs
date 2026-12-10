@@ -63,7 +63,7 @@ try {
  console.log('Scheduling fixture: two headless TLS nodes registered');
  const trustOf=async()=>Object.fromEntries((await coordinator(['nodes','show'])).nodes.map(node=>[node.node_id,node]));
  const marked=await trustOf();assert.equal((await coordinator(['nodes','show'])).enforced,true);
- for(const id of ['sched-a','sched-b'])assert.deepEqual(marked[id],{node_id:id,trust:'owner_controlled',source:'recorded',connected:true,schedulable:true});
+ for(const id of ['sched-a','sched-b'])assert.deepEqual(marked[id],{node_id:id,trust:'owner_controlled',source:'recorded',connected:true,busy:false,busy_reasons:[],schedulable:true});
  const lent=await coordinator(['nodes','trust','--node','sched-b','--borrowed']);assert.equal(lent.changed,true);
  assert.deepEqual(lent.recent_changes.at(-1).previous,'owner_controlled');assert.equal(lent.recent_changes.at(-1).trust,'borrowed');
  assert.equal((await trustOf())['sched-b'].schedulable,false);

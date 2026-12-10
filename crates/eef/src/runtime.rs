@@ -744,6 +744,19 @@ impl Runtime {
             });
         self.model_registry
             .update_heartbeat(node_id, combined, memory);
+        // A node that sends no activity (0.4 nodes) is never treated as busy.
+        let activity = message
+            .get("local_activity")
+            .and_then(eefn::local_activity::LocalActivity::from_value)
+            .unwrap_or_else(eefn::local_activity::LocalActivity::idle);
+        if self.registry.node_trust().set_activity(node_id, &activity) {
+            self.publish_or_observe_node(
+                "node.local_activity",
+                json!({"node_id": node_id, "busy": activity.busy, "reasons": activity.reasons}),
+                publish,
+            )
+            .await;
+        }
         self.publish_or_observe_node(
             "node.updated",
             json!({"node_id": node_id, "load": combined, "latency_ms": collection_ms}),
@@ -753,6 +766,7 @@ impl Runtime {
     }
 
     async fn on_node_down(&self, node_id: &str, publish: bool) {
+        self.registry.node_trust().clear_activity(node_id);
         self.registry.unregister_node(node_id);
         self.model_registry.remove_node(node_id);
         self.publish_or_observe_node("node.disconnected", json!({"node_id": node_id}), publish)
