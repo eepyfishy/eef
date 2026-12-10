@@ -10,10 +10,12 @@
   ],
   "properties": {
     "nodes": {
-      "type": "array"
+      "type": "object",
+      "description": "Connected eef nodes, keyed by node ID"
     },
     "registered": {
-      "type": "array"
+      "type": "object",
+      "description": "Registered eef nodes, keyed by node ID"
     },
     "port": {
       "type": "integer",
