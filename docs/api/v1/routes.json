@@ -450,7 +450,7 @@
       "method": "GET",
       "path": "/api/config",
       "request": null,
-      "response": "schemas/config.json",
+      "response": "schemas/saved-config.json",
       "contract": "published",
       "probe": true
     },

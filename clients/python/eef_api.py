@@ -254,7 +254,7 @@ class EefClient:
         return self._call("POST", "/api/commands/setup/restart", query=None, body=body)
 
     def config_get(self):
-        """GET /api/config (response: schemas/config.json)."""
+        """GET /api/config (response: schemas/saved-config.json)."""
         return self._call("GET", "/api/config", query=None)
 
     def config_save(self, body):
