@@ -477,7 +477,11 @@ impl JobStore {
         &self,
         graph_id: &str,
         now: u64,
-    ) -> Result<(bool, GraphStatus, Vec<(String, eefn::grants::ExecutionGrant)>)> {
+    ) -> Result<(
+        bool,
+        GraphStatus,
+        Vec<(String, eefn::grants::ExecutionGrant)>,
+    )> {
         let connection = self.connection.lock().expect("job journal");
         let mut graph = read_graph(&connection, graph_id)?.context("Unknown job graph")?;
         if graph.status != GraphStatus::Running {

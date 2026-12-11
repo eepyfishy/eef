@@ -155,9 +155,9 @@ impl GraphDriver {
         };
         let (grant, reservation, lease_deadline) = prepared;
         // The grant ID is in the journal before the grant leaves.
-        let attempt =
-            self.store
-                .graph_part_start(graph_id, part_id, &grant, grant.issued_at_ms)?;
+        let attempt = self
+            .store
+            .graph_part_start(graph_id, part_id, &grant, grant.issued_at_ms)?;
         if attempt != grant.attempt {
             bail!("Part attempt changed before issuance; nothing was sent")
         }
@@ -283,9 +283,7 @@ mod tests {
             issued_at_ms: 10,
         };
         let grant = part_grant(part, &identity).unwrap();
-        let attempt = store
-            .graph_part_start("g1", part_id, &grant, 10)
-            .unwrap();
+        let attempt = store.graph_part_start("g1", part_id, &grant, 10).unwrap();
         AttemptRecorder {
             store: store.clone(),
             graph_id: "g1".into(),
