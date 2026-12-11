@@ -87,6 +87,7 @@ impl Config {
         validate_ui_preference(&value)?;
         crate::setup_model_check::validate_settings(value.get("setup_model_checks"))?;
         crate::scheduling::SchedulingPolicy::parse(value.get("scheduling"))?;
+        crate::model_roles::ModelRoles::parse(value.get("model_roles"))?;
         eefn::authentication::AuthenticationPolicy::parse(value.pointer("/node/authentication"))?;
         Ok(Self {
             value: Arc::new(value),
@@ -221,6 +222,7 @@ impl Config {
         }
         crate::discovery::DiscoveryPolicy::parse(value.get("discovery"))?;
         crate::scheduling::SchedulingPolicy::parse(value.get("scheduling"))?;
+        crate::model_roles::ModelRoles::parse(value.get("model_roles"))?;
         validate_ui_preference(value)?;
         crate::setup_model_check::validate_settings(value.get("setup_model_checks"))?;
         eefn::authentication::AuthenticationPolicy::parse(value.pointer("/node/authentication"))?;

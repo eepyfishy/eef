@@ -387,6 +387,7 @@ pub(crate) fn compilation(
         }],
         plan_sha256: String::new(),
         preparation: None,
+        selections: vec![],
     };
     record.plan_sha256 = crate::request_planning::digest(&compiled, &record)?;
     compiled.planning = Some(record);

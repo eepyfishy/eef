@@ -97,6 +97,10 @@ pub struct PlanningRecord {
     pub plan_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preparation: Option<eefn::request_preparation::PreparationSource>,
+    /// Why each model part got its model (see model_roles.rs). Absent in
+    /// plans compiled before role-based picking.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selections: Vec<crate::model_roles::Selection>,
 }
 pub(crate) fn digest(plan: &Plan, record: &PlanningRecord) -> Result<String> {
     let tasks=plan.tasks.iter().map(|t|json!({"id":t.task_id,"request_context":t.request_context,"capability":t.capability,"action":t.action,
@@ -107,6 +111,10 @@ pub(crate) fn digest(plan: &Plan, record: &PlanningRecord) -> Result<String> {
     // Preserve the exact legacy definition when no semantic source is present.
     if let Some(source) = &record.preparation {
         definition["preparation"] = json!(source);
+    }
+    // Model choices are reviewed and approved with the plan they explain.
+    if !record.selections.is_empty() {
+        definition["selections"] = json!(record.selections);
     }
     let bytes = serde_json::to_vec(&definition)?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
@@ -281,6 +289,20 @@ pub(crate) fn validate_retained(plan: &Plan) -> Result<()> {
     let fresh = unbound_plan(plan, &record.input)?;
     if fresh.tasks.len() != plan.tasks.len() {
         bail!("Concrete template shape changed; migration required")
+    }
+    let mut explained = BTreeSet::new();
+    for selection in &record.selections {
+        selection.validate()?;
+        let task = plan
+            .tasks
+            .iter()
+            .find(|t| t.task_id == selection.task_id)
+            .context("Model selection names no task of this plan")?;
+        if !explained.insert(&selection.task_id)
+            || !crate::model_roles::MODEL_CAPABILITIES.contains(&task.capability.as_str())
+        {
+            bail!("Model selections explain each model part once")
+        }
     }
     let mut seen = BTreeSet::new();
     for (index, ((task, binding), expected)) in plan
@@ -906,6 +928,7 @@ impl crate::Runtime {
             bindings: vec![],
             plan_sha256: String::new(),
             preparation: preparation.cloned(),
+            selections: vec![],
         };
         bind_tasks(
             &mut compiled,
@@ -914,6 +937,7 @@ impl crate::Runtime {
             &self.model_registry,
             &self.node_server,
             &crate::runtime::model_tiers(&self.config),
+            &crate::model_roles::ModelRoles::parse(self.config.get("model_roles"))?,
             permitted.as_ref(),
         )
         .await?;
@@ -1122,6 +1146,7 @@ async fn bind_tasks(
     models: &ModelRegistry,
     server: &eefn::NodeServer,
     tiers: &BTreeMap<String, Vec<String>>,
+    roles: &crate::model_roles::ModelRoles,
     permitted: Option<&BTreeSet<String>>,
 ) -> Result<()> {
     let freshness = registry.scheduling_policy().freshness_seconds;
@@ -1158,36 +1183,108 @@ async fn bind_tasks(
                 bail!("Model planning currently supports exact node/backend/role constraints only")
             }
             validate_model_input(&task.params, task.capability == "vlm.analyze")?;
-            let candidates = models.route_for_budget(
-                &ModelRequest {
-                    modality: if task.capability == "vlm.analyze" {
-                        Modality::Vlm
-                    } else {
-                        Modality::Text
-                    },
-                    tier: task.params["tier"].as_str().map(str::to_owned),
-                    model_id: task.params["model_id"].as_str().map(str::to_owned),
-                    constraints: constraints.clone(),
-                },
-                tiers,
-                task.params.get("max_tokens").and_then(Value::as_u64),
-                |id| permitted.is_none_or(|nodes| nodes.contains(id)),
-            );
-            if candidates.len() > 256 {
-                bail!("Too many planning candidates; constrain the model route")
-            }
-            let mut selected = None;
-            for spec in candidates {
-                let Ok(peer) = live_peer(server, &spec.node_id, &task.capability, freshness).await
-                else {
-                    continue;
-                };
-                if peer.models.iter().any(|m| current_model_matches(m, &spec)) {
-                    selected = Some(spec);
-                    break;
+            let decision = crate::model_roles::decide(
+                roles,
+                &task.capability,
+                task.params["model_id"].as_str(),
+                constraints["model_role"].as_str(),
+                constraints["backend"].as_str(),
+                constraints["node_id"].as_str(),
+            )?;
+            // Routing constraints for this part only; the task keeps its own.
+            let mut route = constraints.clone();
+            let mut model_id = task.params["model_id"].as_str().map(str::to_owned);
+            if let Some(pin) = &decision.pin {
+                model_id = Some(pin.model_id.clone());
+                if let Some(backend) = &pin.backend {
+                    route["backend"] = json!(backend);
+                }
+                if let Some(node) = &pin.node_id {
+                    route["node_id"] = json!(node);
                 }
             }
-            let spec = selected.context("No current registered model matches the concrete plan")?;
+            match &decision.role_filter {
+                Some(role) => route["model_role"] = json!(role),
+                None if decision.pin.is_some() => {
+                    if let Some(fields) = route.as_object_mut() {
+                        fields.remove("model_role");
+                    }
+                }
+                None => {}
+            }
+            let mut request = ModelRequest {
+                modality: if task.capability == "vlm.analyze" {
+                    Modality::Vlm
+                } else {
+                    Modality::Text
+                },
+                tier: task.params["tier"].as_str().map(str::to_owned),
+                model_id,
+                constraints: route,
+            };
+            let budget = task.params.get("max_tokens").and_then(Value::as_u64);
+            let mut basis = decision.basis;
+            let mut picked = pick_model(
+                models,
+                server,
+                &request,
+                tiers,
+                budget,
+                permitted,
+                &task.capability,
+                freshness,
+            )
+            .await?;
+            if picked.0.is_none() && decision.fallback_without_role {
+                if let Some(fields) = request.constraints.as_object_mut() {
+                    fields.remove("model_role");
+                }
+                picked = pick_model(
+                    models,
+                    server,
+                    &request,
+                    tiers,
+                    budget,
+                    permitted,
+                    &task.capability,
+                    freshness,
+                )
+                .await?;
+                basis = crate::model_roles::Basis::PartRoleUnavailable;
+            }
+            let (selected, considered, stale) = picked;
+            let Some(spec) = selected else {
+                let status = models.preview(
+                    &request,
+                    |id| permitted.is_none_or(|nodes| nodes.contains(id)),
+                    0,
+                    budget,
+                )["placement_observation"]["status"]
+                    .as_str()
+                    .unwrap_or("no_matching_model")
+                    .to_owned();
+                bail!(crate::model_roles::refusal(
+                    &task.task_id,
+                    &task.capability,
+                    &decision,
+                    &status,
+                    stale
+                ))
+            };
+            let decision = crate::model_roles::Decision { basis, ..decision };
+            record.selections.push(crate::model_roles::Selection {
+                task_id: task.task_id.clone(),
+                basis,
+                role: decision.role.clone(),
+                role_source: decision.role_source,
+                candidates: u32::try_from(considered).unwrap_or(u32::MAX),
+                note: crate::model_roles::note(
+                    &decision,
+                    &spec.model_id,
+                    &spec.backend,
+                    &spec.node_id,
+                ),
+            });
             binding.node_id = spec.node_id;
             binding.model_id = Some(spec.model_id.clone());
             binding.backend = Some(spec.backend.clone());
@@ -1231,6 +1328,39 @@ async fn bind_tasks(
         record.bindings.push(binding);
     }
     Ok(())
+}
+/// The best current model for one part: (choice, matching candidates, how
+/// many were skipped because their eef node is stale).
+#[allow(clippy::too_many_arguments)]
+async fn pick_model(
+    models: &ModelRegistry,
+    server: &eefn::NodeServer,
+    request: &ModelRequest,
+    tiers: &BTreeMap<String, Vec<String>>,
+    budget: Option<u64>,
+    permitted: Option<&BTreeSet<String>>,
+    capability: &str,
+    freshness: u64,
+) -> Result<(Option<crate::model::ModelSpec>, usize, usize)> {
+    let candidates = models.route_for_budget(request, tiers, budget, |id| {
+        permitted.is_none_or(|nodes| nodes.contains(id))
+    });
+    if candidates.len() > 256 {
+        bail!("Too many planning candidates; constrain the model route")
+    }
+    let considered = candidates.len();
+    let mut stale = 0;
+    for spec in candidates {
+        let Ok(peer) = live_peer(server, &spec.node_id, capability, freshness).await else {
+            stale += 1;
+            continue;
+        };
+        if peer.models.iter().any(|m| current_model_matches(m, &spec)) {
+            return Ok((Some(spec), considered, stale));
+        }
+        stale += 1;
+    }
+    Ok((None, considered, stale))
 }
 pub(crate) fn current_model_matches(
     peer: &eefn::network::PeerModel,
@@ -1373,6 +1503,7 @@ pub(crate) mod tests {
             }],
             plan_sha256: String::new(),
             preparation: None,
+            selections: vec![],
         };
         record.plan_sha256 = digest(&p, &record).unwrap();
         p.planning = Some(record);
@@ -1471,6 +1602,7 @@ pub(crate) mod tests {
                 .collect(),
             plan_sha256: String::new(),
             preparation: None,
+            selections: vec![],
         };
         r.plan_sha256 = digest(&p, &r).unwrap();
         p.planning = Some(r);
