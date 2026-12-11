@@ -477,6 +477,28 @@ impl Runtime {
                 store.auto_grant_settings_set(settings.enabled, classes, now)?
             }
         };
+        // Withdraw the approval of every plan whose auto-grant stopped holding
+        // and that has not started, by cancelling it like the owner's Stop.
+        let mut withdrawn = Vec::new();
+        if changed {
+            for plan_id in store.auto_grant_unheld_plans(now)? {
+                let Ok(plan) = store.get(&plan_id) else {
+                    continue;
+                };
+                if plan.execution.is_some() || plan.status != crate::task::PlanStatus::Approved {
+                    continue;
+                }
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                match self.engine.cancel_before(&plan_id, None, deadline).await {
+                    Ok(_) => withdrawn.push(plan_id),
+                    Err(error) => tracing::warn!(
+                        plan_id,
+                        %error,
+                        "Could not withdraw an auto-granted plan; execution still refuses it"
+                    ),
+                }
+            }
+        }
         if changed {
             self.bus
                 .publish(
@@ -494,6 +516,7 @@ impl Runtime {
             now,
         );
         report["changed"] = json!(changed);
+        report["withdrawn_plans"] = json!(withdrawn);
         Ok(report)
     }
 

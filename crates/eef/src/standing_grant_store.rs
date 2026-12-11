@@ -243,6 +243,30 @@ pub(crate) fn execution_refusal_in(
 }
 
 impl JobStore {
+    /// Plans whose unexpired auto-grant no longer holds. Their approval is
+    /// withdrawn in the plan itself, so a coordinator that does not read
+    /// this table (such as 0.4.0 after a downgrade) cannot run them either.
+    pub(crate) fn auto_grant_unheld_plans(&self, now: u64) -> Result<Vec<String>> {
+        let connection = self.connection.lock().expect("job journal");
+        let mut statement = connection.prepare(&format!(
+            "SELECT {AUTO_COLUMNS} FROM auto_grants WHERE expires_ms>?1 ORDER BY granted_ms"
+        ))?;
+        let records = statement
+            .query_map([ms(now)?], auto_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .map(auto)
+            .collect::<Result<Vec<_>>>()?;
+        let (grants, settings) = (grants(&connection)?, settings(&connection)?);
+        let mut plans = records
+            .iter()
+            .filter(|r| execution_refusal(r, &grants, &settings, now).is_some())
+            .map(|r| r.plan_id.clone())
+            .collect::<Vec<_>>();
+        plans.dedup();
+        Ok(plans)
+    }
+
     pub(crate) fn standing_grants(&self) -> Result<(Settings, Vec<StandingGrant>)> {
         let connection = self.connection.lock().expect("job journal");
         Ok((settings(&connection)?, grants(&connection)?))

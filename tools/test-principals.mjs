@@ -84,7 +84,9 @@ try{
  const grantId=added.standing_grants.at(-1).grant_id;assert.equal(added.standing_grants.at(-1).active,true);
  const byGrant=await ask();assert.equal(byGrant.auto_grant.granted,true,JSON.stringify(byGrant.auto_grant));assert.equal(byGrant.auto_grant.auto_grant.basis.kind,'standing_grant');
  assert.equal((await owner(['requests','inspect',byGrant.plan.id])).plan.status,'approved');
- await sg(['revoke','--id',grantId]);
+ const grantRevoked=await sg(['revoke','--id',grantId]);
+ assert.deepEqual(grantRevoked.withdrawn_plans,[byGrant.plan.id],'revoking withdraws the approval of a plan that had not started');
+ assert.equal((await owner(['requests','inspect',byGrant.plan.id])).plan.status,'cancelled','the plan itself is cancelled, so no older coordinator can run it');
  await run(byGrant,false);
  assert.notEqual((await owner(['requests','inspect',byGrant.plan.id])).plan.status,'completed','revoking stops a granted run that had not started');
  assert.equal((await ask()).auto_grant.granted,false,'a revoked standing grant grants nothing');
@@ -100,7 +102,7 @@ try{
  await owner(['nodes','trust','--node',executor.id,'--owned']);
  // Turning auto-granting off stops a granted run that had not started.
  const pending=await ask();assert.equal(pending.auto_grant.granted,true);
- await sg(['auto','--disable']);await run(pending,false);
+ const off=await sg(['auto','--disable']);assert(off.withdrawn_plans.includes(pending.plan.id));await run(pending,false);
  assert.equal((await ask()).auto_grant.granted,false);
  // Narrowing the safe list needs no confirmation and is honoured.
  await sg(['auto','--enable']);await sg(['safe-list','--classes','text_inference']);

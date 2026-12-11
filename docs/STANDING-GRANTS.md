@@ -43,6 +43,12 @@ runs, the coordinator checks again. The run is refused, and nothing starts,
 when the auto-grant or its standing grant was revoked or expired, when
 auto-granting was turned off, or when its class left the safe list.
 
+When you revoke a grant, turn auto-granting off or narrow the safe list, every
+plan approved by an auto-grant that no longer holds, and not yet started, is
+cancelled like Stop (`withdrawn_plans` in the reply). The cancellation is in
+the plan itself, so an older coordinator after a downgrade cannot run it
+either.
+
 ## Commands
 
 - `eef standing-grants show`
