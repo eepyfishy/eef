@@ -39,6 +39,9 @@ pub(crate) use job_finalizations::{
     AbandonmentUnconfirmed, DriverCheckpointUnconfirmed, RecoveryUnconfirmed, rolled_back,
 };
 pub(crate) use job_reads::JournalReadUnobserved;
+#[path = "job_graph_store.rs"]
+#[allow(dead_code)] // Graph execution starts using this store in the next increment.
+mod job_graph_store;
 #[path = "interpreter_allowance_store.rs"]
 mod interpreter_allowances;
 #[path = "interpreter_policy_store.rs"]
@@ -348,6 +351,7 @@ impl JobStore {
         node_trust_store::initialize(&connection)?;
         principal_store::initialize(&connection)?;
         standing_grant_store::initialize(&connection)?;
+        job_graph_store::initialize(&connection)?;
         let columns = connection
             .prepare("PRAGMA table_info(durable_jobs)")?
             .query_map([], |r| r.get::<_, String>(1))?

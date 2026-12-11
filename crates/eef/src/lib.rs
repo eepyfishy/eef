@@ -27,6 +27,7 @@ pub mod interpreter_policy;
 pub(crate) mod interpreter_recovery;
 pub mod interpreter_routing;
 pub mod interpreter_usage;
+pub mod job_graph;
 pub mod jobs;
 pub mod memory;
 pub mod microphone_submission;
