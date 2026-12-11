@@ -387,7 +387,7 @@ mod tests {
                 .values()
                 .all(|p| p.status == PartStatus::Succeeded)
         );
-        assert_eq!(graph.approval_operation_id, "approval-1");
+        assert_eq!(graph.approval_operation_id.as_deref(), Some("approval-1"));
         // A finished graph starts nothing more.
         assert!(store.graph_part_start("g1", "split", 12).is_err());
     }
