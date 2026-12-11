@@ -569,7 +569,10 @@ mod tests {
         let graph = store.graph_read("g1").unwrap().unwrap();
         assert_eq!(graph.parts["split"].status, PartStatus::Waiting);
         assert_eq!(graph.parts["split"].attempts, 1);
-        assert_eq!(store.graph_part_start("g1", "split", &grant(), 5).unwrap(), 2);
+        assert_eq!(
+            store.graph_part_start("g1", "split", &grant(), 5).unwrap(),
+            2
+        );
         assert_eq!(
             store
                 .graph_part_finish("g1", "split", 2, AttemptOutcome::Failed, None, 6)

@@ -353,7 +353,10 @@ pub fn part_grant(part: &PartSpec, id: &GrantIdentity) -> Result<eefn::grants::E
 /// The digest every part's grant carries: the approved graph, exactly.
 pub fn spec_sha256(spec: &GraphSpec) -> Result<String> {
     use sha2::Digest;
-    Ok(format!("{:x}", sha2::Sha256::digest(serde_json::to_vec(spec)?)))
+    Ok(format!(
+        "{:x}",
+        sha2::Sha256::digest(serde_json::to_vec(spec)?)
+    ))
 }
 
 /// One graph job as stored in the job journal.
@@ -615,7 +618,10 @@ pub(crate) mod tests {
         assert_eq!(grant.executor_node, B);
         assert_eq!(grant.attempt, 2);
         assert_eq!(grant.expires_at_ms, 11_000);
-        assert_eq!((grant.capability.as_str(), grant.action.as_str()), ("system.info", "run"));
+        assert_eq!(
+            (grant.capability.as_str(), grant.action.as_str()),
+            ("system.info", "run")
+        );
         let mut unsupported = spec.clone();
         unsupported.parts[0].action = "delete".into();
         assert!(unsupported.validate().is_err());

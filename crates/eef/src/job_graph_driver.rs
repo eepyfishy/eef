@@ -5,7 +5,7 @@
 //! with a new grant; an attempt whose outcome is unknown is never retried.
 use crate::capability::CapabilityRegistry;
 use crate::job_graph::{
-    AttemptOutcome, GraphRecord, GraphStatus, GrantIdentity, PartStatus, part_grant, ready_parts,
+    AttemptOutcome, GrantIdentity, GraphRecord, GraphStatus, PartStatus, part_grant, ready_parts,
     spec_sha256,
 };
 use crate::jobs::JobStore;
@@ -169,10 +169,7 @@ impl GraphDriver {
             grant: grant.clone(),
         });
         let wait = Duration::from_millis(
-            grant
-                .expires_at_ms
-                .saturating_sub(eefn::protocol::now_ms())
-                + 5000,
+            grant.expires_at_ms.saturating_sub(eefn::protocol::now_ms()) + 5000,
         );
         let reply = self
             .server
@@ -202,9 +199,14 @@ impl GraphDriver {
             .clone()
             .context("Job graph was not approved")?;
         let freshness = self.registry.scheduling_policy().freshness_seconds;
-        crate::request_planning::live_peer(&self.server, &part.node_id, &part.capability, freshness)
-            .await
-            .context("Part's eef node cannot take it now")?;
+        crate::request_planning::live_peer(
+            &self.server,
+            &part.node_id,
+            &part.capability,
+            freshness,
+        )
+        .await
+        .context("Part's eef node cannot take it now")?;
         let session = self.server.grant_session(&part.node_id).await?;
         let policy: eefn::grants::GrantPolicy = serde_json::from_value(session["limits"].clone())?;
         policy.validate()?;
@@ -303,7 +305,12 @@ mod tests {
     }
 
     fn report(recorder: &AttemptRecorder, state: ReceiptState, error: Option<&str>) -> GrantReport {
-        GrantReport::new(&recorder.grant, state, json!({"ok": error.is_none()}), error)
+        GrantReport::new(
+            &recorder.grant,
+            state,
+            json!({"ok": error.is_none()}),
+            error,
+        )
     }
 
     #[test]
