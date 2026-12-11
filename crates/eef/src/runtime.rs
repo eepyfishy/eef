@@ -488,6 +488,20 @@ impl Runtime {
                     })?;
                 }
                 store.graph_approve(graph, &uuid::Uuid::new_v4().to_string(), now)?;
+                let driver = crate::job_graph_driver::GraphDriver {
+                    store: store.clone(),
+                    server: self.node_server.clone(),
+                    registry: self.registry.clone(),
+                    runtime_id: self.instance_id.clone(),
+                };
+                let graph_id = graph.clone();
+                let task = tokio::spawn(async move {
+                    match driver.run(graph_id.clone()).await {
+                        Ok(status) => tracing::info!(%graph_id, ?status, "Job graph finished"),
+                        Err(error) => tracing::warn!(%graph_id, %error, "Job graph driver stopped"),
+                    }
+                });
+                self.background.lock().await.push(task);
                 true
             }
             C::Withdraw { graph } => {

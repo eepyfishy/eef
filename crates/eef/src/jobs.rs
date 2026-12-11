@@ -44,7 +44,6 @@ mod interpreter_allowances;
 #[path = "interpreter_policy_store.rs"]
 mod interpreter_policies;
 #[path = "job_graph_store.rs"]
-#[allow(dead_code)] // Graph execution starts using this store in the next increment.
 mod job_graph_store;
 #[path = "model_verification_intents.rs"]
 mod model_verification_intents;

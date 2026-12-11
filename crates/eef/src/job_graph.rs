@@ -8,7 +8,7 @@
 //!
 //! Graph state lives in its own journal tables (see `job_graph_store.rs`), so
 //! the request rows a 0.4 coordinator reads keep their 0.4 shape.
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +25,15 @@ const MAX_CAPABILITY: usize = 128;
 fn one() -> u32 {
     1
 }
+fn empty_object() -> Value {
+    Value::Object(Default::default())
+}
+fn default_execution_ms() -> u64 {
+    eefn::grants::MAX_DURATION_MS
+}
+fn default_result_bytes() -> usize {
+    64 * 1024
+}
 
 /// One part of a graph, as the owner reviews and approves it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -34,8 +43,24 @@ pub struct PartSpec {
     /// The eef node this part runs on. Each part is placed on its own.
     pub node_id: String,
     pub capability: String,
-    #[serde(default)]
+    /// The operation, such as `run` for `system.info`.
+    pub action: String,
+    #[serde(default = "empty_object")]
     pub params: Value,
+    /// Exact resource, model and backend, where the capability needs them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_role: Option<String>,
+    /// Bounds for each attempt's grant (at most 30 s and 1 MiB).
+    #[serde(default = "default_execution_ms")]
+    pub max_execution_ms: u64,
+    #[serde(default = "default_result_bytes")]
+    pub max_result_bytes: usize,
     /// Parts whose results this part needs. None means it can start at once.
     #[serde(default)]
     pub depends_on: Vec<String>,
@@ -90,6 +115,9 @@ impl GraphSpec {
             if part.capability.is_empty() || part.capability.len() > MAX_CAPABILITY {
                 bail!("part '{}' needs a capability name", part.part_id)
             }
+            // The same checks an eef node applies to the part's grant.
+            part_grant(part, &GrantIdentity::shape_check())
+                .with_context(|| format!("part '{}' is not a grantable operation", part.part_id))?;
             if serde_json::to_vec(&part.params)?.len() > MAX_PARAMS_BYTES {
                 bail!(
                     "part '{}' parameters exceed {MAX_PARAMS_BYTES} bytes",
@@ -242,14 +270,98 @@ impl AttemptOutcome {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PartState {
     pub node_id: String,
+    /// The compact task ID this part's grants carry.
+    pub grant_task_id: String,
     pub status: PartStatus,
     pub attempts: u32,
+    /// Why the part could not be issued, when it failed before any attempt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+}
+
+/// Who issues a part's grant and under which identity. Each attempt gets its
+/// own grant ID; the job and task IDs stay fixed for the graph and the part,
+/// so an eef node sees retries as later attempts of the same task.
+#[derive(Clone, Debug)]
+pub struct GrantIdentity {
+    pub issuer_id: String,
+    pub session_id: String,
+    pub grant_id: String,
+    /// Compact UUIDs, as eef nodes require.
+    pub job_id: String,
+    pub task_id: String,
+    pub plan_sha256: String,
+    pub origin: eefn::context::RequestContext,
+    pub attempt: u32,
+    pub issued_at_ms: u64,
+}
+impl GrantIdentity {
+    /// Placeholder identity for checking a part's operation shape at review.
+    fn shape_check() -> Self {
+        let id = uuid::Uuid::from_u128(1).to_string();
+        Self {
+            issuer_id: "0".repeat(64),
+            session_id: id.clone(),
+            grant_id: id.clone(),
+            job_id: "0".repeat(31) + "1",
+            task_id: "0".repeat(31) + "1",
+            plan_sha256: "0".repeat(64),
+            origin: eefn::context::RequestContext::new(id, "origin".into(), vec![])
+                .expect("valid placeholder origin"),
+            attempt: 1,
+            issued_at_ms: 1,
+        }
+    }
+}
+
+/// The schema-1 grant for one attempt of one part.
+pub fn part_grant(part: &PartSpec, id: &GrantIdentity) -> Result<eefn::grants::ExecutionGrant> {
+    let grant = eefn::grants::ExecutionGrant {
+        schema_version: 1,
+        grant_id: id.grant_id.clone(),
+        issuer_id: id.issuer_id.clone(),
+        session_id: id.session_id.clone(),
+        executor_node: part.node_id.clone(),
+        job_id: id.job_id.clone(),
+        task_id: id.task_id.clone(),
+        attempt: id.attempt,
+        plan_sha256: id.plan_sha256.clone(),
+        request_context: id.origin.clone(),
+        capability: part.capability.clone(),
+        action: part.action.clone(),
+        params: part.params.clone(),
+        resource_id: part.resource_id.clone(),
+        model_id: part.model_id.clone(),
+        backend: part.backend.clone(),
+        model_role: part.model_role.clone(),
+        priority: 0,
+        limits: eefn::grants::GrantLimits {
+            max_execution_ms: part.max_execution_ms,
+            max_result_bytes: part.max_result_bytes,
+        },
+        reporting: "acceptance_and_completion".into(),
+        issued_at_ms: id.issued_at_ms,
+        expires_at_ms: id
+            .issued_at_ms
+            .checked_add(part.max_execution_ms)
+            .context("Grant time overflow")?,
+    };
+    grant.validate()?;
+    Ok(grant)
+}
+
+/// The digest every part's grant carries: the approved graph, exactly.
+pub fn spec_sha256(spec: &GraphSpec) -> Result<String> {
+    use sha2::Digest;
+    Ok(format!("{:x}", sha2::Sha256::digest(serde_json::to_vec(spec)?)))
 }
 
 /// One graph job as stored in the job journal.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct GraphRecord {
     pub graph_id: String,
+    /// The compact job ID every part's grant carries.
+    pub grant_job_id: String,
     pub spec: GraphSpec,
     pub status: GraphStatus,
     /// The owner approval that admitted every part, once approved.
@@ -436,8 +548,15 @@ pub(crate) mod tests {
         PartSpec {
             part_id: id.into(),
             node_id: node.into(),
-            capability: "vlm.analyze".into(),
+            capability: "system.info".into(),
+            action: "run".into(),
             params: json!({}),
+            resource_id: None,
+            model_id: None,
+            backend: None,
+            model_role: None,
+            max_execution_ms: 10_000,
+            max_result_bytes: 64 * 1024,
             depends_on: depends_on.iter().map(|d| d.to_string()).collect(),
             repeat_safe: false,
             max_attempts: 1,
@@ -467,8 +586,10 @@ pub(crate) mod tests {
                     p.part_id.clone(),
                     PartState {
                         node_id: p.node_id.clone(),
+                        grant_task_id: "0".repeat(32),
                         status,
                         attempts: 0,
+                        refusal: None,
                     },
                 )
             })
@@ -481,6 +602,30 @@ pub(crate) mod tests {
             fan_out_fan_in().validate().unwrap(),
             ["split", "left", "right", "merge"]
         );
+    }
+
+    #[test]
+    fn each_attempt_gets_a_valid_schema_1_grant() {
+        let spec = fan_out_fan_in();
+        let mut id = GrantIdentity::shape_check();
+        id.attempt = 2;
+        id.issued_at_ms = 1_000;
+        let grant = part_grant(&spec.parts[2], &id).unwrap();
+        assert_eq!(grant.executor_node, B);
+        assert_eq!(grant.attempt, 2);
+        assert_eq!(grant.expires_at_ms, 11_000);
+        assert_eq!((grant.capability.as_str(), grant.action.as_str()), ("system.info", "run"));
+        let mut unsupported = spec.clone();
+        unsupported.parts[0].action = "delete".into();
+        assert!(unsupported.validate().is_err());
+        let mut long = spec.clone();
+        long.parts[0].max_execution_ms = eefn::grants::MAX_DURATION_MS + 1;
+        assert!(long.validate().is_err());
+        let mut no_model = spec.clone();
+        no_model.parts[0].capability = "llm.infer".into();
+        assert!(no_model.validate().is_err());
+        assert_eq!(spec_sha256(&spec).unwrap().len(), 64);
+        assert_ne!(spec_sha256(&spec).unwrap(), spec_sha256(&long).unwrap());
     }
 
     #[test]

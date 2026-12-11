@@ -57,14 +57,44 @@ Graph example:
 
 ```json
 {"parts":[
-  {"part_id":"split","node_id":"device-…","capability":"system.info"},
-  {"part_id":"left","node_id":"device-…","capability":"system.info","depends_on":["split"]},
-  {"part_id":"right","node_id":"device-…","capability":"system.info","depends_on":["split"],
+  {"part_id":"split","node_id":"device-…","capability":"system.info","action":"run"},
+  {"part_id":"left","node_id":"device-…","capability":"system.info","action":"run","depends_on":["split"]},
+  {"part_id":"right","node_id":"device-…","capability":"system.info","action":"run","depends_on":["split"],
    "repeat_safe":true,"max_attempts":2},
-  {"part_id":"merge","node_id":"device-…","capability":"system.info","depends_on":["left","right"]}
+  {"part_id":"merge","node_id":"device-…","capability":"system.info","action":"run","depends_on":["left","right"]}
 ]}
 ```
 
-Not yet: issuing per-part grants and running the parts, moving a part to
-another PC, compiling a graph from a reviewed request, and the dashboard.
-Those follow in the next increments.
+Each part also names its `action` and may set `resource_id`, `model_id`,
+`backend`, `model_role`, `max_execution_ms` (default and at most 30000) and
+`max_result_bytes` (default 64 KiB, 1 KiB to 1 MiB). `propose` refuses a
+part whose grant would not be a valid eef node grant.
+
+## Increment 1c: running an approved graph
+
+Approving a graph starts running it on the coordinator.
+
+- Every part whose dependencies all succeeded starts at once, so `left` and
+  `right` above run at the same time on their own eef nodes.
+- Each attempt gets its own schema 1 execution grant from the part's eef
+  node session. All of one graph's grants carry the graph's job ID, the
+  digest of the approved graph and the approval's operation ID as origin;
+  each part keeps one task ID and each attempt a new grant ID and number.
+- Before a grant is sent the coordinator checks that the node is still
+  fresh and advertising the capability, that the part's limits fit the
+  node's grant limits and that the node has scheduling capacity, then saves
+  the grant ID in the journal. A part that fails these checks is marked
+  `failed` with the reason (`refusal`) and no attempt is used.
+- The node's confirmed grant reports settle the attempt: acceptance is
+  recorded, a successful completion succeeds, a failed completion or a
+  rejection fails, and the report is saved. A report that does not match
+  the attempt's grant is refused.
+- A failed attempt of a `repeat_safe` part with attempts left runs again
+  under a new grant. An attempt with no confirmed outcome, an `unknown`
+  report or a lost connection is `interrupted` and never retried, and the
+  graph stops issuing new parts.
+- A coordinator restart interrupts running graphs, as before.
+
+Not yet: Stop for a running graph, moving a part to another PC, compiling a
+graph from a reviewed request, and the dashboard. Stop comes with the
+continuous pipelines increment.
