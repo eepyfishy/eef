@@ -195,6 +195,11 @@ impl CapabilityRegistry {
         &self.policy
     }
 
+    /// Work currently admitted per eef node, for display.
+    pub fn in_flight_by_node(&self) -> BTreeMap<String, usize> {
+        reservation_counts(&self.providers.read().expect("registry lock"))
+    }
+
     /// Bounded local-owner inspection, not executor acknowledgements or grants.
     pub fn admission_snapshot(&self) -> Value {
         let state = self.providers.read().expect("registry lock");

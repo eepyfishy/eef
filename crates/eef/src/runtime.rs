@@ -694,7 +694,8 @@ impl Runtime {
             .update_heartbeat(node_id, combined, memory);
         self.publish_or_observe_node(
             "node.updated",
-            json!({"node_id": node_id, "load": combined, "latency_ms": collection_ms}),
+            json!({"node_id": node_id, "load": combined, "latency_ms": collection_ms,
+                "telemetry": crate::world::heartbeat_telemetry(&message, eefn::protocol::now_ms())}),
             publish,
         )
         .await;
@@ -1252,6 +1253,7 @@ impl Runtime {
             "adapters": self.adapters.capabilities(), "capabilities": self.registry.all_capabilities(),
             "models": self.model_registry.list(), "tiers": model_tiers(&self.config), "world": self.world.summary().await,
             "operational": connected_nodes > 0,
+            "running_by_node": self.registry.in_flight_by_node(),
             "coordinator": {
                 "id": self.coordinator_id,
                 "priority": self.coordinator_priority,

@@ -86,7 +86,7 @@ impl WorldState {
                     "node_id": id, "name": event.data.get("name").and_then(Value::as_str).unwrap_or(id),
                     "network":event.data.get("network"),
                     "capabilities": event.data.get("capabilities").cloned().unwrap_or_else(|| json!([])), "connected": true,
-                    "last_seen_ms":eefn::protocol::now_ms(),"specs":event.data.get("specs"),"models":event.data.get("models"),"metadata":event.data.get("metadata"),
+                    "last_seen_ms":eefn::protocol::now_ms(),"connected_since_ms":eefn::protocol::now_ms(),"specs":event.data.get("specs"),"models":event.data.get("models"),"metadata":event.data.get("metadata"),
                 }));
                 }
             }
@@ -96,6 +96,9 @@ impl WorldState {
                         node["last_seen_ms"] = json!(eefn::protocol::now_ms());
                         if let Some(load) = event.data.get("load") {
                             node["load"] = load.clone();
+                        }
+                        if let Some(telemetry) = event.data.get("telemetry") {
+                            node["telemetry"] = telemetry.clone();
                         }
                         if let Some(caps) = event.data.get("capabilities") {
                             node["capabilities"] = caps.clone();
@@ -203,8 +206,86 @@ impl WorldState {
     }
 }
 
+/// The display telemetry in one 0.4 heartbeat, for the dashboard's node
+/// cards. Only fields the eef node measures are kept: 0.4 eef nodes send a
+/// GPU load of zero and an empty GPU model as placeholders, so those count as
+/// not reported. Anything missing or out of range is left out.
+pub fn heartbeat_telemetry(heartbeat: &Value, received_ms: u64) -> Value {
+    let ratio = |value: &Value| {
+        value
+            .as_f64()
+            .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+    };
+    let mut telemetry = serde_json::Map::new();
+    telemetry.insert("received_ms".into(), json!(received_ms));
+    if let Some(cpu) = ratio(&heartbeat["load"]["cpu"]) {
+        telemetry.insert("cpu".into(), json!(cpu));
+    }
+    if let Some(memory) = heartbeat
+        .get("memory_availability")
+        .and_then(eefn::protocol::MemoryAvailability::from_value)
+    {
+        telemetry.insert("ram_total_bytes".into(), json!(memory.total_bytes));
+        telemetry.insert(
+            "ram_used_bytes".into(),
+            json!(memory.total_bytes - memory.available_bytes),
+        );
+    } else if let Some(used) = ratio(&heartbeat["load"]["ram"]) {
+        telemetry.insert("ram_used_ratio".into(), json!(used));
+        if let Some(total) = heartbeat["specs"]["ram_mb"].as_u64().filter(|mb| *mb > 0) {
+            telemetry.insert("ram_total_bytes".into(), json!(total * 1024 * 1024));
+        }
+    }
+    if let Some(free) = heartbeat["specs"]["storage_gb"].as_u64() {
+        telemetry.insert("disk_free_gb".into(), json!(free));
+    }
+    if let Some(model) = heartbeat["specs"]["gpu_model"]
+        .as_str()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        telemetry.insert(
+            "gpu_model".into(),
+            json!(model.chars().take(120).collect::<String>()),
+        );
+    }
+    if let Some(vram) = heartbeat["specs"]["gpu_vram_mb"]
+        .as_u64()
+        .filter(|mb| *mb > 0)
+    {
+        telemetry.insert("gpu_vram_mb".into(), json!(vram));
+    }
+    Value::Object(telemetry)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn heartbeat_telemetry_keeps_measured_fields_and_drops_placeholders() {
+        let full = super::heartbeat_telemetry(
+            &json!({"load":{"cpu":0.25,"ram":0.5,"gpu":0.0,"queue":0},
+                "specs":{"ram_mb":16384,"storage_gb":120,"gpu_model":"","gpu_vram_mb":0},
+                "memory_availability":{"schema_version":1,"total_bytes":8000,"available_bytes":2000}}),
+            7,
+        );
+        assert_eq!(
+            full,
+            json!({"received_ms":7,"cpu":0.25,"ram_total_bytes":8000,"ram_used_bytes":6000,"disk_free_gb":120})
+        );
+        // An older eef node without the memory sample falls back to its load ratio.
+        let older = super::heartbeat_telemetry(
+            &json!({"load":{"cpu":2.0,"ram":0.5},"specs":{"ram_mb":1024,"gpu_model":"GPU X","gpu_vram_mb":4096}}),
+            1,
+        );
+        assert_eq!(
+            older,
+            json!({"received_ms":1,"ram_used_ratio":0.5,"ram_total_bytes":1073741824u64,"gpu_model":"GPU X","gpu_vram_mb":4096})
+        );
+        assert_eq!(
+            super::heartbeat_telemetry(&json!({}), 3),
+            json!({"received_ms":3})
+        );
+    }
     use super::*;
     #[tokio::test]
     async fn observer_survives_event_loss_and_continues_with_later_updates() {
