@@ -78,7 +78,10 @@ fn main() {
 fn report_quiet_failure(message: &str) {
     let log = quiet_failure_log_path();
     let text = match append_failure_log(&log, message) {
-        Ok(()) => format!("{message}\n\nThis error was also written to {}\n", log.display()),
+        Ok(()) => format!(
+            "{message}\n\nThis error was also written to {}\n",
+            log.display()
+        ),
         Err(error) => format!(
             "{message}\n\nThe error log {} could not be written: {error}\n",
             log.display()
@@ -267,7 +270,8 @@ fn parse_options() -> Result<Options> {
         match argument.to_string_lossy().as_ref() {
             "--install-dir" => {
                 let path = args.next().context("--install-dir requires a path")?;
-                options.install_dir = Some(expand_install_dir(path, std::env::var_os)?);
+                let path = expand_install_dir(path, |name| std::env::var_os(name))?;
+                options.install_dir = Some(path);
             }
             "--startup" => options.startup = Some(true),
             "--no-startup" => options.startup = Some(false),
@@ -1102,7 +1106,10 @@ mod tests {
         let text = fs::read_to_string(&log).unwrap();
         assert!(text.contains("first") && text.contains("second"), "{text}");
         assert_eq!(text.matches("[unix time ").count(), 2, "{text}");
-        assert_eq!(quiet_failure_log_path().file_name().unwrap(), "eef-installer-error.log");
+        assert_eq!(
+            quiet_failure_log_path().file_name().unwrap(),
+            "eef-installer-error.log"
+        );
     }
 
     fn extract_payload(
