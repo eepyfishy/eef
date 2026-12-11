@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eef.local/api/v1/schemas/tasks.json",
+  "title": "Task plans",
+  "type": "object",
+  "required": [
+    "plans"
+  ],
+  "properties": {
+    "plans": {
+      "type": "array"
+    }
+  }
+}

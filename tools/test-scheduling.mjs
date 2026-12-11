@@ -51,7 +51,7 @@ try {
    dashboard:{enabled:true,host:'127.0.0.1',port:apiPort},models:{provider:'llamacpp',llamacpp:{slots:[]}},update:{policy:'off'}}));
   launch('eefn',['--config',path,'--no-ui']);
   await until(async()=>(await json(`http://127.0.0.1:${apiPort}/api/status`)).node_id===id,'node startup');
-  const code=await coordinator(['credentials','provision','--node',id,'--address',`127.0.0.1:${id==='sched-a'?bridgePort:gatewayPort}`]);
+  const code=(await coordinator(['nodes','trust','--node',id,'--owned']), await coordinator(['credentials','provision','--node',id,'--address',`127.0.0.1:${id==='sched-a'?bridgePort:gatewayPort}`]));
   const file=join(scratch,id+'-PRIVATE.json');await writeFile(file,JSON.stringify(code));nodes.push({id,path,file,api:`http://127.0.0.1:${apiPort}`});
  }
  await coordinator(['credentials','legacy','--allow','false']);
@@ -61,6 +61,15 @@ try {
  const connected=async()=>(await coordinator(['diagnostics'])).registered_node_count===2;
  await until(connected,'two TLS nodes registered');
  console.log('Scheduling fixture: two headless TLS nodes registered');
+ const trustOf=async()=>Object.fromEntries((await coordinator(['nodes','show'])).nodes.map(node=>[node.node_id,node]));
+ const marked=await trustOf();assert.equal((await coordinator(['nodes','show'])).enforced,true);
+ for(const id of ['sched-a','sched-b'])assert.deepEqual(marked[id],{node_id:id,trust:'owner_controlled',source:'recorded',connected:true,busy:false,busy_reasons:[],schedulable:true});
+ const lent=await coordinator(['nodes','trust','--node','sched-b','--borrowed']);assert.equal(lent.changed,true);
+ assert.deepEqual(lent.recent_changes.at(-1).previous,'owner_controlled');assert.equal(lent.recent_changes.at(-1).trust,'borrowed');
+ assert.equal((await trustOf())['sched-b'].schedulable,false);
+ assert.equal((await coordinator(['nodes','trust','--node','sched-b','--borrowed'])).changed,false,'An unchanged mark is not journaled again');
+ await coordinator(['nodes','trust','--node','sched-b','--owned']);assert.equal((await trustOf())['sched-b'].schedulable,true);
+ console.log('Node trust: marks are journaled with the previous value and apply without a restart');
  assert.equal((await fetch(base+'/')).status,404);
  const initial=await scheduling(['show']);assert.equal(initial.applied_policy.freshness_seconds,10);assert.equal(initial.applied_policy.max_in_flight,0);
  const endpoint=base+'/api/commands/scheduling';

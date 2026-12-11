@@ -46,7 +46,7 @@ try{
    dashboard:{enabled:true,ui_enabled:false,host:'127.0.0.1',port:apiPort},update:{policy:'off'},models:{provider:'llamacpp',ollama:{base_url:`http://127.0.0.1:${tags.address().port}`,selected:[]},llamacpp:{slots:[]}}});
   await writeFile(config,JSON.stringify(value));launch('eefn',config,['--no-ui']);const node={id,config,url:`http://127.0.0.1:${apiPort}`};nodes.push(node);
   await until(async()=>(await json(node.url+'/api/diagnostics')).connection_state==='paused','paused API node');
-  const invitation=await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gatewayPort}`]);
+  const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gatewayPort}`]));
   await cli('eefn',config,['connection','pair-stdin'],true,JSON.stringify(invitation));
  }
  let runtime=(await json(eef+'/api/diagnostics')).runtime_id;await owner(['restart']);

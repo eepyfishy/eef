@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eef.local/api/v1/schemas/node-trust.json",
+  "title": "Node trust report (eef nodes show / trust)",
+  "type": "object",
+  "required": [
+    "report_type",
+    "runtime_id",
+    "enforced",
+    "nodes",
+    "nodes_truncated",
+    "recent_changes",
+    "execution_authorized"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "success": {
+      "const": true
+    },
+    "report_type": {
+      "const": "coordinator_node_trust"
+    },
+    "runtime_id": {
+      "type": "string"
+    },
+    "enforced": {
+      "type": "boolean"
+    },
+    "changed": {
+      "type": "boolean"
+    },
+    "nodes_truncated": {
+      "type": "boolean"
+    },
+    "execution_authorized": {
+      "const": false
+    },
+    "note": {
+      "type": "string"
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "node_id",
+          "trust",
+          "source",
+          "connected",
+          "schedulable",
+          "busy",
+          "busy_reasons"
+        ],
+        "properties": {
+          "node_id": {
+            "type": "string"
+          },
+          "trust": {
+            "enum": [
+              "owner_controlled",
+              "borrowed"
+            ]
+          },
+          "source": {
+            "enum": [
+              "coordinator",
+              "recorded",
+              "credential_default",
+              "shared_key_default"
+            ]
+          },
+          "connected": {
+            "type": "boolean"
+          },
+          "schedulable": {
+            "type": "boolean"
+          },
+          "busy": {
+            "type": "boolean"
+          },
+          "busy_reasons": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "fullscreen_app",
+                "gpu_in_use",
+                "owner_listed_app"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "recent_changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "sequence",
+          "node_id",
+          "trust",
+          "reason",
+          "changed_ms"
+        ],
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "previous": {
+            "enum": [
+              "owner_controlled",
+              "borrowed",
+              null
+            ]
+          },
+          "trust": {
+            "enum": [
+              "owner_controlled",
+              "borrowed"
+            ]
+          },
+          "reason": {
+            "enum": [
+              "upgrade_migration",
+              "owner_command",
+              "same_pc_enrollment"
+            ]
+          },
+          "changed_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}

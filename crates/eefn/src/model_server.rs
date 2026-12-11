@@ -2359,6 +2359,18 @@ impl ModelServer {
         }
     }
 
+    /// Exact lifecycle of each owned model, including unloading states that
+    /// the compatible registration vocabulary folds into others.
+    pub fn exact_lifecycles(&self) -> std::collections::BTreeMap<String, ModelLifecycle> {
+        self.residency
+            .lock()
+            .unwrap()
+            .slots
+            .iter()
+            .map(|(id, slot)| (id.clone(), slot.state))
+            .collect()
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<ModelLifecycle> {
         self.lifecycle.subscribe()
     }

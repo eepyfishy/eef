@@ -1,0 +1,12 @@
+{
+  "_note": "Upper limits in bytes, about 10% above 0.4.1 (see docs/FOOTPRINT.md). Raise only on purpose and record why there.",
+  "applications": {
+    "eef.exe": { "size_bytes": 28000000 },
+    "eefn.exe": { "size_bytes": 26000000 },
+    "eef-tray.exe": { "size_bytes": 1000000 }
+  },
+  "installers": {
+    "eef-installer.exe": { "size_bytes": 27000000, "installed_bytes": 56000000 },
+    "eefn-installer.exe": { "size_bytes": 127500000, "installed_bytes": 320000000 }
+  }
+}

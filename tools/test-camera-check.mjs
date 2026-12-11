@@ -99,7 +99,7 @@ try{
  await owner(remoteArgs,1); // A shared-secret connection cannot use this control.
  assert.equal(await readFile(paired.config,'utf8'),initialPairingBytes);
  phase='credential_pairing';
- const invitation=JSON.parse((await owner(['credentials','provision','--node',id,'--address','127.0.0.1:'+gateway])).out);
+ const invitation=JSON.parse(((await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address','127.0.0.1:'+gateway]))).out);
  const codeFile=join(scratch,'PRIVATE-camera-pair.json');await writeFile(codeFile,JSON.stringify(invitation));
  const previous=(await get(coordinator+'/api/diagnostics')).runtime_id;
  await owner(['restart']);

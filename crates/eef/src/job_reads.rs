@@ -99,6 +99,33 @@ impl JobStore {
         .await
     }
 
+    /// The execution snapshot and, under the same lock, whether an auto-grant
+    /// behind the plan still holds. One bounded read; no new authority.
+    pub(crate) async fn get_for_execution_before(
+        self: &Arc<Self>,
+        id: &str,
+        deadline: Instant,
+    ) -> Result<(Plan, Option<&'static str>)> {
+        let id = id.to_owned();
+        self.read_before(deadline, move |store, current| {
+            let connection = store.connection.lock().expect("job journal");
+            anyhow::ensure!(current(), "Journal snapshot abandoned before its query");
+            #[cfg(test)]
+            store
+                .reads
+                .snapshot_queries
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let plan = super::read(&connection, &id)?;
+            let refusal = super::standing_grant_store::execution_refusal_in(
+                &connection,
+                &id,
+                eefn::protocol::now_ms(),
+            )?;
+            Ok((plan, refusal))
+        })
+        .await
+    }
+
     /// A native reader may wait for the journal after its observer has left.
     /// Recheck under that lock before querying; this grants no new authority.
     fn snapshot_current(&self, id: &str, current: &dyn Fn() -> bool) -> Result<Plan> {

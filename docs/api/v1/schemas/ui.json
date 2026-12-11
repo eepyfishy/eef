@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eef.local/api/v1/schemas/ui.json",
+  "title": "Dashboard role",
+  "type": "object",
+  "required": [
+    "role",
+    "peer_url"
+  ],
+  "properties": {
+    "role": {
+      "const": "eef"
+    },
+    "peer_url": {
+      "type": "string"
+    }
+  }
+}

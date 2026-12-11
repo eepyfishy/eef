@@ -87,7 +87,7 @@ try {
  // command path (the model backend is still only a synthetic fixture).
  const coordinator=async args=>{const c=launch('eef',['--config',eefConfig,'--json',...args]),timer=setTimeout(()=>c.kill(),30000);try{const r=await c.result;assert.equal(r.code,0,r.out+r.err);return JSON.parse(r.out);}finally{clearTimeout(timer);}};
  const privateFile=join(scratch,'PRIVATE-pair.json');
- await writeFile(privateFile,JSON.stringify(await coordinator(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`])));
+ await coordinator(['nodes','trust','--node',id,'--owned']);await writeFile(privateFile,JSON.stringify(await coordinator(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`])));
  await coordinator(['credentials','legacy','--allow','false']);
  const coordinatorRuntime=(await json(eef+'/api/diagnostics')).runtime_id;await coordinator(['restart']);
  await until(async()=>(await json(eef+'/api/diagnostics')).runtime_id!==coordinatorRuntime,'apply TLS');

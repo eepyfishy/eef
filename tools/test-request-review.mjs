@@ -262,7 +262,7 @@ try {
   assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), JSON.parse(before), 'review leaves config unchanged');
   // Explicitly migrate this isolated fixture to pinned TLS, then approve/execute
   // the already frozen model binding. Credential changes are intentional here.
-  const invitation=await coordinator(['credentials','provision','--node',config.node_id,'--address',`127.0.0.1:${gatewayPort}`]);
+  const invitation=(await coordinator(['nodes','trust','--node',config.node_id,'--owned']), await coordinator(['credentials','provision','--node',config.node_id,'--address',`127.0.0.1:${gatewayPort}`]));
   const privateCode=join(scratch,'PRIVATE-pairing.json');await writeFile(privateCode,JSON.stringify(invitation));
   await coordinator(['credentials','legacy','--allow','false']);await coordinator(['restart']);
   await until(async()=>(await json(eef+'/api/diagnostics')).runtime_id!==runtime,'apply fixture TLS issuer');
@@ -391,7 +391,7 @@ try {
     models:{provider:'llamacpp',llamacpp:{slots:[]}}});
   peerConfig.permissions.http={enabled:true,allowed_hosts:['example.invalid'],methods:['GET'],allow_private_networks:false};
   await writeFile(peerConfigPath,JSON.stringify(peerConfig));
-  const peerInvitation=await coordinator(['credentials','provision','--node',peerConfig.node_id,'--address',`127.0.0.1:${gatewayPort}`]);
+  const peerInvitation=(await coordinator(['nodes','trust','--node',peerConfig.node_id,'--owned']), await coordinator(['credentials','provision','--node',peerConfig.node_id,'--address',`127.0.0.1:${gatewayPort}`]));
   const peerPrivateCode=join(scratch,'PRIVATE-peer-pairing.json');await writeFile(peerPrivateCode,JSON.stringify(peerInvitation));
   const beforePeerRuntime=(await coordinator(['diagnostics'])).runtime_id;await coordinator(['restart']);
   await until(async()=>(await coordinator(['diagnostics'])).runtime_id!==beforePeerRuntime&&await ready(),'apply independent peer credential');

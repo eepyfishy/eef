@@ -83,6 +83,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-ci-native-gates.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/test-report-footprint.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/test-extract-installer-payload.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/test-api-schemas.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-backend-boundary.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-dashboard-telemetry.mjs
@@ -233,9 +239,41 @@ jobs:
           # them or claim those omitted suites, successful package repair, model quality,
           # installer/Defender/signing or physical two-PC acceptance.
           exit 0
+      - name: Principals, signed requests and standing grants (synthetic; two paired eef nodes, no model)
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
+        shell: powershell
+        run: |
+          node tools/test-principals.mjs
+          exit $LASTEXITCODE
+      - name: Event log and stream (synthetic; two paired eef nodes, no model)
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
+        shell: powershell
+        run: |
+          node tools/test-event-stream.mjs
+          exit $LASTEXITCODE
+      - name: Local API conformance (published schemas and Python client; no eef nodes or model)
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:EEF_TEST_PYTHON = (Get-Command python.exe -ErrorAction Stop).Source
+          node tools/test-api-conformance.mjs
+          exit $LASTEXITCODE
       - name: Native EXE setup rollback (synthetic; no release acceptance)
         if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           & ./tools/test-installer-rollback.ps1 -BinaryDir target/debug -SyntheticCi
+      - name: Mixed versions against the released v0.4.0 (downloads its two installers; nothing installed)
+        # Both directions: this coordinator with 0.4.0 eef nodes, and a 0.4.0
+        # coordinator with this source's eef nodes. Installer SHA-256 is pinned.
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Path '.validation\release-v0.4.0' -Force | Out-Null
+          gh release download v0.4.0 --repo $env:GITHUB_REPOSITORY --pattern 'eef-installer.exe' --pattern 'eefn-installer.exe' --dir '.validation\release-v0.4.0' --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/test-mixed-versions.mjs .validation/release-v0.4.0
+          exit $LASTEXITCODE

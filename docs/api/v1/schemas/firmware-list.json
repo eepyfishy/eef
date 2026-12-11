@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eef.local/api/v1/schemas/firmware-list.json",
+  "title": "Firmware builds",
+  "type": "object",
+  "required": [
+    "firmware"
+  ],
+  "properties": {
+    "firmware": {
+      "type": "array"
+    }
+  }
+}

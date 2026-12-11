@@ -107,6 +107,14 @@ jobs:
           $summary = [ordered]@{ source_commit = '${{ github.sha }}'; published = $false; signed = $false; note = 'Hosted CI installers; not published by CI, not signed, not Defender-cleared on a client'; installers = @($rows) }
           $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath 'release/hosted-installers/installers.json' -Encoding UTF8
           Get-Content -LiteralPath 'release/hosted-installers/installers.json'
+      - name: Report the application and installer footprint (fails past tools/footprint-budget.json)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $arguments = @('tools/report-footprint.mjs', '--apps', '.validation/windows-applications', '--budget', 'tools/footprint-budget.json')
+          if ('${{ inputs.build_installers }}' -eq 'true') { $arguments += @('--installers', 'release/hosted-installers') }
+          node @arguments
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: ${{ inputs.build_installers }}
         with:

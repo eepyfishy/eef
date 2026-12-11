@@ -163,9 +163,18 @@ struct RegistryState {
 #[derive(Clone, Default)]
 pub struct ModelRegistry {
     state: Arc<RwLock<RegistryState>>,
+    trust: crate::node_trust::NodeTrust,
 }
 
 impl ModelRegistry {
+    /// Skip borrowed nodes unless the request names the node.
+    pub fn with_trust(trust: crate::node_trust::NodeTrust) -> Self {
+        Self {
+            state: Default::default(),
+            trust,
+        }
+    }
+
     pub fn register(&self, spec: ModelSpec) {
         let mut state = self.state.write().expect("model lock");
         let values = state.models.entry(spec.model_id.clone()).or_default();
@@ -346,7 +355,11 @@ impl ModelRegistry {
         permitted: impl Fn(&str) -> bool,
     ) -> Vec<ModelSpec> {
         let state = self.state.read().expect("model lock");
-        let eligible = |node_id: &str| permitted(node_id) && !Self::gate_full(&state, node_id);
+        let eligible = |node_id: &str| {
+            permitted(node_id)
+                && self.trust.permits(node_id, None, &request.constraints)
+                && !Self::gate_full(&state, node_id)
+        };
         Self::matching_routes(
             &state,
             request,
@@ -381,8 +394,13 @@ impl ModelRegistry {
         let mut matched = 0;
         let mut full_models = 0;
         let mut full_nodes = std::collections::BTreeSet::new();
+        let mut borrowed_models = 0;
+        let mut borrowed_nodes = std::collections::BTreeSet::new();
         let now = Instant::now();
-        let eligible = |node_id: &str| connected(node_id) && !Self::gate_full(&state, node_id);
+        let trusted = |node_id: &str| self.trust.permits(node_id, None, &request.constraints);
+        let eligible = |node_id: &str| {
+            connected(node_id) && trusted(node_id) && !Self::gate_full(&state, node_id)
+        };
         for spec in Self::matching_routes(
             &state,
             request,
@@ -392,6 +410,11 @@ impl ModelRegistry {
             eligible,
         ) {
             if !connected(&spec.node_id) {
+                continue;
+            }
+            if !trusted(&spec.node_id) {
+                borrowed_models += 1;
+                borrowed_nodes.insert(spec.node_id);
                 continue;
             }
             if Self::gate_full(&state, &spec.node_id) {
@@ -420,10 +443,24 @@ impl ModelRegistry {
                 models.push(candidate);
             }
         }
+        let status = if matched > 0 {
+            "candidates"
+        } else if full_models > 0 {
+            "all_matching_gates_full"
+        } else if borrowed_models > 0 {
+            "only_borrowed_nodes_match"
+        } else {
+            "no_matching_model"
+        };
+        let mut observation = json!({"schema_version":1,"status":status,
+            "full_gate_model_count":full_models,"full_gate_node_count":full_nodes.len(),"capacity_reserved":false});
+        // Present only when a borrowed node was skipped, so 0.4 readers see the same shape.
+        if borrowed_models > 0 {
+            observation["borrowed_excluded_model_count"] = json!(borrowed_models);
+            observation["borrowed_excluded_node_count"] = json!(borrowed_nodes.len());
+        }
         json!({"candidates":models,"matched_count":matched,"truncated":matched>limit,
-            "placement_observation":{"schema_version":1,
-                "status":if matched>0 {"candidates"} else if full_models>0 {"all_matching_gates_full"} else {"no_matching_model"},
-                "full_gate_model_count":full_models,"full_gate_node_count":full_nodes.len(),"capacity_reserved":false}})
+            "placement_observation":observation})
     }
 
     fn matching_routes(
@@ -868,6 +905,75 @@ impl Default for ChatOptions {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn borrowed_nodes_serve_models_only_when_named() {
+        let trust = crate::node_trust::NodeTrust::enforced(
+            std::collections::BTreeMap::from([(
+                "lent".to_string(),
+                crate::node_trust::Trust::Borrowed,
+            )]),
+            ["paired-later".to_string()],
+        );
+        let registry = ModelRegistry::with_trust(trust.clone());
+        let model = |id| json!({"model_id":id,"backend":"ollama","modality":"text"});
+        registry
+            .register_remote("lent", &[model("shared")])
+            .unwrap();
+        registry
+            .register_remote("paired-later", &[model("shared")])
+            .unwrap();
+        registry.register_remote("mine", &[model("own")]).unwrap();
+        let request = text_request();
+        let nodes = |routes: Vec<ModelSpec>| {
+            routes
+                .into_iter()
+                .map(|spec| spec.node_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            nodes(registry.route(&request, &Default::default())),
+            ["mine"]
+        );
+        let report = registry.preview(&request, |_| true, 8, None);
+        assert_eq!(report["matched_count"], 1);
+        assert_eq!(
+            report["placement_observation"]["borrowed_excluded_model_count"],
+            2
+        );
+        assert_eq!(
+            report["placement_observation"]["borrowed_excluded_node_count"],
+            2
+        );
+        // A model only borrowed nodes have: nothing unless a node is named.
+        let shared = ModelRequest {
+            model_id: Some("shared".into()),
+            ..request.clone()
+        };
+        assert!(registry.route(&shared, &Default::default()).is_empty());
+        assert_eq!(
+            registry.preview(&shared, |_| true, 8, None)["placement_observation"]["status"],
+            "only_borrowed_nodes_match"
+        );
+        let named = ModelRequest {
+            constraints: json!({"node_id":"lent"}),
+            ..shared.clone()
+        };
+        assert_eq!(nodes(registry.route(&named, &Default::default())), ["lent"]);
+        let preview = registry.preview(&named, |_| true, 8, None);
+        assert_eq!(preview["placement_observation"]["status"], "candidates");
+        assert!(
+            preview["placement_observation"]
+                .get("borrowed_excluded_model_count")
+                .is_none()
+        );
+        // Marking the node owner-controlled applies at once.
+        trust.record("paired-later", crate::node_trust::Trust::OwnerControlled);
+        assert_eq!(
+            nodes(registry.route(&shared, &Default::default())),
+            ["paired-later"]
+        );
+    }
+
     #[test]
     fn route_preview_distinguishes_full_gates_from_missing_models_without_reserving() {
         let registry = ModelRegistry::default();

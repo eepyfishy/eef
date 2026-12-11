@@ -49,7 +49,7 @@ try{
  const changed=await saved();changed.name='Core controls remain usable';await json(node+'/api/config',{config:changed},'PUT');
  assert.equal((await saved()).name,changed.name);assert.deepEqual((await saved()).models,retainedModels);
  await until(async()=>(await json(eef+'/api/diagnostics')).initialized,'coordinator startup');
- const invitation=await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]);await local(['connection','pair-stdin'],true,JSON.stringify(invitation));
+ const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]));await local(['connection','pair-stdin'],true,JSON.stringify(invitation));
  let epoch=(await json(eef+'/api/diagnostics')).runtime_id;await owner(['restart']);await until(async()=>(await json(eef+'/api/diagnostics')).runtime_id!==epoch,'apply independent credentials');
  await local(['connection','resume']);await until(async()=>(await json(eef+'/api/diagnostics')).registered_node_count===1,'pinned connection without a working model');
  const proposedBefore=await readFile(config,'utf8');

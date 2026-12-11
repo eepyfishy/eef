@@ -9,6 +9,8 @@ use tokio::sync::{mpsc, oneshot};
 pub(crate) struct Submission {
     pub id: String,
     pub operation_id: Option<String>,
+    /// A principal signature, added only by the eef node itself.
+    pub principal: Option<Value>,
     pub kind: String,
     pub payload: Value,
     pub reply: oneshot::Sender<Result<Value>>,
@@ -22,6 +24,50 @@ pub enum SubmissionFailure {
     #[error("{0}")]
     Rejected(String),
 }
+
+/// Every kind an eef node may submit to the coordinator. Owner-only commands
+/// (grants, the safe list, principals, trust, pairing) are never among them.
+pub const KINDS: &[&str] = &[
+    "message",
+    "requests.capabilities",
+    "requests.intent",
+    "requests.interpreter",
+    "requests.interpreter_recovery",
+    "requests.interpretation_claim",
+    "requests.interpretation_promote",
+    "requests.planning",
+    "requests.preparation_checkpoint",
+    "requests.concrete",
+    "requests.audio",
+    "requests.microphone",
+    "requests.camera",
+    "automations.command",
+    "principals.enroll",
+    "requests.review",
+    "requests.open",
+    "requests.draft_get",
+    "requests.draft_answer",
+    "requests.draft_revise",
+    "requests.draft_resolve",
+    "requests.execute",
+    "requests.receipt",
+    "requests.stop_receipt",
+    "requests.result",
+    "requests.stored_result",
+    "requests.recover_result",
+    "requests.abandon",
+    "network.peers",
+    "jobs.list",
+    "jobs.find",
+    "jobs.get",
+    "jobs.output",
+    "jobs.create",
+    "jobs.pause",
+    "jobs.resume",
+    "jobs.stop",
+    "jobs.stop_status",
+    "jobs.remove",
+];
 
 #[derive(Default)]
 pub struct SubmissionMailbox {
@@ -73,57 +119,38 @@ impl SubmissionMailbox {
         payload: Value,
         operation_id: Option<String>,
     ) -> Result<Value> {
+        self.send(kind, payload, operation_id, None).await
+    }
+
+    pub(crate) async fn request_signed(
+        self: &Arc<Self>,
+        kind: &str,
+        payload: Value,
+        operation_id: Option<String>,
+        principal: Value,
+    ) -> Result<Value> {
+        self.send(kind, payload, operation_id, Some(principal))
+            .await
+    }
+
+    async fn send(
+        self: &Arc<Self>,
+        kind: &str,
+        payload: Value,
+        operation_id: Option<String>,
+        principal: Option<Value>,
+    ) -> Result<Value> {
         if let Some(id) = &operation_id {
             crate::job_commands::validate_operation_id(id)?;
         }
-        if !matches!(
-            kind,
-            "message"
-                | "requests.capabilities"
-                | "requests.intent"
-                | "requests.interpreter"
-                | "requests.interpreter_recovery"
-                | "requests.interpretation_claim"
-                | "requests.interpretation_promote"
-                | "requests.planning"
-                | "requests.preparation_checkpoint"
-                | "requests.concrete"
-                | "requests.audio"
-                | "requests.microphone"
-                | "requests.camera"
-                | "automations.command"
-                | "requests.review"
-                | "requests.open"
-                | "requests.draft_get"
-                | "requests.draft_answer"
-                | "requests.draft_revise"
-                | "requests.draft_resolve"
-                | "requests.execute"
-                | "requests.receipt"
-                | "requests.stop_receipt"
-                | "requests.result"
-                | "requests.stored_result"
-                | "requests.recover_result"
-                | "requests.abandon"
-                | "network.peers"
-                | "jobs.list"
-                | "jobs.find"
-                | "jobs.get"
-                | "jobs.output"
-                | "jobs.create"
-                | "jobs.pause"
-                | "jobs.resume"
-                | "jobs.stop"
-                | "jobs.stop_status"
-                | "jobs.remove"
-        ) || serde_json::to_vec(&payload)?.len() > 64 * 1024
-        {
+        if !KINDS.contains(&kind) || serde_json::to_vec(&payload)?.len() > 64 * 1024 {
             bail!("Unsupported or oversized node request")
         }
         let (reply, response) = oneshot::channel();
         let command = Submission {
             id: uuid::Uuid::new_v4().simple().to_string(),
             operation_id,
+            principal,
             kind: kind.into(),
             payload,
             reply,
@@ -207,6 +234,7 @@ mod tests {
                     .try_send(Submission {
                         id: i.to_string(),
                         operation_id: None,
+                        principal: None,
                         kind: "jobs.list".into(),
                         payload: serde_json::json!({}),
                         reply,

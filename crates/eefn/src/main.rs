@@ -241,6 +241,11 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::automation::AutomationCommand,
     },
+    /// Principals: owner-created automation identities whose keys stay on this eef node.
+    Principals {
+        #[command(subcommand)]
+        command: eefn::principal::PrincipalAction,
+    },
     /// Inspect consumed execution receipts without dispatch, replay or a dashboard.
     Grants {
         #[command(subcommand)]
@@ -1620,6 +1625,46 @@ async fn execute_download_command(
     })
 }
 
+async fn execute_principal_command(
+    args: &Args,
+    action: &eefn::principal::PrincipalAction,
+) -> Result<serde_json::Value> {
+    if eefn::setup::instance_lock(&args.config)?.is_some() {
+        bail!("Start the node first; principal commands never launch a runtime")
+    }
+    let file = load_file(&args.config)?;
+    let local = file.dashboard.unwrap_or_default();
+    let address = eefn::local_commands::endpoint(
+        &args.config,
+        &file.node_id,
+        &local.host,
+        local.port,
+        local.enabled,
+    )?;
+    let (method, path, body) = action.local_call(&file.node_id)?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let request = if method == "GET" {
+        client.get(format!("http://{address}{path}"))
+    } else {
+        client.post(format!("http://{address}{path}")).json(&body)
+    };
+    let response = request.timeout(Duration::from_secs(30)).send().await?;
+    let ok = response.status().is_success();
+    let value = eefn::model_manager::bounded_json(response).await?;
+    if !ok {
+        bail!(
+            "{}",
+            value["error"]
+                .as_str()
+                .unwrap_or("principal command refused")
+        )
+    }
+    Ok(value)
+}
+
 async fn execute_connection_command(
     args: &Args,
     action: &eefn::connection_commands::ConnectionAction,
@@ -2989,6 +3034,9 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     if let Commands::Connection { command } = command {
         return execute_connection_command(args, command).await;
     }
+    if let Commands::Principals { command } = command {
+        return execute_principal_command(args, command).await;
+    }
     if let Commands::Jobs { command } = command {
         return execute_job_command(args, command).await;
     }
@@ -3681,6 +3729,8 @@ struct FileConfig {
     permissions: NodePolicy,
     #[serde(default = "enabled")]
     connection_enabled: bool,
+    #[serde(default)]
+    local_activity: eefn::local_activity::Policy,
 }
 
 impl Default for FileConfig {
@@ -4438,6 +4488,7 @@ async fn run_node(
     let component_layout = eefn::runtime_layout::RuntimeLayout::current()?;
     let development_root = std::env::current_dir().ok();
     file.model_lifecycle.validate()?;
+    file.local_activity.validate()?;
     merge_args(&mut file, &args);
     file.network.validate()?;
 
@@ -4801,6 +4852,7 @@ async fn run_node(
                         .and_then(|update| update.manifest_url.clone()),
                     ollama_url,
                     ollama_models: active_ollama_models,
+                    local_activity: file.local_activity.clone(),
                 },
                 engine.clone(),
             )?

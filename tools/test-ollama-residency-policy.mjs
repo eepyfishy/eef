@@ -59,7 +59,7 @@ try{
  launch('eef',eefConfig,['--database',join(scratch,'eef.db'),'--no-brain','--no-ui'],undefined,{EEF_NODE_PSK:randomBytes(24).toString('hex')});
  launch('eefn',nodeConfig,['--no-ui']);
  await until(async()=>!!(await json(eef+'/api/diagnostics')).initialized,'coordinator');await until(async()=>!!(await json(node+'/api/diagnostics')).runtime_id,'node');
- const invitation=await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]);await local(['connection','pair-stdin'],true,JSON.stringify(invitation));
+ const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]));await local(['connection','pair-stdin'],true,JSON.stringify(invitation));
  const coordinatorRuntime=(await json(eef+'/api/diagnostics')).runtime_id;await owner(['restart']);await until(async()=>(await json(eef+'/api/diagnostics')).runtime_id!==coordinatorRuntime,'pinned TLS application');await local(['connection','resume']);
  await until(async()=>(await json(node+'/api/status')).execution_grants.available,'independent credential');runtime=(await policy()).runtime_id;
  for(const base of [node,eef])assert.equal((await fetch(base+'/')).status,404);

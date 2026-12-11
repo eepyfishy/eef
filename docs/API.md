@@ -226,6 +226,7 @@ requiring source changes.
 | POST | `/api/jobs/{id}/{action}` | `pause`, `resume`, or `stop` |
 | DELETE | `/api/jobs/{id}` | Explicitly remove completed, failed or stopped history |
 | GET | `/api/logs?limit=100` | Recent structured events |
+| GET | `/api/events?after_seq=N&topics=job.*` | Durable event log with sequence numbers; JSON or `text/event-stream` (see EVENTS.md) |
 | POST | `/api/firmware/generate` | Resolve a description and store ESP source |
 | POST | `/api/firmware/push` | Stream stored/source firmware to a node |
 | GET | `/api/firmware/list` | Stored firmware versions |

@@ -56,7 +56,7 @@ try {
       models:{provider:'llamacpp',llamacpp:{slots:[]}},update:{policy:'off'}}));
     launch('eefn',['--config',config,'--no-ui']);const api=`http://127.0.0.1:${apiPort}`;
     await until(async()=>(await json(api+'/api/status')).node_id===id,'node startup');
-    const invitation=await coordinator(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]);
+    const invitation=(await coordinator(['nodes','trust','--node',id,'--owned']), await coordinator(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]));
     const privateFile=join(scratch,name+'-PRIVATE.json');await writeFile(privateFile,JSON.stringify(invitation));
     nodes.push({id,config,api,privateFile});
   }

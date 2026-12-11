@@ -151,7 +151,7 @@ try {
  launch('eefn',['--config',configPath,'--no-ui']).diagnosticRole='node';
  const ready=async()=>{node='http://'+JSON.parse(await readFile(marker,'utf8')).address;return(await json(node+'/api/status')).connection.state==='connected'&&(await json(eef+'/api/diagnostics')).registered_node_count===1;};
  await until(ready,'initial registration');
- const invitation=await cli('eef',eefConfig,['credentials','provision','--node',id,'--address',`127.0.0.1:${gatewayPort}`]);
+ const invitation=(await cli('eef',eefConfig,['nodes','trust','--node',id,'--owned']), await cli('eef',eefConfig,['credentials','provision','--node',id,'--address',`127.0.0.1:${gatewayPort}`]));
  const privateFile=join(scratch,'PRIVATE-pair.json');await writeFile(privateFile,JSON.stringify(invitation));
  await cli('eef',eefConfig,['credentials','legacy','--allow','false']);
  const runtime=(await json(eef+'/api/diagnostics')).runtime_id;await cli('eef',eefConfig,['restart']);
@@ -444,7 +444,7 @@ try {
   metadata:{...config.metadata,area:['Peer room']},
   models:{...config.models,ollama:{...config.models.ollama,selected:[]}}};
  await writeFile(peerPath,JSON.stringify(peerConfig));
- const peerInvitation=await cli('eef',eefConfig,['credentials','provision','--node',peerId,'--address',`127.0.0.1:${gatewayPort}`]);
+ const peerInvitation=(await cli('eef',eefConfig,['nodes','trust','--node',peerId,'--owned']), await cli('eef',eefConfig,['credentials','provision','--node',peerId,'--address',`127.0.0.1:${gatewayPort}`]));
  const peerPrivate=join(scratch,'PRIVATE-peer.json');await writeFile(peerPrivate,JSON.stringify(peerInvitation));
  const previousEef=(await json(eef+'/api/diagnostics')).runtime_id;await cli('eef',eefConfig,['restart']);
  await until(async()=>(await json(eef+'/api/diagnostics')).runtime_id!==previousEef,'apply peer credential');

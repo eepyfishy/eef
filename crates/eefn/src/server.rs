@@ -1574,6 +1574,7 @@ impl NodeServer {
             &json!({"type": "ok", "protocol": PROTOCOL_VERSION,"grant_session_id":session_id.to_string(),
                 "coordinator_runtime_id":self.inner.runtime_id,
                 "model_admission_updates":{"schema_version":1},
+                "model_state_updates":{"schema_version":1},
                 "registration_receipts":{"schema_version":1}}),
         )
         .await?;
@@ -1758,6 +1759,19 @@ impl NodeServer {
                     )?;
                     metadata = metadata.advertised(&capabilities);
                     message["metadata"] = json!(metadata);
+                    // Optional live model state: an invalid snapshot is dropped,
+                    // never trusted, and never ends the session.
+                    if let Some(Err(error)) =
+                        crate::model_state::Snapshot::from_registration(&message)
+                    {
+                        tracing::warn!(
+                            node_id = authenticated_id,
+                            "dropping invalid model state: {error:#}"
+                        );
+                        if let Some(fields) = message.as_object_mut() {
+                            fields.remove(crate::model_state::REGISTRATION_FIELD);
+                        }
+                    }
                     if let Some(advertisement) = message.get("execution_grants") {
                         let a: crate::grants::GrantAdvertisement =
                             serde_json::from_value(advertisement.clone())?;
@@ -1934,6 +1948,7 @@ impl NodeServer {
                                     "workload_vision_results",
                                     "workload_execution",
                                     "workload_vision_execution",
+                                    crate::model_state::REGISTRATION_FIELD,
                                 ],
                                 received_at_ms,
                             ),
@@ -1978,6 +1993,14 @@ impl NodeServer {
                             .expect("heartbeat object")
                             .remove("memory_availability");
                     }
+                    if let Some(raw) = message.get("local_activity")
+                        && crate::local_activity::LocalActivity::from_value(raw).is_none()
+                    {
+                        message
+                            .as_object_mut()
+                            .expect("heartbeat object")
+                            .remove("local_activity");
+                    }
                     if let Some(connection) = self
                         .inner
                         .connections
@@ -1996,6 +2019,7 @@ impl NodeServer {
                                     "latency_ms",
                                     "specs",
                                     "memory_availability",
+                                    "local_activity",
                                 ],
                                 received_at_ms,
                             ));
@@ -2035,6 +2059,16 @@ impl NodeServer {
                     message["interpretation_capabilities"] = json!(interpretation_capabilities);
                     message["node_id"] = Value::String(authenticated_id.into());
                     message["gateway_session_id"] = json!(session_id.to_string());
+                    // Principal signatures are accepted only over the eef
+                    // node's own pinned-TLS session; never trust the caller's claim.
+                    let credential_transport = self
+                        .inner
+                        .connections
+                        .read()
+                        .await
+                        .get(authenticated_id)
+                        .is_some_and(|c| c.session_id == session_id && c.credential_transport);
+                    message["credential_transport"] = json!(credential_transport);
                     let _ = self.inner.events.send(NodeEvent::Submission(message));
                 }
                 Some("grant_lease_probe") => {
@@ -4457,11 +4491,12 @@ mod tests {
         );
         assert!(server.node_state("owner").await.is_none());
         let memory = json!({"schema_version":1,"total_bytes":8192,"available_bytes":4096});
+        let activity = json!({"schema_version":1,"busy":true,"reasons":["fullscreen_app"]});
         let mut wire = Vec::new();
         for value in [
             json!({"type":"register","node_id":"owner","capabilities":["system.info"],"name":"First","psk":"PRIVATE-PSK","gateway_received_ms":1,
                 "metadata":{"resources":[{"id":"info","capability":"system.info","parameters":{"password":"PRIVATE-BINDING"}}]}}),
-            json!({"type":"heartbeat","node_id":"owner","load":{"cpu":0.2},"latency_ms":8,"command":"PRIVATE-COMMAND","gateway_received_ms":u64::MAX,"memory_availability":memory}),
+            json!({"type":"heartbeat","node_id":"owner","load":{"cpu":0.2},"latency_ms":8,"command":"PRIVATE-COMMAND","gateway_received_ms":u64::MAX,"memory_availability":memory,"local_activity":activity}),
         ] {
             write_message(server.inner.crypto.as_ref().unwrap(), &mut wire, &value)
                 .await
@@ -4482,6 +4517,7 @@ mod tests {
         assert_eq!(received_at, old.heartbeat_received_at.unwrap());
         assert!(received_at <= Instant::now());
         assert_eq!(observed["memory_availability"], memory);
+        assert_eq!(observed["local_activity"], activity);
         let registration_time = old.registration["gateway_received_ms"].as_u64().unwrap();
         let heartbeat_time = old.heartbeat.as_ref().unwrap()["gateway_received_ms"]
             .as_u64()
@@ -4492,7 +4528,8 @@ mod tests {
         let mut wire = Vec::new();
         for value in [
             json!({"type":"register","node_id":"owner","capabilities":[],"name":"Second"}),
-            json!({"type":"heartbeat","node_id":"owner","load":{"cpu":0.8},"latency_ms":3,"memory_availability":{"schema_version":1,"total_bytes":8192,"available_bytes":8193}}),
+            json!({"type":"heartbeat","node_id":"owner","load":{"cpu":0.8},"latency_ms":3,"memory_availability":{"schema_version":1,"total_bytes":8192,"available_bytes":8193},
+                "local_activity":{"schema_version":1,"busy":true,"reasons":[],"app":"game.exe"}}),
         ] {
             write_message(server.inner.crypto.as_ref().unwrap(), &mut wire, &value)
                 .await
@@ -4518,6 +4555,10 @@ mod tests {
         let latest_heartbeat = latest.heartbeat.unwrap();
         assert_eq!(latest_heartbeat["load"]["cpu"], 0.8);
         assert!(latest_heartbeat.get("memory_availability").is_none());
+        assert!(
+            latest_heartbeat.get("local_activity").is_none(),
+            "an invalid activity report is dropped, never stored"
+        );
         assert_eq!(
             old.registration["name"], "First",
             "previous snapshots never mutate"

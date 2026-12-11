@@ -45,7 +45,7 @@ try{
  await writeFile(nodeConfig,JSON.stringify(config));launch('eefn',['--config',nodeConfig,'--no-ui']);
  await until(async()=>(await json(node+'/api/status')).connection.state==='paused','paused API-only node');
  assert.equal((await fetch(node+'/')).status,404);
- invitation=await owner(['credentials','provision','--node',config.node_id,'--address',`127.0.0.1:${gatewayPort}`]);
+ invitation=(await owner(['nodes','trust','--node',config.node_id,'--owned']), await owner(['credentials','provision','--node',config.node_id,'--address',`127.0.0.1:${gatewayPort}`]));
  const decoded=JSON.parse(Buffer.from(invitation.code,'base64'));credential=decoded.psk;
  const previous=(await json(node+'/api/diagnostics')).runtime_id;
  const request={schema_version:1,expected_node_id:config.node_id,expected_runtime_id:previous,request_id:randomUUID(),code:invitation.code};

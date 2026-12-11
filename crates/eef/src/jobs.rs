@@ -45,8 +45,14 @@ mod interpreter_allowances;
 mod interpreter_policies;
 #[path = "model_verification_intents.rs"]
 mod model_verification_intents;
+#[path = "node_trust_store.rs"]
+mod node_trust_store;
+#[path = "principal_store.rs"]
+mod principal_store;
 #[path = "setup_model_check_store.rs"]
 mod setup_model_checks;
+#[path = "standing_grant_store.rs"]
+mod standing_grant_store;
 
 // Logical quota headroom, not a promise that the physical disk cannot fill.
 const RECOVERY_RESERVE: usize = 4096;
@@ -106,6 +112,39 @@ pub(crate) fn require_control_origin(plan: &Plan, origin: Option<&str>) -> Resul
     Ok(())
 }
 
+/// One committed job change: identity and state only, never request content.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct JobChange {
+    pub job_id: String,
+    pub status: Option<PlanStatus>,
+    pub revision: u64,
+    pub approval_sha256: Option<String>,
+    pub approval_changed: bool,
+    pub removed: bool,
+}
+impl JobChange {
+    fn of(plan: &Plan, approval_changed: bool) -> Self {
+        Self {
+            job_id: plan.plan_id.clone(),
+            status: Some(plan.status),
+            revision: plan.revision,
+            approval_sha256: plan.approval.as_ref().map(|a| a.approval_sha256.clone()),
+            approval_changed,
+            removed: false,
+        }
+    }
+    fn removed(id: &str) -> Self {
+        Self {
+            job_id: id.to_owned(),
+            status: None,
+            revision: 0,
+            approval_sha256: None,
+            approval_changed: false,
+            removed: true,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct JobStore {
     connection: Mutex<Connection>,
@@ -113,6 +152,8 @@ pub struct JobStore {
     max_count: usize,
     max_bytes: usize,
     source_changes: tokio::sync::watch::Sender<u64>,
+    /// Committed job changes, for the event log. Sent after the write.
+    changes: tokio::sync::broadcast::Sender<JobChange>,
     reads: job_reads::Queue,
     finalizations: job_finalizations::Queue,
     workload_writes: job_finalizations::Queue,
@@ -304,6 +345,9 @@ impl JobStore {
         setup_model_checks::initialize(&connection)?;
         interpreter_policies::initialize(&connection)?;
         interpreter_allowances::initialize(&connection)?;
+        node_trust_store::initialize(&connection)?;
+        principal_store::initialize(&connection)?;
+        standing_grant_store::initialize(&connection)?;
         let columns = connection
             .prepare("PRAGMA table_info(durable_jobs)")?
             .query_map([], |r| r.get::<_, String>(1))?
@@ -320,6 +364,7 @@ impl JobStore {
             max_count,
             max_bytes,
             source_changes: tokio::sync::watch::channel(0).0,
+            changes: tokio::sync::broadcast::channel(256).0,
             reads: Default::default(),
             finalizations: job_finalizations::Queue::new(max_count, max_bytes),
             workload_writes: job_finalizations::Queue::for_workload_writes(max_count, max_bytes),
@@ -447,6 +492,13 @@ impl JobStore {
     /// This counter grants no authority and is not reconstructed as job state.
     pub(crate) fn source_changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.source_changes.subscribe()
+    }
+    /// Committed job changes, after each journal write.
+    pub fn job_changes(&self) -> tokio::sync::broadcast::Receiver<JobChange> {
+        self.changes.subscribe()
+    }
+    fn announce(&self, plan: &Plan, approval_changed: bool) {
+        let _ = self.changes.send(JobChange::of(plan, approval_changed));
     }
     pub fn get(&self, id: &str) -> Result<Plan> {
         let connection = self.connection.lock().expect("job journal");
@@ -628,6 +680,7 @@ impl JobStore {
         if !attempted {
             bail!("Journal insert was not attempted")
         }
+        self.announce(&plan, plan.approval.is_some());
         Ok(plan)
     }
     pub fn change(
@@ -868,6 +921,7 @@ impl JobStore {
         let old_workload = crate::workload_jobs::snapshot(&plan);
         let old_interpretation = json!(plan.input_interpretation);
         let old_recoveries = json!(plan.interpreter_recoveries);
+        let old_approval = plan.approval.as_ref().map(|a| a.approval_sha256.clone());
         let raw_input = (plan.goal.template == eefn::request_intent::TEMPLATE)
             .then(|| json!([plan.plan_id, plan.goal]));
         let frozen_source = plan
@@ -945,6 +999,10 @@ impl JobStore {
         }
         self.source_changes
             .send_modify(|revision| *revision = revision.wrapping_add(1));
+        self.announce(
+            &plan,
+            old_approval != plan.approval.as_ref().map(|a| a.approval_sha256.clone()),
+        );
         Ok(plan)
     }
     fn check_size(
@@ -1104,6 +1162,7 @@ impl JobStore {
         connection.execute("DELETE FROM durable_jobs WHERE job_id=?1", [id])?;
         self.source_changes
             .send_modify(|revision| *revision = revision.wrapping_add(1));
+        let _ = self.changes.send(JobChange::removed(id));
         Ok(())
     }
 }

@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eef.local/api/v1/schemas/status.json",
+  "title": "Coordinator summary",
+  "type": "object",
+  "required": [
+    "version",
+    "runtime",
+    "runtime_id",
+    "initialized",
+    "pending_restart",
+    "operational",
+    "coordinator",
+    "capabilities",
+    "models",
+    "tiers"
+  ],
+  "properties": {
+    "version": {
+      "type": "string"
+    },
+    "runtime": {
+      "const": "rust"
+    },
+    "runtime_id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "initialized": {
+      "type": "boolean"
+    },
+    "brain_alive": {
+      "type": "boolean"
+    },
+    "pending_restart": {
+      "type": "boolean"
+    },
+    "operational": {
+      "type": "boolean"
+    },
+    "python_plugins": {
+      "type": "array"
+    },
+    "adapters": {
+      "type": "array"
+    },
+    "capabilities": {
+      "type": "array"
+    },
+    "models": {
+      "type": "array"
+    },
+    "tiers": {
+      "type": "object"
+    },
+    "world": {
+      "type": "object"
+    },
+    "update": {
+      "type": "object"
+    },
+    "coordinator": {
+      "type": "object",
+      "required": [
+        "id",
+        "priority",
+        "state",
+        "connected_nodes"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "active",
+            "waiting_for_node"
+          ]
+        },
+        "connected_nodes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

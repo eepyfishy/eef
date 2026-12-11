@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eef.local/api/v1/schemas/error.json",
+  "title": "Refusal",
+  "type": "object",
+  "required": [
+    "error"
+  ],
+  "properties": {
+    "success": {
+      "const": false
+    },
+    "error": {
+      "type": "string"
+    },
+    "error_code": {
+      "type": "string"
+    },
+    "error_type": {
+      "type": "string"
+    }
+  }
+}

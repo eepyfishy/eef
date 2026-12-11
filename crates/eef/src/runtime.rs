@@ -52,6 +52,8 @@ pub(crate) fn origin_submission_reply(id: &str, result: Result<Value>) -> Option
 }
 
 pub struct Runtime {
+    /// Live model state pushed by nodes that received the offer.
+    model_states: std::sync::Mutex<eefn::model_state::Tracker>,
     pub config: Config,
     pub bus: EventBus,
     pub identity: IdentityMemory,
@@ -113,10 +115,16 @@ impl Runtime {
         if authentication.allow_legacy {
             validate_secret(&psk)?;
         }
+        // Nodes with their own credential; revoked ones included, so a later
+        // re-provisioning never makes them owner-controlled by accident.
+        let credentialed = authentication
+            .credentials
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
         let node_server = NodeServer::with_authentication(&psk, host, port, authentication)?;
         let instance_id = node_server.runtime_id().to_owned();
 
-        let bus = EventBus::new(config.u64("logging.history", 500) as usize);
         let identity = IdentityMemory::new(config.clone());
         let memory = MutableMemory::open(
             db_path.as_ref(),
@@ -126,9 +134,33 @@ impl Runtime {
             config.u64("memory.max_working_items", 100) as usize,
         )));
         let world = WorldState::new();
+        let jobs = crate::jobs::JobStore::open(
+            db_path.as_ref(),
+            config.u64("jobs.max_count", 500) as usize,
+            config.u64("jobs.max_bytes", 64 * 1024 * 1024) as usize,
+        )?;
+        // Beside the job journal, which has just confirmed the database exists.
+        let events_path = {
+            let database = db_path.as_ref().canonicalize()?;
+            database.with_file_name(format!(
+                "{}.events.sqlite",
+                database.file_name().unwrap_or_default().to_string_lossy()
+            ))
+        };
+        let event_log = Arc::new(crate::event_log::EventLog::open(
+            &events_path,
+            config.u64("events.max_count", crate::event_log::DEFAULT_MAX_EVENTS),
+        )?);
+        let bus = EventBus::new(config.u64("logging.history", 500) as usize).with_log(event_log);
+        forward_job_changes(jobs.job_changes(), bus.clone());
+        let trust = crate::node_trust::NodeTrust::enforced(
+            jobs.node_trust_start(&credentialed, eefn::protocol::now_ms())?,
+            credentialed,
+        );
         let registry = CapabilityRegistry::with_policy(
             crate::scheduling::SchedulingPolicy::parse(config.get("scheduling"))?,
-        )?;
+        )?
+        .with_trust(trust.clone());
         let policy = Value::Object(config.object("capability_policy"));
         let adapters = AdapterManager::new(registry.clone(), policy);
         let coordinator_id = config.string("coordinator.id", "").trim().to_owned();
@@ -140,7 +172,7 @@ impl Runtime {
         let coordinator_priority = i32::try_from(config.u64("coordinator.priority", 100))
             .context("coordinator.priority exceeds the supported range")?;
 
-        let model_registry = ModelRegistry::default();
+        let model_registry = ModelRegistry::with_trust(trust);
         let tiers = model_tiers(&config);
         let llm = LlmService::new(
             model_registry.clone(),
@@ -148,11 +180,6 @@ impl Runtime {
             node_server.clone(),
             bus.clone(),
         );
-        let jobs = crate::jobs::JobStore::open(
-            db_path.as_ref(),
-            config.u64("jobs.max_count", 500) as usize,
-            config.u64("jobs.max_bytes", 64 * 1024 * 1024) as usize,
-        )?;
         let engine = TaskEngine::with_store(bus.clone(), jobs);
         let dispatcher = Dispatcher::new(
             registry.clone(),
@@ -213,6 +240,7 @@ impl Runtime {
         );
 
         let runtime = Arc::new(Self {
+            model_states: Default::default(),
             automation_timers: crate::automation_timer::TimerManager::new(&config)?,
             setup_model_checks: crate::setup_model_check::Manager::new(&config)?,
             config,
@@ -372,6 +400,275 @@ impl Runtime {
         result["runtime_id"] = json!(self.instance_id);
         result["admission"] = self.registry.admission_snapshot();
         Ok(result)
+    }
+
+    /// Local owner node trust. Placement only: grants and node records are unchanged.
+    pub async fn nodes_command(&self, request: crate::node_trust::NodesRequest) -> Result<Value> {
+        use crate::node_trust::{NodesCommand, Reason, Trust};
+        if request.schema_version != 1 || request.expected_runtime_id != self.instance_id {
+            bail!("node trust command schema or runtime does not match")
+        }
+        request.command.validate()?;
+        let changed = match &request.command {
+            NodesCommand::Show {} => false,
+            NodesCommand::Trust { node, owned, .. } => {
+                let trust = if *owned {
+                    Trust::OwnerControlled
+                } else {
+                    Trust::Borrowed
+                };
+                let change = self.engine.store.node_trust_set(
+                    node,
+                    trust,
+                    Reason::OwnerCommand,
+                    eefn::protocol::now_ms(),
+                )?;
+                self.registry.node_trust().record(node, trust);
+                change.is_some()
+            }
+        };
+        let connected = self
+            .node_server
+            .connected_nodes()
+            .await
+            .into_keys()
+            .collect::<std::collections::BTreeSet<_>>();
+        Ok(crate::node_trust::report(
+            &self.instance_id,
+            self.registry.node_trust(),
+            &connected,
+            &self.engine.store.node_trust_changes(50)?,
+            changed,
+        ))
+    }
+
+    /// Owner-only standing grant commands from the local loopback API.
+    pub async fn standing_grants_command(
+        &self,
+        request: crate::standing_grants::StandingGrantsRequest,
+    ) -> Result<Value> {
+        use crate::standing_grants::{StandingGrant, StandingGrantsCommand as C};
+        if request.schema_version != 1 || request.expected_runtime_id != self.instance_id {
+            bail!("standing grant command schema or runtime does not match")
+        }
+        request.command.validate()?;
+        let store = &self.engine.store;
+        let now = eefn::protocol::now_ms();
+        let changed = match &request.command {
+            C::Show {} => false,
+            C::Add {
+                principal,
+                class,
+                node,
+                hours,
+                max_runs,
+            } => {
+                if store
+                    .principal_get(principal)?
+                    .is_none_or(|p| p.state == crate::principals::State::Revoked)
+                {
+                    bail!("Standing grants need an existing, unrevoked principal")
+                }
+                store.standing_grant_add(&StandingGrant {
+                    grant_id: uuid::Uuid::new_v4().to_string(),
+                    principal_id: principal.clone(),
+                    class: *class,
+                    node_id: node.clone(),
+                    created_ms: now,
+                    expires_ms: now + hours * 3_600_000,
+                    max_runs: *max_runs,
+                    runs: 0,
+                    revoked_ms: None,
+                })?;
+                true
+            }
+            C::Revoke { id } => store.grant_revoke(id, now)?,
+            C::Auto { enable, .. } => {
+                let (settings, _) = store.standing_grants()?;
+                let safe = settings.safe.into_iter().collect::<Vec<_>>();
+                store.auto_grant_settings_set(*enable, &safe, now)?
+            }
+            C::SafeList { classes, .. } => {
+                let (settings, _) = store.standing_grants()?;
+                store.auto_grant_settings_set(settings.enabled, classes, now)?
+            }
+        };
+        // Withdraw the approval of every plan whose auto-grant stopped holding
+        // and that has not started, by cancelling it like the owner's Stop.
+        let mut withdrawn = Vec::new();
+        if changed {
+            for plan_id in store.auto_grant_unheld_plans(now)? {
+                let Ok(plan) = store.get(&plan_id) else {
+                    continue;
+                };
+                if plan.execution.is_some() || plan.status != crate::task::PlanStatus::Approved {
+                    continue;
+                }
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                match self.engine.cancel_before(&plan_id, None, deadline).await {
+                    Ok(_) => withdrawn.push(plan_id),
+                    Err(error) => tracing::warn!(
+                        plan_id,
+                        %error,
+                        "Could not withdraw an auto-granted plan; execution still refuses it"
+                    ),
+                }
+            }
+        }
+        if changed {
+            self.bus
+                .publish(
+                    "grant.changed",
+                    json!({"command":request.command,"changed_ms":now}),
+                )
+                .await;
+        }
+        let (settings, grants) = store.standing_grants()?;
+        let mut report = crate::standing_grants::report(
+            &self.instance_id,
+            &settings,
+            &grants,
+            &store.auto_grants_recent(50)?,
+            now,
+        );
+        report["changed"] = json!(changed);
+        report["withdrawn_plans"] = json!(withdrawn);
+        Ok(report)
+    }
+
+    /// After a principal's request saved a plan: approve that one plan when a
+    /// standing grant or the enabled safe list covers every part. Any doubt
+    /// leaves the plan waiting for the owner. The journal entry is written
+    /// before the approval, so an approval never stands without it.
+    async fn consider_auto_grant(
+        &self,
+        accepted: &crate::principals::Accepted,
+        reply: &Value,
+    ) -> Value {
+        self.auto_grant(accepted, reply).await.unwrap_or_else(
+            |error| json!({"granted":false,"reason":format!("Not auto-granted: {error}")}),
+        )
+    }
+
+    async fn auto_grant(
+        &self,
+        accepted: &crate::principals::Accepted,
+        reply: &Value,
+    ) -> Result<Value> {
+        use crate::standing_grants::{AutoGrant, Decision, Part};
+        {
+            let plan_id = reply["plan"]["id"]
+                .as_str()
+                .context("No saved plan in the reply")?;
+            let plan = self.engine.store.get(plan_id)?;
+            if plan.status != crate::task::PlanStatus::AwaitingApproval || plan.approval.is_some() {
+                return Ok(
+                    json!({"granted":false,"reason":"The plan is not waiting for approval"}),
+                );
+            }
+            let planning = plan
+                .planning
+                .as_ref()
+                .context("The plan has no compiled source")?;
+            let trust = self.registry.node_trust();
+            let parts = plan
+                .tasks
+                .iter()
+                .zip(&planning.bindings)
+                .map(|(task, binding)| Part {
+                    capability: task.capability.clone(),
+                    node_id: binding.node_id.clone(),
+                    owner_controlled: trust.is_enforced()
+                        && trust.effective(&binding.node_id)
+                            == (
+                                crate::node_trust::Trust::OwnerControlled,
+                                crate::node_trust::Source::Recorded,
+                            ),
+                })
+                .collect::<Vec<_>>();
+            let now = eefn::protocol::now_ms();
+            let (settings, grants) = self.engine.store.standing_grants()?;
+            let (basis, classes, expires_ms) = match crate::standing_grants::decide(
+                &accepted.principal_id,
+                &parts,
+                &grants,
+                &settings,
+                now,
+            ) {
+                Decision::Ask(reason) => return Ok(json!({"granted":false,"reason":reason})),
+                Decision::Grant {
+                    basis,
+                    classes,
+                    expires_ms,
+                } => (basis, classes, expires_ms),
+            };
+            let valid_for_ms = expires_ms.saturating_sub(now);
+            if valid_for_ms < crate::standing_grants::AUTO_MAX_EXECUTION_MS {
+                return Ok(
+                    json!({"granted":false,"reason":"The grant expires too soon to run anything"}),
+                );
+            }
+            let record = AutoGrant {
+                auto_grant_id: uuid::Uuid::new_v4().to_string(),
+                principal_id: accepted.principal_id.clone(),
+                plan_id: plan_id.into(),
+                basis,
+                classes,
+                approval_operation_id: uuid::Uuid::new_v4().to_string(),
+                granted_ms: now,
+                expires_ms: now + valid_for_ms,
+                revoked_ms: None,
+            };
+            self.engine.store.auto_grant_record(&record)?;
+            let approve = crate::request_planning::PlanningCommand::Approve {
+                id: plan.plan_id.clone(),
+                expected_revision: plan.revision,
+                operation_id: record.approval_operation_id.clone(),
+                plan_sha256: planning.plan_sha256.clone(),
+                valid_for_ms,
+                limits: eefn::grants::GrantLimits {
+                    max_execution_ms: crate::standing_grants::AUTO_MAX_EXECUTION_MS,
+                    max_result_bytes: crate::standing_grants::AUTO_MAX_RESULT_BYTES,
+                },
+            };
+            if let Err(error) = self
+                .planning_command(crate::request_planning::PlanningRequest {
+                    schema_version: 1,
+                    expected_runtime_id: self.instance_id.clone(),
+                    command: approve,
+                })
+                .await
+            {
+                // A left-over row only ever refuses execution, never allows it.
+                let _ = self.engine.store.auto_grant_withdraw(&record.auto_grant_id);
+                return Err(error);
+            }
+            let approved = self.engine.store.get(plan_id)?;
+            let approval = approved
+                .approval
+                .as_ref()
+                .filter(|a| a.operation_id == record.approval_operation_id)
+                .context("Approval was not retained")?;
+            self.bus.publish("grant.auto", json!(record)).await;
+            Ok(json!({"granted":true,"auto_grant":record,
+                "approval_sha256":approval.approval_sha256,"revision":approved.revision}))
+        }
+    }
+
+    /// Owner-only principal commands from the local loopback API.
+    pub fn principals_command(
+        &self,
+        request: crate::principals::PrincipalsRequest,
+    ) -> Result<Value> {
+        if request.schema_version != 1 || request.expected_runtime_id != self.instance_id {
+            bail!("principal command schema or runtime does not match")
+        }
+        crate::principals::command(
+            &self.engine.store,
+            &self.instance_id,
+            &request.command,
+            eefn::protocol::now_ms(),
+        )
     }
 
     pub fn scheduling_status(&self) -> Result<Value> {
@@ -634,6 +931,37 @@ impl Runtime {
                     publish_registration,
                 )
                 .await;
+        self.on_model_state(node_id, &message, publish_registration)
+            .await;
+    }
+
+    /// Record a node's live model state and publish `model.state` when it
+    /// changed. Snapshots older than the last one of the session are ignored.
+    async fn on_model_state(&self, node_id: &str, message: &Value, publish: bool) {
+        let snapshot = match eefn::model_state::Snapshot::from_registration(message) {
+            None => return,
+            Some(Ok(snapshot)) => snapshot,
+            Some(Err(error)) => {
+                warn!(%error, node_id, "invalid model state ignored");
+                return;
+            }
+        };
+        // The gateway marks refreshes on the same session; anything else
+        // (a new session or a state repair) starts a new sequence.
+        let new_session = message["gateway_registration_refresh"] != true;
+        let outcome =
+            self.model_states
+                .lock()
+                .expect("model states")
+                .apply(node_id, &snapshot, new_session);
+        if publish && outcome == eefn::model_state::Outcome::Changed {
+            self.bus
+                .publish(
+                    "model.state",
+                    json!({"node_id":node_id,"seq":snapshot.seq,"models":snapshot.models}),
+                )
+                .await;
+        }
     }
 
     async fn publish_or_observe_node(&self, topic: &str, data: Value, publish: bool) {
@@ -692,6 +1020,19 @@ impl Runtime {
             });
         self.model_registry
             .update_heartbeat(node_id, combined, memory);
+        // A node that sends no activity (0.4 nodes) is never treated as busy.
+        let activity = message
+            .get("local_activity")
+            .and_then(eefn::local_activity::LocalActivity::from_value)
+            .unwrap_or_else(eefn::local_activity::LocalActivity::idle);
+        if self.registry.node_trust().set_activity(node_id, &activity) {
+            self.publish_or_observe_node(
+                "node.local_activity",
+                json!({"node_id": node_id, "busy": activity.busy, "reasons": activity.reasons}),
+                publish,
+            )
+            .await;
+        }
         self.publish_or_observe_node(
             "node.updated",
             json!({"node_id": node_id, "load": combined, "latency_ms": collection_ms,
@@ -702,6 +1043,11 @@ impl Runtime {
     }
 
     async fn on_node_down(&self, node_id: &str, publish: bool) {
+        self.registry.node_trust().clear_activity(node_id);
+        self.model_states
+            .lock()
+            .expect("model states")
+            .remove(node_id);
         self.registry.unregister_node(node_id);
         self.model_registry.remove_node(node_id);
         self.publish_or_observe_node("node.disconnected", json!({"node_id": node_id}), publish)
@@ -786,7 +1132,75 @@ impl Runtime {
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("message");
-        let result = match kind {
+        // A principal signature is checked before anything else; a refused
+        // one stops the submission. It adds who asked, never permission.
+        let credential_transport = message["credential_transport"] == true;
+        let principal = crate::principals::verify_submission(
+            &self.engine.store,
+            &message,
+            &node_id,
+            credential_transport,
+            eefn::protocol::now_ms(),
+        );
+        let result = match (kind, principal) {
+            (_, Err(error)) => Err(error),
+            (eefn::principal::ENROLL_KIND, Ok(Some(_))) => Err(anyhow::anyhow!(
+                "Principal enrollment is never signed by a principal"
+            )),
+            (_, Ok(accepted)) => {
+                if let Some(accepted) = &accepted {
+                    self.bus.publish("principal.request", json!(accepted)).await;
+                }
+                // Boxed: these futures are large, and inlining them grows every
+                // caller's state machine.
+                let result = Box::pin(self.submission_result(
+                    kind,
+                    &message,
+                    &node_id,
+                    &context,
+                    credential_transport,
+                ))
+                .await;
+                match (result, &accepted) {
+                    (Ok(mut value), Some(accepted)) if kind == "requests.concrete" => {
+                        value["auto_grant"] =
+                            Box::pin(self.consider_auto_grant(accepted, &value)).await;
+                        Ok(value)
+                    }
+                    (result, _) => result,
+                }
+            }
+        };
+        let Some(response) = origin_submission_reply(&id, result) else {
+            warn!(%node_id, %id, "Request persistence outcome unconfirmed; origin must inspect its original receipt; no refusal or replay sent");
+            return;
+        };
+        if let Err(error) = self
+            .node_server
+            .send_submission_reply(&message, response)
+            .await
+        {
+            warn!(%node_id, %error, "could not return submission result to originating node");
+        }
+    }
+
+    async fn submission_result(
+        &self,
+        kind: &str,
+        message: &Value,
+        node_id: &str,
+        context: &eefn::context::RequestContext,
+        credential_transport: bool,
+    ) -> Result<Value> {
+        let context = context.clone();
+        match kind {
+            eefn::principal::ENROLL_KIND => crate::principals::enroll(
+                &self.engine.store,
+                node_id,
+                credential_transport,
+                &message["payload"],
+                eefn::protocol::now_ms(),
+            ),
             "automations.command" => {
                 match serde_json::from_value::<eefn::automation::AutomationCommand>(
                     message["payload"].clone(),
@@ -1143,17 +1557,6 @@ impl Runtime {
                     .job_request(kind, message["payload"].clone(), Some(context))
             }
             kind => Err(anyhow::anyhow!("unsupported submission kind '{kind}'")),
-        };
-        let Some(response) = origin_submission_reply(&id, result) else {
-            warn!(%node_id, %id, "Request persistence outcome unconfirmed; origin must inspect its original receipt; no refusal or replay sent");
-            return;
-        };
-        if let Err(error) = self
-            .node_server
-            .send_submission_reply(&message, response)
-            .await
-        {
-            warn!(%node_id, %error, "could not return submission result to originating node");
         }
     }
 
@@ -1311,6 +1714,52 @@ pub(crate) fn validate_secret(psk: &str) -> Result<()> {
         bail!("set EEF_NODE_PSK to a non-placeholder secret of at least 12 characters")
     }
     Ok(())
+}
+
+/// Publish committed job changes as `job.updated` / `job.removed`, and
+/// approval changes as `approval.recorded` / `approval.cleared`. Payloads carry
+/// identity and state only. Missed changes are announced so clients reread.
+fn forward_job_changes(
+    mut changes: tokio::sync::broadcast::Receiver<crate::jobs::JobChange>,
+    bus: EventBus,
+) {
+    tokio::spawn(async move {
+        loop {
+            match changes.recv().await {
+                Ok(change) => {
+                    let topic = if change.removed {
+                        "job.removed"
+                    } else {
+                        "job.updated"
+                    };
+                    let approval = change.approval_changed.then(|| {
+                        (
+                            if change.approval_sha256.is_some() {
+                                "approval.recorded"
+                            } else {
+                                "approval.cleared"
+                            },
+                            json!({"job_id":change.job_id,"revision":change.revision,
+                                "approval_sha256":change.approval_sha256}),
+                        )
+                    });
+                    bus.publish(topic, json!(change)).await;
+                    if let Some((topic, data)) = approval {
+                        bus.publish(topic, data).await;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                    bus.publish(
+                        "job.changes_missed",
+                        json!({"missed":missed,
+                        "note":"Some job changes were not published; read the job list again."}),
+                    )
+                    .await;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
 }
 
 fn firmware_repository(config: &Config, layout: &eefn::runtime_layout::RuntimeLayout) -> PathBuf {

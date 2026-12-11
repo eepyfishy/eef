@@ -88,6 +88,13 @@ try{
   assert.equal((await fetch(node+'/')).status,404);assert.equal((await nodeConnection('show')).success,true);
   await until(async()=>(await inventory()).nodes[0]?.models.length===2,'reconnect with browser disabled');
  }
+ if(!legacyNode){
+  // Live model state (offered by this coordinator): Ollama models are observed, not owned.
+  let state;await until(async()=>{state=(await json(eef+'/api/logs?limit=500')).logs.filter(e=>e.topic==='model.state'&&e.data.node_id===id).at(-1);return state?.data.models.length===2;},'model state pushed by the eef node');
+  assert(state.data.seq>=1);assert(state.data.models.every(m=>m.backend==='ollama'&&m.ownership==='observed_not_owned'));
+  assert.deepEqual(state.data.models.map(m=>m.model_id).sort(),['fixture-text','fixture-vision']);
+  console.log('Model state: '+state.data.models.length+' Ollama models pushed as observed_not_owned, seq '+state.data.seq);
+ }
  const models=(await inventory()).nodes[0].models;
  assert(models.every(m=>m.metadata_source===(legacyNode?'legacy_registration':'model_metadata_v1')&&m.lifecycle===null&&m.resource_estimates.ram_mb===null));
  assert.deepEqual(models.find(m=>m.instance.model_id==='fixture-vision').capabilities,['llm.infer','vlm.analyze']);
@@ -106,7 +113,7 @@ try{
  if(!legacyNode){
   const coordinator=async args=>{const c=launch('eef',['--config',eefConfig,'--json',...args]),timer=setTimeout(()=>c.kill(),30000);try{const r=await c.result;assert.equal(r.code,0,r.out+r.err);return JSON.parse(r.out);}finally{clearTimeout(timer);}};
   const privateFile=join(scratch,'PRIVATE-pair.json');
-  await writeFile(privateFile,JSON.stringify(await coordinator(['credentials','provision','--node',id,'--address',`127.0.0.1:${nodePort}`])));
+  await coordinator(['nodes','trust','--node',id,'--owned']);await writeFile(privateFile,JSON.stringify(await coordinator(['credentials','provision','--node',id,'--address',`127.0.0.1:${nodePort}`])));
   await coordinator(['credentials','legacy','--allow','false']);
   const old=(await json(eef+'/api/diagnostics')).runtime_id;await coordinator(['restart']);
   await until(async()=>(await json(eef+'/api/diagnostics')).runtime_id!==old,'coordinator TLS restart');
@@ -114,6 +121,18 @@ try{
   const paired=await pairing.result;assert.equal(paired.code,0,paired.out+paired.err);
   await until(async()=>(await json(node+'/api/status')).execution_grants.available&&(await inventory()).nodes[0]?.models.length===2,'pinned grant session');
   reviewed=reviewedFixture(eef,node,id);
+  // Role-based picking per part: the reason is part of the reviewed plan.
+  const selection=async(input,basis)=>{const saved=await reviewed.save(input,'role pick');const plan=(await coordinator(['requests','inspect',saved.id])).plan;
+   const [chosen,...rest]=plan.planning.selections;assert.equal(rest.length,0);assert.equal(chosen.task_id,plan.tasks[0].task_id);assert.equal(chosen.basis,basis);
+   assert(chosen.candidates>=1);assert.match(chosen.note,/fixture-text|fixture-vision/);await reviewed.cleanup(saved.id);return chosen;};
+  await selection({template:'generate_text',params:{model_id:'fixture-text',prompt:'role pick'},constraints:{backend:'ollama',node_id:id}},'requested_model');
+  await selection({template:'generate_text',params:{prompt:'role pick'},constraints:{backend:'ollama',node_id:id}},'best_available');
+  const unplannable=await fetch(node+'/api/commands/requests/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({schema_version:1,expected_node_id:id,command:{operation_id:randomUUID(),
+   request:{schema_version:1,original_text:'role pick',title:'Role refusal',input:{schema_version:1,template:'generate_text',params:{prompt:'role pick'},constraints:{node_id:id,model_role:'no_such_role'}}}}})});
+  const refusedText=JSON.stringify(await unplannable.json());assert.match(refusedText,/No eligible model for part .* needs a model with role no_such_role/,refusedText);
+  // The refused request stays as a saved review without a plan; remove it.
+  for(const job of (await nodeJobs(['list'])).data.jobs){const jobId=job.id??job.plan_id;assert(jobId,JSON.stringify(job));assert.notEqual(job.status,'awaiting_approval','a refused request is never awaiting approval');await reviewed.cleanup(jobId);}
+  console.log('Model roles: reasons recorded per part; an unmatched role is refused clearly');
  }
  const infer=async(prompt='protocol fixture',limits)=>{
   const plan=await reviewed.save({template:'generate_text',params:{model_id:'fixture-text',prompt},constraints:{backend:'ollama',node_id:id}},prompt);

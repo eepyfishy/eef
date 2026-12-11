@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eef.local/api/v1/schemas/assistant-status.json",
+  "title": "Assistant status",
+  "type": "object",
+  "required": [
+    "rules",
+    "firings"
+  ],
+  "properties": {
+    "rules": {
+      "type": "array"
+    },
+    "firings": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

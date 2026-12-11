@@ -114,6 +114,7 @@ impl CapabilityProvider {
 pub struct CapabilityRegistry {
     providers: Arc<RwLock<RegistryEntries>>,
     policy: Arc<crate::scheduling::SchedulingPolicy>,
+    trust: crate::node_trust::NodeTrust,
 }
 
 type ProviderKey = (String, String, String);
@@ -188,7 +189,19 @@ impl CapabilityRegistry {
         Ok(Self {
             providers: Default::default(),
             policy: Arc::new(policy),
+            trust: Default::default(),
         })
+    }
+
+    /// Skip borrowed nodes unless a request names them. Registries built
+    /// without this keep the previous behaviour.
+    pub fn with_trust(mut self, trust: crate::node_trust::NodeTrust) -> Self {
+        self.trust = trust;
+        self
+    }
+
+    pub fn node_trust(&self) -> &crate::node_trust::NodeTrust {
+        &self.trust
     }
 
     pub fn scheduling_policy(&self) -> &crate::scheduling::SchedulingPolicy {
@@ -223,6 +236,7 @@ impl CapabilityRegistry {
         state: &RegistryEntries,
         capability: &str,
         action: &str,
+        constraints: &Value,
     ) -> Vec<CapabilityProvider> {
         if self.policy.max_in_flight > 0
             && state.reservations.len() >= self.policy.max_in_flight as usize
@@ -243,6 +257,9 @@ impl CapabilityRegistry {
                     .unwrap_or(0);
                 p.healthy
                     && p.accepts(action)
+                    && self
+                        .trust
+                        .permits(&p.node_id, Some(p.node_name.as_str()), constraints)
                     && (limit == 0 || counts.get(&p.node_id).copied().unwrap_or(0) < limit as usize)
             })
             .cloned()
@@ -400,7 +417,7 @@ impl CapabilityRegistry {
     ) -> Option<CapabilityProvider> {
         let state = self.providers.read().expect("registry lock");
         select_provider(
-            self.eligible(&state, capability, action)
+            self.eligible(&state, capability, action, constraints)
                 .into_iter()
                 .filter(|p| permitted.is_none_or(|nodes| nodes.contains(&p.node_id)))
                 .collect(),
@@ -439,7 +456,7 @@ impl CapabilityRegistry {
             return None;
         }
         let mut providers = self.providers.write().expect("registry lock");
-        let candidates = self.eligible(&providers, capability, action);
+        let candidates = self.eligible(&providers, capability, action, constraints);
         let mut selected =
             select_provider(candidates, capability, constraints, context, &self.policy)?;
         let root_key = provider_key(&selected);
@@ -450,7 +467,7 @@ impl CapabilityRegistry {
                 return None;
             }
             let candidate = select_provider(
-                self.eligible(&providers, capability, action),
+                self.eligible(&providers, capability, action, constraints),
                 capability,
                 constraints,
                 context,
@@ -772,6 +789,61 @@ mod tests {
             .unwrap();
         assert_eq!(selected.node_id, "idle");
         assert_eq!(selected.latency_ms, 1000.0);
+    }
+
+    #[test]
+    fn borrowed_nodes_run_only_work_that_names_them() {
+        let trust = crate::node_trust::NodeTrust::enforced(
+            BTreeMap::from([
+                ("lent".to_string(), crate::node_trust::Trust::Borrowed),
+                (
+                    "mine".to_string(),
+                    crate::node_trust::Trust::OwnerControlled,
+                ),
+            ]),
+            ["paired-later".to_string()],
+        );
+        let registry = CapabilityRegistry::default().with_trust(trust.clone());
+        for (node, priority) in [("lent", 100), ("paired-later", 90), ("mine", 0)] {
+            let mut provider = CapabilityProvider::local("system.info", "run", json!({}));
+            provider.node_id = node.into();
+            provider.node_name = format!("{node}-pc");
+            provider.priority = priority;
+            registry.register(provider);
+        }
+        let best = |constraints: Value| {
+            registry
+                .find_best("system.info", "run", &constraints)
+                .map(|p| p.node_id)
+        };
+        // Borrowed nodes rank higher but are never picked on their own.
+        assert_eq!(best(json!({})).as_deref(), Some("mine"));
+        let reserved = registry
+            .reserve_best_with_context("system.info", "run", &json!({}), None)
+            .unwrap();
+        assert_eq!(reserved.provider().node_id, "mine");
+        drop(reserved);
+        // Naming the node, by ID or name, is the explicit request.
+        assert_eq!(best(json!({"node_id":"lent"})).as_deref(), Some("lent"));
+        assert_eq!(
+            best(json!({"node_name":"lent-pc"})).as_deref(),
+            Some("lent")
+        );
+        assert_eq!(
+            best(json!({"node_id":"paired-later"})).as_deref(),
+            Some("paired-later")
+        );
+        // With only borrowed nodes left, unnamed work finds nothing.
+        registry.unregister_node("mine");
+        assert_eq!(best(json!({})), None);
+        assert!(
+            registry
+                .reserve_best_with_context("system.info", "run", &json!({}), None)
+                .is_none()
+        );
+        // The owner marks a node: it becomes schedulable without a restart.
+        trust.record("paired-later", crate::node_trust::Trust::OwnerControlled);
+        assert_eq!(best(json!({})).as_deref(), Some("paired-later"));
     }
 
     #[test]

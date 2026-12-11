@@ -7,11 +7,15 @@ import {createServer} from 'node:http';
 import {randomUUID,randomBytes} from 'node:crypto';
 import {readLoopbackCoordinatorTemplate,coordinatorTemplatePorts} from './local-test-network.mjs';
 const root=resolve(import.meta.dirname,'..'),bin=resolve(process.env.EEF_TEST_BINARY_DIR||join(root,'target/debug'));
+// Mixed-version runs point one role at released binaries (tools/test-mixed-versions.mjs).
+const binaries={eef:resolve(process.env.EEF_TEST_EEF_BINARY_DIR||bin),eefn:resolve(process.env.EEF_TEST_EEFN_BINARY_DIR||bin)};
+// A 0.4 coordinator has no node trust; every node it pairs is schedulable.
+const nodeTrust=process.env.EEF_TEST_COORDINATOR_WITHOUT_NODE_TRUST!=='1';
 const scratch=await mkdtemp(join(root,'.validation','stored-results-')),children=[],used=new Set(),calls=[];
 const env={...process.env,APPDATA:join(scratch,'appdata'),LOCALAPPDATA:join(scratch,'localappdata'),EEF_NODE_PSK:'',EEF_DISCOVERY_DIR:join(scratch,'discovery'),
  HTTP_PROXY:'',HTTPS_PROXY:'',ALL_PROXY:'',http_proxy:'',https_proxy:'',all_proxy:'',NO_PROXY:'127.0.0.1,localhost,::1',no_proxy:'127.0.0.1,localhost,::1'};
 let phase='startup',inventory,passed=false;
-function launch(name,file,args,extra={}){const child=spawn(join(bin,name+'.exe'),['--config',file,...args],{cwd:root,env:{...env,...extra},windowsHide:true,stdio:['ignore','pipe','pipe']});
+function launch(name,file,args,extra={}){const child=spawn(join(binaries[name],name+'.exe'),['--config',file,...args],{cwd:root,env:{...env,...extra},windowsHide:true,stdio:['ignore','pipe','pipe']});
  let out='',err='';child.stdout.on('data',b=>out=(out+b).slice(-1048576));child.stderr.on('data',b=>err=(err+b).slice(-1048576));
  child.logs=()=>({out,err});child.result=new Promise((yes,no)=>{child.once('error',no);child.once('close',code=>yes({code,out,err}));});child.result.catch(()=>{});children.push(child);return child;}
 async function cli(name,file,args,success=true,plain=false){const child=launch(name,file,[...(plain?[]:['--json']),...args]),timer=setTimeout(()=>child.kill(),30000);
@@ -34,12 +38,28 @@ try{
    input_workflow:{prepare_on_input:false,resolve_on_answer:false,network_interpreter:false},update:{policy:'off'},dashboard:{enabled:true,ui_enabled:false,host:'127.0.0.1',port:apiPort},
    models:{provider:'llamacpp',ollama:{base_url:'http://127.0.0.1:'+inventoryPort,selected:[]},llamacpp:{slots:[]}}});
   await writeFile(file,JSON.stringify(value));const child=launch('eefn',file,['--no-ui']);await until(async()=>(await get(apiPort,'/api/status')).node_id===id,'standalone node');
-  const invitation=await owner(['credentials','provision','--node',id,'--address','127.0.0.1:'+gateway]),pairing=join(scratch,label+'-PRIVATE-pairing.json');await writeFile(pairing,JSON.stringify(invitation));nodes.push({id,file,port:apiPort,child,pairing});
+  const invitation=(nodeTrust&&await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address','127.0.0.1:'+gateway])),pairing=join(scratch,label+'-PRIVATE-pairing.json');await writeFile(pairing,JSON.stringify(invitation));nodes.push({id,file,port:apiPort,child,pairing});
  }
  const [origin,executor]=nodes,a=(args,success=true,plain=false)=>cli('eefn',origin.file,args,success,plain);
  await owner(['credentials','legacy','--allow','false']);await owner(['discovery','grant','--requester',origin.id,'--target',executor.id]);
  let runtime=(await owner(['diagnostics'])).runtime_id;await owner(['restart']);await until(async()=>(await owner(['diagnostics'])).runtime_id!==runtime,'credentials applied');
  for(const n of nodes){await cli('eefn',n.file,['connection','pair','--code-file',n.pairing]);await until(async()=>{const s=await get(n.port,'/api/status');return s.connection.state==='connected'&&s.connection.transport==='pinned_tls13';},'pinned connection');}
+ if(nodeTrust){
+  // eef nodes show/trust on a real coordinator, with nodes of either version.
+  const trust=async()=>Object.fromEntries((await owner(['nodes','show'])).nodes.map(n=>[n.node_id,n]));
+  const marked=await trust();
+  for(const n of nodes){
+   const {trust:value,source,connected}=marked[n.id];assert.deepEqual({value,source,connected},{value:'owner_controlled',source:'recorded',connected:true});
+   console.log(`Node trust: ${n.id} busy=${marked[n.id].busy} reasons=${JSON.stringify(marked[n.id].busy_reasons)}`);
+  }
+  const lent=await owner(['nodes','trust','--node',executor.id,'--borrowed']);assert.equal(lent.changed,true);
+  const change=lent.recent_changes.at(-1);assert.deepEqual([change.node_id,change.previous,change.trust,change.reason],[executor.id,'owner_controlled','borrowed','owner_command']);
+  assert.equal((await trust())[executor.id].schedulable,false);
+  assert.equal((await owner(['nodes','trust','--node',executor.id,'--borrowed'])).changed,false,'An unchanged mark is not journaled again');
+  assert.equal((await owner(['nodes','trust','--node',executor.id,'--owned'])).changed,true);
+  assert.equal((await trust())[executor.id].trust,'owner_controlled');
+  console.log('Node trust: marks are journaled with the previous value and apply without a restart');
+ }
  step('one-explicit-grant');
  const plan=(await a(['requests','submit','--text','Read the selected executor system information.','--template','system_info','--node',executor.id,'--operation-id',randomUUID()])).result.plan;
  const approval=await owner(['requests','approve',plan.id,'--revision',String(plan.revision),'--digest',plan.plan_sha256,'--valid-for-ms','300000','--max-execution-ms','10000','--max-result-bytes','65536','--operation-id',randomUUID()]);

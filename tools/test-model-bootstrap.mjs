@@ -62,7 +62,7 @@ try{
  const current=JSON.parse(pinned),withoutPolicy=value=>{const v=structuredClone(value);delete v.model_bootstrap;delete v.model_bootstrap_revision;return v;};
  assert.deepEqual(withoutPolicy(current),withoutPolicy(JSON.parse(before)),'only bootstrap preferences may change');
  await until(async()=>(await json(`http://127.0.0.1:${web}/api/diagnostics`)).initialized,'coordinator startup');
- const invitation=await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]);
+ const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]));
  await cli('eefn',['connection','pair-stdin'],true,false,JSON.stringify(invitation));
  let runtime=(await json(`http://127.0.0.1:${web}/api/diagnostics`)).runtime_id;await owner(['restart']);
  await until(async()=>(await json(`http://127.0.0.1:${web}/api/diagnostics`)).runtime_id!==runtime,'apply independent credentials');

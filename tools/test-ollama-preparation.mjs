@@ -81,7 +81,7 @@ try{
  assert.equal(cancelled.receipt.shared_service_effects_possible,true);assert.equal(cancelled.receipt.preparation,undefined);assert.equal(calls.length,before+1);
  operation=randomUUID();await prepare(operation);const timedOut=await terminal(operation,'failed');assert.equal(timedOut.receipt.shared_service_effects_possible,true);
  assert.equal(await readFile(configPath,'utf8'),savedBefore,'preparation does not write settings');
- mode='valid';const invitation=await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]);await local(['connection','pair-stdin'],true,JSON.stringify(invitation));
+ mode='valid';const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]));await local(['connection','pair-stdin'],true,JSON.stringify(invitation));
  const oldCoordinator=(await json(eef+'/api/diagnostics')).runtime_id;await owner(['restart']);await until(async()=>(await json(eef+'/api/diagnostics')).runtime_id!==oldCoordinator,'apply certificate pin');await local(['connection','resume']);
  await until(async()=>(await json(node+'/api/status')).execution_grants.available,'private connection');
  runtime=(await show()).runtime_id;

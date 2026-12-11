@@ -17,6 +17,8 @@ pub struct EventBus {
     sender: broadcast::Sender<Event>,
     history: Arc<RwLock<VecDeque<Event>>>,
     history_limit: usize,
+    /// Lasting changes are also written here, with sequence numbers.
+    log: Option<Arc<crate::event_log::EventLog>>,
 }
 
 impl EventBus {
@@ -26,7 +28,17 @@ impl EventBus {
             sender,
             history: Arc::new(RwLock::new(VecDeque::with_capacity(history_limit))),
             history_limit,
+            log: None,
         }
+    }
+
+    pub fn with_log(mut self, log: Arc<crate::event_log::EventLog>) -> Self {
+        self.log = Some(log);
+        self
+    }
+
+    pub fn log(&self) -> Option<&Arc<crate::event_log::EventLog>> {
+        self.log.as_ref()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -45,6 +57,15 @@ impl EventBus {
             history.pop_front();
         }
         drop(history);
+        if let Some(log) = self
+            .log
+            .as_ref()
+            .filter(|_| crate::event_log::durable(&event.topic))
+        {
+            if let Err(error) = log.append(&event) {
+                tracing::warn!(topic = %event.topic, "Event not written to the event log: {error:#}");
+            }
+        }
         let _ = self.sender.send(event);
     }
 
