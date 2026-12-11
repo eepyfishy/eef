@@ -426,6 +426,196 @@ impl Runtime {
         ))
     }
 
+    /// Owner-only standing grant commands from the local loopback API.
+    pub async fn standing_grants_command(
+        &self,
+        request: crate::standing_grants::StandingGrantsRequest,
+    ) -> Result<Value> {
+        use crate::standing_grants::{StandingGrant, StandingGrantsCommand as C};
+        if request.schema_version != 1 || request.expected_runtime_id != self.instance_id {
+            bail!("standing grant command schema or runtime does not match")
+        }
+        request.command.validate()?;
+        let store = &self.engine.store;
+        let now = eefn::protocol::now_ms();
+        let changed = match &request.command {
+            C::Show {} => false,
+            C::Add {
+                principal,
+                class,
+                node,
+                hours,
+                max_runs,
+            } => {
+                if store
+                    .principal_get(principal)?
+                    .is_none_or(|p| p.state == crate::principals::State::Revoked)
+                {
+                    bail!("Standing grants need an existing, unrevoked principal")
+                }
+                store.standing_grant_add(&StandingGrant {
+                    grant_id: uuid::Uuid::new_v4().to_string(),
+                    principal_id: principal.clone(),
+                    class: *class,
+                    node_id: node.clone(),
+                    created_ms: now,
+                    expires_ms: now + hours * 3_600_000,
+                    max_runs: *max_runs,
+                    runs: 0,
+                    revoked_ms: None,
+                })?;
+                true
+            }
+            C::Revoke { id } => store.grant_revoke(id, now)?,
+            C::Auto { enable, .. } => {
+                let (settings, _) = store.standing_grants()?;
+                let safe = settings.safe.into_iter().collect::<Vec<_>>();
+                store.auto_grant_settings_set(*enable, &safe, now)?
+            }
+            C::SafeList { classes, .. } => {
+                let (settings, _) = store.standing_grants()?;
+                store.auto_grant_settings_set(settings.enabled, classes, now)?
+            }
+        };
+        if changed {
+            self.bus
+                .publish(
+                    "grant.changed",
+                    json!({"command":request.command,"changed_ms":now}),
+                )
+                .await;
+        }
+        let (settings, grants) = store.standing_grants()?;
+        let mut report = crate::standing_grants::report(
+            &self.instance_id,
+            &settings,
+            &grants,
+            &store.auto_grants_recent(50)?,
+            now,
+        );
+        report["changed"] = json!(changed);
+        Ok(report)
+    }
+
+    /// After a principal's request saved a plan: approve that one plan when a
+    /// standing grant or the enabled safe list covers every part. Any doubt
+    /// leaves the plan waiting for the owner. The journal entry is written
+    /// before the approval, so an approval never stands without it.
+    async fn consider_auto_grant(
+        &self,
+        accepted: &crate::principals::Accepted,
+        reply: &Value,
+    ) -> Value {
+        self.auto_grant(accepted, reply).await.unwrap_or_else(
+            |error| json!({"granted":false,"reason":format!("Not auto-granted: {error}")}),
+        )
+    }
+
+    async fn auto_grant(
+        &self,
+        accepted: &crate::principals::Accepted,
+        reply: &Value,
+    ) -> Result<Value> {
+        use crate::standing_grants::{AutoGrant, Decision, Part};
+        {
+            let plan_id = reply["plan"]["id"]
+                .as_str()
+                .context("No saved plan in the reply")?;
+            let plan = self.engine.store.get(plan_id)?;
+            if plan.status != crate::task::PlanStatus::AwaitingApproval || plan.approval.is_some() {
+                return Ok(
+                    json!({"granted":false,"reason":"The plan is not waiting for approval"}),
+                );
+            }
+            let planning = plan
+                .planning
+                .as_ref()
+                .context("The plan has no compiled source")?;
+            let trust = self.registry.node_trust();
+            let parts = plan
+                .tasks
+                .iter()
+                .zip(&planning.bindings)
+                .map(|(task, binding)| Part {
+                    capability: task.capability.clone(),
+                    node_id: binding.node_id.clone(),
+                    owner_controlled: trust.is_enforced()
+                        && trust.effective(&binding.node_id)
+                            == (
+                                crate::node_trust::Trust::OwnerControlled,
+                                crate::node_trust::Source::Recorded,
+                            ),
+                })
+                .collect::<Vec<_>>();
+            let now = eefn::protocol::now_ms();
+            let (settings, grants) = self.engine.store.standing_grants()?;
+            let (basis, classes, expires_ms) = match crate::standing_grants::decide(
+                &accepted.principal_id,
+                &parts,
+                &grants,
+                &settings,
+                now,
+            ) {
+                Decision::Ask(reason) => return Ok(json!({"granted":false,"reason":reason})),
+                Decision::Grant {
+                    basis,
+                    classes,
+                    expires_ms,
+                } => (basis, classes, expires_ms),
+            };
+            let valid_for_ms = expires_ms.saturating_sub(now);
+            if valid_for_ms < crate::standing_grants::AUTO_MAX_EXECUTION_MS {
+                return Ok(
+                    json!({"granted":false,"reason":"The grant expires too soon to run anything"}),
+                );
+            }
+            let record = AutoGrant {
+                auto_grant_id: uuid::Uuid::new_v4().to_string(),
+                principal_id: accepted.principal_id.clone(),
+                plan_id: plan_id.into(),
+                basis,
+                classes,
+                approval_operation_id: uuid::Uuid::new_v4().to_string(),
+                granted_ms: now,
+                expires_ms: now + valid_for_ms,
+                revoked_ms: None,
+            };
+            self.engine.store.auto_grant_record(&record)?;
+            let approve = crate::request_planning::PlanningCommand::Approve {
+                id: plan.plan_id.clone(),
+                expected_revision: plan.revision,
+                operation_id: record.approval_operation_id.clone(),
+                plan_sha256: planning.plan_sha256.clone(),
+                valid_for_ms,
+                limits: eefn::grants::GrantLimits {
+                    max_execution_ms: crate::standing_grants::AUTO_MAX_EXECUTION_MS,
+                    max_result_bytes: crate::standing_grants::AUTO_MAX_RESULT_BYTES,
+                },
+            };
+            if let Err(error) = self
+                .planning_command(crate::request_planning::PlanningRequest {
+                    schema_version: 1,
+                    expected_runtime_id: self.instance_id.clone(),
+                    command: approve,
+                })
+                .await
+            {
+                // A left-over row only ever refuses execution, never allows it.
+                let _ = self.engine.store.auto_grant_withdraw(&record.auto_grant_id);
+                return Err(error);
+            }
+            let approved = self.engine.store.get(plan_id)?;
+            let approval = approved
+                .approval
+                .as_ref()
+                .filter(|a| a.operation_id == record.approval_operation_id)
+                .context("Approval was not retained")?;
+            self.bus.publish("grant.auto", json!(record)).await;
+            Ok(json!({"granted":true,"auto_grant":record,
+                "approval_sha256":approval.approval_sha256,"revision":approved.revision}))
+        }
+    }
+
     /// Owner-only principal commands from the local loopback API.
     pub fn principals_command(
         &self,
@@ -886,8 +1076,16 @@ impl Runtime {
                 if let Some(accepted) = &accepted {
                     self.bus.publish("principal.request", json!(accepted)).await;
                 }
-                self.submission_result(kind, &message, &node_id, &context, credential_transport)
-                    .await
+                let result = self
+                    .submission_result(kind, &message, &node_id, &context, credential_transport)
+                    .await;
+                match (result, &accepted) {
+                    (Ok(mut value), Some(accepted)) if kind == "requests.concrete" => {
+                        value["auto_grant"] = self.consider_auto_grant(accepted, &value).await;
+                        Ok(value)
+                    }
+                    (result, _) => result,
+                }
             }
         };
         let Some(response) = origin_submission_reply(&id, result) else {

@@ -70,17 +70,56 @@ try{
  const inspected=(await owner(['requests','inspect',plan.id])).plan;assert(!['running','completed'].includes(inspected.status),'nothing ran without approval');
  const log=(await owner(['principals','show'])).recent_requests;
  assert.deepEqual(log.map(r=>[r.principal_id,r.node_id,r.kind,r.operation_id]),[[principal,origin.id,'requests.concrete',operation]]);
+ assert.equal(saved.auto_grant.granted,false,'auto-granting starts off');
+ step('standing-grants');
+ const sg=(args,success=true)=>owner(['standing-grants',...args],success);
+ const initial=await sg(['show']);assert.equal(initial.auto_grant.enabled,false);assert.deepEqual(initial.auto_grant.safe,['status_read','text_inference']);
+ const ask=async()=>a(['principals','request','--principal-id',principal,'--kind','requests.concrete','--payload',input,'--operation-id',randomUUID()]);
+ const run=async(granted,success=true)=>{const op=randomUUID();return a(['principals','request','--principal-id',principal,'--kind','requests.execute','--operation-id',op,'--payload',
+  JSON.stringify({id:granted.plan.id,expected_revision:granted.auto_grant.revision,operation_id:op,approval_sha256:granted.auto_grant.approval_sha256})],success);};
+ // Widening the safe list needs explicit confirmation; nothing a principal sends reaches these commands.
+ await sg(['safe-list','--classes','status_read,files'],false);
+ // A standing grant for this principal, class and eef node approves its plan even with auto-granting off.
+ const added=await sg(['add','--principal',principal,'--class','status_read','--node',executor.id,'--hours','1']);
+ const grantId=added.standing_grants.at(-1).grant_id;assert.equal(added.standing_grants.at(-1).active,true);
+ const byGrant=await ask();assert.equal(byGrant.auto_grant.granted,true,JSON.stringify(byGrant.auto_grant));assert.equal(byGrant.auto_grant.auto_grant.basis.kind,'standing_grant');
+ assert.equal((await owner(['requests','inspect',byGrant.plan.id])).plan.status,'approved');
+ await sg(['revoke','--id',grantId]);
+ await run(byGrant,false);
+ assert.notEqual((await owner(['requests','inspect',byGrant.plan.id])).plan.status,'completed','revoking stops a granted run that had not started');
+ assert.equal((await ask()).auto_grant.granted,false,'a revoked standing grant grants nothing');
+ // The safe list, once the owner turns auto-granting on.
+ await sg(['auto','--enable']);
+ const bySafe=await ask();assert.equal(bySafe.auto_grant.granted,true,JSON.stringify(bySafe.auto_grant));assert.equal(bySafe.auto_grant.auto_grant.basis.kind,'safe_list');
+ await run(bySafe);
+ let done;await until(async()=>{done=(await owner(['requests','inspect',bySafe.plan.id])).plan;return ['completed','failed','interrupted'].includes(done.status);},'auto-granted run');
+ assert.equal(done.status,'completed','an auto-granted safe request runs end to end');
+ // Borrowed eef nodes always ask.
+ await owner(['nodes','trust','--node',executor.id,'--borrowed']);
+ assert.match((await ask()).auto_grant.reason,/borrowed/);
+ await owner(['nodes','trust','--node',executor.id,'--owned']);
+ // Turning auto-granting off stops a granted run that had not started.
+ const pending=await ask();assert.equal(pending.auto_grant.granted,true);
+ await sg(['auto','--disable']);await run(pending,false);
+ assert.equal((await ask()).auto_grant.granted,false);
+ // Narrowing the safe list needs no confirmation and is honoured.
+ await sg(['auto','--enable']);await sg(['safe-list','--classes','text_inference']);
+ assert.match((await ask()).auto_grant.reason,/safe list/);
+ await sg(['safe-list','--classes','status_read,text_inference']);await sg(['auto','--disable']);
+ const shownGrants=await sg(['show']);assert(shownGrants.recent_auto_grants.length>=3);assert.equal(shownGrants.auto_grant.enabled,false);
+ const signedBefore=(await owner(['principals','show'])).recent_requests.length;
  step('wrong-node');
  await copyFile(join(scratch,'origin','principal-keys.json'),join(scratch,'executor','principal-keys.json'));
  await b(['principals','request','--principal-id',principal,'--kind','requests.concrete','--payload',input,'--operation-id',randomUUID()],false);
- assert.equal((await owner(['principals','show'])).recent_requests.length,1,'a copied key does not work on another eef node');
+ assert.equal((await owner(['principals','show'])).recent_requests.length,signedBefore,'a copied key does not work on another eef node');
  step('revoke');
  const revoked=await owner(['principals','revoke','--id',principal]);assert.equal(revoked.revoked.state,'revoked');
  await a(['principals','request','--principal-id',principal,'--kind','requests.concrete','--payload',input,'--operation-id',randomUUID()],false);
- assert.equal((await owner(['principals','show'])).recent_requests.length,1,'a revoked principal is refused');
+ assert.equal((await owner(['principals','show'])).recent_requests.length,signedBefore,'a revoked principal is refused');
  step('restart');
  const runtime2=(await owner(['diagnostics'])).runtime_id;await owner(['restart']);await until(async()=>(await owner(['diagnostics'])).runtime_id!==runtime2,'restart');
- const after=await owner(['principals','show']);assert.equal(after.principals[0].state,'revoked');assert.equal(after.recent_requests.length,1);
+ const after=await owner(['principals','show']);assert.equal(after.principals[0].state,'revoked');assert.equal(after.recent_requests.length,signedBefore);
+ assert.equal((await owner(['standing-grants','show'])).auto_grant.enabled,false,'settings survive a restart');
  await until(async()=>(await get(origin.port,'/api/status')).connection.state==='connected','origin reconnects');
  await a(['principals','request','--principal-id',principal,'--kind','requests.concrete','--payload',input,'--operation-id',randomUUID()],false);
  await writeFile(join(scratch,'PRIVATE-results.json'),JSON.stringify({principal,requests:after.recent_requests.length},null,2));passed=true;

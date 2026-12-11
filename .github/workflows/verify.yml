@@ -233,7 +233,7 @@ jobs:
           # them or claim those omitted suites, successful package repair, model quality,
           # installer/Defender/signing or physical two-PC acceptance.
           exit 0
-      - name: Principals and signed requests (synthetic; two paired eef nodes, no model)
+      - name: Principals, signed requests and standing grants (synthetic; two paired eef nodes, no model)
         if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
         shell: powershell
         run: |

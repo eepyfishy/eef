@@ -1203,6 +1203,15 @@ impl crate::Runtime {
         origin: Option<&str>,
     ) -> Result<Value> {
         command.validate()?;
+        // An auto-granted plan runs only while its grant still holds: revoking
+        // the grant or turning auto-granting off stops runs not yet started.
+        if let Some(reason) = self
+            .engine
+            .store
+            .auto_grant_execution_refusal(&command.id, eefn::protocol::now_ms())?
+        {
+            bail!("{reason}; nothing was started. Submit the request again for approval")
+        }
         // Only the initial historical snapshot is bounded here. Later finite
         // execution admission and runner retirement retain their own lifecycle.
         let p = self

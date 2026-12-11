@@ -174,6 +174,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             get(principals_status).post(principals_command),
         )
         .route(
+            "/api/commands/standing-grants",
+            get(standing_grants_status).post(standing_grants_command),
+        )
+        .route(
             "/api/commands/setup/enrollment",
             get(enrollment_status)
                 .post(enrollment_prepare)
@@ -759,6 +763,23 @@ async fn principals_command(
     Json(request): Json<crate::principals::PrincipalsRequest>,
 ) -> ApiResult<Value> {
     Ok(Json(runtime.principals_command(request)?))
+}
+async fn standing_grants_status(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    Ok(Json(
+        runtime
+            .standing_grants_command(crate::standing_grants::StandingGrantsRequest {
+                schema_version: 1,
+                expected_runtime_id: runtime.runtime_id().to_owned(),
+                command: crate::standing_grants::StandingGrantsCommand::Show {},
+            })
+            .await?,
+    ))
+}
+async fn standing_grants_command(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<crate::standing_grants::StandingGrantsRequest>,
+) -> ApiResult<Value> {
+    Ok(Json(runtime.standing_grants_command(request).await?))
 }
 async fn credential_command(
     State(runtime): State<Arc<Runtime>>,

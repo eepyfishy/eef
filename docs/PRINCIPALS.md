@@ -56,6 +56,8 @@ anything.
 
 ## Compatibility
 
+Standing grants and the safe auto-grant list are in [STANDING-GRANTS.md](STANDING-GRANTS.md).
+
 A 0.4 coordinator ignores the signature and treats the request as an ordinary
 request from that eef node, which still needs approval. Principals and their
 request log are additive tables in the existing job journal.

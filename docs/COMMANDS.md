@@ -2580,3 +2580,10 @@ the coordinator, and `eefn principals show|enroll --principal-id <id> --code <co
 --principal-id <id> --kind <kind> --payload <json>` on the bound eef node. A
 principal identifies which automation asked; it grants nothing. See
 [PRINCIPALS.md](PRINCIPALS.md).
+
+## v0.5 (validation branch): standing grants
+
+`eef standing-grants show|add|revoke|auto|safe-list` let a principal's plans be
+approved without asking each time, by a standing grant for one class or by the
+safe list once auto-granting is on (it starts off). See
+[STANDING-GRANTS.md](STANDING-GRANTS.md).

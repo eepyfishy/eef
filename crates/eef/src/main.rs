@@ -100,6 +100,11 @@ enum Command {
         #[command(subcommand)]
         command: eef::node_trust::NodesCommand,
     },
+    /// Standing grants and the safe auto-grant list for principals (auto-granting starts off).
+    StandingGrants {
+        #[command(subcommand)]
+        command: eef::standing_grants::StandingGrantsCommand,
+    },
     /// Principals: owner-created automation identities, each bound to one eef node.
     Principals {
         #[command(subcommand)]
@@ -2935,6 +2940,42 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             {
                 bail!(
                     "node trust outcome unconfirmed; inspect eef nodes show before retrying. No retry was attempted"
+                )
+            }
+            return Ok(result);
+        }
+        Command::StandingGrants { command } => {
+            command.validate()?;
+            let response = client
+                .get(format!("{base}/api/commands/standing-grants"))
+                .send()
+                .await?;
+            let state = command_response(response).await?;
+            if state["report_type"] != "coordinator_standing_grants" {
+                bail!("coordinator returned an invalid standing grants report")
+            }
+            if matches!(
+                command,
+                eef::standing_grants::StandingGrantsCommand::Show {}
+            ) {
+                return Ok(state);
+            }
+            let runtime_id = state["runtime_id"]
+                .as_str()
+                .context("coordinator returned no runtime ID")?;
+            let response = client
+                .post(format!("{base}/api/commands/standing-grants"))
+                .json(
+                    &json!({"schema_version":1,"expected_runtime_id":runtime_id,"command":command}),
+                )
+                .send()
+                .await?;
+            let result = command_response(response).await?;
+            if result["report_type"] != "coordinator_standing_grants"
+                || result["runtime_id"] != runtime_id
+            {
+                bail!(
+                    "standing grant outcome unconfirmed; inspect eef standing-grants show before retrying. No retry was attempted"
                 )
             }
             return Ok(result);

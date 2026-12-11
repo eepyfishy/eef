@@ -51,6 +51,8 @@ mod node_trust_store;
 mod principal_store;
 #[path = "setup_model_check_store.rs"]
 mod setup_model_checks;
+#[path = "standing_grant_store.rs"]
+mod standing_grant_store;
 
 // Logical quota headroom, not a promise that the physical disk cannot fill.
 const RECOVERY_RESERVE: usize = 4096;
@@ -310,6 +312,7 @@ impl JobStore {
         interpreter_allowances::initialize(&connection)?;
         node_trust_store::initialize(&connection)?;
         principal_store::initialize(&connection)?;
+        standing_grant_store::initialize(&connection)?;
         let columns = connection
             .prepare("PRAGMA table_info(durable_jobs)")?
             .query_map([], |r| r.get::<_, String>(1))?
