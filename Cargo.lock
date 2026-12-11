@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "eef"
-version = "0.4.1"
+version = "0.5.0-alpha.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "eef-installer-stub"
-version = "0.4.1"
+version = "0.5.0-alpha.1"
 dependencies = [
  "anyhow",
  "fs2",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "eef-tray"
-version = "0.4.1"
+version = "0.5.0-alpha.1"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -522,7 +522,7 @@ dependencies = [
 
 [[package]]
 name = "eefn"
-version = "0.4.1"
+version = "0.5.0-alpha.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
