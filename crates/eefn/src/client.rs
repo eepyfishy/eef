@@ -636,28 +636,44 @@ impl NodeClient {
         };
         let capabilities = self.session_capabilities(&models, peer_advertisement.as_ref());
         self.status.lock().expect("status")["peer_transfer"] = json!(peer_advertisement);
+        // Live model state rides on registrations only when this coordinator
+        // offers it; older coordinators keep the plain registration.
+        let mut model_state = crate::model_state::Publisher::new(&reply);
+        let exact_lifecycles = || {
+            self.engine
+                .model_server
+                .as_ref()
+                .map(|server| server.exact_lifecycles())
+                .unwrap_or_default()
+        };
         {
+            let states = crate::model_state::states(&models, &exact_lifecycles());
             write_session_frame(
                 &self.crypto,
                 &writer,
                 &output_write_failed,
-                &self.registration(
-                    &self.config.node_id,
-                    if self.config.name.is_empty() {
-                        &self.config.node_id
-                    } else {
-                        &self.config.name
-                    },
-                    crate::VERSION,
-                    &capabilities,
-                    &specs,
-                    &models,
-                    receipt_offer.as_ref(),
-                    peer_advertisement.as_ref(),
+                &model_state.decorate(
+                    self.registration(
+                        &self.config.node_id,
+                        if self.config.name.is_empty() {
+                            &self.config.node_id
+                        } else {
+                            &self.config.name
+                        },
+                        crate::VERSION,
+                        &capabilities,
+                        &specs,
+                        &models,
+                        receipt_offer.as_ref(),
+                        peer_advertisement.as_ref(),
+                    ),
+                    states,
                 ),
             )
             .await?;
         }
+        let mut state_tick = tokio::time::interval(Duration::from_secs(2));
+        state_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         info!(host, port, node_id = %self.config.node_id, "node authenticated; registration sent");
         {
             let mut status = self.status.lock().expect("status");
@@ -776,6 +792,7 @@ impl NodeClient {
                             crate::VERSION,&capabilities,&specs,&models,receipt_offer.as_ref(),peer_advertisement.as_ref()));
                         if registration["workload_execution"]!=advertised_workload
                             || registration["workload_vision_execution"]!=advertised_vision {
+                            let registration=model_state.decorate(registration,crate::model_state::states(&models,&exact_lifecycles()));
                             write_session_frame(&self.crypto,&writer,&output_write_failed,&registration).await.context("source registration refresh failed")?;
                             advertised_workload=registration["workload_execution"].clone();
                             advertised_vision=registration["workload_vision_execution"].clone();
@@ -796,10 +813,12 @@ impl NodeClient {
                         let mut updated = models.iter().filter(|m| m["backend"] != "llamacpp")
                             .cloned().collect::<Vec<_>>();
                         if let Some(server) = &self.engine.model_server { updated.extend(server.models()?); }
-                        if updated == models { continue; }
+                        let states = crate::model_state::states(&updated, &exact_lifecycles());
+                        if updated == models && !model_state.changed(&states) { continue; }
                         let capabilities = self.session_capabilities(&updated, peer_advertisement.as_ref());
                         let registration = source_readiness.decorate(self.registration(&self.config.node_id, &self.config.name,
                             crate::VERSION, &capabilities, &specs, &updated, receipt_offer.as_ref(), peer_advertisement.as_ref()));
+                        let registration = model_state.decorate(registration, states);
                         write_session_frame(&self.crypto,&writer,&output_write_failed,&registration)
                             .await.context("model registration refresh failed")?;
                         models = updated;
@@ -823,6 +842,7 @@ impl NodeClient {
                             if self.config.name.is_empty(){&self.config.node_id}else{&self.config.name},
                             crate::VERSION,&capabilities,&specs,&models,receipt_offer.as_ref(),peer_advertisement.as_ref()));
                         if registration.get("model_request_admission").cloned().unwrap_or(Value::Null)==advertised_admission {continue;}
+                        let registration=model_state.decorate(registration,crate::model_state::states(&models,&exact_lifecycles()));
                         write_session_frame(&self.crypto,&writer,&output_write_failed,&registration)
                             .await.context("model admission registration refresh failed")?;
                         advertised_admission=registration.get("model_request_admission").cloned().unwrap_or(Value::Null);
@@ -833,6 +853,22 @@ impl NodeClient {
                         status["capabilities"]=registration["capabilities"].clone();
                         status["workload_execution"]=advertised_workload.clone();
                         status["workload_vision_execution"]=advertised_vision.clone();
+                    }
+                    _ = state_tick.tick(), if model_state.offered() => {
+                        // Exact owned lifecycles (such as unloading) can change
+                        // without changing the compatible registration.
+                        let states = crate::model_state::states(&models, &exact_lifecycles());
+                        if !model_state.changed(&states) { continue; }
+                        let capabilities=self.session_capabilities(&models,peer_advertisement.as_ref());
+                        let registration=source_readiness.decorate(self.registration(&self.config.node_id,
+                            if self.config.name.is_empty(){&self.config.node_id}else{&self.config.name},
+                            crate::VERSION,&capabilities,&specs,&models,receipt_offer.as_ref(),peer_advertisement.as_ref()));
+                        let registration=model_state.decorate(registration,states);
+                        write_session_frame(&self.crypto,&writer,&output_write_failed,&registration)
+                            .await.context("model state registration refresh failed")?;
+                        advertised_admission=registration.get("model_request_admission").cloned().unwrap_or(Value::Null);
+                        advertised_workload=registration["workload_execution"].clone();
+                        advertised_vision=registration["workload_vision_execution"].clone();
                     }
                     Some(command) = local.recv() => {
                         replies.retain(|_, reply| !reply.is_closed());

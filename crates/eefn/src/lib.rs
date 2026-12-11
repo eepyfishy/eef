@@ -70,6 +70,7 @@ mod model_response;
 pub mod model_selection;
 pub mod model_server;
 pub mod model_setup;
+pub mod model_state;
 pub mod model_verification;
 pub mod network;
 mod network_interpretation;

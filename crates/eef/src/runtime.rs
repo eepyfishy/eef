@@ -52,6 +52,8 @@ pub(crate) fn origin_submission_reply(id: &str, result: Result<Value>) -> Option
 }
 
 pub struct Runtime {
+    /// Live model state pushed by nodes that received the offer.
+    model_states: std::sync::Mutex<eefn::model_state::Tracker>,
     pub config: Config,
     pub bus: EventBus,
     pub identity: IdentityMemory,
@@ -238,6 +240,7 @@ impl Runtime {
         );
 
         let runtime = Arc::new(Self {
+            model_states: Default::default(),
             automation_timers: crate::automation_timer::TimerManager::new(&config)?,
             setup_model_checks: crate::setup_model_check::Manager::new(&config)?,
             config,
@@ -928,6 +931,37 @@ impl Runtime {
                     publish_registration,
                 )
                 .await;
+        self.on_model_state(node_id, &message, publish_registration)
+            .await;
+    }
+
+    /// Record a node's live model state and publish `model.state` when it
+    /// changed. Snapshots older than the last one of the session are ignored.
+    async fn on_model_state(&self, node_id: &str, message: &Value, publish: bool) {
+        let snapshot = match eefn::model_state::Snapshot::from_registration(message) {
+            None => return,
+            Some(Ok(snapshot)) => snapshot,
+            Some(Err(error)) => {
+                warn!(%error, node_id, "invalid model state ignored");
+                return;
+            }
+        };
+        // The gateway marks refreshes on the same session; anything else
+        // (a new session or a state repair) starts a new sequence.
+        let new_session = message["gateway_registration_refresh"] != true;
+        let outcome =
+            self.model_states
+                .lock()
+                .expect("model states")
+                .apply(node_id, &snapshot, new_session);
+        if publish && outcome == eefn::model_state::Outcome::Changed {
+            self.bus
+                .publish(
+                    "model.state",
+                    json!({"node_id":node_id,"seq":snapshot.seq,"models":snapshot.models}),
+                )
+                .await;
+        }
     }
 
     async fn publish_or_observe_node(&self, topic: &str, data: Value, publish: bool) {
@@ -1009,6 +1043,10 @@ impl Runtime {
 
     async fn on_node_down(&self, node_id: &str, publish: bool) {
         self.registry.node_trust().clear_activity(node_id);
+        self.model_states
+            .lock()
+            .expect("model states")
+            .remove(node_id);
         self.registry.unregister_node(node_id);
         self.model_registry.remove_node(node_id);
         self.publish_or_observe_node("node.disconnected", json!({"node_id": node_id}), publish)

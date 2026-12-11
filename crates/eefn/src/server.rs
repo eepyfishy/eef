@@ -1574,6 +1574,7 @@ impl NodeServer {
             &json!({"type": "ok", "protocol": PROTOCOL_VERSION,"grant_session_id":session_id.to_string(),
                 "coordinator_runtime_id":self.inner.runtime_id,
                 "model_admission_updates":{"schema_version":1},
+                "model_state_updates":{"schema_version":1},
                 "registration_receipts":{"schema_version":1}}),
         )
         .await?;
@@ -1758,6 +1759,19 @@ impl NodeServer {
                     )?;
                     metadata = metadata.advertised(&capabilities);
                     message["metadata"] = json!(metadata);
+                    // Optional live model state: an invalid snapshot is dropped,
+                    // never trusted, and never ends the session.
+                    if let Some(Err(error)) =
+                        crate::model_state::Snapshot::from_registration(&message)
+                    {
+                        tracing::warn!(
+                            node_id = authenticated_id,
+                            "dropping invalid model state: {error:#}"
+                        );
+                        if let Some(fields) = message.as_object_mut() {
+                            fields.remove(crate::model_state::REGISTRATION_FIELD);
+                        }
+                    }
                     if let Some(advertisement) = message.get("execution_grants") {
                         let a: crate::grants::GrantAdvertisement =
                             serde_json::from_value(advertisement.clone())?;
@@ -1934,6 +1948,7 @@ impl NodeServer {
                                     "workload_vision_results",
                                     "workload_execution",
                                     "workload_vision_execution",
+                                    crate::model_state::REGISTRATION_FIELD,
                                 ],
                                 received_at_ms,
                             ),

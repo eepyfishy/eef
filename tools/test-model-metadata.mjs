@@ -88,6 +88,13 @@ try{
   assert.equal((await fetch(node+'/')).status,404);assert.equal((await nodeConnection('show')).success,true);
   await until(async()=>(await inventory()).nodes[0]?.models.length===2,'reconnect with browser disabled');
  }
+ if(!legacyNode){
+  // Live model state (offered by this coordinator): Ollama models are observed, not owned.
+  let state;await until(async()=>{state=(await json(eef+'/api/logs?limit=500')).logs.filter(e=>e.topic==='model.state'&&e.data.node_id===id).at(-1);return state?.data.models.length===2;},'model state pushed by the eef node');
+  assert(state.data.seq>=1);assert(state.data.models.every(m=>m.backend==='ollama'&&m.ownership==='observed_not_owned'));
+  assert.deepEqual(state.data.models.map(m=>m.model_id).sort(),['fixture-text','fixture-vision']);
+  console.log('Model state: '+state.data.models.length+' Ollama models pushed as observed_not_owned, seq '+state.data.seq);
+ }
  const models=(await inventory()).nodes[0].models;
  assert(models.every(m=>m.metadata_source===(legacyNode?'legacy_registration':'model_metadata_v1')&&m.lifecycle===null&&m.resource_estimates.ram_mb===null));
  assert.deepEqual(models.find(m=>m.instance.model_id==='fixture-vision').capabilities,['llm.infer','vlm.analyze']);
