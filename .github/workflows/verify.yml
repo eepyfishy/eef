@@ -178,6 +178,9 @@ jobs:
           New-Item -ItemType Directory -Path '.validation' -Force | Out-Null
           $env:EEF_TEST_PYTHON = (Get-Command python.exe -ErrorAction Stop).Source
           $env:EEF_TEST_NODE_OUTPUT_PREFIX_CLOSE = ''
+          # The stored result fixture also runs a job graph here; the hosted
+          # application fixture keeps its one original grant.
+          $env:EEF_TEST_JOB_GRAPH = '1'
           $scripts = @(
             'test-coordinator-initialization.mjs',
             'test-service-startup-lock.mjs',
@@ -275,5 +278,6 @@ jobs:
           New-Item -ItemType Directory -Path '.validation\release-v0.4.0' -Force | Out-Null
           gh release download v0.4.0 --repo $env:GITHUB_REPOSITORY --pattern 'eef-installer.exe' --pattern 'eefn-installer.exe' --dir '.validation\release-v0.4.0' --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:EEF_TEST_JOB_GRAPH = '1'
           node tools/test-mixed-versions.mjs .validation/release-v0.4.0
           exit $LASTEXITCODE

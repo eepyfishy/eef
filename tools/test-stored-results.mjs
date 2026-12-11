@@ -11,6 +11,9 @@ const root=resolve(import.meta.dirname,'..'),bin=resolve(process.env.EEF_TEST_BI
 const binaries={eef:resolve(process.env.EEF_TEST_EEF_BINARY_DIR||bin),eefn:resolve(process.env.EEF_TEST_EEFN_BINARY_DIR||bin)};
 // A 0.4 coordinator has no node trust; every node it pairs is schedulable.
 const nodeTrust=process.env.EEF_TEST_COORDINATOR_WITHOUT_NODE_TRUST!=='1';
+// Set by core CI and the mixed-version run; the hosted application fixture
+// leaves it unset and keeps exactly one original grant.
+const jobGraph=nodeTrust&&process.env.EEF_TEST_JOB_GRAPH==='1';
 let graphWorkload=null;
 const scratch=await mkdtemp(join(root,'.validation','stored-results-')),children=[],used=new Set(),calls=[];
 const env={...process.env,APPDATA:join(scratch,'appdata'),LOCALAPPDATA:join(scratch,'localappdata'),EEF_NODE_PSK:'',EEF_DISCOVERY_DIR:join(scratch,'discovery'),
@@ -77,7 +80,7 @@ try{
  const body={schema_version:1,expected_runtime_id:runtime,command:{id:plan.id,grant_id:attempt.grant.grant_id}};
  let response=await fetch('http://127.0.0.1:'+web+'/api/commands/requests/stored-result',{method:'POST',headers:{'content-type':'application/json',origin:'https://untrusted.example'},body:JSON.stringify(body)});assert.equal(response.status,403);
  response=await fetch('http://127.0.0.1:'+web+'/api/commands/requests/stored-result',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...body,expected_runtime_id:randomUUID()})});assert.equal(response.status,400);
- if(nodeTrust){
+ if(jobGraph){
   // A job graph on two eef nodes: split, then left and right at once, then merge.
   step('job-graph');
   const part=(id,node,deps=[])=>({part_id:id,node_id:node,capability:'system.info',action:'run',depends_on:deps,max_execution_ms:10000});
@@ -103,7 +106,7 @@ try{
  step('coordinator-restart');runtime=(await owner(['diagnostics'])).runtime_id;await owner(['restart']);await until(async()=>(await owner(['diagnostics'])).runtime_id!==runtime,'new runtime');await until(async()=>(await owner(['diagnostics'])).registered_node_count===1,'origin reconnected');
  const restarted=await a(args);assert.deepEqual(restarted.result.report,attempt.report);assert.equal(restarted.result.source,'coordinator_job_journal');assert.equal(restarted.result.executor_ledger_verified,false);
  assert.deepEqual((await owner(['requests','inspect',plan.id])).plan,complete,'Reads/restart must not add attempts, change revision or reconcile');assert.equal(calls.length,0);
- if(nodeTrust)assert.equal((await owner(['graphs','show','--graph','fixture-graph'])).graphs[0].status,'succeeded','A finished graph survives a restart');
+ if(jobGraph)assert.equal((await owner(['graphs','show','--graph','fixture-graph'])).graphs[0].status,'succeeded','A finished graph survives a restart');
  assert.deepEqual((await get(origin.port,'/api/status')).last_workload,graphWorkload,'Reads and the restart ran nothing on the origin eef node');
  await writeFile(join(scratch,'PRIVATE-results.json'),JSON.stringify({complete,saved,offline,restarted,independent},null,2));passed=true;
 }catch(error){await writeFile(join(scratch,'PRIVATE-failure.json'),JSON.stringify({phase,error:String(error),children:children.map(c=>({pid:c.pid,...c.logs()}))},null,2));}
