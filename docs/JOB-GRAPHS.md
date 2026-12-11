@@ -103,7 +103,8 @@ Approving a graph starts running it on the coordinator.
   still waiting becomes `stopped` at once, and no part starts again, even
   one whose dependencies finish later or that would have been retried.
 - Each running attempt's eef node gets one exact stop intent for that
-  attempt's grant, all at the same time. The eef node's stop receipt, or
+  attempt's grant, all at the same time. The one send per attempt is
+  reserved in the journal, with the Stop, before any network I/O. The eef node's stop receipt, or
   the fact that none came back, is saved with the attempt and shown in the
   command's `stop_deliveries`. An unconfirmed Stop is not sent again.
 - A running attempt still ends by its eef node's report or its lease. Once

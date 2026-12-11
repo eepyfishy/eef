@@ -47,6 +47,7 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
             finished_ms INTEGER CHECK(finished_ms IS NULL OR finished_ms >= 0),
             report_json TEXT CHECK(report_json IS NULL OR length(report_json) <= 2097152),
             stop_sent_ms INTEGER CHECK(stop_sent_ms IS NULL OR stop_sent_ms >= 0),
+            stop_settled_ms INTEGER CHECK(stop_settled_ms IS NULL OR stop_settled_ms >= 0),
             stop_json TEXT CHECK(stop_json IS NULL OR length(stop_json) <= 65536),
             outcome TEXT
                 CHECK(outcome IS NULL OR outcome IN ('succeeded','failed','interrupted')),
@@ -470,7 +471,8 @@ impl JobStore {
     /// The owner's Stop for a running graph. Parts still waiting are stopped
     /// at once and no part starts again. Returns whether this was the first
     /// Stop, the graph's status and, the first time, the grants of the
-    /// attempts still running, whose eef nodes are asked to stop them.
+    /// attempts still running, whose eef nodes are asked to stop them. Their
+    /// one stop send is reserved here, before any network I/O.
     pub(crate) fn graph_stop(
         &self,
         graph_id: &str,
@@ -506,12 +508,19 @@ impl JobStore {
             .map(|(part_id, grant)| Ok((part_id, serde_json::from_str(&grant)?)))
             .collect::<Result<Vec<_>>>()?;
         drop(statement);
+        for (_, grant) in &running {
+            tx.execute(
+                "UPDATE graph_part_attempts SET stop_sent_ms=?3
+                 WHERE graph_id=?1 AND grant_id=?2 AND stop_sent_ms IS NULL",
+                params![graph_id, grant.grant_id, ms(now)?],
+            )?;
+        }
         tx.commit()?;
         Ok((true, status, running))
     }
 
-    /// Record the Stop sent for one running attempt: the eef node's stop
-    /// receipt, or none when its outcome is unknown. Recorded once.
+    /// Record how the reserved stop send for one attempt ended: the eef
+    /// node's stop receipt, or none when its outcome is unknown. Recorded once.
     pub(crate) fn graph_attempt_stop(
         &self,
         graph_id: &str,
@@ -521,8 +530,9 @@ impl JobStore {
     ) -> Result<()> {
         let connection = self.connection.lock().expect("job journal");
         let changed = connection.execute(
-            "UPDATE graph_part_attempts SET stop_sent_ms=?3,stop_json=?4
-             WHERE graph_id=?1 AND grant_id=?2 AND stop_sent_ms IS NULL",
+            "UPDATE graph_part_attempts SET stop_settled_ms=?3,stop_json=?4
+             WHERE graph_id=?1 AND grant_id=?2 AND stop_sent_ms IS NOT NULL
+             AND stop_settled_ms IS NULL",
             params![
                 graph_id,
                 grant_id,
@@ -531,7 +541,7 @@ impl JobStore {
             ],
         )?;
         if changed != 1 {
-            bail!("This attempt's Stop was already recorded")
+            bail!("This attempt has no unsettled stop send")
         }
         Ok(())
     }
