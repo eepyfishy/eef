@@ -84,6 +84,8 @@ jobs:
           node tools/test-ci-native-gates.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-backend-boundary.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/test-dashboard-telemetry.mjs
           exit $LASTEXITCODE
       - name: Interpreter evaluation guards and grading (no model execution)
         run: |
