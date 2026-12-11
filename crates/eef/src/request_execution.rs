@@ -1203,21 +1203,12 @@ impl crate::Runtime {
         origin: Option<&str>,
     ) -> Result<Value> {
         command.validate()?;
-        // An auto-granted plan runs only while its grant still holds: revoking
-        // the grant or turning auto-granting off stops runs not yet started.
-        if let Some(reason) = self
-            .engine
-            .store
-            .auto_grant_execution_refusal(&command.id, eefn::protocol::now_ms())?
-        {
-            bail!("{reason}; nothing was started. Submit the request again for approval")
-        }
         // Only the initial historical snapshot is bounded here. Later finite
         // execution admission and runner retirement retain their own lifecycle.
-        let p = self
+        let (p, auto_grant_refusal) = self
             .engine
             .store
-            .get_before(
+            .get_for_execution_before(
                 &command.id,
                 tokio::time::Instant::now() + Duration::from_secs(5),
             )
@@ -1235,6 +1226,11 @@ impl crate::Runtime {
                 return report(self, &p, true);
             }
             bail!("Execution already requested; inspect existing receipts, never replay or migrate")
+        }
+        // An auto-granted plan starts only while its grant still holds: revoking
+        // the grant or turning auto-granting off stops runs not yet started.
+        if let Some(reason) = auto_grant_refusal {
+            bail!("{reason}; nothing was started. Submit the request again for approval")
         }
         let approval = p.approval.as_ref().context("Owner approval required")?;
         if p.revision != command.expected_revision

@@ -1076,12 +1076,20 @@ impl Runtime {
                 if let Some(accepted) = &accepted {
                     self.bus.publish("principal.request", json!(accepted)).await;
                 }
-                let result = self
-                    .submission_result(kind, &message, &node_id, &context, credential_transport)
-                    .await;
+                // Boxed: these futures are large, and inlining them grows every
+                // caller's state machine.
+                let result = Box::pin(self.submission_result(
+                    kind,
+                    &message,
+                    &node_id,
+                    &context,
+                    credential_transport,
+                ))
+                .await;
                 match (result, &accepted) {
                     (Ok(mut value), Some(accepted)) if kind == "requests.concrete" => {
-                        value["auto_grant"] = self.consider_auto_grant(accepted, &value).await;
+                        value["auto_grant"] =
+                            Box::pin(self.consider_auto_grant(accepted, &value)).await;
                         Ok(value)
                     }
                     (result, _) => result,

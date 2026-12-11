@@ -215,6 +215,33 @@ pub(crate) fn execution_refusal(
     }
 }
 
+/// The refusal for executing this plan, if an auto-grant was recorded for it
+/// and no longer holds. Plans the owner approved return None. A plan is
+/// approved at most once, so its auto-grant rows are all that apply. Runs on
+/// the caller's connection, inside the execution snapshot's bounded read.
+pub(crate) fn execution_refusal_in(
+    connection: &Connection,
+    plan_id: &str,
+    now: u64,
+) -> Result<Option<&'static str>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {AUTO_COLUMNS} FROM auto_grants WHERE plan_id=?1"
+    ))?;
+    let records = statement
+        .query_map([plan_id], auto_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(auto)
+        .collect::<Result<Vec<_>>>()?;
+    if records.is_empty() {
+        return Ok(None);
+    }
+    let (grants, settings) = (grants(connection)?, settings(connection)?);
+    Ok(records
+        .iter()
+        .find_map(|record| execution_refusal(record, &grants, &settings, now)))
+}
+
 impl JobStore {
     pub(crate) fn standing_grants(&self) -> Result<(Settings, Vec<StandingGrant>)> {
         let connection = self.connection.lock().expect("job journal");
@@ -356,30 +383,14 @@ impl JobStore {
     }
 
     /// The refusal for executing this plan, if an auto-grant was recorded for
-    /// it and no longer holds. Plans the owner approved return None. A plan is
-    /// approved at most once, so its auto-grant rows are all that apply.
+    /// it and no longer holds (see `execution_refusal_in`).
+    #[cfg(test)]
     pub(crate) fn auto_grant_execution_refusal(
         &self,
         plan_id: &str,
         now: u64,
     ) -> Result<Option<&'static str>> {
-        let connection = self.connection.lock().expect("job journal");
-        let mut statement = connection.prepare(&format!(
-            "SELECT {AUTO_COLUMNS} FROM auto_grants WHERE plan_id=?1"
-        ))?;
-        let records = statement
-            .query_map([plan_id], auto_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .into_iter()
-            .map(auto)
-            .collect::<Result<Vec<_>>>()?;
-        if records.is_empty() {
-            return Ok(None);
-        }
-        let (grants, settings) = (grants(&connection)?, settings(&connection)?);
-        Ok(records
-            .iter()
-            .find_map(|record| execution_refusal(record, &grants, &settings, now)))
+        execution_refusal_in(&self.connection.lock().expect("job journal"), plan_id, now)
     }
 
     /// Remove an auto-grant whose approval did not happen.
