@@ -64,11 +64,116 @@ fn main() {
         if let Some(path) = std::env::var_os("EEF_INSTALLER_ERROR_LOG") {
             let _ = fs::write(path, &message);
         }
-        if !std::env::args_os().any(|argument| argument == "--quiet") {
+        if std::env::args_os().any(|argument| argument == "--quiet") {
+            report_quiet_failure(&message);
+        } else {
             show_error(&message);
         }
         std::process::exit(1);
     }
+}
+
+/// The installer is a GUI-subsystem program, so a quiet failure would
+/// otherwise be silent: report it on stderr and in a log file under %TEMP%.
+fn report_quiet_failure(message: &str) {
+    let log = quiet_failure_log_path();
+    let text = match append_failure_log(&log, message) {
+        Ok(()) => format!(
+            "{message}\n\nThis error was also written to {}\n",
+            log.display()
+        ),
+        Err(error) => format!(
+            "{message}\n\nThe error log {} could not be written: {error}\n",
+            log.display()
+        ),
+    };
+    write_stderr(&text);
+}
+
+fn quiet_failure_log_path() -> PathBuf {
+    std::env::temp_dir().join("eef-installer-error.log")
+}
+
+fn append_failure_log(path: &Path, message: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let arguments = std::env::args_os()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut file = fs::File::options().append(true).create(true).open(path)?;
+    write!(file, "[unix time {seconds}] {arguments}\n{message}\n\n")?;
+    file.flush()
+}
+
+#[cfg(windows)]
+fn write_stderr(text: &str) {
+    use std::io::Write;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE,
+    };
+    // A redirected stderr is inherited even by GUI programs.
+    let handle = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+        let mut stderr = std::io::stderr();
+        let _ = stderr.write_all(text.as_bytes());
+        let _ = stderr.flush();
+        return;
+    }
+    // Otherwise write to the console of the shell that started the installer.
+    if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0
+        && let Ok(mut console) = fs::OpenOptions::new().write(true).open("CONOUT$")
+    {
+        let _ = console.write_all(format!("\n{text}").as_bytes());
+        let _ = console.flush();
+    }
+}
+
+#[cfg(not(windows))]
+fn write_stderr(text: &str) {
+    eprint!("{text}");
+}
+
+const POWERSHELL_PATH_HINT: &str =
+    "In PowerShell write the path as \"$env:LOCALAPPDATA\\eefn\", not \"%LOCALAPPDATA%\\eefn\"";
+
+/// cmd.exe expands %NAME% before the installer starts; PowerShell, Start-Process
+/// and shortcuts pass it literally. Expand set variables the same way, and
+/// explain any that remain instead of rejecting the path as unsafe text.
+fn expand_install_dir(
+    value: std::ffi::OsString,
+    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<PathBuf> {
+    let Some(text) = value.to_str() else {
+        return Ok(PathBuf::from(value));
+    };
+    if !text.contains('%') {
+        return Ok(PathBuf::from(value));
+    }
+    let mut expanded = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        expanded.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            bail!("--install-dir '{text}' has an unmatched '%'. {POWERSHELL_PATH_HINT}")
+        };
+        let name = &after[..end];
+        let resolved = Some(name)
+            .filter(|name| !name.is_empty())
+            .and_then(&lookup)
+            .and_then(|value| value.into_string().ok());
+        let Some(resolved) = resolved else {
+            bail!("--install-dir '{text}': %{name}% is not set. {POWERSHELL_PATH_HINT}")
+        };
+        expanded.push_str(&resolved);
+        rest = &after[end + 1..];
+    }
+    expanded.push_str(rest);
+    Ok(PathBuf::from(expanded))
 }
 
 fn run() -> Result<()> {
@@ -164,9 +269,9 @@ fn parse_options() -> Result<Options> {
     while let Some(argument) = args.next() {
         match argument.to_string_lossy().as_ref() {
             "--install-dir" => {
-                options.install_dir = Some(PathBuf::from(
-                    args.next().context("--install-dir requires a path")?,
-                ));
+                let path = args.next().context("--install-dir requires a path")?;
+                let path = expand_install_dir(path, |name| std::env::var_os(name))?;
+                options.install_dir = Some(path);
             }
             "--startup" => options.startup = Some(true),
             "--no-startup" => options.startup = Some(false),
@@ -967,6 +1072,45 @@ fn show_error(message: &str) {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn install_dir_expands_environment_variables_passed_literally() {
+        fn lookup(name: &str) -> Option<std::ffi::OsString> {
+            name.eq_ignore_ascii_case("LOCALAPPDATA")
+                .then(|| r"C:\Users\owner\AppData\Local".into())
+        }
+        assert_eq!(
+            expand_install_dir(r"%LOCALAPPDATA%\eef-setup".into(), lookup).unwrap(),
+            PathBuf::from(r"C:\Users\owner\AppData\Local\eef-setup")
+        );
+        assert_eq!(
+            expand_install_dir(r"D:\apps\eefn".into(), lookup).unwrap(),
+            PathBuf::from(r"D:\apps\eefn")
+        );
+        let unset = expand_install_dir(r"%NOT_SET%\eefn".into(), lookup).unwrap_err();
+        assert!(format!("{unset}").contains("%NOT_SET%"), "{unset}");
+        assert!(format!("{unset}").contains("$env:LOCALAPPDATA"), "{unset}");
+        assert!(expand_install_dir(r"C:\100%\eefn".into(), lookup).is_err());
+        assert!(expand_install_dir(r"C:\%%\eefn".into(), lookup).is_err());
+        // An expanded value is still checked like any other destination.
+        let expanded = expand_install_dir(r"%LOCALAPPDATA%\eefn".into(), lookup).unwrap();
+        assert!(reject_cmd_text(&expanded.to_string_lossy()).is_ok());
+    }
+
+    #[test]
+    fn quiet_failures_append_to_the_error_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("eef-installer-error.log");
+        append_failure_log(&log, "eef installation failed:\n\nfirst").unwrap();
+        append_failure_log(&log, "eef installation failed:\n\nsecond").unwrap();
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(text.contains("first") && text.contains("second"), "{text}");
+        assert_eq!(text.matches("[unix time ").count(), 2, "{text}");
+        assert_eq!(
+            quiet_failure_log_path().file_name().unwrap(),
+            "eef-installer-error.log"
+        );
+    }
 
     fn extract_payload(
         payload: &[u8],

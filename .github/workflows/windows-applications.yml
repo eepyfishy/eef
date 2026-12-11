@@ -107,6 +107,15 @@ jobs:
           $summary = [ordered]@{ source_commit = '${{ github.sha }}'; published = $false; signed = $false; note = 'Hosted CI installers; not published by CI, not signed, not Defender-cleared on a client'; installers = @($rows) }
           $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath 'release/hosted-installers/installers.json' -Encoding UTF8
           Get-Content -LiteralPath 'release/hosted-installers/installers.json'
+      # Quiet install, upgrade, startup and error-reporting checks against the bundled installers.
+      - name: Exercise the bundled installers in a scratch profile
+        if: ${{ inputs.build_installers }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scratch = Join-Path $env:RUNNER_TEMP 'eef-installer-tests'
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          & ./tools/test-windows-installers.ps1 -ReleaseDir 'release/hosted-installers' -ScratchBase $scratch
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: ${{ inputs.build_installers }}
         with:

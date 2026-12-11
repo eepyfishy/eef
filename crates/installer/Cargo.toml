@@ -16,7 +16,7 @@ serde_json.workspace = true
 serde_yml.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console"] }
 zip.workspace = true
 
 [build-dependencies]
