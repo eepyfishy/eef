@@ -1080,8 +1080,8 @@ mod tests {
                 .then(|| r"C:\Users\owner\AppData\Local".into())
         }
         assert_eq!(
-            expand_install_dir(r"%LOCALAPPDATA%\EEFN".into(), lookup).unwrap(),
-            PathBuf::from(r"C:\Users\owner\AppData\Local\EEFN")
+            expand_install_dir(r"%LOCALAPPDATA%\eef-setup".into(), lookup).unwrap(),
+            PathBuf::from(r"C:\Users\owner\AppData\Local\eef-setup")
         );
         assert_eq!(
             expand_install_dir(r"D:\apps\eefn".into(), lookup).unwrap(),
