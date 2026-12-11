@@ -194,7 +194,10 @@ impl JobStore {
         if graph.status != GraphStatus::Running {
             bail!("This job graph has finished; no part was started")
         }
-        if !ready_parts(&graph.spec, &graph.parts).iter().any(|id| id == part_id) {
+        if !ready_parts(&graph.spec, &graph.parts)
+            .iter()
+            .any(|id| id == part_id)
+        {
             bail!("This part is not ready to start")
         }
         let part = graph.spec.part(part_id).context("Unknown graph part")?;
@@ -224,7 +227,11 @@ impl JobStore {
     ) -> Result<GraphStatus> {
         let connection = self.connection.lock().expect("job journal");
         let mut graph = read_graph(&connection, graph_id)?.context("Unknown job graph")?;
-        let part = graph.spec.part(part_id).context("Unknown graph part")?.clone();
+        let part = graph
+            .spec
+            .part(part_id)
+            .context("Unknown graph part")?
+            .clone();
         let state = graph.parts.get_mut(part_id).context("Unknown graph part")?;
         if state.status != PartStatus::Running || state.attempts != attempt {
             bail!("This attempt is not the part's running attempt")
@@ -237,7 +244,14 @@ impl JobStore {
              WHERE graph_id=?1 AND part_id=?2 AND attempt=?3 AND outcome IS NULL",
             params![graph_id, part_id, attempt, ms(now)?, outcome.as_str()],
         )?;
-        set_part(&tx, graph_id, part_id, graph.parts[part_id].status, attempt, now)?;
+        set_part(
+            &tx,
+            graph_id,
+            part_id,
+            graph.parts[part_id].status,
+            attempt,
+            now,
+        )?;
         set_graph(&tx, graph_id, status, now)?;
         tx.commit()?;
         Ok(status)
@@ -248,8 +262,8 @@ impl JobStore {
     /// attempt took effect is not known, so a new request is needed.
     pub(crate) fn graph_interrupt_unfinished(&self, now: u64) -> Result<Vec<String>> {
         let connection = self.connection.lock().expect("job journal");
-        let mut statement =
-            connection.prepare("SELECT graph_id FROM job_graphs WHERE status='running' ORDER BY graph_id")?;
+        let mut statement = connection
+            .prepare("SELECT graph_id FROM job_graphs WHERE status='running' ORDER BY graph_id")?;
         let graphs = statement
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -291,7 +305,11 @@ mod tests {
         store
             .graph_create("g1", &fan_out_fan_in(), "approval-1", 1)
             .unwrap();
-        assert!(store.graph_create("g1", &fan_out_fan_in(), "approval-1", 1).is_err());
+        assert!(
+            store
+                .graph_create("g1", &fan_out_fan_in(), "approval-1", 1)
+                .is_err()
+        );
         // The merge waits for both sides of the fan-out.
         assert!(store.graph_part_start("g1", "merge", 2).is_err());
         assert!(store.graph_part_start("g1", "left", 2).is_err());
@@ -314,7 +332,12 @@ mod tests {
         );
         let graph = store.graph_read("g1").unwrap().unwrap();
         assert_eq!(graph.status, GraphStatus::Succeeded);
-        assert!(graph.parts.values().all(|p| p.status == PartStatus::Succeeded));
+        assert!(
+            graph
+                .parts
+                .values()
+                .all(|p| p.status == PartStatus::Succeeded)
+        );
         assert_eq!(graph.approval_operation_id, "approval-1");
         // A finished graph starts nothing more.
         assert!(store.graph_part_start("g1", "split", 12).is_err());
@@ -359,9 +382,11 @@ mod tests {
             GraphStatus::Running
         );
         // A stale or repeated report for the finished attempt is refused.
-        assert!(store
-            .graph_part_finish("g1", "left", left, AttemptOutcome::Succeeded, 4)
-            .is_err());
+        assert!(
+            store
+                .graph_part_finish("g1", "left", left, AttemptOutcome::Succeeded, 4)
+                .is_err()
+        );
         assert_eq!(
             store
                 .graph_part_finish("g1", "right", right, AttemptOutcome::Succeeded, 5)
@@ -393,7 +418,12 @@ mod tests {
         assert_eq!(interrupted, ["done", "g1"]);
         let graph = store.graph_read("g1").unwrap().unwrap();
         assert_eq!(graph.status, GraphStatus::Interrupted);
-        assert!(graph.parts.values().all(|p| p.status == PartStatus::Interrupted));
+        assert!(
+            graph
+                .parts
+                .values()
+                .all(|p| p.status == PartStatus::Interrupted)
+        );
         assert!(store.graph_part_start("g1", "split", 4).is_err());
         let outcome: String = {
             let connection = store.connection.lock().unwrap();
@@ -446,7 +476,10 @@ mod tests {
         for entry in &before {
             assert!(after.contains(entry), "{entry:?} changed");
         }
-        let names = after.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>();
+        let names = after
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>();
         for table in ["job_graphs", "graph_parts", "graph_part_attempts"] {
             assert!(names.contains(&table), "{table} missing");
         }

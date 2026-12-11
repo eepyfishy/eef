@@ -91,7 +91,10 @@ impl GraphSpec {
                 bail!("part '{}' needs a capability name", part.part_id)
             }
             if serde_json::to_vec(&part.params)?.len() > MAX_PARAMS_BYTES {
-                bail!("part '{}' parameters exceed {MAX_PARAMS_BYTES} bytes", part.part_id)
+                bail!(
+                    "part '{}' parameters exceed {MAX_PARAMS_BYTES} bytes",
+                    part.part_id
+                )
             }
             if part.max_attempts == 0 || part.max_attempts > MAX_ATTEMPTS {
                 bail!("part '{}' allows 1-{MAX_ATTEMPTS} attempts", part.part_id)
@@ -113,7 +116,10 @@ impl GraphSpec {
                     bail!("part '{}' depends on itself", part.part_id)
                 }
                 if !ids.contains(dependency.as_str()) {
-                    bail!("part '{}' depends on unknown part '{dependency}'", part.part_id)
+                    bail!(
+                        "part '{}' depends on unknown part '{dependency}'",
+                        part.part_id
+                    )
                 }
                 if !seen.insert(dependency.as_str()) {
                     bail!("part '{}' lists '{dependency}' twice", part.part_id)
@@ -426,11 +432,20 @@ pub(crate) mod tests {
     #[test]
     fn only_repeat_safe_parts_are_retried() {
         let mut spec = part("p", A, &[]);
-        assert_eq!(after_attempt(&spec, 1, AttemptOutcome::Failed), PartStatus::Failed);
+        assert_eq!(
+            after_attempt(&spec, 1, AttemptOutcome::Failed),
+            PartStatus::Failed
+        );
         spec.repeat_safe = true;
         spec.max_attempts = 2;
-        assert_eq!(after_attempt(&spec, 1, AttemptOutcome::Failed), PartStatus::Waiting);
-        assert_eq!(after_attempt(&spec, 2, AttemptOutcome::Failed), PartStatus::Failed);
+        assert_eq!(
+            after_attempt(&spec, 1, AttemptOutcome::Failed),
+            PartStatus::Waiting
+        );
+        assert_eq!(
+            after_attempt(&spec, 2, AttemptOutcome::Failed),
+            PartStatus::Failed
+        );
         assert_eq!(
             after_attempt(&spec, 1, AttemptOutcome::Interrupted),
             PartStatus::Interrupted
