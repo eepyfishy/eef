@@ -28,6 +28,49 @@ function Invoke-Installer([string]$Installer, [string]$Destination, [string[]]$E
     if ($child.ExitCode -ne 0) { throw "Installer failed: $Installer (exit $($child.ExitCode)); see $env:EEF_INSTALLER_ERROR_LOG" }
 }
 
+# Quiet setup is a GUI-subsystem program: a failure must still reach stderr and a
+# %TEMP% log, and a literal %VARIABLE% (as PowerShell passes it) must expand as cmd would.
+function Start-QuietInstaller([string]$Installer, [string[]]$Arguments, [string]$Stderr) {
+    $child = Start-Process -FilePath $Installer -ArgumentList $Arguments -WindowStyle Hidden -PassThru -RedirectStandardError $Stderr
+    $null = $child.Handle
+    if (-not $child.WaitForExit(180000)) { $child.Kill(); throw 'Quiet installer test timed out' }
+    $child.WaitForExit()
+    return $child.ExitCode
+}
+
+function Test-QuietInstallerReporting([string]$Installer, [string]$Destination, [string]$Name) {
+    $saved = @{TEMP=$env:TEMP; TMP=$env:TMP; EEF_INSTALLER_ERROR_LOG=$env:EEF_INSTALLER_ERROR_LOG}
+    $temp = Join-Path $scratch "$Name-temp"
+    New-Item -ItemType Directory -Path $temp -Force | Out-Null
+    try {
+        $env:TEMP = $temp
+        $env:TMP = $temp
+        $env:EEF_INSTALLER_ERROR_LOG = $null
+        $env:EEF_TEST_UNSET_INSTALL_ROOT = $null
+        $stderr = Join-Path $scratch "$Name-quiet-failure-stderr.txt"
+        $exit = Start-QuietInstaller $Installer @('--install-dir', '"%EEF_TEST_UNSET_INSTALL_ROOT%\setup"', '--quiet', '--no-launch') $stderr
+        if ($exit -ne 1) { throw "Quiet installer failure exited $exit, not 1" }
+        $text = [string](Get-Content -Raw -LiteralPath $stderr)
+        if (-not $text.Contains('eef installation failed') -or -not $text.Contains('%EEF_TEST_UNSET_INSTALL_ROOT%') -or -not $text.Contains('eef-installer-error.log')) {
+            throw "Quiet installer failure was not reported on stderr: $text"
+        }
+        $log = Join-Path $temp 'eef-installer-error.log'
+        if (-not (Test-Path -LiteralPath $log) -or -not ([string](Get-Content -Raw -LiteralPath $log)).Contains('%EEF_TEST_UNSET_INSTALL_ROOT%')) {
+            throw 'Quiet installer failure was not written to the %TEMP% error log'
+        }
+        $env:EEF_TEST_INSTALL_ROOT = Split-Path -Parent $Destination
+        $literal = '"%EEF_TEST_INSTALL_ROOT%\' + (Split-Path -Leaf $Destination) + '"'
+        $exit = Start-QuietInstaller $Installer @('--install-dir', $literal, '--quiet', '--no-launch', '--no-startup') (Join-Path $scratch "$Name-quiet-expand-stderr.txt")
+        if ($exit -ne 0) { throw "Quiet upgrade through a literal %VARIABLE% install path exited $exit" }
+        return [ordered]@{quiet_failure_stderr=$true;quiet_failure_temp_log=$true;literal_variable_path_expanded=$true}
+    } finally {
+        $env:TEMP = $saved.TEMP
+        $env:TMP = $saved.TMP
+        $env:EEF_INSTALLER_ERROR_LOG = $saved.EEF_INSTALLER_ERROR_LOG
+        $env:EEF_TEST_INSTALL_ROOT = $null
+    }
+}
+
 function Read-InstalledVersion([string]$Destination, [string]$Product) {
     $exe = Join-Path $Destination "$Product.exe"
     $version = (& $exe --version | Out-String).Trim()
@@ -145,6 +188,7 @@ try {
         if ((Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -ne $before) { throw 'Upgrade changed user configuration' }
         Invoke-Installer $installer $destination @('--no-startup')
         if (Test-Path -LiteralPath $startup) { throw 'Explicit startup removal failed' }
+        $quietReporting = Test-QuietInstallerReporting -Installer $installer -Destination $destination -Name $name
 
         $binary = Join-Path $destination "$name.exe"
         $unexpected = Get-CimInstance Win32_Process -Filter "Name='$name.exe'" | Where-Object ExecutablePath -eq $binary
@@ -157,7 +201,7 @@ try {
             if ($node.models.ollama.selected.Count -or $node.models.llamacpp.slots.Count -or $node.endpoints.Count) { throw 'Fresh node unexpectedly configured a model or endpoint' }
             Test-BundledMediaRuntime -Destination $destination
         }
-        $result = [ordered]@{product=$name;version=$version;inventory_files=$inventory.inventory_files;immutable_files_verified=$inventory.immutable_files_verified;mutable_files_skipped=$inventory.mutable_files_skipped;quiet_launch_disabled=$true;startup_preserved=$true;config_preserved=$true;manual_upgrade_selects_new_root=$true;previous_update_selection_backed_up=$true}
+        $result = [ordered]@{product=$name;version=$version;inventory_files=$inventory.inventory_files;immutable_files_verified=$inventory.immutable_files_verified;mutable_files_skipped=$inventory.mutable_files_skipped;quiet_launch_disabled=$true;startup_preserved=$true;config_preserved=$true;manual_upgrade_selects_new_root=$true;previous_update_selection_backed_up=$true;quiet_reporting=$quietReporting}
         if ($ExpectedSourceCommit) {
             $result['source_commit'] = $ExpectedSourceCommit.ToLowerInvariant()
             $result['installer_sha256'] = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
