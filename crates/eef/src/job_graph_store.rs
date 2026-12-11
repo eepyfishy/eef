@@ -503,7 +503,7 @@ impl JobStore {
              WHERE a.graph_id=?1 AND p.status='running' AND a.outcome IS NULL
              ORDER BY a.part_id",
         )?;
-        let running = statement
+        let running: Vec<(String, eefn::grants::ExecutionGrant)> = statement
             .query_map([graph_id], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
