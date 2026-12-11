@@ -8,6 +8,9 @@ schemas. The schemas are JSON Schema (draft 2020-12) in `schemas/`.
 - `contract: shape_only` routes are listed and checked as JSON objects; their
   fields are not yet a stable contract. They move to `published` one by one.
 - Refusals use `schemas/error.json` (`error`, and usually `error_code`).
+- A malformed query string or request body is rejected before eef's handler
+  runs, with HTTP 400 or 422 and a plain-text message, not `error.json`. Both
+  generated clients return that text as the error body.
 - The local API answers loopback callers only.
 
 ## Checks in CI

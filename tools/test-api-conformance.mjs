@@ -24,7 +24,7 @@ const child = spawn(join(bin, 'eef.exe'), ['--config', config, '--database', joi
 let logs = '';
 child.stdout.on('data', b => logs = (logs + b).slice(-65536)); child.stderr.on('data', b => logs = (logs + b).slice(-65536));
 const base = 'http://127.0.0.1:' + web;
-const call = async (method, path) => { const r = await fetch(base + path, {method, signal: AbortSignal.timeout(10000)}); return {status: r.status, body: await r.json()}; };
+const call = async (method, path) => { const r = await fetch(base + path, {method, signal: AbortSignal.timeout(10000)}); const text = await r.text(); let body; try { body = JSON.parse(text); } catch { body = text; } return {status: r.status, body}; };
 let passed = false;
 try {
   for (let end = Date.now() + 45000; ;) {
@@ -43,8 +43,10 @@ try {
   }
   assert.deepEqual(mismatches, [], 'every probed read answers 200 and matches its schema');
   // A refusal matches the published error shape.
+  // A malformed query is refused by the HTTP framework before any handler, as plain text.
   const refused = await call('GET', '/api/commands/models/route?capability=llm.infer&unknown=1');
-  assert.equal(refused.status >= 400, true);
+  assert.equal(refused.status, 400, JSON.stringify(refused));
+  assert.equal(typeof refused.body, 'string', 'framework rejections are plain text, not error.json');
   const missingJob = await call('GET', '/api/jobs/00000000-0000-4000-8000-000000000000');
   assert(missingJob.status >= 400, JSON.stringify(missingJob));
   assert.deepEqual(validate(await schema(spec.error), missingJob.body), [], 'job refusal matches the error schema');
@@ -53,6 +55,7 @@ try {
   const script = `import sys, json\nsys.path.insert(0, sys.argv[1])\nfrom eef_api import EefClient, EefApiError\nc = EefClient(sys.argv[2])\n` +
     `d = c.diagnostics()\nassert d["report_type"] == "coordinator_diagnostics", d\nn = c.nodes_status()\nassert n["report_type"] == "coordinator_node_trust", n\n` +
     `r = c.model_route_preview(query={"capability": "llm.infer"})\nassert isinstance(r, dict)\n` +
+    `try:\n    c.model_route_preview(query={"capability": "llm.infer", "unknown": "1"})\n    raise SystemExit("malformed query was not refused")\nexcept EefApiError as e:\n    assert e.status == 400 and isinstance(e.body, str), (e.status, e.body)\n` +
     `try:\n    c.jobs_get("00000000-0000-4000-8000-000000000000")\n    raise SystemExit("missing job was not refused")\nexcept EefApiError as e:\n    assert e.status >= 400 and "error" in e.body, e.body\nprint("python client ok")\n`;
   const ran = spawnSync(python, ['-I', '-B', '-c', script, join(root, 'clients/python'), base], {encoding: 'utf8', timeout: 60000});
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
