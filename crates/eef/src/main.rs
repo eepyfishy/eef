@@ -95,6 +95,23 @@ enum Command {
         #[command(subcommand)]
         command: ModelsCommand,
     },
+    /// Read the coordinator's event log: jobs, approvals, model state, nodes and local activity.
+    /// Events carry sequence numbers; --after-seq resumes and --follow keeps reading.
+    Events {
+        /// Return events after this sequence number. Without it, only the log bounds
+        /// (or, with --follow, events from now on).
+        #[arg(long)]
+        after_seq: Option<u64>,
+        /// Comma-separated topics such as job.* or node.local_activity.
+        #[arg(long)]
+        topics: Option<String>,
+        /// Most events per page (1-500).
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        /// Keep printing events as one JSON line each, resuming after a dropped connection.
+        #[arg(long)]
+        follow: bool,
+    },
     /// Mark nodes as owner-controlled or borrowed; borrowed nodes run only work that names them.
     Nodes {
         #[command(subcommand)]
@@ -2911,6 +2928,27 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             }
             return Ok(result);
         }
+        Command::Events {
+            after_seq,
+            topics,
+            limit,
+            follow,
+        } => {
+            eef::event_log::parse_topics(topics.as_deref())?;
+            if *follow {
+                return follow_events(&base, *after_seq, topics.as_deref()).await;
+            }
+            let mut request = client
+                .get(format!("{base}/api/events"))
+                .query(&[("limit", limit.to_string())]);
+            if let Some(after) = after_seq {
+                request = request.query(&[("after_seq", after.to_string())]);
+            }
+            if let Some(topics) = topics {
+                request = request.query(&[("topics", topics)]);
+            }
+            return command_response(request.send().await?).await;
+        }
         Command::Nodes { command } => {
             command.validate()?;
             let response = client
@@ -3410,6 +3448,99 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         }
     };
     command_response(response).await
+}
+
+/// Print logged events as JSON lines until stopped. A dropped connection is
+/// resumed after the last printed sequence number; a cursor the log no longer
+/// covers ends with an error that says to read current state again.
+async fn follow_events(
+    base: &str,
+    after_seq: Option<u64>,
+    topics: Option<&str>,
+) -> Result<serde_json::Value> {
+    use futures_util::StreamExt;
+    use std::io::Write;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .build()?;
+    // Start from an explicit position so a reconnect never loses events.
+    let mut cursor =
+        match after_seq {
+            Some(after) => after,
+            None => command_response(client.get(format!("{base}/api/events")).send().await?)
+                .await?["latest_seq"]
+                .as_u64()
+                .context("coordinator returned no latest event sequence")?,
+        };
+    let mut failures = 0u32;
+    loop {
+        let mut request = client
+            .get(format!("{base}/api/events"))
+            .header(reqwest::header::ACCEPT, "text/event-stream");
+        request = request.query(&[("after_seq", cursor.to_string())]);
+        if let Some(topics) = topics {
+            request = request.query(&[("topics", topics)]);
+        }
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                failures += 1;
+                if failures > 30 {
+                    bail!("event stream unavailable: {error}")
+                }
+                eprintln!("Event stream unavailable ({error}); retrying");
+                tokio::time::sleep(std::time::Duration::from_secs(failures.min(10).into())).await;
+                continue;
+            }
+        };
+        if !response.status().is_success() {
+            // Includes 410 event_cursor_too_old: never skip ahead silently.
+            return command_response(response).await;
+        }
+        let mut stream = response.bytes_stream();
+        let mut buffer = Vec::new();
+        let (mut name, mut data, mut id) = (String::new(), String::new(), None::<u64>);
+        while let Some(chunk) = stream.next().await {
+            let Ok(chunk) = chunk else { break };
+            failures = 0;
+            buffer.extend_from_slice(&chunk);
+            anyhow::ensure!(buffer.len() <= 1 << 20, "event stream line too long");
+            while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
+                let line = String::from_utf8_lossy(&buffer[..end])
+                    .trim_end_matches('\r')
+                    .to_owned();
+                buffer.drain(..=end);
+                if line.is_empty() {
+                    match name.as_str() {
+                        "eef" if !data.is_empty() => {
+                            let mut out = std::io::stdout().lock();
+                            writeln!(out, "{data}")?;
+                            out.flush()?;
+                            if let Some(id) = id {
+                                cursor = id;
+                            }
+                        }
+                        "resync" => bail!(
+                            "event cursor can no longer be resumed; read current state again, then follow from the latest event ({data})"
+                        ),
+                        _ => {}
+                    }
+                    (name, data, id) = (String::new(), String::new(), None);
+                } else if let Some(value) = line.strip_prefix("event:") {
+                    name = value.trim().to_owned();
+                } else if let Some(value) = line.strip_prefix("data:") {
+                    data.push_str(value.strip_prefix(' ').unwrap_or(value));
+                } else if let Some(value) = line.strip_prefix("id:") {
+                    id = value.trim().parse().ok();
+                }
+            }
+        }
+        eprintln!("Event stream ended; resuming after sequence {cursor}");
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
 }
 
 async fn command_response(response: reqwest::Response) -> Result<serde_json::Value> {

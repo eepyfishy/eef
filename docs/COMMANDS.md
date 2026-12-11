@@ -2587,3 +2587,8 @@ principal identifies which automation asked; it grants nothing. See
 approved without asking each time, by a standing grant for one class or by the
 safe list once auto-granting is on (it starts off). See
 [STANDING-GRANTS.md](STANDING-GRANTS.md).
+
+## Event log (v0.5 development)
+
+`eef events [--after-seq N] [--topics job.*,node.*] [--limit 100] [--follow]`
+reads the coordinator's durable event log. See EVENTS.md.

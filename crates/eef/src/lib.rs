@@ -16,6 +16,7 @@ pub mod config;
 pub mod credentials;
 pub mod discovery;
 pub mod event;
+pub mod event_log;
 pub mod execution_stop;
 pub mod firmware;
 pub mod initialization;
