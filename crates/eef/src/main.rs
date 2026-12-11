@@ -3011,7 +3011,8 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .send()
                 .await?;
             let result = command_response(response).await?;
-            if result["report_type"] != "coordinator_job_graphs" || result["runtime_id"] != runtime_id
+            if result["report_type"] != "coordinator_job_graphs"
+                || result["runtime_id"] != runtime_id
             {
                 bail!(
                     "job graph outcome unconfirmed; inspect eef graphs show before retrying. No retry was attempted"

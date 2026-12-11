@@ -153,7 +153,9 @@ impl JobStore {
                 )
                 .optional()?;
             let Some(oldest) = oldest else {
-                bail!("The job journal holds the most unfinished graph jobs it allows; no graph was recorded")
+                bail!(
+                    "The job journal holds the most unfinished graph jobs it allows; no graph was recorded"
+                )
             };
             for table in ["graph_part_attempts", "graph_parts", "job_graphs"] {
                 tx.execute(&format!("DELETE FROM {table} WHERE graph_id=?1"), [&oldest])?;
@@ -217,8 +219,9 @@ impl JobStore {
     /// The most recent graphs, newest first.
     pub(crate) fn graph_list(&self, limit: usize) -> Result<Vec<GraphRecord>> {
         let connection = self.connection.lock().expect("job journal");
-        let mut statement = connection
-            .prepare("SELECT graph_id FROM job_graphs ORDER BY created_ms DESC, graph_id LIMIT ?1")?;
+        let mut statement = connection.prepare(
+            "SELECT graph_id FROM job_graphs ORDER BY created_ms DESC, graph_id LIMIT ?1",
+        )?;
         let ids = statement
             .query_map([i64::try_from(limit)?], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;

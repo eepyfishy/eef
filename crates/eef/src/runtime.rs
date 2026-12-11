@@ -497,9 +497,7 @@ impl Runtime {
         };
         let graphs = match &request.command {
             C::Show { graph: None } => store.graph_list(50)?,
-            C::Show { graph: Some(graph) }
-            | C::Propose { graph, .. }
-            | C::Approve { graph } => {
+            C::Show { graph: Some(graph) } | C::Propose { graph, .. } | C::Approve { graph } => {
                 vec![store.graph_read(graph)?.context("Unknown job graph")?]
             }
             C::Withdraw { .. } => Vec::new(),

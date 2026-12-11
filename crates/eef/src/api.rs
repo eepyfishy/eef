@@ -177,7 +177,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             get(credential_status).post(credential_command),
         )
         .route("/api/commands/nodes", get(nodes_status).post(nodes_command))
-        .route("/api/commands/graphs", get(graphs_status).post(graphs_command))
+        .route(
+            "/api/commands/graphs",
+            get(graphs_status).post(graphs_command),
+        )
         .route(
             "/api/commands/principals",
             get(principals_status).post(principals_command),
