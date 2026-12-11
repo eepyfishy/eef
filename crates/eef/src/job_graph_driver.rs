@@ -305,12 +305,13 @@ mod tests {
     }
 
     fn report(recorder: &AttemptRecorder, state: ReceiptState, error: Option<&str>) -> GrantReport {
-        GrantReport::new(
-            &recorder.grant,
-            state,
-            json!({"ok": error.is_none()}),
-            error,
-        )
+        // As eef nodes send them: only a completion carries data.
+        let data = if state == ReceiptState::Completed {
+            json!({"ok": error.is_none()})
+        } else {
+            serde_json::Value::Null
+        };
+        GrantReport::new(&recorder.grant, state, data, error)
     }
 
     #[test]
