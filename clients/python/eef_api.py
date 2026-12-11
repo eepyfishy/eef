@@ -169,6 +169,14 @@ class EefClient:
         """POST /api/commands/node/restart (shape only)."""
         return self._call("POST", "/api/commands/node/restart", query=None, body=body)
 
+    def graphs_status(self):
+        """GET /api/commands/graphs (shape only)."""
+        return self._call("GET", "/api/commands/graphs", query=None)
+
+    def graphs_command(self, body):
+        """POST /api/commands/graphs (shape only)."""
+        return self._call("POST", "/api/commands/graphs", query=None, body=body)
+
     def nodes_status(self):
         """GET /api/commands/nodes (response: schemas/node-trust.json)."""
         return self._call("GET", "/api/commands/nodes", query=None)

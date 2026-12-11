@@ -157,6 +157,14 @@ impl Runtime {
             jobs.node_trust_start(&credentialed, eefn::protocol::now_ms())?,
             credentialed,
         );
+        // Graph jobs left running by an earlier start are interrupted, never resumed.
+        let interrupted = jobs.graph_interrupt_unfinished(eefn::protocol::now_ms())?;
+        if !interrupted.is_empty() {
+            tracing::warn!(
+                graphs = interrupted.len(),
+                "Interrupted job graphs left running by an earlier start; they are not resumed"
+            );
+        }
         let registry = CapabilityRegistry::with_policy(
             crate::scheduling::SchedulingPolicy::parse(config.get("scheduling"))?,
         )?
@@ -438,6 +446,89 @@ impl Runtime {
             self.registry.node_trust(),
             &connected,
             &self.engine.store.node_trust_changes(50)?,
+            changed,
+        ))
+    }
+
+    /// Local owner multi-PC job graph commands: review, one approval, withdrawal.
+    pub async fn graphs_command(&self, request: crate::job_graph::GraphsRequest) -> Result<Value> {
+        use crate::job_graph::{GraphStatus, GraphsCommand as C, Placement};
+        if request.schema_version != 1 || request.expected_runtime_id != self.instance_id {
+            bail!("job graph command schema or runtime does not match")
+        }
+        request.command.validate()?;
+        let store = &self.engine.store;
+        let now = eefn::protocol::now_ms();
+        let freshness = self.registry.scheduling_policy().freshness_seconds;
+        let changed = match &request.command {
+            C::Show { .. } => false,
+            C::Propose { graph, spec } => {
+                store.graph_propose(graph, spec, now)?;
+                true
+            }
+            C::Approve { graph } => {
+                let record = store.graph_read(graph)?.context("Unknown job graph")?;
+                if record.status != GraphStatus::Proposed {
+                    bail!("Only a proposed job graph can be approved; nothing was approved")
+                }
+                // Every part's eef node must be able to take it when approved.
+                for part in &record.spec.parts {
+                    crate::request_planning::live_peer(
+                        &self.node_server,
+                        &part.node_id,
+                        &part.capability,
+                        freshness,
+                    )
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "Part '{}' cannot be placed on its eef node now; nothing was approved",
+                            part.part_id
+                        )
+                    })?;
+                }
+                store.graph_approve(graph, &uuid::Uuid::new_v4().to_string(), now)?;
+                true
+            }
+            C::Withdraw { graph } => {
+                store.graph_withdraw(graph)?;
+                true
+            }
+        };
+        let graphs = match &request.command {
+            C::Show { graph: None } => store.graph_list(50)?,
+            C::Show { graph: Some(graph) }
+            | C::Propose { graph, .. }
+            | C::Approve { graph } => {
+                vec![store.graph_read(graph)?.context("Unknown job graph")?]
+            }
+            C::Withdraw { .. } => Vec::new(),
+        };
+        let trust = self.registry.node_trust();
+        let mut placement = BTreeMap::new();
+        for graph in graphs.iter().filter(|g| g.status == GraphStatus::Proposed) {
+            for part in &graph.spec.parts {
+                let available = crate::request_planning::live_peer(
+                    &self.node_server,
+                    &part.node_id,
+                    &part.capability,
+                    freshness,
+                )
+                .await
+                .is_ok();
+                placement.insert(
+                    (graph.graph_id.clone(), part.part_id.clone()),
+                    Placement {
+                        available,
+                        trust: trust.effective(&part.node_id).0,
+                    },
+                );
+            }
+        }
+        Ok(crate::job_graph::report(
+            &self.instance_id,
+            &graphs,
+            &placement,
             changed,
         ))
     }

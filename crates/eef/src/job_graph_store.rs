@@ -4,8 +4,8 @@
 //! simply invisible to it.
 use super::*;
 use crate::job_graph::{
-    AttemptOutcome, GraphSpec, GraphStatus, MAX_GRAPHS, PartState, PartStatus, after_attempt,
-    graph_status, ready_parts, validate_graph_id,
+    AttemptOutcome, GraphRecord, GraphSpec, GraphStatus, MAX_GRAPHS, PartState, PartStatus,
+    after_attempt, graph_status, ready_parts, validate_graph_id,
 };
 use std::collections::BTreeMap;
 
@@ -15,9 +15,10 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
             graph_id TEXT PRIMARY KEY CHECK(length(graph_id) BETWEEN 1 AND 64),
             spec_json TEXT NOT NULL CHECK(length(spec_json) <= 2097152),
             status TEXT NOT NULL
-                CHECK(status IN ('running','succeeded','failed','interrupted')),
-            approval_operation_id TEXT NOT NULL
-                CHECK(length(approval_operation_id) BETWEEN 1 AND 128),
+                CHECK(status IN ('proposed','running','succeeded','failed','interrupted')),
+            approval_operation_id TEXT CHECK(approval_operation_id IS NULL
+                OR length(approval_operation_id) BETWEEN 1 AND 128),
+            approved_ms INTEGER CHECK(approved_ms IS NULL OR approved_ms >= 0),
             created_ms INTEGER NOT NULL CHECK(created_ms >= 0),
             updated_ms INTEGER NOT NULL CHECK(updated_ms >= 0));
         CREATE TABLE IF NOT EXISTS graph_parts (
@@ -43,18 +44,6 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// One graph job as stored.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct GraphRecord {
-    pub graph_id: String,
-    pub spec: GraphSpec,
-    pub status: GraphStatus,
-    pub approval_operation_id: String,
-    pub created_ms: u64,
-    pub updated_ms: u64,
-    pub parts: BTreeMap<String, PartState>,
-}
-
 fn ms(value: u64) -> Result<i64> {
     Ok(i64::try_from(value)?)
 }
@@ -62,21 +51,22 @@ fn ms(value: u64) -> Result<i64> {
 fn read_graph(connection: &Connection, graph_id: &str) -> Result<Option<GraphRecord>> {
     let row = connection
         .query_row(
-            "SELECT spec_json,status,approval_operation_id,created_ms,updated_ms
+            "SELECT spec_json,status,approval_operation_id,approved_ms,created_ms,updated_ms
              FROM job_graphs WHERE graph_id=?1",
             [graph_id],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
                     row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((spec, status, approval_operation_id, created, updated)) = row else {
+    let Some((spec, status, approval_operation_id, approved, created, updated)) = row else {
         return Ok(None);
     };
     let spec: GraphSpec = serde_json::from_str(&spec).context("Stored job graph is invalid")?;
@@ -110,6 +100,7 @@ fn read_graph(connection: &Connection, graph_id: &str) -> Result<Option<GraphRec
         spec,
         status: GraphStatus::parse(&status)?,
         approval_operation_id,
+        approved_ms: approved.map(u64::try_from).transpose()?,
         created_ms: u64::try_from(created)?,
         updated_ms: u64::try_from(updated)?,
         parts,
@@ -140,35 +131,38 @@ fn set_graph(connection: &Connection, graph_id: &str, status: GraphStatus, now: 
 }
 
 impl JobStore {
-    /// Record an owner-approved graph. Every part starts waiting.
-    pub(crate) fn graph_create(
-        &self,
-        graph_id: &str,
-        spec: &GraphSpec,
-        approval_operation_id: &str,
-        now: u64,
-    ) -> Result<()> {
+    /// Record a graph for the owner's review. Every part starts waiting and
+    /// nothing runs until the owner approves it. At the bound, the oldest
+    /// finished graph is dropped to make room; running or proposed graphs
+    /// are never dropped.
+    pub(crate) fn graph_propose(&self, graph_id: &str, spec: &GraphSpec, now: u64) -> Result<()> {
         validate_graph_id(graph_id)?;
         spec.validate()?;
-        if approval_operation_id.is_empty() || approval_operation_id.len() > 128 {
-            bail!("A job graph needs the owner approval that admitted it")
-        }
         let connection = self.connection.lock().expect("job journal");
         let count: i64 =
             connection.query_row("SELECT count(*) FROM job_graphs", [], |row| row.get(0))?;
-        if usize::try_from(count)? >= MAX_GRAPHS {
-            bail!("The job journal holds the most graph jobs it allows; no graph was recorded")
-        }
         let tx = connection.unchecked_transaction()?;
+        if usize::try_from(count)? >= MAX_GRAPHS {
+            let oldest: Option<String> = tx
+                .query_row(
+                    "SELECT graph_id FROM job_graphs
+                     WHERE status IN ('succeeded','failed','interrupted')
+                     ORDER BY updated_ms, graph_id LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(oldest) = oldest else {
+                bail!("The job journal holds the most unfinished graph jobs it allows; no graph was recorded")
+            };
+            for table in ["graph_part_attempts", "graph_parts", "job_graphs"] {
+                tx.execute(&format!("DELETE FROM {table} WHERE graph_id=?1"), [&oldest])?;
+            }
+        }
         tx.execute(
-            "INSERT INTO job_graphs(graph_id,spec_json,status,approval_operation_id,created_ms,updated_ms)
-             VALUES(?1,?2,'running',?3,?4,?4)",
-            params![
-                graph_id,
-                serde_json::to_string(spec)?,
-                approval_operation_id,
-                ms(now)?
-            ],
+            "INSERT INTO job_graphs(graph_id,spec_json,status,created_ms,updated_ms)
+             VALUES(?1,?2,'proposed',?3,?3)",
+            params![graph_id, serde_json::to_string(spec)?, ms(now)?],
         )
         .context("A job graph with this ID already exists")?;
         for part in &spec.parts {
@@ -180,6 +174,58 @@ impl JobStore {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Record the owner's one approval for every part of a proposed graph.
+    pub(crate) fn graph_approve(
+        &self,
+        graph_id: &str,
+        approval_operation_id: &str,
+        now: u64,
+    ) -> Result<()> {
+        if approval_operation_id.is_empty() || approval_operation_id.len() > 128 {
+            bail!("A job graph approval needs an operation ID")
+        }
+        let connection = self.connection.lock().expect("job journal");
+        let changed = connection.execute(
+            "UPDATE job_graphs SET status='running',approval_operation_id=?2,approved_ms=?3,
+             updated_ms=?3 WHERE graph_id=?1 AND status='proposed'",
+            params![graph_id, approval_operation_id, ms(now)?],
+        )?;
+        if changed != 1 {
+            bail!("Only a proposed job graph can be approved; nothing was approved")
+        }
+        Ok(())
+    }
+
+    /// Remove a proposed graph the owner did not approve.
+    pub(crate) fn graph_withdraw(&self, graph_id: &str) -> Result<()> {
+        let connection = self.connection.lock().expect("job journal");
+        let tx = connection.unchecked_transaction()?;
+        let removed = tx.execute(
+            "DELETE FROM job_graphs WHERE graph_id=?1 AND status='proposed'",
+            [graph_id],
+        )?;
+        if removed != 1 {
+            bail!("Only a proposed job graph can be withdrawn; nothing was removed")
+        }
+        tx.execute("DELETE FROM graph_parts WHERE graph_id=?1", [graph_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The most recent graphs, newest first.
+    pub(crate) fn graph_list(&self, limit: usize) -> Result<Vec<GraphRecord>> {
+        let connection = self.connection.lock().expect("job journal");
+        let mut statement = connection
+            .prepare("SELECT graph_id FROM job_graphs ORDER BY created_ms DESC, graph_id LIMIT ?1")?;
+        let ids = statement
+            .query_map([i64::try_from(limit)?], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(statement);
+        ids.iter()
+            .filter_map(|id| read_graph(&connection, id).transpose())
+            .collect()
     }
 
     pub(crate) fn graph_read(&self, graph_id: &str) -> Result<Option<GraphRecord>> {
@@ -292,6 +338,11 @@ mod tests {
     use super::*;
     use crate::job_graph::tests::fan_out_fan_in;
 
+    fn approved(store: &JobStore, id: &str, spec: &GraphSpec) {
+        store.graph_propose(id, spec, 1).unwrap();
+        store.graph_approve(id, "approval-1", 1).unwrap();
+    }
+
     fn finish(store: &JobStore, part: &str, outcome: AttemptOutcome) -> GraphStatus {
         let attempt = store.graph_part_start("g1", part, 10).unwrap();
         store
@@ -302,14 +353,9 @@ mod tests {
     #[test]
     fn a_fan_out_fan_in_graph_runs_to_success() {
         let store = JobStore::in_memory().unwrap();
-        store
-            .graph_create("g1", &fan_out_fan_in(), "approval-1", 1)
-            .unwrap();
-        assert!(
-            store
-                .graph_create("g1", &fan_out_fan_in(), "approval-1", 1)
-                .is_err()
-        );
+        approved(&store, "g1", &fan_out_fan_in());
+        assert!(store.graph_propose("g1", &fan_out_fan_in(), 1).is_err());
+        assert!(store.graph_approve("g1", "approval-2", 1).is_err());
         // The merge waits for both sides of the fan-out.
         assert!(store.graph_part_start("g1", "merge", 2).is_err());
         assert!(store.graph_part_start("g1", "left", 2).is_err());
@@ -344,12 +390,53 @@ mod tests {
     }
 
     #[test]
+    fn a_proposed_graph_runs_nothing_until_approved() {
+        let store = JobStore::in_memory().unwrap();
+        store.graph_propose("g1", &fan_out_fan_in(), 1).unwrap();
+        let graph = store.graph_read("g1").unwrap().unwrap();
+        assert_eq!(graph.status, GraphStatus::Proposed);
+        assert_eq!(graph.approval_operation_id, None);
+        assert!(store.graph_part_start("g1", "split", 2).is_err());
+        store.graph_approve("g1", "approval-1", 3).unwrap();
+        let graph = store.graph_read("g1").unwrap().unwrap();
+        assert_eq!(graph.status, GraphStatus::Running);
+        assert_eq!(graph.approval_operation_id.as_deref(), Some("approval-1"));
+        assert_eq!(graph.approved_ms, Some(3));
+        // An approved graph cannot be withdrawn; a proposed one can.
+        assert!(store.graph_withdraw("g1").is_err());
+        store.graph_propose("g2", &fan_out_fan_in(), 4).unwrap();
+        store.graph_withdraw("g2").unwrap();
+        assert!(store.graph_read("g2").unwrap().is_none());
+        assert!(store.graph_approve("g2", "approval-2", 5).is_err());
+        let listed = store.graph_list(10).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].graph_id, "g1");
+    }
+
+    #[test]
+    fn finished_graphs_make_room_at_the_bound() {
+        let store = JobStore::in_memory().unwrap();
+        for i in 0..MAX_GRAPHS {
+            store
+                .graph_propose(&format!("g{i}"), &fan_out_fan_in(), 1)
+                .unwrap();
+        }
+        // Proposed graphs are never dropped to make room.
+        assert!(store.graph_propose("extra", &fan_out_fan_in(), 2).is_err());
+        store.graph_approve("g7", "approval-1", 2).unwrap();
+        store.graph_interrupt_unfinished(3).unwrap();
+        store.graph_propose("extra", &fan_out_fan_in(), 4).unwrap();
+        assert!(store.graph_read("g7").unwrap().is_none());
+        assert!(store.graph_read("g8").unwrap().is_some());
+    }
+
+    #[test]
     fn a_repeat_safe_part_is_retried_on_its_own() {
         let store = JobStore::in_memory().unwrap();
         let mut spec = fan_out_fan_in();
         spec.parts[0].repeat_safe = true;
         spec.parts[0].max_attempts = 2;
-        store.graph_create("g1", &spec, "approval-1", 1).unwrap();
+        approved(&store, "g1", &spec);
         assert_eq!(
             finish(&store, "split", AttemptOutcome::Failed),
             GraphStatus::Running
@@ -369,9 +456,7 @@ mod tests {
     #[test]
     fn a_failed_part_blocks_new_parts_but_running_ones_finish() {
         let store = JobStore::in_memory().unwrap();
-        store
-            .graph_create("g1", &fan_out_fan_in(), "approval-1", 1)
-            .unwrap();
+        approved(&store, "g1", &fan_out_fan_in());
         finish(&store, "split", AttemptOutcome::Succeeded);
         let left = store.graph_part_start("g1", "left", 3).unwrap();
         let right = store.graph_part_start("g1", "right", 3).unwrap();
@@ -405,13 +490,9 @@ mod tests {
         drop(Connection::open(&path).unwrap());
         {
             let store = JobStore::open(&path, 500, 64 * 1024 * 1024).unwrap();
-            store
-                .graph_create("g1", &fan_out_fan_in(), "approval-1", 1)
-                .unwrap();
+            approved(&store, "g1", &fan_out_fan_in());
             store.graph_part_start("g1", "split", 2).unwrap();
-            store
-                .graph_create("done", &fan_out_fan_in(), "approval-2", 1)
-                .unwrap();
+            approved(&store, "done", &fan_out_fan_in());
         }
         let store = JobStore::open(&path, 500, 64 * 1024 * 1024).unwrap();
         let interrupted = store.graph_interrupt_unfinished(3).unwrap();
@@ -467,9 +548,7 @@ mod tests {
             schema(&connection)
         };
         let store = JobStore::open(&path, 500, 64 * 1024 * 1024).unwrap();
-        store
-            .graph_create("g1", &fan_out_fan_in(), "approval-1", 1)
-            .unwrap();
+        approved(&store, "g1", &fan_out_fan_in());
         drop(store);
         let after = schema(&Connection::open(&path).unwrap());
         // Every 0.4.0 table and index keeps its exact definition.

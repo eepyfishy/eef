@@ -184,6 +184,8 @@ impl PartStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GraphStatus {
+    /// Recorded for review; nothing runs until the owner approves it.
+    Proposed,
     Running,
     Succeeded,
     Failed,
@@ -192,6 +194,7 @@ pub enum GraphStatus {
 impl GraphStatus {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Proposed => "proposed",
             Self::Running => "running",
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
@@ -200,6 +203,7 @@ impl GraphStatus {
     }
     pub fn parse(value: &str) -> Result<Self> {
         Ok(match value {
+            "proposed" => Self::Proposed,
             "running" => Self::Running,
             "succeeded" => Self::Succeeded,
             "failed" => Self::Failed,
@@ -240,6 +244,20 @@ pub struct PartState {
     pub node_id: String,
     pub status: PartStatus,
     pub attempts: u32,
+}
+
+/// One graph job as stored in the job journal.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct GraphRecord {
+    pub graph_id: String,
+    pub spec: GraphSpec,
+    pub status: GraphStatus,
+    /// The owner approval that admitted every part, once approved.
+    pub approval_operation_id: Option<String>,
+    pub approved_ms: Option<u64>,
+    pub created_ms: u64,
+    pub updated_ms: u64,
+    pub parts: BTreeMap<String, PartState>,
 }
 
 /// Whether a part failed or was interrupted. A blocked graph starts no new
@@ -303,6 +321,107 @@ pub fn graph_status(states: &BTreeMap<String, PartState>) -> GraphStatus {
     } else {
         GraphStatus::Failed
     }
+}
+
+fn parse_spec(value: &str) -> std::result::Result<GraphSpec, String> {
+    let text = match value.strip_prefix('@') {
+        Some(path) => {
+            std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?
+        }
+        None => value.to_owned(),
+    };
+    serde_json::from_str(&text).map_err(|e| format!("invalid job graph: {e}"))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, clap::Subcommand)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphsCommand {
+    /// Show recent graph jobs, or one graph with its parts and placement.
+    Show {
+        #[arg(long)]
+        #[serde(default)]
+        graph: Option<String>,
+    },
+    /// Record a graph for review. Nothing runs until the owner approves it.
+    Propose {
+        #[arg(long)]
+        graph: String,
+        /// The graph as JSON, or @path to a JSON file.
+        #[arg(long, value_parser = parse_spec)]
+        spec: GraphSpec,
+    },
+    /// Approve a proposed graph once, for all of its parts (local owner only).
+    Approve {
+        #[arg(long)]
+        graph: String,
+    },
+    /// Withdraw a proposed graph that was not approved.
+    Withdraw {
+        #[arg(long)]
+        graph: String,
+    },
+}
+impl GraphsCommand {
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Show { graph } => graph.as_deref().map_or(Ok(()), validate_graph_id),
+            Self::Propose { graph, spec } => {
+                validate_graph_id(graph)?;
+                spec.validate().map(|_| ())
+            }
+            Self::Approve { graph } | Self::Withdraw { graph } => validate_graph_id(graph),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphsRequest {
+    pub schema_version: u32,
+    pub expected_runtime_id: String,
+    pub command: GraphsCommand,
+}
+
+/// Whether one part's eef node can take it now, for the owner's review.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Placement {
+    /// Connected, fresh and advertising the part's capability.
+    pub available: bool,
+    pub trust: crate::node_trust::Trust,
+}
+
+/// The owner command report.
+pub fn report(
+    runtime_id: &str,
+    graphs: &[GraphRecord],
+    placement: &BTreeMap<(String, String), Placement>,
+    changed: bool,
+) -> Value {
+    let graphs = graphs
+        .iter()
+        .map(|graph| {
+            let parts = graph
+                .spec
+                .parts
+                .iter()
+                .map(|part| {
+                    let state = graph.parts.get(&part.part_id);
+                    let key = (graph.graph_id.clone(), part.part_id.clone());
+                    serde_json::json!({"part_id":part.part_id,"node_id":part.node_id,
+                        "capability":part.capability,"depends_on":part.depends_on,
+                        "repeat_safe":part.repeat_safe,"max_attempts":part.max_attempts,
+                        "status":state.map(|s| s.status),"attempts":state.map_or(0, |s| s.attempts),
+                        "placement":placement.get(&key)})
+                })
+                .collect::<Vec<_>>();
+            serde_json::json!({"graph_id":graph.graph_id,"status":graph.status,
+                "approval_operation_id":graph.approval_operation_id,"approved_ms":graph.approved_ms,
+                "created_ms":graph.created_ms,"updated_ms":graph.updated_ms,"parts":parts})
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({"schema_version":1,"report_type":"coordinator_job_graphs","success":true,
+        "runtime_id":runtime_id,"changed":changed,"graphs":graphs,
+        "note":"One owner approval admits every part of a graph. Each part still runs under its own schema-1 grant on its eef node, with that node's permissions and no-replay checks."})
 }
 
 #[cfg(test)]
