@@ -460,6 +460,7 @@ impl Runtime {
         let store = &self.engine.store;
         let now = eefn::protocol::now_ms();
         let freshness = self.registry.scheduling_policy().freshness_seconds;
+        let mut stop_deliveries = Vec::new();
         let changed = match &request.command {
             C::Show { .. } => false,
             C::Propose { graph, spec } => {
@@ -508,10 +509,44 @@ impl Runtime {
                 store.graph_withdraw(graph)?;
                 true
             }
+            C::Stop { graph } => {
+                let (first, _, running) = store.graph_stop(graph, now)?;
+                // One exact stop intent per running attempt, sent at once.
+                let mut sends = tokio::task::JoinSet::new();
+                for (part_id, grant) in running {
+                    let server = self.node_server.clone();
+                    sends.spawn(async move {
+                        let receipt = server.stop_grant(&grant).await;
+                        (part_id, grant, receipt)
+                    });
+                }
+                while let Some(sent) = sends.join_next().await {
+                    let (part_id, grant, receipt) = sent?;
+                    let receipt = receipt
+                        .inspect_err(|error| {
+                            tracing::warn!(graph_id = %graph, %part_id, %error,
+                                "Job graph part Stop unconfirmed; its effects remain unknown");
+                        })
+                        .ok();
+                    store.graph_attempt_stop(
+                        graph,
+                        &grant.grant_id,
+                        receipt.as_ref(),
+                        eefn::protocol::now_ms(),
+                    )?;
+                    stop_deliveries.push(json!({"part_id":part_id,"attempt":grant.attempt,
+                        "stop_confirmed":receipt.is_some(),
+                        "cancellation_signalled":receipt.as_ref().map(|r| r.cancellation_signalled)}));
+                }
+                first
+            }
         };
         let graphs = match &request.command {
             C::Show { graph: None } => store.graph_list(50)?,
-            C::Show { graph: Some(graph) } | C::Propose { graph, .. } | C::Approve { graph } => {
+            C::Show { graph: Some(graph) }
+            | C::Propose { graph, .. }
+            | C::Approve { graph }
+            | C::Stop { graph } => {
                 vec![store.graph_read(graph)?.context("Unknown job graph")?]
             }
             C::Withdraw { .. } => Vec::new(),
@@ -537,12 +572,11 @@ impl Runtime {
                 );
             }
         }
-        Ok(crate::job_graph::report(
-            &self.instance_id,
-            &graphs,
-            &placement,
-            changed,
-        ))
+        let mut report = crate::job_graph::report(&self.instance_id, &graphs, &placement, changed);
+        if matches!(request.command, C::Stop { .. }) {
+            report["stop_deliveries"] = json!(stop_deliveries);
+        }
+        Ok(report)
     }
 
     /// Owner-only standing grant commands from the local loopback API.

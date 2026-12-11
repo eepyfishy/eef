@@ -183,6 +183,8 @@ pub enum PartStatus {
     Succeeded,
     Failed,
     Interrupted,
+    /// Never started: the owner stopped the graph first.
+    Stopped,
 }
 impl PartStatus {
     pub fn as_str(self) -> &'static str {
@@ -192,6 +194,7 @@ impl PartStatus {
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Interrupted => "interrupted",
+            Self::Stopped => "stopped",
         }
     }
     pub fn parse(value: &str) -> Result<Self> {
@@ -201,11 +204,15 @@ impl PartStatus {
             "succeeded" => Self::Succeeded,
             "failed" => Self::Failed,
             "interrupted" => Self::Interrupted,
+            "stopped" => Self::Stopped,
             _ => bail!("unknown graph part status"),
         })
     }
     pub fn is_final(self) -> bool {
-        matches!(self, Self::Succeeded | Self::Failed | Self::Interrupted)
+        matches!(
+            self,
+            Self::Succeeded | Self::Failed | Self::Interrupted | Self::Stopped
+        )
     }
 }
 
@@ -218,6 +225,8 @@ pub enum GraphStatus {
     Succeeded,
     Failed,
     Interrupted,
+    /// The owner stopped it; see each part for how far it got.
+    Stopped,
 }
 impl GraphStatus {
     pub fn as_str(self) -> &'static str {
@@ -227,6 +236,7 @@ impl GraphStatus {
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Interrupted => "interrupted",
+            Self::Stopped => "stopped",
         }
     }
     pub fn parse(value: &str) -> Result<Self> {
@@ -236,6 +246,7 @@ impl GraphStatus {
             "succeeded" => Self::Succeeded,
             "failed" => Self::Failed,
             "interrupted" => Self::Interrupted,
+            "stopped" => Self::Stopped,
             _ => bail!("unknown job graph status"),
         })
     }
@@ -297,7 +308,7 @@ pub struct GrantIdentity {
 }
 impl GrantIdentity {
     /// Placeholder identity for checking a part's operation shape at review.
-    fn shape_check() -> Self {
+    pub(crate) fn shape_check() -> Self {
         let id = uuid::Uuid::from_u128(1).to_string();
         Self {
             issuer_id: "0".repeat(64),
@@ -370,17 +381,22 @@ pub struct GraphRecord {
     /// The owner approval that admitted every part, once approved.
     pub approval_operation_id: Option<String>,
     pub approved_ms: Option<u64>,
+    /// When the owner stopped it, if they did.
+    pub stop_requested_ms: Option<u64>,
     pub created_ms: u64,
     pub updated_ms: u64,
     pub parts: BTreeMap<String, PartState>,
 }
 
-/// Whether a part failed or was interrupted. A blocked graph starts no new
-/// parts; the parts already running finish first.
+/// Whether a part failed, was interrupted or was stopped. A blocked graph
+/// starts no new parts; the parts already running finish first.
 pub fn blocked(states: &BTreeMap<String, PartState>) -> bool {
-    states
-        .values()
-        .any(|state| matches!(state.status, PartStatus::Failed | PartStatus::Interrupted))
+    states.values().any(|state| {
+        matches!(
+            state.status,
+            PartStatus::Failed | PartStatus::Interrupted | PartStatus::Stopped
+        )
+    })
 }
 
 /// Parts that may start now: waiting, with every dependency succeeded, in a
@@ -475,6 +491,12 @@ pub enum GraphsCommand {
         #[arg(long)]
         graph: String,
     },
+    /// Stop a running graph: no part starts again, and each running part's
+    /// eef node is asked to stop it (local owner only).
+    Stop {
+        #[arg(long)]
+        graph: String,
+    },
 }
 impl GraphsCommand {
     pub fn validate(&self) -> Result<()> {
@@ -484,7 +506,9 @@ impl GraphsCommand {
                 validate_graph_id(graph)?;
                 spec.validate().map(|_| ())
             }
-            Self::Approve { graph } | Self::Withdraw { graph } => validate_graph_id(graph),
+            Self::Approve { graph } | Self::Withdraw { graph } | Self::Stop { graph } => {
+                validate_graph_id(graph)
+            }
         }
     }
 }
@@ -532,6 +556,7 @@ pub fn report(
                 .collect::<Vec<_>>();
             serde_json::json!({"graph_id":graph.graph_id,"status":graph.status,
                 "approval_operation_id":graph.approval_operation_id,"approved_ms":graph.approved_ms,
+                "stop_requested_ms":graph.stop_requested_ms,
                 "created_ms":graph.created_ms,"updated_ms":graph.updated_ms,"parts":parts})
         })
         .collect::<Vec<_>>();

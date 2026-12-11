@@ -15,11 +15,13 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
             graph_id TEXT PRIMARY KEY CHECK(length(graph_id) BETWEEN 1 AND 64),
             grant_job_id TEXT NOT NULL UNIQUE CHECK(length(grant_job_id) = 32),
             spec_json TEXT NOT NULL CHECK(length(spec_json) <= 2097152),
-            status TEXT NOT NULL
-                CHECK(status IN ('proposed','running','succeeded','failed','interrupted')),
+            status TEXT NOT NULL CHECK(status IN
+                ('proposed','running','succeeded','failed','interrupted','stopped')),
             approval_operation_id TEXT CHECK(approval_operation_id IS NULL
                 OR length(approval_operation_id) BETWEEN 1 AND 128),
             approved_ms INTEGER CHECK(approved_ms IS NULL OR approved_ms >= 0),
+            stop_requested_ms INTEGER
+                CHECK(stop_requested_ms IS NULL OR stop_requested_ms >= 0),
             created_ms INTEGER NOT NULL CHECK(created_ms >= 0),
             updated_ms INTEGER NOT NULL CHECK(updated_ms >= 0));
         CREATE TABLE IF NOT EXISTS graph_parts (
@@ -27,8 +29,8 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
             part_id TEXT NOT NULL CHECK(length(part_id) BETWEEN 1 AND 64),
             node_id TEXT NOT NULL CHECK(length(node_id) BETWEEN 1 AND 128),
             grant_task_id TEXT NOT NULL CHECK(length(grant_task_id) = 32),
-            status TEXT NOT NULL
-                CHECK(status IN ('waiting','running','succeeded','failed','interrupted')),
+            status TEXT NOT NULL CHECK(status IN
+                ('waiting','running','succeeded','failed','interrupted','stopped')),
             attempts INTEGER NOT NULL CHECK(attempts >= 0),
             refusal TEXT CHECK(refusal IS NULL OR length(refusal) <= 1024),
             updated_ms INTEGER NOT NULL CHECK(updated_ms >= 0),
@@ -39,10 +41,13 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
             attempt INTEGER NOT NULL CHECK(attempt >= 1),
             node_id TEXT NOT NULL CHECK(length(node_id) BETWEEN 1 AND 128),
             grant_id TEXT NOT NULL UNIQUE CHECK(length(grant_id) BETWEEN 1 AND 64),
+            grant_json TEXT NOT NULL CHECK(length(grant_json) <= 65536),
             started_ms INTEGER NOT NULL CHECK(started_ms >= 0),
             accepted_ms INTEGER CHECK(accepted_ms IS NULL OR accepted_ms >= 0),
             finished_ms INTEGER CHECK(finished_ms IS NULL OR finished_ms >= 0),
             report_json TEXT CHECK(report_json IS NULL OR length(report_json) <= 2097152),
+            stop_sent_ms INTEGER CHECK(stop_sent_ms IS NULL OR stop_sent_ms >= 0),
+            stop_json TEXT CHECK(stop_json IS NULL OR length(stop_json) <= 65536),
             outcome TEXT
                 CHECK(outcome IS NULL OR outcome IN ('succeeded','failed','interrupted')),
             PRIMARY KEY(graph_id, part_id, attempt));",
@@ -62,7 +67,7 @@ fn read_graph(connection: &Connection, graph_id: &str) -> Result<Option<GraphRec
     let row = connection
         .query_row(
             "SELECT spec_json,status,approval_operation_id,approved_ms,created_ms,updated_ms,
-             grant_job_id FROM job_graphs WHERE graph_id=?1",
+             grant_job_id,stop_requested_ms FROM job_graphs WHERE graph_id=?1",
             [graph_id],
             |row| {
                 Ok((
@@ -73,11 +78,13 @@ fn read_graph(connection: &Connection, graph_id: &str) -> Result<Option<GraphRec
                     row.get::<_, i64>(4)?,
                     row.get::<_, i64>(5)?,
                     row.get::<_, String>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
                 ))
             },
         )
         .optional()?;
-    let Some((spec, status, approval_operation_id, approved, created, updated, grant_job_id)) = row
+    let Some((spec, status, approval_operation_id, approved, created, updated, grant_job_id, stop)) =
+        row
     else {
         return Ok(None);
     };
@@ -118,6 +125,7 @@ fn read_graph(connection: &Connection, graph_id: &str) -> Result<Option<GraphRec
         status: GraphStatus::parse(&status)?,
         approval_operation_id,
         approved_ms: approved.map(u64::try_from).transpose()?,
+        stop_requested_ms: stop.map(u64::try_from).transpose()?,
         created_ms: u64::try_from(created)?,
         updated_ms: u64::try_from(updated)?,
         parts,
@@ -137,6 +145,32 @@ fn set_part(
         params![graph_id, part_id, status.as_str(), attempts, ms(now)?],
     )?;
     Ok(())
+}
+
+/// The graph's status after a part changed. Once the owner stopped it, any
+/// part still waiting is stopped, and a graph that did not fully succeed
+/// ends as stopped.
+fn settle(connection: &Connection, graph: &mut GraphRecord, now: u64) -> Result<GraphStatus> {
+    if graph.stop_requested_ms.is_some() {
+        for state in graph.parts.values_mut() {
+            if state.status == PartStatus::Waiting {
+                state.status = PartStatus::Stopped;
+            }
+        }
+        connection.execute(
+            "UPDATE graph_parts SET status='stopped',updated_ms=?2
+             WHERE graph_id=?1 AND status='waiting'",
+            params![graph.graph_id, ms(now)?],
+        )?;
+    }
+    let status = match graph_status(&graph.parts) {
+        GraphStatus::Failed | GraphStatus::Interrupted if graph.stop_requested_ms.is_some() => {
+            GraphStatus::Stopped
+        }
+        status => status,
+    };
+    set_graph(connection, &graph.graph_id, status, now)?;
+    Ok(status)
 }
 
 fn set_graph(connection: &Connection, graph_id: &str, status: GraphStatus, now: u64) -> Result<()> {
@@ -163,7 +197,7 @@ impl JobStore {
             let oldest: Option<String> = tx
                 .query_row(
                     "SELECT graph_id FROM job_graphs
-                     WHERE status IN ('succeeded','failed','interrupted')
+                     WHERE status IN ('succeeded','failed','interrupted','stopped')
                      ORDER BY updated_ms, graph_id LIMIT 1",
                     [],
                     |row| row.get(0),
@@ -259,18 +293,21 @@ impl JobStore {
     }
 
     /// Start the next attempt of a ready part and return its number. The
-    /// attempt's grant ID is saved before the grant is sent.
+    /// attempt's grant is saved before it is sent.
     pub(crate) fn graph_part_start(
         &self,
         graph_id: &str,
         part_id: &str,
-        grant_id: &str,
+        grant: &eefn::grants::ExecutionGrant,
         now: u64,
     ) -> Result<u32> {
         let connection = self.connection.lock().expect("job journal");
         let graph = read_graph(&connection, graph_id)?.context("Unknown job graph")?;
         if graph.status != GraphStatus::Running {
             bail!("This job graph has finished; no part was started")
+        }
+        if graph.stop_requested_ms.is_some() {
+            bail!("The owner stopped this job graph; no part was started")
         }
         if !ready_parts(&graph.spec, &graph.parts)
             .iter()
@@ -286,9 +323,17 @@ impl JobStore {
         let tx = connection.unchecked_transaction()?;
         set_part(&tx, graph_id, part_id, PartStatus::Running, attempt, now)?;
         tx.execute(
-            "INSERT INTO graph_part_attempts(graph_id,part_id,attempt,node_id,grant_id,started_ms)
-             VALUES(?1,?2,?3,?4,?5,?6)",
-            params![graph_id, part_id, attempt, part.node_id, grant_id, ms(now)?],
+            "INSERT INTO graph_part_attempts(graph_id,part_id,attempt,node_id,grant_id,grant_json,
+             started_ms) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                graph_id,
+                part_id,
+                attempt,
+                part.node_id,
+                grant.grant_id,
+                serde_json::to_string(grant)?,
+                ms(now)?
+            ],
         )?;
         tx.commit()?;
         Ok(attempt)
@@ -338,7 +383,6 @@ impl JobStore {
             bail!("Only a waiting part of a running graph can be refused")
         }
         state.status = PartStatus::Failed;
-        let status = graph_status(&graph.parts);
         let reason = reason.chars().take(512).collect::<String>();
         let tx = connection.unchecked_transaction()?;
         tx.execute(
@@ -346,7 +390,7 @@ impl JobStore {
              WHERE graph_id=?1 AND part_id=?2",
             params![graph_id, part_id, reason, ms(now)?],
         )?;
-        set_graph(&tx, graph_id, status, now)?;
+        let status = settle(&tx, &mut graph, now)?;
         tx.commit()?;
         Ok(status)
     }
@@ -397,7 +441,6 @@ impl JobStore {
             bail!("This attempt is not the part's running attempt")
         }
         state.status = after_attempt(&part, attempt, outcome);
-        let status = graph_status(&graph.parts);
         let tx = connection.unchecked_transaction()?;
         tx.execute(
             "UPDATE graph_part_attempts SET finished_ms=?4,outcome=?5,report_json=?6
@@ -419,9 +462,78 @@ impl JobStore {
             attempt,
             now,
         )?;
-        set_graph(&tx, graph_id, status, now)?;
+        let status = settle(&tx, &mut graph, now)?;
         tx.commit()?;
         Ok(status)
+    }
+
+    /// The owner's Stop for a running graph. Parts still waiting are stopped
+    /// at once and no part starts again. Returns whether this was the first
+    /// Stop, the graph's status and, the first time, the grants of the
+    /// attempts still running, whose eef nodes are asked to stop them.
+    pub(crate) fn graph_stop(
+        &self,
+        graph_id: &str,
+        now: u64,
+    ) -> Result<(bool, GraphStatus, Vec<(String, eefn::grants::ExecutionGrant)>)> {
+        let connection = self.connection.lock().expect("job journal");
+        let mut graph = read_graph(&connection, graph_id)?.context("Unknown job graph")?;
+        if graph.status != GraphStatus::Running {
+            bail!("Only a running job graph can be stopped; nothing was changed")
+        }
+        if graph.stop_requested_ms.is_some() {
+            return Ok((false, graph.status, Vec::new()));
+        }
+        let tx = connection.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE job_graphs SET stop_requested_ms=?2 WHERE graph_id=?1",
+            params![graph_id, ms(now)?],
+        )?;
+        graph.stop_requested_ms = Some(now);
+        let status = settle(&tx, &mut graph, now)?;
+        let mut statement = tx.prepare(
+            "SELECT a.part_id,a.grant_json FROM graph_part_attempts a JOIN graph_parts p
+             ON p.graph_id=a.graph_id AND p.part_id=a.part_id AND p.attempts=a.attempt
+             WHERE a.graph_id=?1 AND p.status='running' AND a.outcome IS NULL
+             ORDER BY a.part_id",
+        )?;
+        let running = statement
+            .query_map([graph_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .map(|(part_id, grant)| Ok((part_id, serde_json::from_str(&grant)?)))
+            .collect::<Result<Vec<_>>>()?;
+        drop(statement);
+        tx.commit()?;
+        Ok((true, status, running))
+    }
+
+    /// Record the Stop sent for one running attempt: the eef node's stop
+    /// receipt, or none when its outcome is unknown. Recorded once.
+    pub(crate) fn graph_attempt_stop(
+        &self,
+        graph_id: &str,
+        grant_id: &str,
+        receipt: Option<&eefn::grants::stop::Report>,
+        now: u64,
+    ) -> Result<()> {
+        let connection = self.connection.lock().expect("job journal");
+        let changed = connection.execute(
+            "UPDATE graph_part_attempts SET stop_sent_ms=?3,stop_json=?4
+             WHERE graph_id=?1 AND grant_id=?2 AND stop_sent_ms IS NULL",
+            params![
+                graph_id,
+                grant_id,
+                ms(now)?,
+                receipt.map(serde_json::to_string).transpose()?
+            ],
+        )?;
+        if changed != 1 {
+            bail!("This attempt's Stop was already recorded")
+        }
+        Ok(())
     }
 
     /// On coordinator start: every graph left running is interrupted, with its
@@ -459,8 +571,58 @@ mod tests {
     use super::*;
     use crate::job_graph::tests::fan_out_fan_in;
 
-    fn grant() -> String {
-        uuid::Uuid::new_v4().to_string()
+    fn grant() -> eefn::grants::ExecutionGrant {
+        let mut identity = crate::job_graph::GrantIdentity::shape_check();
+        identity.grant_id = uuid::Uuid::new_v4().to_string();
+        crate::job_graph::part_grant(&fan_out_fan_in().parts[0], &identity).unwrap()
+    }
+
+    #[test]
+    fn stop_ends_waiting_parts_and_returns_the_running_grants_once() {
+        let store = JobStore::in_memory().unwrap();
+        approved(&store, "g1", &fan_out_fan_in());
+        let split = grant();
+        let attempt = store.graph_part_start("g1", "split", &split, 2).unwrap();
+        let (first, status, running) = store.graph_stop("g1", 3).unwrap();
+        assert!(first);
+        assert_eq!(status, GraphStatus::Running, "split still runs");
+        assert_eq!(running, [("split".to_owned(), split.clone())]);
+        let graph = store.graph_read("g1").unwrap().unwrap();
+        assert_eq!(graph.stop_requested_ms, Some(3));
+        for part in ["left", "right", "merge"] {
+            assert_eq!(graph.parts[part].status, PartStatus::Stopped);
+        }
+        assert!(ready_parts(&graph.spec, &graph.parts).is_empty());
+        assert!(store.graph_part_start("g1", "left", &grant(), 4).is_err());
+        let (again, _, none) = store.graph_stop("g1", 4).unwrap();
+        assert!(!again);
+        assert!(none.is_empty());
+        store
+            .graph_attempt_stop("g1", &split.grant_id, None, 4)
+            .unwrap();
+        assert!(
+            store
+                .graph_attempt_stop("g1", &split.grant_id, None, 5)
+                .is_err(),
+            "a Stop is recorded once"
+        );
+        // Even if split succeeds, the parts after it never run.
+        let status = store
+            .graph_part_finish("g1", "split", attempt, AttemptOutcome::Succeeded, None, 6)
+            .unwrap();
+        assert_eq!(status, GraphStatus::Stopped);
+        assert!(store.graph_stop("g1", 7).is_err());
+    }
+
+    #[test]
+    fn stop_with_nothing_running_ends_the_graph_at_once() {
+        let store = JobStore::in_memory().unwrap();
+        approved(&store, "g1", &fan_out_fan_in());
+        let (first, status, running) = store.graph_stop("g1", 3).unwrap();
+        assert!(first);
+        assert_eq!(status, GraphStatus::Stopped);
+        assert!(running.is_empty());
+        assert!(store.graph_part_start("g1", "split", &grant(), 4).is_err());
     }
 
     fn approved(store: &JobStore, id: &str, spec: &GraphSpec) {

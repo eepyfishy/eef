@@ -95,6 +95,23 @@ Approving a graph starts running it on the coordinator.
   graph stops issuing new parts.
 - A coordinator restart interrupts running graphs, as before.
 
-Not yet: Stop for a running graph, moving a part to another PC, compiling a
-graph from a reviewed request, and the dashboard. Stop comes with the
-continuous pipelines increment.
+## Increment 2a: Stop
+
+`eef graphs stop --graph ID` stops a running graph (local owner only).
+
+- The Stop is saved first, with its time (`stop_requested_ms`). Every part
+  still waiting becomes `stopped` at once, and no part starts again, even
+  one whose dependencies finish later or that would have been retried.
+- Each running attempt's eef node gets one exact stop intent for that
+  attempt's grant, all at the same time. The eef node's stop receipt, or
+  the fact that none came back, is saved with the attempt and shown in the
+  command's `stop_deliveries`. An unconfirmed Stop is not sent again.
+- A running attempt still ends by its eef node's report or its lease. Once
+  nothing runs, the graph ends as `stopped`, or `succeeded` if every part
+  had already succeeded. Each part shows how far it got.
+- Stopping again changes nothing. A finished graph cannot be stopped.
+- Every attempt's full grant is saved before it is sent, so the stop intent
+  names exactly the grant that was issued.
+
+Not yet: moving a part to another PC, compiling a graph from a reviewed
+request, and the dashboard.

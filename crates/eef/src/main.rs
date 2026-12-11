@@ -117,7 +117,7 @@ enum Command {
         #[command(subcommand)]
         command: eef::node_trust::NodesCommand,
     },
-    /// Multi-PC job graphs: propose for review, approve once for every part, or withdraw.
+    /// Multi-PC job graphs: propose for review, approve once for every part, withdraw, or stop.
     Graphs {
         #[command(subcommand)]
         command: eef::job_graph::GraphsCommand,
