@@ -662,6 +662,27 @@ mod tests {
     }
 
     #[test]
+    fn restart_brings_both_roles_back() {
+        let now = Instant::now();
+        let mut supervisor = Supervisor::new(FakeHost::default());
+        let coordinator = RoleSpec {
+            role: TrayRole::Coordinator,
+            dir: PathBuf::from(r"C:\eef"),
+        };
+        supervisor.add(coordinator, false, now);
+        supervisor.add(node(), false, now);
+        supervisor.restart(now);
+        assert_eq!(supervisor.host.stops, vec![1, 2]);
+        assert!(!supervisor.quitting());
+        supervisor.host.exits.push((1, Some(0)));
+        supervisor.host.exits.push((2, Some(0)));
+        supervisor.tick(now + Duration::from_secs(1));
+        assert_eq!(supervisor.host.spawned.len(), 4);
+        assert!(supervisor.is_running(TrayRole::Coordinator));
+        assert!(supervisor.is_running(TrayRole::Node));
+    }
+
+    #[test]
     fn an_existing_instance_is_watched_instead_of_started_twice() {
         let now = Instant::now();
         let host = FakeHost {

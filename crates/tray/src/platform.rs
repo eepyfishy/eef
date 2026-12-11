@@ -827,15 +827,21 @@ impl Host for WindowsHost {
 /// Deliver Ctrl+C to the role's own console: its normal clean shutdown.
 fn console_interrupt(process: u32) -> bool {
     // SAFETY: the tray has no console of its own; it attaches briefly to the
-    // role's console, and its handler ignores the event it also receives.
+    // role's console. While attached it also receives the Ctrl+C, and the
+    // handler alone did not keep it alive on a real desktop (the tray quit
+    // before stopping the second role), so it ignores Ctrl+C for that time.
+    // Roles are only started from this same supervisor thread, after the
+    // ignore flag is cleared again, so they never inherit it.
     unsafe {
         FreeConsole();
         if AttachConsole(process) == 0 {
             return false;
         }
+        SetConsoleCtrlHandler(None, 1);
         let sent = GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) != 0;
         std::thread::sleep(Duration::from_millis(200));
         FreeConsole();
+        SetConsoleCtrlHandler(None, 0);
         sent
     }
 }
@@ -1126,6 +1132,61 @@ mod tests {
         assert_eq!(until_nul(&[1, 2, 0, 3]), &[1, 2]);
         assert_eq!(shorten("abcdef", 3), "abc…");
         assert_eq!(shorten("abc", 3), "abc");
+    }
+
+    const INTERRUPT_HELPER: &str = "EEF_TRAY_INTERRUPT_HELPER";
+    const INTERRUPT_TEST: &str = "platform::tests::stopping_a_role_leaves_the_tray_running";
+
+    /// Quit and Restart send Ctrl+C to a role's console; the tray must not
+    /// be stopped by it. The check runs in a child copy of this test binary
+    /// set up like the tray (normal Ctrl+C handling plus the tray's handler).
+    #[test]
+    fn stopping_a_role_leaves_the_tray_running() {
+        if std::env::var_os(INTERRUPT_HELPER).is_some() {
+            interrupt_helper();
+        }
+        let test = std::env::current_exe().unwrap();
+        let status = Command::new(test)
+            .args(["--exact", INTERRUPT_TEST, "--test-threads=1"])
+            .env(INTERRUPT_HELPER, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(0), "the tray was stopped: {status}");
+    }
+
+    fn interrupt_helper() -> ! {
+        // SAFETY: process-wide console settings, as the tray makes them.
+        unsafe {
+            SetConsoleCtrlHandler(None, 0);
+            SetConsoleCtrlHandler(Some(keep_tray_running), 1);
+        }
+        let mut role = Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        if !console_interrupt(role.id()) {
+            let _ = role.kill();
+            std::process::exit(2);
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while role.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                let _ = role.kill();
+                std::process::exit(3);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Still here after the role stopped: the Ctrl+C left us running.
+        std::process::exit(0);
     }
 
     #[test]

@@ -105,3 +105,4 @@ progress { width: 100%; accent-color: var(--accent); }
   .section-heading { flex-wrap: wrap; }
   button, .button { min-height: 44px; }
 }
+.telemetry{display:grid;grid-template-columns:auto 1fr;gap:.2rem .8rem;margin:.6rem 0;font-size:.9rem}.telemetry dt{color:var(--muted,#667)}.telemetry dd{margin:0;font-variant-numeric:tabular-nums}

@@ -115,3 +115,15 @@ window, workload permission or authorization is weakened. Installed applications
 the physical remote node, release assets, feeds, models and UI are unchanged.
 Physical media/radio/network, bootstrap/model quality, strong stop, resource,
 peer, cluster, signing and all other stable 0.4.0 gates remain incomplete.
+
+## Node cards (0.4.1)
+
+The Nodes page shows each connected eef node's CPU, RAM used/total, GPU
+model and VRAM, free disk, how long it has been connected and its running
+jobs. It refreshes with the page's existing three-second status poll and opens
+nothing. The values come from the heartbeat fields above; no protocol field
+was added, so older eef nodes keep working. Anything a node does not send shows
+"not reported": 0.4 eef nodes send placeholders for GPU load and model, and no
+network throughput or PC uptime, so those are never shown as measurements.
+"Connected for" is the current connection, not PC uptime. Running jobs counts
+work the coordinator has admitted to that eef node.

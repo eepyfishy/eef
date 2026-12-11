@@ -143,10 +143,29 @@ function renderStatus(){
  if(s.proposal_pending&&!reviewing){$('proposalBanner').hidden=false;}else $('proposalBanner').hidden=true;
  renderProgress(s.download);
 }
+// telemetry:begin
+// Live node telemetry from 0.4 heartbeats. Anything a node does not send shows as "not reported".
+function fmtBytes(n){if(!(n>=0))return null;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<u.length-1){n/=1024;i++;}return (i?n.toFixed(1):String(Math.round(n)))+' '+u[i];}
+function fmtDuration(ms){if(!(ms>=0))return null;const m=Math.floor(ms/60000),d=Math.floor(m/1440),h=Math.floor(m%1440/60);return d?`${d}d ${h}h`:h?`${h}h ${m%60}m`:`${m}m`;}
+function telemetryRows(node,running,now){
+ const t=node.telemetry||{},none='not reported',rows=[];
+ rows.push(['CPU',t.cpu>=0&&t.cpu<=1?Math.round(t.cpu*100)+'%':none]);
+ let ram=none;if(t.ram_total_bytes>0){const used=t.ram_used_bytes>=0?t.ram_used_bytes:t.ram_used_ratio>=0?t.ram_used_ratio*t.ram_total_bytes:null;ram=used===null?none+' / '+fmtBytes(t.ram_total_bytes):fmtBytes(used)+' / '+fmtBytes(t.ram_total_bytes);}else if(t.ram_used_ratio>=0)ram=Math.round(t.ram_used_ratio*100)+'% used';
+ rows.push(['RAM',ram]);
+ rows.push(['GPU',t.gpu_model?t.gpu_model+(t.gpu_vram_mb>0?' · '+fmtBytes(t.gpu_vram_mb*1048576)+' VRAM':''):none]);
+ rows.push(['Disk free',t.disk_free_gb>=0?t.disk_free_gb+' GB':none]);
+ rows.push(['Network',none]);
+ rows.push(['Connected for',node.connected&&node.connected_since_ms>0&&fmtDuration(now-node.connected_since_ms)||none]);
+ rows.push(['Running jobs',node.connected?String(running>=0?running:0):none]);
+ if(node.connected&&t.received_ms>0&&now-t.received_ms>15000)rows.push(['Last sample',fmtDuration(now-t.received_ms)+' ago']);
+ return rows;
+}
+// telemetry:end
 function renderNodes(nodes){
  live('devices').innerHTML=nodes.length?nodes.map(node=>card(node.name||'Node',
   `<p><span class="badge ${node.connected?'':'offline'}">${node.connected?'Connected':'Offline'}</span></p>
   <p>${node.connected?'Available to eef':'Last seen '+(node.last_seen_ms?new Date(node.last_seen_ms).toLocaleString():'before this session')}</p>
+  ${node.connected?`<dl class="telemetry">${telemetryRows(node,(network.running_by_node||{})[node.node_id],Date.now()).map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`:''}
   <p>${esc(node.metadata?.area?.join(' / ')||'Area not set')}</p>
   <p>${esc((node.capabilities||[]).map(prettyCapability).filter((v,i,a)=>a.indexOf(v)===i).join(' · '))}</p>
   <button data-manage="${esc(node.node_id)}" ${node.connected?'':'disabled'}>Configure node</button>
