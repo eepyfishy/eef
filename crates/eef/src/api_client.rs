@@ -456,6 +456,56 @@ impl Client {
         .await
     }
 
+    /// GET /api/commands/principals
+    pub async fn principals_status(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/principals".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/commands/principals
+    pub async fn principals_command(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/principals".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
+    /// GET /api/commands/standing-grants
+    pub async fn standing_grants_status(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/standing-grants".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/commands/standing-grants
+    pub async fn standing_grants_command(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/standing-grants".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
+    /// GET /api/events
+    pub async fn events(&self, query: &[(&str, String)]) -> Result<Value, Error> {
+        self.call(reqwest::Method::GET, "/api/events".to_owned(), query, None)
+            .await
+    }
+
     /// POST /api/commands/node/setup
     pub async fn node_setup(&self, body: &Value) -> Result<Value, Error> {
         self.call(

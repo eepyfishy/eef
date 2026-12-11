@@ -293,6 +293,51 @@
       "contract": "published"
     },
     {
+      "operation": "principals_status",
+      "method": "GET",
+      "path": "/api/commands/principals",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "principals_command",
+      "method": "POST",
+      "path": "/api/commands/principals",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "standing_grants_status",
+      "method": "GET",
+      "path": "/api/commands/standing-grants",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "standing_grants_command",
+      "method": "POST",
+      "path": "/api/commands/standing-grants",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "events",
+      "method": "GET",
+      "path": "/api/events",
+      "query": {
+        "after_seq": {},
+        "topics": {},
+        "limit": {}
+      },
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "node_setup",
       "method": "POST",
       "path": "/api/commands/node/setup",

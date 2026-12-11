@@ -177,6 +177,26 @@ class EefClient:
         """POST /api/commands/nodes (response: schemas/node-trust.json)."""
         return self._call("POST", "/api/commands/nodes", query=None, body=body)
 
+    def principals_status(self):
+        """GET /api/commands/principals (shape only)."""
+        return self._call("GET", "/api/commands/principals", query=None)
+
+    def principals_command(self, body):
+        """POST /api/commands/principals (shape only)."""
+        return self._call("POST", "/api/commands/principals", query=None, body=body)
+
+    def standing_grants_status(self):
+        """GET /api/commands/standing-grants (shape only)."""
+        return self._call("GET", "/api/commands/standing-grants", query=None)
+
+    def standing_grants_command(self, body):
+        """POST /api/commands/standing-grants (shape only)."""
+        return self._call("POST", "/api/commands/standing-grants", query=None, body=body)
+
+    def events(self, query=None):
+        """GET /api/events (shape only)."""
+        return self._call("GET", "/api/events", query=query)
+
     def node_setup(self, body):
         """POST /api/commands/node/setup (shape only)."""
         return self._call("POST", "/api/commands/node/setup", query=None, body=body)
