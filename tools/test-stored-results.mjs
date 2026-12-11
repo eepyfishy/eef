@@ -11,6 +11,7 @@ const root=resolve(import.meta.dirname,'..'),bin=resolve(process.env.EEF_TEST_BI
 const binaries={eef:resolve(process.env.EEF_TEST_EEF_BINARY_DIR||bin),eefn:resolve(process.env.EEF_TEST_EEFN_BINARY_DIR||bin)};
 // A 0.4 coordinator has no node trust; every node it pairs is schedulable.
 const nodeTrust=process.env.EEF_TEST_COORDINATOR_WITHOUT_NODE_TRUST!=='1';
+let graphWorkload=null;
 const scratch=await mkdtemp(join(root,'.validation','stored-results-')),children=[],used=new Set(),calls=[];
 const env={...process.env,APPDATA:join(scratch,'appdata'),LOCALAPPDATA:join(scratch,'localappdata'),EEF_NODE_PSK:'',EEF_DISCOVERY_DIR:join(scratch,'discovery'),
  HTTP_PROXY:'',HTTPS_PROXY:'',ALL_PROXY:'',http_proxy:'',https_proxy:'',all_proxy:'',NO_PROXY:'127.0.0.1,localhost,::1',no_proxy:'127.0.0.1,localhost,::1'};
@@ -76,6 +77,24 @@ try{
  const body={schema_version:1,expected_runtime_id:runtime,command:{id:plan.id,grant_id:attempt.grant.grant_id}};
  let response=await fetch('http://127.0.0.1:'+web+'/api/commands/requests/stored-result',{method:'POST',headers:{'content-type':'application/json',origin:'https://untrusted.example'},body:JSON.stringify(body)});assert.equal(response.status,403);
  response=await fetch('http://127.0.0.1:'+web+'/api/commands/requests/stored-result',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...body,expected_runtime_id:randomUUID()})});assert.equal(response.status,400);
+ if(nodeTrust){
+  // A job graph on two eef nodes: split, then left and right at once, then merge.
+  step('job-graph');
+  const part=(id,node,deps=[])=>({part_id:id,node_id:node,capability:'system.info',action:'run',depends_on:deps,max_execution_ms:10000});
+  const specFile=join(scratch,'graph.json');
+  await writeFile(specFile,JSON.stringify({parts:[part('split',executor.id),part('left',executor.id,['split']),part('right',origin.id,['split']),part('merge',executor.id,['left','right'])]}));
+  const graphShow=async()=>(await owner(['graphs','show','--graph','fixture-graph'])).graphs[0];
+  assert.equal((await owner(['graphs','propose','--graph','fixture-graph','--spec','@'+specFile])).graphs[0].status,'proposed');
+  assert.equal((await graphShow()).parts.every(p=>p.placement.available),true,'Every part can be placed');
+  assert.equal((await owner(['graphs','approve','--graph','fixture-graph'])).changed,true);
+  let graph;await until(async()=>{graph=await graphShow();return graph.status!=='running';},'job graph completion');
+  if(graph.status!=='succeeded')throw Error('Job graph ended '+JSON.stringify(graph));
+  assert.deepEqual(graph.parts.map(p=>[p.part_id,p.status,p.attempts]),[['split','succeeded',1],['left','succeeded',1],['right','succeeded',1],['merge','succeeded',1]]);
+  assert.notEqual((await owner(['graphs','approve','--graph','fixture-graph'],false)).success,true,'A running or finished graph is not approved again');
+  graphWorkload=(await get(origin.port,'/api/status')).last_workload;
+  assert.equal(graphWorkload.capability,'system.info','The right part ran on the origin eef node');
+  console.log('Job graph: four parts on two eef nodes ran once each under their own grants');
+ }
  step('offline-executor');executor.child.kill();await executor.child.result;await until(async()=>(await owner(['diagnostics'])).connected_node_count===1,'executor disconnected');
  const old=await a(['requests','result',plan.id,'--grant-id',attempt.grant.grant_id],false);assert.equal(old.error_code,'result_unavailable','Existing executor inspection must not fall back');
  const offline=await a(args);assert.deepEqual(offline.result,saved.result);assert.deepEqual((await owner(args)).report,attempt.report);
@@ -84,7 +103,8 @@ try{
  step('coordinator-restart');runtime=(await owner(['diagnostics'])).runtime_id;await owner(['restart']);await until(async()=>(await owner(['diagnostics'])).runtime_id!==runtime,'new runtime');await until(async()=>(await owner(['diagnostics'])).registered_node_count===1,'origin reconnected');
  const restarted=await a(args);assert.deepEqual(restarted.result.report,attempt.report);assert.equal(restarted.result.source,'coordinator_job_journal');assert.equal(restarted.result.executor_ledger_verified,false);
  assert.deepEqual((await owner(['requests','inspect',plan.id])).plan,complete,'Reads/restart must not add attempts, change revision or reconcile');assert.equal(calls.length,0);
- assert.equal((await get(origin.port,'/api/status')).last_workload,null);
+ if(nodeTrust)assert.equal((await owner(['graphs','show','--graph','fixture-graph'])).graphs[0].status,'succeeded','A finished graph survives a restart');
+ assert.deepEqual((await get(origin.port,'/api/status')).last_workload,graphWorkload,'Reads and the restart ran nothing on the origin eef node');
  await writeFile(join(scratch,'PRIVATE-results.json'),JSON.stringify({complete,saved,offline,restarted,independent},null,2));passed=true;
 }catch(error){await writeFile(join(scratch,'PRIVATE-failure.json'),JSON.stringify({phase,error:String(error),children:children.map(c=>({pid:c.pid,...c.logs()}))},null,2));}
 finally{

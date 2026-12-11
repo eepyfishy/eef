@@ -520,9 +520,10 @@ pub fn report(
                     let state = graph.parts.get(&part.part_id);
                     let key = (graph.graph_id.clone(), part.part_id.clone());
                     serde_json::json!({"part_id":part.part_id,"node_id":part.node_id,
-                        "capability":part.capability,"depends_on":part.depends_on,
+                        "capability":part.capability,"action":part.action,"depends_on":part.depends_on,
                         "repeat_safe":part.repeat_safe,"max_attempts":part.max_attempts,
                         "status":state.map(|s| s.status),"attempts":state.map_or(0, |s| s.attempts),
+                        "refusal":state.and_then(|s| s.refusal.as_deref()),
                         "placement":placement.get(&key)})
                 })
                 .collect::<Vec<_>>();
