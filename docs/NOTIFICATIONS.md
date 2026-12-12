@@ -98,6 +98,23 @@ For a notice that needs an answer (`needs_response`):
   dropped, and its sound is muted; it goes out when quiet hours end. Notices
   marked urgent by the owner's own rules may skip this; nothing else can.
 
+## Display info
+
+Today an eef node reports CPU, GPU, RAM, load and model details, but nothing
+about its displays (checked 2026-12-12: the heartbeat snapshot has no screen
+fields; `screen.capture` takes pictures but reports no geometry). Placement
+needs it, so each eef node will report its monitors:
+
+- count, and for each monitor: resolution, work area (the part not covered by
+  the taskbar), DPI scale, refresh rate, whether it is the primary one, and
+  its position in the desktop.
+- Refreshed when it changes (a monitor plugged in or removed, resolution or
+  scale changed), not polled constantly, and carried in heartbeat telemetry.
+- Readable from the API (`GET /api/v1/nodes/{node}/displays`, also included in
+  the node record) and the command line (`eef nodes displays <eef node>`).
+- The overlay's placement (and later eve's choice of placement) uses it, so a
+  notice sent to another PC is laid out for that PC's own screens.
+
 ## Settings
 
 `anchor` (bottom-centre, centre, top-centre; later chosen by eve),
