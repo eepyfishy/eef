@@ -89,6 +89,91 @@
                 "owner_listed_app"
               ]
             }
+          },
+          "displays": {
+            "description": "Monitors the node last reported, in physical pixels; null when it reports none (0.4 eef nodes) or is disconnected.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "required": [
+                "bounds",
+                "work_area",
+                "scale_percent",
+                "refresh_hz",
+                "primary"
+              ],
+              "properties": {
+                "bounds": {
+                  "type": "object",
+                  "required": [
+                    "x",
+                    "y",
+                    "width",
+                    "height"
+                  ],
+                  "properties": {
+                    "x": {
+                      "type": "integer"
+                    },
+                    "y": {
+                      "type": "integer"
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                "work_area": {
+                  "type": "object",
+                  "required": [
+                    "x",
+                    "y",
+                    "width",
+                    "height"
+                  ],
+                  "properties": {
+                    "x": {
+                      "type": "integer"
+                    },
+                    "y": {
+                      "type": "integer"
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                "scale_percent": {
+                  "type": "integer",
+                  "minimum": 50,
+                  "maximum": 1000
+                },
+                "refresh_hz": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1,
+                  "maximum": 1000
+                },
+                "primary": {
+                  "type": "boolean"
+                }
+              }
+            }
           }
         }
       }

@@ -742,6 +742,9 @@ impl NodeClient {
                 {
                     message["local_activity"] = json!(activity);
                 }
+                if let Ok(displays) = tokio::task::spawn_blocking(crate::displays::current).await {
+                    message["displays"] = json!(displays);
+                }
                 if write_session_frame(
                     &heartbeat_crypto,
                     &heartbeat_writer,

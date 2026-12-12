@@ -1162,6 +1162,10 @@ impl Runtime {
             .get("local_activity")
             .and_then(eefn::local_activity::LocalActivity::from_value)
             .unwrap_or_else(eefn::local_activity::LocalActivity::idle);
+        self.registry.node_trust().set_displays(
+            node_id,
+            message.get("displays").and_then(eefn::displays::from_value),
+        );
         if self.registry.node_trust().set_activity(node_id, &activity) {
             self.publish_or_observe_node(
                 "node.local_activity",

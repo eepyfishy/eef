@@ -29,6 +29,7 @@ pub mod coordinator_config;
 pub mod credential_pairing;
 pub mod crypto;
 pub mod dashboard;
+pub mod displays;
 mod download_receipts;
 pub mod engine;
 pub mod enrollment;

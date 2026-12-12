@@ -255,6 +255,12 @@ pub fn heartbeat_telemetry(heartbeat: &Value, received_ms: u64) -> Value {
     {
         telemetry.insert("gpu_vram_mb".into(), json!(vram));
     }
+    if let Some(displays) = heartbeat
+        .get("displays")
+        .and_then(eefn::displays::from_value)
+    {
+        telemetry.insert("displays".into(), json!(displays));
+    }
     Value::Object(telemetry)
 }
 
@@ -284,6 +290,20 @@ mod tests {
         assert_eq!(
             super::heartbeat_telemetry(&json!({}), 3),
             json!({"received_ms":3})
+        );
+    }
+    #[test]
+    fn heartbeat_telemetry_keeps_valid_displays_only() {
+        let screen = json!({"bounds":{"x":0,"y":0,"width":2560,"height":1440},
+            "work_area":{"x":0,"y":0,"width":2560,"height":1392},
+            "scale_percent":125,"refresh_hz":165,"primary":true});
+        let shown = super::heartbeat_telemetry(&json!({"displays":[screen.clone()]}), 4);
+        assert_eq!(shown, json!({"received_ms":4,"displays":[screen]}));
+        let mut bad = screen.clone();
+        bad["bounds"]["width"] = json!(0);
+        assert_eq!(
+            super::heartbeat_telemetry(&json!({"displays":[bad]}), 5),
+            json!({"received_ms":5})
         );
     }
     use super::*;

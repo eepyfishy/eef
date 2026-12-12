@@ -60,6 +60,10 @@ assert.deepEqual(validate(node, good), []);
 assert.match(validate(node, {...good, execution_authorized: true}).join(), /execution_authorized/);
 assert.match(validate(node, {...good, nodes: [{...good.nodes[0], trust: 'friend'}]}).join(), /friend/);
 assert.match(validate(node, {...good, nodes: [{node_id: 'pc'}]}).join(), /missing trust/);
+const screen = {bounds: {x: 0, y: 0, width: 2560, height: 1440}, work_area: {x: 0, y: 0, width: 2560, height: 1392}, scale_percent: 125, refresh_hz: 165, primary: true};
+assert.deepEqual(validate(node, {...good, nodes: [{...good.nodes[0], displays: [screen, {...screen, primary: false, refresh_hz: null}]}]}), []);
+assert.deepEqual(validate(node, {...good, nodes: [{...good.nodes[0], displays: null}]}), []);
+assert.match(validate(node, {...good, nodes: [{...good.nodes[0], displays: [{...screen, scale_percent: 5}]}]}).join(), /scale_percent/);
 
 // Generated clients match routes.json.
 for (const [file, text] of Object.entries(generate())) {

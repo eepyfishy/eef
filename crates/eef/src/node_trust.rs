@@ -99,6 +99,8 @@ struct State {
     credentialed: BTreeSet<String>,
     /// Nodes whose last heartbeat said the person at that PC is busy.
     busy: BTreeMap<String, Vec<eefn::local_activity::Reason>>,
+    /// The monitors each connected node last reported.
+    displays: BTreeMap<String, Vec<eefn::displays::Display>>,
 }
 
 /// Shared, cheap-to-clone view used by placement. The default view does not
@@ -119,6 +121,7 @@ impl NodeTrust {
                 records,
                 credentialed: credentialed.into_iter().collect(),
                 busy: BTreeMap::new(),
+                displays: BTreeMap::new(),
             })),
         }
     }
@@ -154,14 +157,28 @@ impl NodeTrust {
         };
         previous.as_ref() != activity.busy.then_some(&activity.reasons)
     }
-    /// A disconnected node has no current activity.
+    /// A disconnected node has no current activity or displays.
     pub fn clear_activity(&self, node_id: &str) -> bool {
+        let mut state = self.state.write().expect("node trust lock");
+        state.displays.remove(node_id);
+        state.busy.remove(node_id).is_some()
+    }
+    /// Record the monitors in a heartbeat. A heartbeat without them (0.4
+    /// nodes) leaves the node with none.
+    pub fn set_displays(&self, node_id: &str, displays: Option<Vec<eefn::displays::Display>>) {
+        let mut state = self.state.write().expect("node trust lock");
+        match displays {
+            Some(displays) => state.displays.insert(node_id.into(), displays),
+            None => state.displays.remove(node_id),
+        };
+    }
+    pub fn displays(&self, node_id: &str) -> Option<Vec<eefn::displays::Display>> {
         self.state
-            .write()
+            .read()
             .expect("node trust lock")
-            .busy
-            .remove(node_id)
-            .is_some()
+            .displays
+            .get(node_id)
+            .cloned()
     }
     pub fn busy_reasons(&self, node_id: &str) -> Vec<eefn::local_activity::Reason> {
         self.state
@@ -285,7 +302,7 @@ pub fn report(
             let busy = trust.busy_reasons(node);
             serde_json::json!({"node_id":node,"trust":value,"source":source,
                 "connected":connected.contains(node),"busy":!busy.is_empty(),"busy_reasons":busy,
-                "schedulable":trust.schedulable(node)})
+                "schedulable":trust.schedulable(node),"displays":trust.displays(node)})
         })
         .collect::<Vec<_>>();
     serde_json::json!({"schema_version":1,"report_type":"coordinator_node_trust","success":true,
@@ -368,6 +385,28 @@ mod tests {
         let open = NodeTrust::default();
         open.set_activity("pc", &gaming);
         assert!(open.schedulable("pc"));
+    }
+
+    #[test]
+    fn displays_follow_the_latest_heartbeat_and_clear_on_disconnect() {
+        let trust = NodeTrust::enforced(BTreeMap::new(), ["pc".to_owned()]);
+        assert_eq!(trust.displays("pc"), None);
+        let screen = eefn::displays::from_value(&json!([{
+            "bounds":{"x":0,"y":0,"width":1920,"height":1080},
+            "work_area":{"x":0,"y":0,"width":1920,"height":1040},
+            "scale_percent":100,"refresh_hz":null,"primary":true}]))
+        .unwrap();
+        trust.set_displays("pc", Some(screen.clone()));
+        assert_eq!(trust.displays("pc"), Some(screen.clone()));
+        let shown = report("r", &trust, &["pc".to_owned()].into(), &[], false);
+        assert_eq!(shown["nodes"][0]["displays"][0]["bounds"]["width"], 1920);
+        trust.set_displays("pc", None);
+        assert_eq!(trust.displays("pc"), None);
+        trust.set_displays("pc", Some(screen));
+        trust.clear_activity("pc");
+        assert_eq!(trust.displays("pc"), None);
+        let shown = report("r", &trust, &BTreeSet::new(), &[], false);
+        assert_eq!(shown["nodes"][0]["displays"], Value::Null);
     }
 
     #[test]
