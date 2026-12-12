@@ -137,9 +137,7 @@ mod windows {
             let device = info.szDevice.as_ptr();
             let read = EnumDisplaySettingsW(device, ENUM_CURRENT_SETTINGS, &mut mode) != 0;
             // 0 and 1 mean the hardware default rate.
-            let refresh_hz = read
-                .then_some(mode.dmDisplayFrequency)
-                .filter(|hz| *hz > 1);
+            let refresh_hz = read.then_some(mode.dmDisplayFrequency).filter(|hz| *hz > 1);
             displays.push(Display {
                 bounds: area(&info.monitorInfo.rcMonitor),
                 work_area: area(&info.monitorInfo.rcWork),
@@ -196,7 +194,10 @@ mod tests {
     fn rejects_lists_not_in_this_shape() {
         assert_eq!(from_value(&Value::Null), None);
         assert_eq!(from_value(&json!({"bounds":{}})), None);
-        assert_eq!(from_value(&json!([monitor(0, true), monitor(1920, true)])), None);
+        assert_eq!(
+            from_value(&json!([monitor(0, true), monitor(1920, true)])),
+            None
+        );
         let mut zero = monitor(0, true);
         zero["bounds"]["width"] = json!(0);
         assert_eq!(from_value(&json!([zero])), None);
