@@ -117,6 +117,8 @@ try{
   let ended;await until(async()=>{ended=await stopShow();return ended.status!=='running';},'stopped graph');
   const elapsed=Date.now()-stopAt;
   assert.equal(ended.status,'stopped',JSON.stringify(ended));assert.equal(ended.parts[0].attempts,1);
+  // Cut short by the Stop: stopped, not failed, with either eef node version.
+  if(stopped.stop_deliveries[0].stop_confirmed)assert.equal(ended.parts[0].status,'stopped',JSON.stringify(ended));
   console.log(`Job graph stop: confirmed=${stopped.stop_deliveries[0].stop_confirmed} part=${ended.parts[0].status} graph ended ${elapsed} ms after Stop`);
   if(!process.env.EEF_TEST_EEFN_BINARY_DIR){
    // This source's eef nodes confirm the stop and end the helper well before its 30 s.
