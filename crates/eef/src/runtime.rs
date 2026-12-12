@@ -157,6 +157,14 @@ impl Runtime {
             jobs.node_trust_start(&credentialed, eefn::protocol::now_ms())?,
             credentialed,
         );
+        // Graph jobs left running by an earlier start are interrupted, never resumed.
+        let interrupted = jobs.graph_interrupt_unfinished(eefn::protocol::now_ms())?;
+        if !interrupted.is_empty() {
+            tracing::warn!(
+                graphs = interrupted.len(),
+                "Interrupted job graphs left running by an earlier start; they are not resumed"
+            );
+        }
         let registry = CapabilityRegistry::with_policy(
             crate::scheduling::SchedulingPolicy::parse(config.get("scheduling"))?,
         )?
@@ -440,6 +448,135 @@ impl Runtime {
             &self.engine.store.node_trust_changes(50)?,
             changed,
         ))
+    }
+
+    /// Local owner multi-PC job graph commands: review, one approval, withdrawal.
+    pub async fn graphs_command(&self, request: crate::job_graph::GraphsRequest) -> Result<Value> {
+        use crate::job_graph::{GraphStatus, GraphsCommand as C, Placement};
+        if request.schema_version != 1 || request.expected_runtime_id != self.instance_id {
+            bail!("job graph command schema or runtime does not match")
+        }
+        request.command.validate()?;
+        let store = &self.engine.store;
+        let now = eefn::protocol::now_ms();
+        let freshness = self.registry.scheduling_policy().freshness_seconds;
+        let mut stop_deliveries = Vec::new();
+        let changed = match &request.command {
+            C::Show { .. } => false,
+            C::Propose { graph, spec } => {
+                store.graph_propose(graph, spec, now)?;
+                true
+            }
+            C::Approve { graph } => {
+                let record = store.graph_read(graph)?.context("Unknown job graph")?;
+                if record.status != GraphStatus::Proposed {
+                    bail!("Only a proposed job graph can be approved; nothing was approved")
+                }
+                // Every part's eef node must be able to take it when approved.
+                for part in &record.spec.parts {
+                    crate::request_planning::live_peer(
+                        &self.node_server,
+                        &part.node_id,
+                        &part.capability,
+                        freshness,
+                    )
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "Part '{}' cannot be placed on its eef node now; nothing was approved",
+                            part.part_id
+                        )
+                    })?;
+                }
+                store.graph_approve(graph, &uuid::Uuid::new_v4().to_string(), now)?;
+                let driver = crate::job_graph_driver::GraphDriver {
+                    store: store.clone(),
+                    server: self.node_server.clone(),
+                    registry: self.registry.clone(),
+                    runtime_id: self.instance_id.clone(),
+                };
+                let graph_id = graph.clone();
+                let task = tokio::spawn(async move {
+                    match driver.run(graph_id.clone()).await {
+                        Ok(status) => tracing::info!(%graph_id, ?status, "Job graph finished"),
+                        Err(error) => tracing::warn!(%graph_id, %error, "Job graph driver stopped"),
+                    }
+                });
+                self.background.lock().await.push(task);
+                true
+            }
+            C::Withdraw { graph } => {
+                store.graph_withdraw(graph)?;
+                true
+            }
+            C::Stop { graph } => {
+                let (first, _, running) = store.graph_stop(graph, now)?;
+                // One exact stop intent per running attempt, sent at once.
+                let mut sends = tokio::task::JoinSet::new();
+                for (part_id, grant) in running {
+                    let server = self.node_server.clone();
+                    sends.spawn(async move {
+                        let receipt = server.stop_grant(&grant).await;
+                        (part_id, grant, receipt)
+                    });
+                }
+                while let Some(sent) = sends.join_next().await {
+                    let (part_id, grant, receipt) = sent?;
+                    let receipt = receipt
+                        .inspect_err(|error| {
+                            tracing::warn!(graph_id = %graph, %part_id, %error,
+                                "Job graph part Stop unconfirmed; its effects remain unknown");
+                        })
+                        .ok();
+                    store.graph_attempt_stop(
+                        graph,
+                        &grant.grant_id,
+                        receipt.as_ref(),
+                        eefn::protocol::now_ms(),
+                    )?;
+                    stop_deliveries.push(json!({"part_id":part_id,"attempt":grant.attempt,
+                        "stop_confirmed":receipt.is_some(),
+                        "cancellation_signalled":receipt.as_ref().map(|r| r.cancellation_signalled)}));
+                }
+                first
+            }
+        };
+        let graphs = match &request.command {
+            C::Show { graph: None } => store.graph_list(50)?,
+            C::Show { graph: Some(graph) }
+            | C::Propose { graph, .. }
+            | C::Approve { graph }
+            | C::Stop { graph } => {
+                vec![store.graph_read(graph)?.context("Unknown job graph")?]
+            }
+            C::Withdraw { .. } => Vec::new(),
+        };
+        let trust = self.registry.node_trust();
+        let mut placement = BTreeMap::new();
+        for graph in graphs.iter().filter(|g| g.status == GraphStatus::Proposed) {
+            for part in &graph.spec.parts {
+                let available = crate::request_planning::live_peer(
+                    &self.node_server,
+                    &part.node_id,
+                    &part.capability,
+                    freshness,
+                )
+                .await
+                .is_ok();
+                placement.insert(
+                    (graph.graph_id.clone(), part.part_id.clone()),
+                    Placement {
+                        available,
+                        trust: trust.effective(&part.node_id).0,
+                    },
+                );
+            }
+        }
+        let mut report = crate::job_graph::report(&self.instance_id, &graphs, &placement, changed);
+        if matches!(request.command, C::Stop { .. }) {
+            report["stop_deliveries"] = json!(stop_deliveries);
+        }
+        Ok(report)
     }
 
     /// Owner-only standing grant commands from the local loopback API.

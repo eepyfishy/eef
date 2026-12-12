@@ -178,6 +178,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         )
         .route("/api/commands/nodes", get(nodes_status).post(nodes_command))
         .route(
+            "/api/commands/graphs",
+            get(graphs_status).post(graphs_command),
+        )
+        .route(
             "/api/commands/principals",
             get(principals_status).post(principals_command),
         )
@@ -757,6 +761,20 @@ async fn nodes_command(
     Json(request): Json<crate::node_trust::NodesRequest>,
 ) -> ApiResult<Value> {
     Ok(Json(runtime.nodes_command(request).await?))
+}
+async fn graphs_status(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let request = crate::job_graph::GraphsRequest {
+        schema_version: 1,
+        expected_runtime_id: runtime.runtime_id().to_owned(),
+        command: crate::job_graph::GraphsCommand::Show { graph: None },
+    };
+    Ok(Json(runtime.graphs_command(request).await?))
+}
+async fn graphs_command(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<crate::job_graph::GraphsRequest>,
+) -> ApiResult<Value> {
+    Ok(Json(runtime.graphs_command(request).await?))
 }
 async fn principals_status(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
     Ok(Json(runtime.principals_command(

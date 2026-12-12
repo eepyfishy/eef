@@ -434,6 +434,28 @@ impl Client {
         .await
     }
 
+    /// GET /api/commands/graphs
+    pub async fn graphs_status(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/graphs".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/commands/graphs
+    pub async fn graphs_command(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/graphs".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
     /// GET /api/commands/nodes
     pub async fn nodes_status(&self) -> Result<Value, Error> {
         self.call(

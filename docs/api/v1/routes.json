@@ -276,6 +276,22 @@
       "contract": "shape_only"
     },
     {
+      "operation": "graphs_status",
+      "method": "GET",
+      "path": "/api/commands/graphs",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "graphs_command",
+      "method": "POST",
+      "path": "/api/commands/graphs",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "nodes_status",
       "method": "GET",
       "path": "/api/commands/nodes",

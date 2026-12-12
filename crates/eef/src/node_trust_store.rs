@@ -278,7 +278,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let columns = |connection: &Connection| {
             let mut statement = connection
-                .prepare("SELECT name,sql FROM sqlite_master WHERE name NOT LIKE '%node_trust%' AND name NOT LIKE '%principal%' AND name NOT LIKE '%grant%' ORDER BY name")
+                .prepare("SELECT name,sql FROM sqlite_master WHERE name NOT LIKE '%node_trust%' AND name NOT LIKE '%principal%' AND name NOT LIKE '%grant%' AND name NOT LIKE '%graph%' ORDER BY name")
                 .unwrap();
             statement
                 .query_map([], |row| {

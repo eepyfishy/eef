@@ -5,6 +5,8 @@
 //
 //   1. this coordinator with released 0.4.0 eef nodes
 //   2. a released 0.4.0 coordinator with this source's eef nodes
+//   3. a released 0.4.0 coordinator on a journal written by this source
+//      (tools/test-journal-downgrade.mjs)
 //
 // Usage: node tools/test-mixed-versions.mjs RELEASE_DIR
 // RELEASE_DIR holds the v0.4.0 eef-installer.exe and eefn-installer.exe from
@@ -65,4 +67,15 @@ for (const run of runs) {
     process.exit(1);
   }
 }
-console.log(`Mixed versions passed: pairing, a reviewed request and its stored result, both directions against ${RELEASE}`);
+console.log(`Mixed versions: ${RELEASE} coordinator on a journal written by this source`);
+const downgrade = spawnSync(process.execPath, [join(root, 'tools/test-journal-downgrade.mjs'), released.eef], {
+  cwd: root,
+  env: {...process.env, EEF_TEST_BINARY_DIR: current},
+  stdio: 'inherit',
+  timeout: 10 * 60 * 1000,
+});
+if (downgrade.status !== 0) {
+  console.error(`Mixed versions FAILED: journal downgrade (exit ${downgrade.status ?? downgrade.signal})`);
+  process.exit(1);
+}
+console.log(`Mixed versions passed: pairing, a reviewed request, a job graph and stored results, both directions against ${RELEASE}, and a journal downgrade`);

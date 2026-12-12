@@ -117,6 +117,11 @@ enum Command {
         #[command(subcommand)]
         command: eef::node_trust::NodesCommand,
     },
+    /// Multi-PC job graphs: propose for review, approve once for every part, withdraw, or stop.
+    Graphs {
+        #[command(subcommand)]
+        command: eef::job_graph::GraphsCommand,
+    },
     /// Standing grants and the safe auto-grant list for principals (auto-granting starts off).
     StandingGrants {
         #[command(subcommand)]
@@ -2978,6 +2983,39 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             {
                 bail!(
                     "node trust outcome unconfirmed; inspect eef nodes show before retrying. No retry was attempted"
+                )
+            }
+            return Ok(result);
+        }
+        Command::Graphs { command } => {
+            command.validate()?;
+            let response = client
+                .get(format!("{base}/api/commands/graphs"))
+                .send()
+                .await?;
+            let state = command_response(response).await?;
+            if state["report_type"] != "coordinator_job_graphs" {
+                bail!("coordinator returned an invalid job graph report")
+            }
+            if matches!(command, eef::job_graph::GraphsCommand::Show { graph: None }) {
+                return Ok(state);
+            }
+            let runtime_id = state["runtime_id"]
+                .as_str()
+                .context("coordinator returned no runtime ID")?;
+            let response = client
+                .post(format!("{base}/api/commands/graphs"))
+                .json(
+                    &json!({"schema_version":1,"expected_runtime_id":runtime_id,"command":command}),
+                )
+                .send()
+                .await?;
+            let result = command_response(response).await?;
+            if result["report_type"] != "coordinator_job_graphs"
+                || result["runtime_id"] != runtime_id
+            {
+                bail!(
+                    "job graph outcome unconfirmed; inspect eef graphs show before retrying. No retry was attempted"
                 )
             }
             return Ok(result);
