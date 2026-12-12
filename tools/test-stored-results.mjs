@@ -1,6 +1,7 @@
 // Actual public commands, two independently paired logical nodes, no model.
 import assert from 'node:assert/strict';
-import {readFile,writeFile,mkdtemp} from 'node:fs/promises';
+import {readFile,writeFile,mkdtemp,mkdir} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
@@ -15,6 +16,9 @@ const nodeTrust=process.env.EEF_TEST_COORDINATOR_WITHOUT_NODE_TRUST!=='1';
 // leaves it unset and keeps exactly one original grant.
 const jobGraph=nodeTrust&&process.env.EEF_TEST_JOB_GRAPH==='1';
 let graphWorkload=null;
+// A long-running helper part for the live job graph Stop.
+const helper=join(bin,'examples','process-fixture.exe');
+if(jobGraph&&!existsSync(helper))throw Error('missing freshly built '+helper);
 const scratch=await mkdtemp(join(root,'.validation','stored-results-')),children=[],used=new Set(),calls=[];
 const env={...process.env,APPDATA:join(scratch,'appdata'),LOCALAPPDATA:join(scratch,'localappdata'),EEF_NODE_PSK:'',EEF_DISCOVERY_DIR:join(scratch,'discovery'),
  HTTP_PROXY:'',HTTPS_PROXY:'',ALL_PROXY:'',http_proxy:'',https_proxy:'',all_proxy:'',NO_PROXY:'127.0.0.1,localhost,::1',no_proxy:'127.0.0.1,localhost,::1'};
@@ -41,6 +45,7 @@ try{
   Object.assign(value,{node_id:id,name:'Stored result '+label,auto_local:false,local_pairing:false,psk:'',endpoints:[],connection_enabled:true,heartbeat_seconds:0.5,
    input_workflow:{prepare_on_input:false,resolve_on_answer:false,network_interpreter:false},update:{policy:'off'},dashboard:{enabled:true,ui_enabled:false,host:'127.0.0.1',port:apiPort},
    models:{provider:'llamacpp',ollama:{base_url:'http://127.0.0.1:'+inventoryPort,selected:[]},llamacpp:{slots:[]}}});
+  if(jobGraph&&label==='executor')Object.assign(value.permissions.process,{enabled:true,allowed_executables:[helper],max_seconds:30,max_output_bytes:65536});
   await writeFile(file,JSON.stringify(value));const child=launch('eefn',file,['--no-ui']);await until(async()=>(await get(apiPort,'/api/status')).node_id===id,'standalone node');
   const invitation=(nodeTrust&&await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address','127.0.0.1:'+gateway])),pairing=join(scratch,label+'-PRIVATE-pairing.json');await writeFile(pairing,JSON.stringify(invitation));nodes.push({id,file,port:apiPort,child,pairing});
  }
@@ -97,6 +102,28 @@ try{
   graphWorkload=(await get(origin.port,'/api/status')).last_workload;
   assert.equal(graphWorkload.capability,'system.info','The right part ran on the origin eef node');
   console.log('Job graph: four parts on two eef nodes ran once each under their own grants');
+  // A live Stop: one part runs a helper for up to 30 s; Stop must end it early.
+  step('job-graph-stop');
+  const work=join(scratch,'stop-helper');await mkdir(work);
+  const stopSpec=join(scratch,'stop-graph.json');
+  await writeFile(stopSpec,JSON.stringify({parts:[{part_id:'long',node_id:executor.id,capability:'process.exec',action:'run',
+   params:{program:helper,args:['loop',work],timeout_seconds:28},max_execution_ms:30000}]}));
+  const stopShow=async()=>(await owner(['graphs','show','--graph','stop-graph'])).graphs[0];
+  await owner(['graphs','propose','--graph','stop-graph','--spec','@'+stopSpec]);
+  await owner(['graphs','approve','--graph','stop-graph']);
+  await until(async()=>(await stopShow()).parts[0].status==='running'&&existsSync(join(work,'pids.json')),'long part running on its eef node');
+  const stopAt=Date.now(),stopped=await owner(['graphs','stop','--graph','stop-graph']);
+  assert.equal(stopped.changed,true);assert.equal(stopped.stop_deliveries.length,1);assert.equal(stopped.stop_deliveries[0].part_id,'long');
+  let ended;await until(async()=>{ended=await stopShow();return ended.status!=='running';},'stopped graph');
+  const elapsed=Date.now()-stopAt;
+  assert.equal(ended.status,'stopped',JSON.stringify(ended));assert.equal(ended.parts[0].attempts,1);
+  console.log(`Job graph stop: confirmed=${stopped.stop_deliveries[0].stop_confirmed} part=${ended.parts[0].status} graph ended ${elapsed} ms after Stop`);
+  if(!process.env.EEF_TEST_EEFN_BINARY_DIR){
+   // This source's eef nodes confirm the stop and end the helper well before its 30 s.
+   assert.equal(stopped.stop_deliveries[0].stop_confirmed,true);
+   assert(elapsed<20000,'Stop ended the running part early');
+  }
+  assert.notEqual((await owner(['graphs','stop','--graph','stop-graph'],false)).success,true,'A stopped graph cannot be stopped again');
  }
  step('offline-executor');executor.child.kill();await executor.child.result;await until(async()=>(await owner(['diagnostics'])).connected_node_count===1,'executor disconnected');
  const old=await a(['requests','result',plan.id,'--grant-id',attempt.grant.grant_id],false);assert.equal(old.error_code,'result_unavailable','Existing executor inspection must not fall back');

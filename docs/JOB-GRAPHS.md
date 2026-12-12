@@ -111,6 +111,11 @@ Approving a graph starts running it on the coordinator.
   nothing runs, the graph ends as `stopped`, or `succeeded` if every part
   had already succeeded. Each part shows how far it got.
 - Stopping again changes nothing. A finished graph cannot be stopped.
+- Core CI stops a real running part: a helper process that would run for 30
+  seconds on an eef node. This source's eef nodes must confirm the stop and
+  the graph must end as `stopped` within 20 seconds. In the mixed-version run
+  the same check runs against released 0.4.0 eef nodes, which only need to end
+  as `stopped`.
 - Every attempt's full grant is saved before it is sent, so the stop intent
   names exactly the grant that was issued.
 
