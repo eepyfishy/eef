@@ -45,7 +45,10 @@ pub(crate) struct AttemptRecorder {
 impl AttemptRecorder {
     fn still_running(&self) -> Result<bool> {
         if let Some(window) = self.window {
-            return Ok(self.store.graph_window_open(&self.graph_id, &self.part_id)? == Some(window));
+            return Ok(self
+                .store
+                .graph_window_open(&self.graph_id, &self.part_id)?
+                == Some(window));
         }
         let graph = self
             .store
@@ -267,7 +270,8 @@ impl GraphDriver {
                     let reason = format!("{error:#}");
                     let now = eefn::protocol::now_ms();
                     if first {
-                        self.store.graph_part_refuse(graph_id, part_id, &reason, now)?;
+                        self.store
+                            .graph_part_refuse(graph_id, part_id, &reason, now)?;
                     } else {
                         self.store
                             .graph_window_close(graph_id, part_id, Some(&reason), now)?;
@@ -275,24 +279,27 @@ impl GraphDriver {
                     return Ok(());
                 }
             };
-            let window = match self.store.graph_window_start(
-                graph_id,
-                part_id,
-                &grant,
-                grant.issued_at_ms,
-            ) {
-                Ok(window) => window,
-                Err(error) => {
-                    // The session ran out while the window was prepared, or
-                    // the owner stopped the graph; nothing was sent.
-                    if !first && session_over(grant.issued_at_ms) {
-                        self.store
-                            .graph_window_close(graph_id, part_id, None, grant.issued_at_ms)?;
-                        return Ok(());
+            let window =
+                match self
+                    .store
+                    .graph_window_start(graph_id, part_id, &grant, grant.issued_at_ms)
+                {
+                    Ok(window) => window,
+                    Err(error) => {
+                        // The session ran out while the window was prepared, or
+                        // the owner stopped the graph; nothing was sent.
+                        if !first && session_over(grant.issued_at_ms) {
+                            self.store.graph_window_close(
+                                graph_id,
+                                part_id,
+                                None,
+                                grant.issued_at_ms,
+                            )?;
+                            return Ok(());
+                        }
+                        return Err(error);
                     }
-                    return Err(error);
-                }
-            };
+                };
             let recorder = Arc::new(AttemptRecorder {
                 store: self.store.clone(),
                 graph_id: graph_id.into(),

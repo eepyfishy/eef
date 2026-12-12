@@ -111,9 +111,10 @@ fn read_graph(connection: &Connection, graph_id: &str) -> Result<Option<GraphRec
         return Ok(None);
     };
     let spec: GraphSpec = serde_json::from_str(&spec).context("Stored job graph is invalid")?;
-    let mut statement = connection
-        .prepare("SELECT part_id,node_id,status,attempts,grant_task_id,refusal,windows,
-                  session_started_ms FROM graph_parts WHERE graph_id=?1")?;
+    let mut statement = connection.prepare(
+        "SELECT part_id,node_id,status,attempts,grant_task_id,refusal,windows,
+                  session_started_ms FROM graph_parts WHERE graph_id=?1",
+    )?;
     let rows = statement
         .query_map([graph_id], |row| {
             Ok((
@@ -202,9 +203,8 @@ fn settle(connection: &Connection, graph: &mut GraphRecord, now: u64) -> Result<
 
 /// Parts of a graph with a lease window still open.
 fn open_windows(connection: &Connection, graph_id: &str) -> Result<BTreeSet<String>> {
-    let mut statement = connection.prepare(
-        "SELECT part_id FROM graph_part_windows WHERE graph_id=?1 AND outcome IS NULL",
-    )?;
+    let mut statement = connection
+        .prepare("SELECT part_id FROM graph_part_windows WHERE graph_id=?1 AND outcome IS NULL")?;
     let parts = statement
         .query_map([graph_id], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<BTreeSet<_>>>()?;
@@ -527,7 +527,10 @@ impl JobStore {
             bail!("This job graph has finished or was stopped; no window was started")
         }
         let part = graph.spec.part(part_id).context("Unknown graph part")?;
-        let continuous = part.continuous.as_ref().context("This part is not continuous")?;
+        let continuous = part
+            .continuous
+            .as_ref()
+            .context("This part is not continuous")?;
         let state = &graph.parts[part_id];
         let first = state.status == PartStatus::Waiting;
         if first {
@@ -543,8 +546,7 @@ impl JobStore {
             bail!("This continuous part has no window to start")
         }
         let started = state.session_started_ms.unwrap_or(now);
-        if now.saturating_add(part.max_execution_ms)
-            > started.saturating_add(continuous.session_ms)
+        if now.saturating_add(part.max_execution_ms) > started.saturating_add(continuous.session_ms)
         {
             bail!("A new window would outlast the part's session")
         }
@@ -660,7 +662,10 @@ impl JobStore {
     ) -> Result<GraphStatus> {
         let connection = self.connection.lock().expect("job journal");
         let mut graph = read_graph(&connection, graph_id)?.context("Unknown job graph")?;
-        if graph.spec.part(part_id).is_none_or(|p| p.continuous.is_none())
+        if graph
+            .spec
+            .part(part_id)
+            .is_none_or(|p| p.continuous.is_none())
             || graph.parts.get(part_id).map(|s| s.status) != Some(PartStatus::Running)
             || open_windows(&connection, graph_id)?.contains(part_id)
         {
@@ -720,10 +725,20 @@ impl JobStore {
         // A continuous part between two windows ends now.
         let between = open_windows(&tx, graph_id)?;
         for (part_id, state) in graph.parts.iter_mut() {
-            let continuous = graph.spec.part(part_id).is_some_and(|p| p.continuous.is_some());
+            let continuous = graph
+                .spec
+                .part(part_id)
+                .is_some_and(|p| p.continuous.is_some());
             if continuous && state.status == PartStatus::Running && !between.contains(part_id) {
                 state.status = PartStatus::Stopped;
-                set_part(&tx, graph_id, part_id, PartStatus::Stopped, state.attempts, now)?;
+                set_part(
+                    &tx,
+                    graph_id,
+                    part_id,
+                    PartStatus::Stopped,
+                    state.attempts,
+                    now,
+                )?;
             }
         }
         let status = settle(&tx, &mut graph, now)?;
@@ -891,9 +906,16 @@ mod tests {
         let store = JobStore::in_memory().unwrap();
         continuous_running(&store);
         // Session 60 s from the first window at 10 s; windows last 10 s.
-        assert_eq!(store.graph_window_start("g1", "watch", &window_grant(), 10_000).unwrap(), 1);
+        assert_eq!(
+            store
+                .graph_window_start("g1", "watch", &window_grant(), 10_000)
+                .unwrap(),
+            1
+        );
         assert!(
-            store.graph_window_start("g1", "watch", &window_grant(), 10_001).is_err(),
+            store
+                .graph_window_start("g1", "watch", &window_grant(), 10_001)
+                .is_err(),
             "one window at a time"
         );
         assert_eq!(store.graph_window_open("g1", "watch").unwrap(), Some(1));
@@ -904,16 +926,28 @@ mod tests {
         let graph = store.graph_read("g1").unwrap().unwrap();
         assert_eq!(graph.parts["watch"].status, PartStatus::Running);
         assert_eq!(graph.parts["watch"].session_started_ms, Some(10_000));
-        assert!(ready_parts(&graph.spec, &graph.parts).is_empty(), "merge waits");
-        assert_eq!(store.graph_window_start("g1", "watch", &window_grant(), 12_000).unwrap(), 2);
+        assert!(
+            ready_parts(&graph.spec, &graph.parts).is_empty(),
+            "merge waits"
+        );
+        assert_eq!(
+            store
+                .graph_window_start("g1", "watch", &window_grant(), 12_000)
+                .unwrap(),
+            2
+        );
         store
             .graph_window_finish("g1", "watch", 2, AttemptOutcome::Succeeded, None, 13_000)
             .unwrap();
         assert!(
-            store.graph_window_start("g1", "watch", &window_grant(), 61_000).is_err(),
+            store
+                .graph_window_start("g1", "watch", &window_grant(), 61_000)
+                .is_err(),
             "a window may not outlast the session"
         );
-        store.graph_window_close("g1", "watch", None, 61_000).unwrap();
+        store
+            .graph_window_close("g1", "watch", None, 61_000)
+            .unwrap();
         let graph = store.graph_read("g1").unwrap().unwrap();
         assert_eq!(graph.parts["watch"].status, PartStatus::Succeeded);
         assert_eq!(graph.parts["watch"].windows, 2);
@@ -924,12 +958,18 @@ mod tests {
     fn a_failed_window_ends_a_continuous_part_without_retry() {
         let store = JobStore::in_memory().unwrap();
         continuous_running(&store);
-        store.graph_window_start("g1", "watch", &window_grant(), 10_000).unwrap();
+        store
+            .graph_window_start("g1", "watch", &window_grant(), 10_000)
+            .unwrap();
         let status = store
             .graph_window_finish("g1", "watch", 1, AttemptOutcome::Failed, None, 11_000)
             .unwrap();
         assert_eq!(status, GraphStatus::Failed);
-        assert!(store.graph_window_start("g1", "watch", &window_grant(), 12_000).is_err());
+        assert!(
+            store
+                .graph_window_start("g1", "watch", &window_grant(), 12_000)
+                .is_err()
+        );
     }
 
     #[test]
@@ -938,7 +978,9 @@ mod tests {
         let store = JobStore::in_memory().unwrap();
         continuous_running(&store);
         let window = window_grant();
-        store.graph_window_start("g1", "watch", &window, 10_000).unwrap();
+        store
+            .graph_window_start("g1", "watch", &window, 10_000)
+            .unwrap();
         let (_, status, running) = store.graph_stop("g1", 10_500).unwrap();
         assert_eq!(status, GraphStatus::Running);
         assert_eq!(running, [("watch".to_owned(), window.clone())]);
@@ -956,7 +998,9 @@ mod tests {
         // Between windows: the part ends at once, with nothing to send.
         let store = JobStore::in_memory().unwrap();
         continuous_running(&store);
-        store.graph_window_start("g1", "watch", &window_grant(), 10_000).unwrap();
+        store
+            .graph_window_start("g1", "watch", &window_grant(), 10_000)
+            .unwrap();
         store
             .graph_window_finish("g1", "watch", 1, AttemptOutcome::Succeeded, None, 11_000)
             .unwrap();
@@ -969,7 +1013,9 @@ mod tests {
     fn open_windows_are_interrupted_on_restart() {
         let store = JobStore::in_memory().unwrap();
         continuous_running(&store);
-        store.graph_window_start("g1", "watch", &window_grant(), 10_000).unwrap();
+        store
+            .graph_window_start("g1", "watch", &window_grant(), 10_000)
+            .unwrap();
         assert_eq!(store.graph_interrupt_unfinished(20_000).unwrap(), ["g1"]);
         assert_eq!(store.graph_window_open("g1", "watch").unwrap(), None);
         let graph = store.graph_read("g1").unwrap().unwrap();

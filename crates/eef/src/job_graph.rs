@@ -660,9 +660,7 @@ pub(crate) mod tests {
         assert!(watch(|p| p.repeat_safe = false).is_err());
         assert!(watch(|p| p.max_attempts = 2).is_err());
         assert!(watch(|p| p.continuous.as_mut().unwrap().session_ms = 5_000).is_err());
-        assert!(
-            watch(|p| p.continuous.as_mut().unwrap().session_ms = MAX_SESSION_MS + 1).is_err()
-        );
+        assert!(watch(|p| p.continuous.as_mut().unwrap().session_ms = MAX_SESSION_MS + 1).is_err());
         assert!(
             watch(|p| p.continuous.as_mut().unwrap().interval_ms = MAX_INTERVAL_MS + 1).is_err()
         );
