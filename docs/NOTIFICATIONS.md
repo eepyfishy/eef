@@ -70,7 +70,9 @@ eef notify list
 eef notify show <id>
 eef notify respond <id> --text "yes"
 eef notify settings show
-eef notify settings set --anchor bottom-centre --box-opacity 0.28 --hold-wpm 250 --quiet 00:00-08:00
+eef notify settings set --anchor bottom-centre --box-opacity 0.28 --hold-wpm 250
+eef notify settings set --quiet "mon-fri 23:00-07:30" --quiet "sat-sun 01:00-10:00"
+eef notify settings set --no-quiet
 eef notify settings set --sound "C:\Users\<you>\Downloads\alert.wav"
 eef notify settings set --no-sound
 eef notify send --title "Job finished" --sound none
@@ -86,10 +88,14 @@ For a notice that needs an answer (`needs_response`):
 - If there is no response, it is shown again every `remind_every` (default
   4 minutes, allowed 3 to 5) up to `max_reminders` times (default 3), then it
   is marked expired and the sender is told.
-- Quiet hours: before every send and every reminder, eef checks the PC's local
-  time and weekday against the quiet-hours setting (default 00:00 to 08:00
-  every day, owner-editable per weekday). During quiet hours a notice or
-  reminder is held, not dropped, and goes out when quiet hours end. Notices
+- Quiet hours: eef provides the mechanism, but it is off by default and has
+  no preset hours. eef does not decide when the owner should not be
+  disturbed: the owner sets quiet hours, or an assistant module (eve) sets
+  and changes them on the owner's behalf, through the same API and command
+  as everything else. When quiet hours are set, eef checks the PC's local
+  time and weekday against them before every send and every reminder (per
+  weekday windows). During quiet hours a notice or reminder is held, not
+  dropped, and its sound is muted; it goes out when quiet hours end. Notices
   marked urgent by the owner's own rules may skip this; nothing else can.
 
 ## Settings
@@ -97,7 +103,8 @@ For a notice that needs an answer (`needs_response`):
 `anchor` (bottom-centre, centre, top-centre; later chosen by eve),
 `box_opacity` (0 to 1, default 0.28), `hold_wpm` (default 250), `max_width`
 (default 45% of the screen), `media_max` (default 40% by 35% of the screen),
-`quiet_hours` (per weekday), `remind_every` and `max_reminders` defaults,
+`quiet_hours` (per weekday windows; empty and off by default, set by the
+owner or eve), `remind_every` and `max_reminders` defaults,
 `sound_enabled` and `sound_path` (a .wav file on that PC, referenced in
 place, never copied or changed; default: a short built-in sound), per-eef-node
 permission to show notices, and an off switch. Quiet hours also silence the
@@ -109,7 +116,8 @@ sound.
   and the slice 1 schema conformance run (tools/test-api-schemas.mjs) covers
   them, so every endpoint is reachable from the API and the command line.
 - CI: a notice sent from one eef node to another needs the grant; a denied
-  grant shows nothing; a reminder is not sent during quiet hours and goes out
+  grant shows nothing; with no quiet hours set nothing is held; once quiet hours are set, a
+  reminder is not sent during them and goes out
   after them; a response stops the reminders.
 - The overlay never takes the foreground window: checked by watching the
   foreground window while it plays.
