@@ -161,6 +161,11 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::assistant_slot::Action,
     },
+    /// List, enable or disable optional modules on this PC; turns on no permission.
+    Modules {
+        #[command(subcommand)]
+        command: eefn::modules::Action,
+    },
     /// List first-run profile presets or show a preset's exact commands; runs none of them.
     Profile {
         #[command(subcommand)]
@@ -2939,6 +2944,9 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     }
     if let Commands::Profile { command } = command {
         return eefn::profile_presets::execute(command).await;
+    }
+    if let Commands::Modules { command } = command {
+        return eefn::modules::execute(&args.config, command, eefn::modules::Origin::Local);
     }
     if let Commands::Doctor { options } = command {
         return eefn::package_health::execute(
