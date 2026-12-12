@@ -50,7 +50,9 @@ On the coordinator, and on each eef node for its own screen:
 - `POST /api/v1/notifications/{id}/respond` with `{text?, choice?}`: the
   owner's acknowledgement or reply.
 - `GET/PUT /api/v1/settings/notifications`: placement, timing, style and
-  quiet hours (below). Saved atomically like other settings.
+  quiet hours (below). Saved atomically like other settings. A `PUT` aimed
+  at another eef node follows that node's remote-settings mode (see Who
+  decides).
 
 Showing a notice on another PC is a capability like any other: the target eef
 node needs a grant for `notify.show` from the sender, checked like every other
@@ -108,6 +110,20 @@ owner's own scripts, or a third-party agent such as Claude or GPT acting under
 a delegated grant. eef itself sets no preferences on the owner's behalf;
 where this note says "a client the owner grants", eve is one example, not the
 only one.
+
+**Remote settings.** Showing a notice and changing notification settings are
+different rights. A `notify.show` grant only lets a sender show a notice. The
+settings (placement, sound, quiet hours, reminders, the off switch, and which
+renderer is active) belong to the eef node they apply to:
+
+- on the PC itself, the owner, or a client the owner grants locally, can
+  change them;
+- from another PC, a change is allowed only under that eef node's
+  remote-settings mode for the asking peer: Disabled (the default), Prompt or
+  Always, set only locally on that node (see `docs/REMOTE-SETTINGS.md`). A
+  grant, a module or a renderer cannot change that mode.
+- In Prompt mode the request shows on that node's own overlay and is mirrored
+  to the PC the owner is using; only the owner's own PCs can accept it.
 
 ## Display info
 
