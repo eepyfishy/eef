@@ -2,7 +2,9 @@
 use crate::Runtime;
 use axum::{
     Router,
-    response::{Html, IntoResponse},
+    extract::{Path, State},
+    http::{StatusCode, header},
+    response::{Html, IntoResponse, Response},
     routing::get,
 };
 use std::sync::Arc;
@@ -12,6 +14,62 @@ pub(crate) fn router() -> Router<Arc<Runtime>> {
         .route("/app.js", get(ui_script))
         .route("/app.css", get(ui_style))
         .route("/advanced/legacy", get(legacy))
+        .route("/app", get(dashboards))
+        .route("/app/", get(dashboards))
+        .route("/app/{id}", get(module_root_redirect))
+        .route("/app/{id}/", get(module_index))
+        .route("/app/{id}/{*path}", get(module_file))
+}
+async fn dashboards(State(runtime): State<Arc<Runtime>>) -> impl IntoResponse {
+    let page = crate::ui_modules::recovery_page(&crate::ui_modules::installed(&runtime.ui_modules));
+    (
+        [(
+            header::CONTENT_SECURITY_POLICY,
+            crate::ui_modules::CONTENT_SECURITY_POLICY,
+        )],
+        Html(page),
+    )
+}
+async fn module_root_redirect(Path(id): Path<String>) -> Response {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-'))
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    axum::response::Redirect::permanent(&format!("/app/{id}/")).into_response()
+}
+async fn module_index(State(runtime): State<Arc<Runtime>>, Path(id): Path<String>) -> Response {
+    serve_module(&runtime, &id, "").await
+}
+async fn module_file(
+    State(runtime): State<Arc<Runtime>>,
+    Path((id, path)): Path<(String, String)>,
+) -> Response {
+    serve_module(&runtime, &id, &path).await
+}
+async fn serve_module(runtime: &Runtime, id: &str, path: &str) -> Response {
+    let Some(file) = crate::ui_modules::resolve(&runtime.ui_modules, id, path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match tokio::fs::read(&file).await {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, crate::ui_modules::content_type(&file)),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    crate::ui_modules::CONTENT_SECURITY_POLICY,
+                ),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 async fn root() -> Html<&'static str> {
     Html(include_str!("../../../dashboard/app.html"))

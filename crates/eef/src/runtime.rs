@@ -78,6 +78,8 @@ pub struct Runtime {
     pub(crate) automation_timers: Arc<crate::automation_timer::TimerManager>,
     pub restart: Arc<tokio::sync::Notify>,
     pub pending_restart: AtomicBool,
+    /// Installed dashboard modules (`data/ui-modules`), served at /app/<id>/.
+    pub ui_modules: PathBuf,
     initialized: AtomicBool,
     node_event_loss_count: AtomicU64,
     node_state_reconciliation_count: AtomicU64,
@@ -211,6 +213,11 @@ impl Runtime {
         };
         let firmware_repository =
             firmware_repository(&config, &eefn::runtime_layout::RuntimeLayout::current()?);
+        let ui_modules = eefn::runtime_layout::RuntimeLayout::current()?.default_data_directory(
+            config.source().unwrap_or_else(|| Path::new("")),
+            Path::new("config/default_identity.yaml"),
+            Path::new("data/ui-modules"),
+        );
         let firmware =
             FirmwareService::open(firmware_repository, node_server.clone(), firmware_defaults)?;
         let assistant =
@@ -273,6 +280,7 @@ impl Runtime {
             discovery,
             restart: Arc::new(tokio::sync::Notify::new()),
             pending_restart: AtomicBool::new(false),
+            ui_modules,
             initialized: AtomicBool::new(false),
             node_event_loss_count: AtomicU64::new(0),
             node_state_reconciliation_count: AtomicU64::new(0),
