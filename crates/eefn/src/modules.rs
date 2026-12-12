@@ -106,13 +106,15 @@ fn valid_name(text: &str) -> bool {
 impl Manifest {
     pub fn validate(&self) -> Result<()> {
         if self.schema_version != MANIFEST_SCHEMA {
-            bail!("module manifest schema {} is not supported", self.schema_version)
+            bail!(
+                "module manifest schema {} is not supported",
+                self.schema_version
+            )
         }
         if !valid_id(&self.id) {
             bail!("module id must be namespaced and lowercase, like eef.media")
         }
-        if version_numbers(&self.version).is_none() || version_numbers(&self.min_engine).is_none()
-        {
+        if version_numbers(&self.version).is_none() || version_numbers(&self.min_engine).is_none() {
             bail!("module version and min_engine must look like 0.5.0")
         }
         if self.description.chars().count() > MAX_TEXT {
@@ -133,7 +135,11 @@ impl Manifest {
                 bail!("module {name} has duplicates")
             }
         }
-        if self.requires.iter().any(|id| !valid_id(id) || *id == self.id) {
+        if self
+            .requires
+            .iter()
+            .any(|id| !valid_id(id) || *id == self.id)
+        {
             bail!("module requires must name other modules")
         }
         if !self.capabilities.iter().all(|c| valid_name(c))
@@ -292,7 +298,14 @@ mod tests {
         dashboard.validate().unwrap();
         assert!(dashboard.supports("0.5.0-alpha.2") && dashboard.supports("0.6.0"));
         assert!(!dashboard.supports("0.4.1"));
-        for bad in ["Acme.media", "media", "eef.", ".media", "eef..x", "eef.media-"] {
+        for bad in [
+            "Acme.media",
+            "media",
+            "eef.",
+            ".media",
+            "eef..x",
+            "eef.media-",
+        ] {
             assert!(manifest(bad, &[]).validate().is_err(), "{bad}");
         }
         let mut wrong = manifest("eef.media", &["eef.media"]);
@@ -315,7 +328,10 @@ mod tests {
     fn enabling_follows_requirements() {
         let manifests = [
             ("eef.python".to_owned(), manifest("eef.python", &[])),
-            ("eef.media".to_owned(), manifest("eef.media", &["eef.python"])),
+            (
+                "eef.media".to_owned(),
+                manifest("eef.media", &["eef.python"]),
+            ),
         ]
         .into();
         let installed = |enabled| Installed {
