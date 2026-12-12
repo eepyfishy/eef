@@ -483,7 +483,20 @@ impl JobStore {
         if state.status != PartStatus::Running || state.attempts != attempt {
             bail!("This attempt is not the part's running attempt")
         }
-        state.status = after_attempt(&part, attempt, outcome);
+        // An attempt the owner's Stop was sent to, and that then ended
+        // without succeeding, was cut short by that Stop: it is stopped, not
+        // a failure to retry, whatever the eef node reported. One that ended
+        // unknown stays interrupted.
+        let stop_sent: Option<i64> = connection.query_row(
+            "SELECT stop_sent_ms FROM graph_part_attempts
+             WHERE graph_id=?1 AND part_id=?2 AND attempt=?3",
+            params![graph_id, part_id, attempt],
+            |row| row.get(0),
+        )?;
+        state.status = match outcome {
+            AttemptOutcome::Failed if stop_sent.is_some() => PartStatus::Stopped,
+            _ => after_attempt(&part, attempt, outcome),
+        };
         let tx = connection.unchecked_transaction()?;
         tx.execute(
             "UPDATE graph_part_attempts SET finished_ms=?4,outcome=?5,report_json=?6
@@ -876,6 +889,22 @@ mod tests {
                 .is_err(),
             "a Stop is recorded once"
         );
+        // A failure after the Stop was sent is the Stop's doing.
+        let mut retried = fan_out_fan_in();
+        retried.parts[0].repeat_safe = true;
+        retried.parts[0].max_attempts = 3;
+        let cut = JobStore::in_memory().unwrap();
+        approved(&cut, "g1", &retried);
+        let first = grant();
+        let attempt_one = cut.graph_part_start("g1", "split", &first, 2).unwrap();
+        cut.graph_stop("g1", 3).unwrap();
+        let status = cut
+            .graph_part_finish("g1", "split", attempt_one, AttemptOutcome::Failed, None, 4)
+            .unwrap();
+        assert_eq!(status, GraphStatus::Stopped);
+        let graph = cut.graph_read("g1").unwrap().unwrap();
+        assert_eq!(graph.parts["split"].status, PartStatus::Stopped);
+        assert_eq!(graph.parts["split"].attempts, 1, "not retried");
         // Even if split succeeds, the parts after it never run.
         let status = store
             .graph_part_finish("g1", "split", attempt, AttemptOutcome::Succeeded, None, 6)

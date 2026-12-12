@@ -110,6 +110,9 @@ Approving a graph starts running it on the coordinator.
 - A running attempt still ends by its eef node's report or its lease. Once
   nothing runs, the graph ends as `stopped`, or `succeeded` if every part
   had already succeeded. Each part shows how far it got.
+- An attempt that the Stop was sent to and that then ends without
+  succeeding is recorded as `stopped`, not `failed`, whatever the eef node
+  reported, and is never retried. One that ends unknown stays `interrupted`.
 - Stopping again changes nothing. A finished graph cannot be stopped.
 - Core CI stops a real running part: a helper process that would run for 30
   seconds on an eef node. This source's eef nodes must confirm the stop and
