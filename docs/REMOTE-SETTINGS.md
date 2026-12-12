@@ -73,11 +73,16 @@ its coordinator; later, other networks or principals):
 - The 0.4 keys stay in the file, so a downgrade to 0.4 keeps behaving as
   before.
 
-### Headless eef nodes
+### Where a Prompt shows
 
-A PC with nobody at it cannot answer Prompt. To update or reconfigure it
-remotely, set it to **Always** locally once (or during install, with an
-installer option). Otherwise remote changes there are refused or expire.
+A Prompt appears on that eef node's own screen through its notification
+overlay, and is mirrored to the PC the owner is using at the time. Answering
+on either counts, but only from one of the owner's own PCs; a borrowed or
+friend's PC can see that a change is waiting but cannot accept it.
+
+The owner may well choose **Always** for their own PCs on their own network
+(the owner said they will not use Prompt there). That is a local choice on
+each eef node; the default for a new or newly paired node stays Disabled.
 
 ## Slices 1–3 checked against this rule
 
