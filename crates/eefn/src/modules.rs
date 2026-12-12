@@ -279,29 +279,49 @@ impl State {
 /// The modules this eef version knows how to provide today. Their files are
 /// still bundled; slice 3 later ships them separately.
 pub fn catalogue() -> BTreeMap<String, Manifest> {
-    let entry = |id: &str, kind, description: &str, requires: &[&str], caps: &[&str], perms: &[&str]| {
-        let manifest = Manifest {
-            schema_version: MANIFEST_SCHEMA,
-            id: id.into(),
-            version: crate::VERSION.into(),
-            kind,
-            description: description.into(),
-            min_engine: "0.5.0".into(),
-            requires: requires.iter().map(|s| (*s).into()).collect(),
-            capabilities: caps.iter().map(|s| (*s).into()).collect(),
-            permissions: perms.iter().map(|s| (*s).into()).collect(),
+    let entry =
+        |id: &str, kind, description: &str, requires: &[&str], caps: &[&str], perms: &[&str]| {
+            let manifest = Manifest {
+                schema_version: MANIFEST_SCHEMA,
+                id: id.into(),
+                version: crate::VERSION.into(),
+                kind,
+                description: description.into(),
+                min_engine: "0.5.0".into(),
+                requires: requires.iter().map(|s| (*s).into()).collect(),
+                capabilities: caps.iter().map(|s| (*s).into()).collect(),
+                permissions: perms.iter().map(|s| (*s).into()).collect(),
+            };
+            (id.to_owned(), manifest)
         };
-        (id.to_owned(), manifest)
-    };
     [
-        entry("eef.python", Kind::Runtime, "Bundled Python runtime for plugins", &[], &[], &[]),
+        entry(
+            "eef.python",
+            Kind::Runtime,
+            "Bundled Python runtime for plugins",
+            &[],
+            &[],
+            &[],
+        ),
         entry(
             "eef.media",
             Kind::Capabilities,
             "Camera, microphone, screen capture, audio output and speech",
             &["eef.python"],
-            &["audio.capture", "audio.play", "camera.capture", "screen.capture", "tts.speak"],
-            &["media.audio_output", "media.camera", "media.microphone", "media.screen_capture", "media.tts"],
+            &[
+                "audio.capture",
+                "audio.play",
+                "camera.capture",
+                "screen.capture",
+                "tts.speak",
+            ],
+            &[
+                "media.audio_output",
+                "media.camera",
+                "media.microphone",
+                "media.screen_capture",
+                "media.tts",
+            ],
         ),
         entry(
             "eef.input",
@@ -356,9 +376,11 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
         match origin {
             Origin::Local | Origin::Remote(RemoteMode::Always) => {}
             Origin::Remote(RemoteMode::Prompt) => {
-                return Ok(serde_json::json!({"schema_version":1,"report_type":"node_modules",
+                return Ok(
+                    serde_json::json!({"schema_version":1,"report_type":"node_modules",
                     "success":false,"applied":false,"prompt_required":true,"module":id,
-                    "note":"The person at this PC must accept this change on its screen."}));
+                    "note":"The person at this PC must accept this change on its screen."}),
+                );
             }
             Origin::Remote(RemoteMode::Disabled) => bail!(
                 "remote module changes are disabled on this eef node; the owner can allow them locally"
@@ -394,9 +416,11 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
                 "enabled":installed.is_some_and(|m| m.enabled)})
         })
         .collect::<Vec<_>>();
-    Ok(serde_json::json!({"schema_version":1,"report_type":"node_modules","success":true,
+    Ok(
+        serde_json::json!({"schema_version":1,"report_type":"node_modules","success":true,
         "applied":changed,"modules":modules,
-        "note":"Enabling a module grants nothing: feature permissions and coordinator grants still decide every call."}))
+        "note":"Enabling a module grants nothing: feature permissions and coordinator grants still decide every call."}),
+    )
 }
 
 #[cfg(test)]
@@ -518,18 +542,33 @@ mod tests {
             .find(|m| m["id"] == "eef.media")
             .unwrap();
         assert_eq!(media["enabled"], true);
-        assert_eq!(std::fs::read(&config).unwrap(), original, "config untouched");
-        let disable = Action::Disable { id: "eef.media".into() };
-        assert_eq!(execute(&config, &disable, Origin::Local).unwrap()["applied"], true);
+        assert_eq!(
+            std::fs::read(&config).unwrap(),
+            original,
+            "config untouched"
+        );
+        let disable = Action::Disable {
+            id: "eef.media".into(),
+        };
+        assert_eq!(
+            execute(&config, &disable, Origin::Local).unwrap()["applied"],
+            true
+        );
         assert!(execute(&config, &enable("eef.unknown"), Origin::Local).is_err());
-        assert_eq!(std::fs::read(&config).unwrap(), original, "config untouched");
+        assert_eq!(
+            std::fs::read(&config).unwrap(),
+            original,
+            "config untouched"
+        );
     }
 
     #[test]
     fn remote_commands_follow_the_remote_settings_mode() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.json");
-        let enable = Action::Enable { id: "eef.python".into() };
+        let enable = Action::Enable {
+            id: "eef.python".into(),
+        };
         let path = State::path_for(&config);
         assert_eq!(RemoteMode::default(), RemoteMode::Disabled);
         assert!(execute(&config, &enable, Origin::Remote(RemoteMode::Disabled)).is_err());
@@ -541,7 +580,11 @@ mod tests {
         let always = execute(&config, &enable, Origin::Remote(RemoteMode::Always)).unwrap();
         assert_eq!(always["applied"], true);
         // Listing is reading, allowed in any mode.
-        let listed = execute(&config, &Action::List {}, Origin::Remote(RemoteMode::Disabled));
+        let listed = execute(
+            &config,
+            &Action::List {},
+            Origin::Remote(RemoteMode::Disabled),
+        );
         assert_eq!(listed.unwrap()["applied"], false);
     }
 
