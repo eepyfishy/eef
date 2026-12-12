@@ -287,7 +287,7 @@ pub fn catalogue() -> BTreeMap<String, Manifest> {
                 version: crate::VERSION.into(),
                 kind,
                 description: description.into(),
-                min_engine: "0.5.0".into(),
+                min_engine: crate::VERSION.into(),
                 requires: requires.iter().map(|s| (*s).into()).collect(),
                 capabilities: caps.iter().map(|s| (*s).into()).collect(),
                 permissions: perms.iter().map(|s| (*s).into()).collect(),
