@@ -24,6 +24,9 @@ command line; the overlay is only one way to see them.
 - Media: an image (scaled to fit, rounded corners), an animated GIF (its own
   frame timing, looping), or a video (played muted, looping, up to 15 s on
   screen) shows above its title and caption.
+- A sound, the owner's own file if they choose one, plays once when the
+  overlay appears, not on each text change. A missing file is skipped
+  silently; sound can be turned off.
 - Placement defaults to bottom centre, above the taskbar, like game
   subtitles. Later, eve decides placement from what is on the screen.
 - Everything is the owner's to change (see Settings); full customisation can
@@ -34,7 +37,9 @@ command line; the overlay is only one way to see them.
 On the coordinator, and on each eef node for its own screen:
 
 - `POST /api/v1/notifications` with `{title, body?, media?, sender?,
-  target_node?, needs_response?, remind_every_s?, max_reminders?}`. `media`
+  target_node?, needs_response?, remind_every_s?, max_reminders?, sound?}`.
+  `sound` is `default`, `none`, or a sound file already sent through eef;
+  the receiving PC's own sound setting wins when it says off. `media`
   is a file already sent through eef (by content digest), never a URL to
   fetch. `sender` is set by eef from the authenticated caller, not trusted
   from the body. Returns a notification id.
@@ -66,6 +71,9 @@ eef notify show <id>
 eef notify respond <id> --text "yes"
 eef notify settings show
 eef notify settings set --anchor bottom-centre --box-opacity 0.28 --hold-wpm 250 --quiet 00:00-08:00
+eef notify settings set --sound "C:\Users\<you>\Downloads\alert.wav"
+eef notify settings set --no-sound
+eef notify send --title "Job finished" --sound none
 ```
 
 ## Asking the owner something
@@ -90,7 +98,10 @@ For a notice that needs an answer (`needs_response`):
 `box_opacity` (0 to 1, default 0.28), `hold_wpm` (default 250), `max_width`
 (default 45% of the screen), `media_max` (default 40% by 35% of the screen),
 `quiet_hours` (per weekday), `remind_every` and `max_reminders` defaults,
-per-eef-node permission to show notices, and an off switch.
+`sound_enabled` and `sound_path` (a .wav file on that PC, referenced in
+place, never copied or changed; default: a short built-in sound), per-eef-node
+permission to show notices, and an off switch. Quiet hours also silence the
+sound.
 
 ## Tests
 
@@ -109,5 +120,8 @@ A desktop prototype (Python, tkinter, Pillow, OpenCV for video) was shown on
 the Gigabyte on 2026-12-12. It draws each frame with per-pixel alpha in one
 non-activating, click-through window at 60 fps, pages long text, plays images,
 GIFs and video, and a second invocation while one shows adds to the same
-overlay through a loopback-only socket. It is a look-and-feel reference, not
+overlay through a loopback-only socket. Its settings.json holds anchor,
+box_opacity, hold_wpm, sound_enabled and sound_path; `--sound <file>` and
+`--no-sound` override them for one run. As a customisation test the owner set
+their own .wav file as the sound. It is a look-and-feel reference, not
 the implementation; the real one belongs in the eef tray app.
