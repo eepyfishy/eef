@@ -1,0 +1,113 @@
+# Notifications (v0.5 design)
+
+Status: design only, on a validation branch. Nothing here is implemented in eef
+or eefn yet. A desktop prototype exists outside the repository (see the end).
+
+eef shows short notices on the owner's screen: a job finished, a part moved off
+a busy PC, a pipeline stopped, or a message or file sent from another eef node.
+Every notice, setting and reply is available from the API and from the
+command line; the overlay is only one way to see them.
+
+## What the owner sees
+
+- An overlay, not a window or a banner: nothing but the o-v-o, the text and a
+  barely visible rounded box. It never takes keyboard focus, clicks go
+  through it, and it has no taskbar entry.
+- The o-v-o draws itself in, shrinks and moves up, and the message appears
+  under it. On exit the message fades, the logo moves back, grows and
+  undraws.
+- Notices that arrive while one shows only change the text; the logo stays.
+- Long text wraps to at most 45% of the screen width. A long body, such as a
+  chat message, is shown like subtitles: pages of up to three lines, split at
+  sentence or clause ends where possible, each held for its reading time
+  (about 250 words a minute, never under 2.5 s), with a small page marker.
+- Media: an image (scaled to fit, rounded corners), an animated GIF (its own
+  frame timing, looping), or a video (played muted, looping, up to 15 s on
+  screen) shows above its title and caption.
+- Placement defaults to bottom centre, above the taskbar, like game
+  subtitles. Later, eve decides placement from what is on the screen.
+- Everything is the owner's to change (see Settings); full customisation can
+  come in later versions.
+
+## API
+
+On the coordinator, and on each eef node for its own screen:
+
+- `POST /api/v1/notifications` with `{title, body?, media?, sender?,
+  target_node?, needs_response?, remind_every_s?, max_reminders?}`. `media`
+  is a file already sent through eef (by content digest), never a URL to
+  fetch. `sender` is set by eef from the authenticated caller, not trusted
+  from the body. Returns a notification id.
+- `GET /api/v1/notifications` and `GET /api/v1/notifications/{id}`: state
+  (queued, showing, shown, waiting for a response, answered, held for quiet
+  hours, expired), times, reminders sent.
+- `POST /api/v1/notifications/{id}/respond` with `{text?, choice?}`: the
+  owner's acknowledgement or reply.
+- `GET/PUT /api/v1/settings/notifications`: placement, timing, style and
+  quiet hours (below). Saved atomically like other settings.
+
+Showing a notice on another PC is a capability like any other: the target eef
+node needs a grant for `notify.show` from the sender, checked like every other
+capability, and the owner can turn it off per eef node. A busy PC (full-screen
+app or game) holds non-urgent notices until the user there is no longer busy,
+using the same busy signal job graphs use.
+
+## Command line
+
+`eef notify` mirrors the API one to one:
+
+```
+eef notify send --title "Job finished" --body "2 parts ran on Gigabyte + IdeaPad"
+eef notify send --title "Message from IdeaPad" --body @message.txt --node <eef node>
+eef notify send --title "Photo" --media sunset.jpg
+eef notify send --title "Can I restart the IdeaPad?" --needs-response --remind-every 4m --max-reminders 3
+eef notify list
+eef notify show <id>
+eef notify respond <id> --text "yes"
+eef notify settings show
+eef notify settings set --anchor bottom-centre --box-opacity 0.28 --hold-wpm 250 --quiet 00:00-08:00
+```
+
+## Asking the owner something
+
+For a notice that needs an answer (`needs_response`):
+
+- It stays on screen, or comes back, until the owner responds. Because the
+  overlay is click-through, a response is never a click on it: it is a
+  hotkey, `eef notify respond`, the API, or the dashboard.
+- If there is no response, it is shown again every `remind_every` (default
+  4 minutes, allowed 3 to 5) up to `max_reminders` times (default 3), then it
+  is marked expired and the sender is told.
+- Quiet hours: before every send and every reminder, eef checks the PC's local
+  time and weekday against the quiet-hours setting (default 00:00 to 08:00
+  every day, owner-editable per weekday). During quiet hours a notice or
+  reminder is held, not dropped, and goes out when quiet hours end. Notices
+  marked urgent by the owner's own rules may skip this; nothing else can.
+
+## Settings
+
+`anchor` (bottom-centre, centre, top-centre; later chosen by eve),
+`box_opacity` (0 to 1, default 0.28), `hold_wpm` (default 250), `max_width`
+(default 45% of the screen), `media_max` (default 40% by 35% of the screen),
+`quiet_hours` (per weekday), `remind_every` and `max_reminders` defaults,
+per-eef-node permission to show notices, and an off switch.
+
+## Tests
+
+- The API schemas and generated clients include the notification endpoints,
+  and the slice 1 schema conformance run (tools/test-api-schemas.mjs) covers
+  them, so every endpoint is reachable from the API and the command line.
+- CI: a notice sent from one eef node to another needs the grant; a denied
+  grant shows nothing; a reminder is not sent during quiet hours and goes out
+  after them; a response stops the reminders.
+- The overlay never takes the foreground window: checked by watching the
+  foreground window while it plays.
+
+## Prototype
+
+A desktop prototype (Python, tkinter, Pillow, OpenCV for video) was shown on
+the Gigabyte on 2026-12-12. It draws each frame with per-pixel alpha in one
+non-activating, click-through window at 60 fps, pages long text, plays images,
+GIFs and video, and a second invocation while one shows adds to the same
+overlay through a loopback-only socket. It is a look-and-feel reference, not
+the implementation; the real one belongs in the eef tray app.
