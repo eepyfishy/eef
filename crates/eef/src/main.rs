@@ -2998,8 +2998,14 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     let response = client.get(format!("{base}/api/commands/ui")).send().await?;
                     return command_response(response).await;
                 }
-                UiCommand::Use { id: Some(id), none: false } => Some(id.clone()),
-                UiCommand::Use { id: None, none: true } => None,
+                UiCommand::Use {
+                    id: Some(id),
+                    none: false,
+                } => Some(id.clone()),
+                UiCommand::Use {
+                    id: None,
+                    none: true,
+                } => None,
                 UiCommand::Use { .. } => bail!("name one dashboard module, or pass --none"),
             };
             let response = client

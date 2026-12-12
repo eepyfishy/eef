@@ -177,7 +177,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             get(credential_status).post(credential_command),
         )
         .route("/api/commands/nodes", get(nodes_status).post(nodes_command))
-        .route("/api/commands/ui", get(ui_dashboards).post(ui_dashboards_command))
+        .route(
+            "/api/commands/ui",
+            get(ui_dashboards).post(ui_dashboards_command),
+        )
         .route(
             "/api/commands/graphs",
             get(graphs_status).post(graphs_command),
@@ -783,7 +786,10 @@ async fn ui_dashboards_command(
     let before = crate::ui_modules::active(&runtime.ui_modules);
     crate::ui_modules::set_active(&runtime.ui_modules, request.active.as_deref())?;
     let changed = before != crate::ui_modules::active(&runtime.ui_modules);
-    Ok(Json(crate::ui_modules::report(&runtime.ui_modules, changed)))
+    Ok(Json(crate::ui_modules::report(
+        &runtime.ui_modules,
+        changed,
+    )))
 }
 async fn graphs_status(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
     let request = crate::job_graph::GraphsRequest {
