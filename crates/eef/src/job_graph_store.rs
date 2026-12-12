@@ -630,7 +630,12 @@ impl JobStore {
     }
 
     /// Let a held part go on. Returns true when it was held.
-    pub(crate) fn graph_part_resume(&self, graph_id: &str, part_id: &str, now: u64) -> Result<bool> {
+    pub(crate) fn graph_part_resume(
+        &self,
+        graph_id: &str,
+        part_id: &str,
+        now: u64,
+    ) -> Result<bool> {
         let connection = self.connection.lock().expect("job journal");
         let changed = connection.execute(
             "UPDATE graph_parts SET paused_ms=NULL,pause_reason=NULL,updated_ms=?3
@@ -962,7 +967,11 @@ mod tests {
             assert_eq!(graph.parts[part].status, PartStatus::Stopped);
         }
         assert!(ready_parts(&graph.spec, &graph.parts).is_empty());
-        assert!(store.graph_part_start("g1", "left", &grant_for("left"), 4).is_err());
+        assert!(
+            store
+                .graph_part_start("g1", "left", &grant_for("left"), 4)
+                .is_err()
+        );
         let (again, _, none) = store.graph_stop("g1", 4).unwrap();
         assert!(!again);
         assert!(none.is_empty());
@@ -1003,7 +1012,9 @@ mod tests {
             .graph_propose("g1", &crate::job_graph::tests::with_continuous(), 1)
             .unwrap();
         store.graph_approve("g1", "approval-1", 1).unwrap();
-        let split = store.graph_part_start("g1", "split", &grant_for("split"), 2).unwrap();
+        let split = store
+            .graph_part_start("g1", "split", &grant_for("split"), 2)
+            .unwrap();
         store
             .graph_part_finish("g1", "split", split, AttemptOutcome::Succeeded, None, 3)
             .unwrap();
@@ -1137,14 +1148,30 @@ mod tests {
         spec.parts[0].alternates = vec![other.into()];
         let store = JobStore::in_memory().unwrap();
         approved(&store, "g1", &spec);
-        assert!(store.graph_part_pause("g1", "split", "fullscreen_app", 2).unwrap());
-        assert!(!store.graph_part_pause("g1", "split", "fullscreen_app", 3).unwrap());
-        let graph = store.graph_read("g1").unwrap().unwrap();
-        assert_eq!(graph.parts["split"].paused_ms, Some(2));
-        assert_eq!(graph.parts["split"].pause_reason.as_deref(), Some("fullscreen_app"));
         assert!(
             store
-                .graph_part_move("g1", "split", "device-44444444-4444-4444-8444-444444444444", 4)
+                .graph_part_pause("g1", "split", "fullscreen_app", 2)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .graph_part_pause("g1", "split", "fullscreen_app", 3)
+                .unwrap()
+        );
+        let graph = store.graph_read("g1").unwrap().unwrap();
+        assert_eq!(graph.parts["split"].paused_ms, Some(2));
+        assert_eq!(
+            graph.parts["split"].pause_reason.as_deref(),
+            Some("fullscreen_app")
+        );
+        assert!(
+            store
+                .graph_part_move(
+                    "g1",
+                    "split",
+                    "device-44444444-4444-4444-8444-444444444444",
+                    4
+                )
                 .is_err(),
             "not approved for that node"
         );
@@ -1154,15 +1181,25 @@ mod tests {
         assert_eq!(graph.parts["split"].moves, 1);
         assert_eq!(graph.parts["split"].paused_ms, None, "moving ends the hold");
         // The next attempt's grant must be for the new node.
-        assert!(store.graph_part_start("g1", "split", &grant_for("split"), 5).is_err());
+        assert!(
+            store
+                .graph_part_start("g1", "split", &grant_for("split"), 5)
+                .is_err()
+        );
         let mut moved = grant();
         moved.executor_node = other.into();
         store.graph_part_start("g1", "split", &moved, 5).unwrap();
         assert!(
-            store.graph_part_move("g1", "split", &spec.parts[0].node_id, 6).is_err(),
+            store
+                .graph_part_move("g1", "split", &spec.parts[0].node_id, 6)
+                .is_err(),
             "never while an attempt runs"
         );
-        assert!(store.graph_part_pause("g1", "left", "gpu_in_use", 6).unwrap());
+        assert!(
+            store
+                .graph_part_pause("g1", "left", "gpu_in_use", 6)
+                .unwrap()
+        );
         assert!(store.graph_part_resume("g1", "left", 7).unwrap());
         assert!(!store.graph_part_resume("g1", "left", 8).unwrap());
     }
@@ -1175,7 +1212,11 @@ mod tests {
         assert!(first);
         assert_eq!(status, GraphStatus::Stopped);
         assert!(running.is_empty());
-        assert!(store.graph_part_start("g1", "split", &grant_for("split"), 4).is_err());
+        assert!(
+            store
+                .graph_part_start("g1", "split", &grant_for("split"), 4)
+                .is_err()
+        );
     }
 
     fn approved(store: &JobStore, id: &str, spec: &GraphSpec) {
@@ -1184,7 +1225,9 @@ mod tests {
     }
 
     fn finish(store: &JobStore, part: &str, outcome: AttemptOutcome) -> GraphStatus {
-        let attempt = store.graph_part_start("g1", part, &grant_for(part), 10).unwrap();
+        let attempt = store
+            .graph_part_start("g1", part, &grant_for(part), 10)
+            .unwrap();
         store
             .graph_part_finish("g1", part, attempt, outcome, None, 11)
             .unwrap()
@@ -1197,15 +1240,31 @@ mod tests {
         assert!(store.graph_propose("g1", &fan_out_fan_in(), 1).is_err());
         assert!(store.graph_approve("g1", "approval-2", 1).is_err());
         // The merge waits for both sides of the fan-out.
-        assert!(store.graph_part_start("g1", "merge", &grant_for("merge"), 2).is_err());
-        assert!(store.graph_part_start("g1", "left", &grant_for("left"), 2).is_err());
+        assert!(
+            store
+                .graph_part_start("g1", "merge", &grant_for("merge"), 2)
+                .is_err()
+        );
+        assert!(
+            store
+                .graph_part_start("g1", "left", &grant_for("left"), 2)
+                .is_err()
+        );
         assert_eq!(
             finish(&store, "split", AttemptOutcome::Succeeded),
             GraphStatus::Running
         );
-        let left = store.graph_part_start("g1", "left", &grant_for("left"), 3).unwrap();
-        let right = store.graph_part_start("g1", "right", &grant_for("right"), 3).unwrap();
-        assert!(store.graph_part_start("g1", "merge", &grant_for("merge"), 3).is_err());
+        let left = store
+            .graph_part_start("g1", "left", &grant_for("left"), 3)
+            .unwrap();
+        let right = store
+            .graph_part_start("g1", "right", &grant_for("right"), 3)
+            .unwrap();
+        assert!(
+            store
+                .graph_part_start("g1", "merge", &grant_for("merge"), 3)
+                .is_err()
+        );
         store
             .graph_part_finish("g1", "left", left, AttemptOutcome::Succeeded, None, 4)
             .unwrap();
@@ -1226,7 +1285,11 @@ mod tests {
         );
         assert_eq!(graph.approval_operation_id.as_deref(), Some("approval-1"));
         // A finished graph starts nothing more.
-        assert!(store.graph_part_start("g1", "split", &grant_for("split"), 12).is_err());
+        assert!(
+            store
+                .graph_part_start("g1", "split", &grant_for("split"), 12)
+                .is_err()
+        );
     }
 
     #[test]
@@ -1236,7 +1299,11 @@ mod tests {
         let graph = store.graph_read("g1").unwrap().unwrap();
         assert_eq!(graph.status, GraphStatus::Proposed);
         assert_eq!(graph.approval_operation_id, None);
-        assert!(store.graph_part_start("g1", "split", &grant_for("split"), 2).is_err());
+        assert!(
+            store
+                .graph_part_start("g1", "split", &grant_for("split"), 2)
+                .is_err()
+        );
         store.graph_approve("g1", "approval-1", 3).unwrap();
         let graph = store.graph_read("g1").unwrap().unwrap();
         assert_eq!(graph.status, GraphStatus::Running);
@@ -1285,7 +1352,9 @@ mod tests {
         assert_eq!(graph.parts["split"].status, PartStatus::Waiting);
         assert_eq!(graph.parts["split"].attempts, 1);
         assert_eq!(
-            store.graph_part_start("g1", "split", &grant_for("split"), 5).unwrap(),
+            store
+                .graph_part_start("g1", "split", &grant_for("split"), 5)
+                .unwrap(),
             2
         );
         assert_eq!(
@@ -1301,8 +1370,12 @@ mod tests {
         let store = JobStore::in_memory().unwrap();
         approved(&store, "g1", &fan_out_fan_in());
         finish(&store, "split", AttemptOutcome::Succeeded);
-        let left = store.graph_part_start("g1", "left", &grant_for("left"), 3).unwrap();
-        let right = store.graph_part_start("g1", "right", &grant_for("right"), 3).unwrap();
+        let left = store
+            .graph_part_start("g1", "left", &grant_for("left"), 3)
+            .unwrap();
+        let right = store
+            .graph_part_start("g1", "right", &grant_for("right"), 3)
+            .unwrap();
         assert_eq!(
             store
                 .graph_part_finish("g1", "left", left, AttemptOutcome::Failed, None, 4)
@@ -1321,7 +1394,11 @@ mod tests {
                 .unwrap(),
             GraphStatus::Failed
         );
-        assert!(store.graph_part_start("g1", "merge", &grant_for("merge"), 6).is_err());
+        assert!(
+            store
+                .graph_part_start("g1", "merge", &grant_for("merge"), 6)
+                .is_err()
+        );
     }
 
     #[test]
@@ -1334,7 +1411,9 @@ mod tests {
         {
             let store = JobStore::open(&path, 500, 64 * 1024 * 1024).unwrap();
             approved(&store, "g1", &fan_out_fan_in());
-            store.graph_part_start("g1", "split", &grant_for("split"), 2).unwrap();
+            store
+                .graph_part_start("g1", "split", &grant_for("split"), 2)
+                .unwrap();
             approved(&store, "done", &fan_out_fan_in());
         }
         let store = JobStore::open(&path, 500, 64 * 1024 * 1024).unwrap();
@@ -1348,7 +1427,11 @@ mod tests {
                 .values()
                 .all(|p| p.status == PartStatus::Interrupted)
         );
-        assert!(store.graph_part_start("g1", "split", &grant_for("split"), 4).is_err());
+        assert!(
+            store
+                .graph_part_start("g1", "split", &grant_for("split"), 4)
+                .is_err()
+        );
         let outcome: String = {
             let connection = store.connection.lock().unwrap();
             connection

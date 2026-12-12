@@ -194,10 +194,7 @@ impl GraphSpec {
             for alternate in &part.alternates {
                 eefn::network::validate_remote_node_id(alternate)?;
                 if !nodes.insert(alternate.as_str()) {
-                    bail!(
-                        "part '{}' lists eef node '{alternate}' twice",
-                        part.part_id
-                    )
+                    bail!("part '{}' lists eef node '{alternate}' twice", part.part_id)
                 }
             }
             if !part.alternates.is_empty() && !part.yield_to_user {
@@ -726,7 +723,10 @@ pub(crate) mod tests {
             spec.validate()
         };
         assert!(alternates(|p| p.alternates = vec![B.into()]).is_ok());
-        assert!(alternates(|p| p.alternates = vec![A.into()]).is_err(), "its own node");
+        assert!(
+            alternates(|p| p.alternates = vec![A.into()]).is_err(),
+            "its own node"
+        );
         assert!(alternates(|p| p.alternates = vec![B.into(), B.into()]).is_err());
         assert!(alternates(|p| p.alternates = vec!["local".into()]).is_err());
         assert!(

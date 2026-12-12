@@ -386,7 +386,10 @@ impl GraphDriver {
                 })
                 .collect::<Vec<_>>()
                 .join(",");
-            if self.store.graph_part_pause(graph_id, part_id, &reason, now)? {
+            if self
+                .store
+                .graph_part_pause(graph_id, part_id, &reason, now)?
+            {
                 tracing::info!(%graph_id, %part_id, %reason,
                     "Job graph part held: the person at its PC is busy");
             }
