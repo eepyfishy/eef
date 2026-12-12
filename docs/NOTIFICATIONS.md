@@ -28,7 +28,8 @@ command line; the overlay is only one way to see them.
   overlay appears, not on each text change. A missing file is skipped
   silently; sound can be turned off.
 - Placement defaults to bottom centre, above the taskbar, like game
-  subtitles. Later, eve decides placement from what is on the screen.
+  subtitles. Later, a client the owner grants (such as eve) can decide
+  placement from what is on the screen.
 - Everything is the owner's to change (see Settings); full customisation can
   come in later versions.
 
@@ -90,13 +91,23 @@ For a notice that needs an answer (`needs_response`):
   is marked expired and the sender is told.
 - Quiet hours: eef provides the mechanism, but it is off by default and has
   no preset hours. eef does not decide when the owner should not be
-  disturbed: the owner sets quiet hours, or an assistant module (eve) sets
+  disturbed: the owner sets quiet hours, or a client the owner grants sets
   and changes them on the owner's behalf, through the same API and command
   as everything else. When quiet hours are set, eef checks the PC's local
   time and weekday against them before every send and every reminder (per
   weekday windows). During quiet hours a notice or reminder is held, not
   dropped, and its sound is muted; it goes out when quiet hours end. Notices
   marked urgent by the owner's own rules may skip this; nothing else can.
+
+## Who decides
+
+Nothing here is specific to eve. Placement, quiet hours, display info,
+reminders and sending notices are generic API features, checked by grant like
+everything else. Any client principal the owner grants can use them: eve, the
+owner's own scripts, or a third-party agent such as Claude or GPT acting under
+a delegated grant. eef itself sets no preferences on the owner's behalf;
+where this note says "a client the owner grants", eve is one example, not the
+only one.
 
 ## Display info
 
@@ -112,16 +123,17 @@ needs it, so each eef node will report its monitors:
   scale changed), not polled constantly, and carried in heartbeat telemetry.
 - Readable from the API (`GET /api/v1/nodes/{node}/displays`, also included in
   the node record) and the command line (`eef nodes displays <eef node>`).
-- The overlay's placement (and later eve's choice of placement) uses it, so a
+- The overlay's placement (and later the placement a granted client chooses)
+  uses it, so a
   notice sent to another PC is laid out for that PC's own screens.
 
 ## Settings
 
-`anchor` (bottom-centre, centre, top-centre; later chosen by eve),
+`anchor` (bottom-centre, centre, top-centre; later chosen by a granted client),
 `box_opacity` (0 to 1, default 0.28), `hold_wpm` (default 250), `max_width`
 (default 45% of the screen), `media_max` (default 40% by 35% of the screen),
 `quiet_hours` (per weekday windows; empty and off by default, set by the
-owner or eve), `remind_every` and `max_reminders` defaults,
+owner or a granted client), `remind_every` and `max_reminders` defaults,
 `sound_enabled` and `sound_path` (a .wav file on that PC, referenced in
 place, never copied or changed; default: a short built-in sound), per-eef-node
 permission to show notices, and an off switch. Quiet hours also silence the
