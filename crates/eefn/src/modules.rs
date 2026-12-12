@@ -1,0 +1,362 @@
+//! Modules: optional parts of eef that the owner adds to a PC, such as the
+//! Python runtime, media capture, input control, a dashboard design or a
+//! notification renderer. This file holds the manifest a module ships with and
+//! the per-PC record of what is installed and enabled (`modules.json`, next to
+//! the config file, with its own version number so 0.4 ignores it).
+//!
+//! Installing or enabling a module grants nothing: its capabilities are
+//! advertisements, and the node's permissions and coordinator grants still
+//! decide every call. See docs/V0.5-SLICE3-CHECK.md.
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const MANIFEST_SCHEMA: u32 = 1;
+pub const STATE_SCHEMA: u32 = 1;
+const MAX_ID: usize = 64;
+const MAX_LIST: usize = 64;
+const MAX_TEXT: usize = 200;
+
+/// What a module provides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A runtime other modules build on (the bundled Python).
+    Runtime,
+    /// Capabilities an eef node can advertise (camera, microphone, ...).
+    Capabilities,
+    /// A dashboard design, served by the coordinator at /app/<id>/.
+    #[serde(rename = "ui.dashboard")]
+    Dashboard,
+    /// Draws notifications on this PC.
+    #[serde(rename = "ui.notifications")]
+    NotificationRenderer,
+}
+
+/// The manifest a module ships with (`module.json` at its root).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub schema_version: u32,
+    /// Namespaced, lowercase: `eef.media`, `someone.dark-dashboard`.
+    pub id: String,
+    pub version: String,
+    pub kind: Kind,
+    #[serde(default)]
+    pub description: String,
+    /// The oldest eef version it works with, such as "0.5.0".
+    pub min_engine: String,
+    /// Other modules that must be installed and enabled first.
+    #[serde(default)]
+    pub requires: Vec<String>,
+    /// Capabilities it may advertise. Advertising is not permission.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    /// Node permissions it needs to be useful (`media.camera`, ...), shown to
+    /// the owner before enabling. Enabling does not turn them on.
+    #[serde(default)]
+    pub permissions: Vec<String>,
+}
+
+fn valid_id(id: &str) -> bool {
+    let mut parts = id.split('.');
+    let namespace = parts.next().unwrap_or_default();
+    let name = parts.collect::<Vec<_>>().join(".");
+    let part = |text: &str| {
+        !text.is_empty()
+            && text.starts_with(|c: char| c.is_ascii_lowercase())
+            && text
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.'))
+            && !text.ends_with(['-', '.'])
+            && !text.contains("..")
+    };
+    id.len() <= MAX_ID && part(namespace) && part(&name)
+}
+
+/// "major.minor.patch" with an optional "-label"; returns the numbers.
+fn version_numbers(version: &str) -> Option<(u64, u64, u64)> {
+    let core = version.split_once('-').map_or(version, |(core, label)| {
+        if label.is_empty() || label.len() > 32 {
+            ""
+        } else {
+            core
+        }
+    });
+    let mut numbers = core.split('.').map(|n| {
+        if !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()) {
+            n.parse::<u64>().ok()
+        } else {
+            None
+        }
+    });
+    let parsed = (numbers.next()??, numbers.next()??, numbers.next()??);
+    numbers.next().is_none().then_some(parsed)
+}
+
+fn valid_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_ID
+        && text
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+}
+
+impl Manifest {
+    pub fn validate(&self) -> Result<()> {
+        if self.schema_version != MANIFEST_SCHEMA {
+            bail!("module manifest schema {} is not supported", self.schema_version)
+        }
+        if !valid_id(&self.id) {
+            bail!("module id must be namespaced and lowercase, like eef.media")
+        }
+        if version_numbers(&self.version).is_none() || version_numbers(&self.min_engine).is_none()
+        {
+            bail!("module version and min_engine must look like 0.5.0")
+        }
+        if self.description.chars().count() > MAX_TEXT {
+            bail!("module description is too long")
+        }
+        for (name, list) in [
+            ("requires", &self.requires),
+            ("capabilities", &self.capabilities),
+            ("permissions", &self.permissions),
+        ] {
+            if list.len() > MAX_LIST {
+                bail!("module {name} list is too long")
+            }
+            let mut sorted = list.clone();
+            sorted.sort();
+            sorted.dedup();
+            if sorted.len() != list.len() {
+                bail!("module {name} has duplicates")
+            }
+        }
+        if self.requires.iter().any(|id| !valid_id(id) || *id == self.id) {
+            bail!("module requires must name other modules")
+        }
+        if !self.capabilities.iter().all(|c| valid_name(c))
+            || !self.permissions.iter().all(|p| valid_name(p))
+        {
+            bail!("module capabilities and permissions must be lowercase names")
+        }
+        if matches!(self.kind, Kind::Dashboard | Kind::NotificationRenderer)
+            && !self.capabilities.is_empty()
+        {
+            bail!("a UI module advertises no capabilities")
+        }
+        Ok(())
+    }
+
+    /// Whether this eef version is new enough for the module.
+    pub fn supports(&self, engine_version: &str) -> bool {
+        match (
+            version_numbers(engine_version),
+            version_numbers(&self.min_engine),
+        ) {
+            (Some(engine), Some(min)) => engine >= min,
+            _ => false,
+        }
+    }
+}
+
+/// One installed module on this PC.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Installed {
+    pub version: String,
+    pub kind: Kind,
+    /// Installed but disabled keeps its files and settings.
+    pub enabled: bool,
+}
+
+/// `modules.json`: what is installed here. A missing file means none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct State {
+    pub schema_version: u32,
+    pub modules: BTreeMap<String, Installed>,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            schema_version: STATE_SCHEMA,
+            modules: BTreeMap::new(),
+        }
+    }
+}
+
+impl State {
+    /// `modules.json` beside the eef node's config file.
+    pub fn path_for(config: &Path) -> PathBuf {
+        config.with_file_name("modules.json")
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(error).context("module state could not be read"),
+        };
+        let state: Self =
+            serde_json::from_slice(&bytes).context("module state is not in a known shape")?;
+        state.validate()?;
+        Ok(state)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        self.validate()?;
+        crate::setup::write_json(path, &serde_json::to_value(self)?)
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.schema_version != STATE_SCHEMA {
+            bail!(
+                "module state version {} is newer than this eef node; kept unchanged",
+                self.schema_version
+            )
+        }
+        if self.modules.len() > 256 {
+            bail!("too many modules recorded")
+        }
+        for (id, module) in &self.modules {
+            if !valid_id(id) || version_numbers(&module.version).is_none() {
+                bail!("module state names an invalid module")
+            }
+        }
+        Ok(())
+    }
+
+    /// Enable or disable an installed module. Enabling checks that what it
+    /// requires is enabled; disabling refuses while an enabled module needs it.
+    pub fn set_enabled(
+        &mut self,
+        id: &str,
+        enabled: bool,
+        manifests: &BTreeMap<String, Manifest>,
+    ) -> Result<bool> {
+        let current = self
+            .modules
+            .get(id)
+            .with_context(|| format!("module {id} is not installed"))?
+            .enabled;
+        if current == enabled {
+            return Ok(false);
+        }
+        if enabled {
+            let manifest = manifests
+                .get(id)
+                .with_context(|| format!("module {id} has no manifest"))?;
+            if let Some(missing) = manifest
+                .requires
+                .iter()
+                .find(|need| !self.modules.get(*need).is_some_and(|m| m.enabled))
+            {
+                bail!("module {id} needs {missing} enabled first")
+            }
+        } else if let Some(user) = self.modules.iter().find(|(other, m)| {
+            m.enabled
+                && manifests
+                    .get(*other)
+                    .is_some_and(|manifest| manifest.requires.iter().any(|need| need == id))
+        }) {
+            bail!("module {} needs {id}; disable it first", user.0)
+        }
+        self.modules.get_mut(id).expect("checked above").enabled = enabled;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn manifest(id: &str, requires: &[&str]) -> Manifest {
+        serde_json::from_value(json!({"schema_version":1,"id":id,"version":"0.5.0",
+            "kind":"capabilities","min_engine":"0.5.0","requires":requires,
+            "capabilities":["camera"],"permissions":["media.camera"]}))
+        .unwrap()
+    }
+
+    #[test]
+    fn manifests_are_checked() {
+        manifest("eef.media", &["eef.python"]).validate().unwrap();
+        let dashboard: Manifest = serde_json::from_value(json!({"schema_version":1,
+            "id":"someone.dark-dashboard","version":"1.2.3-beta","kind":"ui.dashboard",
+            "min_engine":"0.5.0"}))
+        .unwrap();
+        dashboard.validate().unwrap();
+        assert!(dashboard.supports("0.5.0-alpha.2") && dashboard.supports("0.6.0"));
+        assert!(!dashboard.supports("0.4.1"));
+        for bad in ["Eef.media", "media", "eef.", ".media", "eef..x", "eef.media-"] {
+            assert!(manifest(bad, &[]).validate().is_err(), "{bad}");
+        }
+        let mut wrong = manifest("eef.media", &["eef.media"]);
+        assert!(wrong.validate().is_err(), "a module cannot require itself");
+        wrong.requires.clear();
+        wrong.version = "five".into();
+        assert!(wrong.validate().is_err());
+        let mut ui = dashboard.clone();
+        ui.capabilities = vec!["process.exec".into()];
+        assert!(ui.validate().is_err(), "UI modules advertise nothing");
+        assert!(
+            serde_json::from_value::<Manifest>(json!({"schema_version":1,"id":"eef.x",
+                "version":"0.5.0","kind":"capabilities","min_engine":"0.5.0","grants":["all"]}))
+            .is_err(),
+            "unknown fields are refused"
+        );
+    }
+
+    #[test]
+    fn enabling_follows_requirements() {
+        let manifests = [
+            ("eef.python".to_owned(), manifest("eef.python", &[])),
+            ("eef.media".to_owned(), manifest("eef.media", &["eef.python"])),
+        ]
+        .into();
+        let installed = |enabled| Installed {
+            version: "0.5.0".into(),
+            kind: Kind::Capabilities,
+            enabled,
+        };
+        let mut state = State::default();
+        state.modules.insert("eef.python".into(), installed(false));
+        state.modules.insert("eef.media".into(), installed(false));
+        assert!(state.set_enabled("eef.media", true, &manifests).is_err());
+        assert!(state.set_enabled("eef.python", true, &manifests).unwrap());
+        assert!(state.set_enabled("eef.media", true, &manifests).unwrap());
+        assert!(!state.set_enabled("eef.media", true, &manifests).unwrap());
+        assert!(state.set_enabled("eef.python", false, &manifests).is_err());
+        assert!(state.set_enabled("eef.media", false, &manifests).unwrap());
+        assert!(state.set_enabled("eef.python", false, &manifests).unwrap());
+        assert!(state.set_enabled("eef.camera", true, &manifests).is_err());
+    }
+
+    #[test]
+    fn state_file_round_trips_and_refuses_newer_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let path = State::path_for(&config);
+        assert_eq!(path, dir.path().join("modules.json"));
+        assert_eq!(State::load(&path).unwrap(), State::default());
+        let mut state = State::default();
+        state.modules.insert(
+            "eef.python".into(),
+            Installed {
+                version: "0.5.0".into(),
+                kind: Kind::Runtime,
+                enabled: true,
+            },
+        );
+        state.save(&path).unwrap();
+        assert_eq!(State::load(&path).unwrap(), state);
+        std::fs::write(&path, br#"{"schema_version":2,"modules":{}}"#).unwrap();
+        assert!(State::load(&path).is_err());
+        std::fs::write(&path, b"not json").unwrap();
+        assert!(State::load(&path).is_err());
+    }
+}
