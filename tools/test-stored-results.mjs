@@ -15,6 +15,7 @@ const nodeTrust=process.env.EEF_TEST_COORDINATOR_WITHOUT_NODE_TRUST!=='1';
 // Set by core CI and the mixed-version run; the hosted application fixture
 // leaves it unset and keeps exactly one original grant.
 const jobGraph=nodeTrust&&process.env.EEF_TEST_JOB_GRAPH==='1';
+const yieldCheck=jobGraph&&!process.env.EEF_TEST_EEFN_BINARY_DIR;
 let graphWorkload=null;
 // A long-running helper part for the live job graph Stop.
 const helper=join(bin,'examples','process-fixture.exe');
@@ -46,6 +47,8 @@ try{
    input_workflow:{prepare_on_input:false,resolve_on_answer:false,network_interpreter:false},update:{policy:'off'},dashboard:{enabled:true,ui_enabled:false,host:'127.0.0.1',port:apiPort},
    models:{provider:'llamacpp',ollama:{base_url:'http://127.0.0.1:'+inventoryPort,selected:[]},llamacpp:{slots:[]}}});
   if(jobGraph&&label==='executor')Object.assign(value.permissions.process,{enabled:true,allowed_executables:[helper],max_seconds:30,max_output_bytes:65536});
+  // The executor's user counts as busy while a helper runs outside eef (this source's eef nodes only).
+  if(yieldCheck&&label==='executor')value.local_activity={apps:['process-fixture.exe']};
   await writeFile(file,JSON.stringify(value));const child=launch('eefn',file,['--no-ui']);await until(async()=>(await get(apiPort,'/api/status')).node_id===id,'standalone node');
   const invitation=(nodeTrust&&await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address','127.0.0.1:'+gateway])),pairing=join(scratch,label+'-PRIVATE-pairing.json');await writeFile(pairing,JSON.stringify(invitation));nodes.push({id,file,port:apiPort,child,pairing});
  }
@@ -145,6 +148,35 @@ try{
   assert.equal(long.status,'stopped');assert(['stopped','interrupted'].includes(long.parts[0].status));assert.equal(long.parts[1].status,'stopped');
   assert(continuousElapsed<10000,'Stop ended the continuous session at once: '+continuousElapsed+' ms');
   console.log(`Job graph continuous stop: ended ${continuousElapsed} ms after Stop, after ${long.parts[0].windows} windows`);
+ }
+ if(yieldCheck){
+  // The person at the executor's PC gets busy: a part moves to its approved
+  // alternate, a part without one is held, and it goes on once they are not.
+  step('job-graph-yield');
+  const busyDir=join(scratch,'busy');await mkdir(busyDir);
+  const busy=spawn(helper,['loop',busyDir],{windowsHide:true,stdio:'ignore'});
+  busy.result=new Promise(done=>busy.on('close',code=>done({code})));busy.logs=()=>({});children.push(busy);
+  const executorBusy=async()=>(await owner(['nodes','show'])).nodes.find(n=>n.node_id===executor.id).busy;
+  await until(async()=>await executorBusy()===true,'executor busy');
+  const yieldGraph=async(id,part)=>{const f=join(scratch,id+'.json');await writeFile(f,JSON.stringify({parts:[part]}));
+   await owner(['graphs','propose','--graph',id,'--spec','@'+f]);await owner(['graphs','approve','--graph',id]);
+   return async()=>(await owner(['graphs','show','--graph',id])).graphs[0];};
+  const small=(id,extra={})=>({part_id:id,node_id:executor.id,capability:'system.info',action:'run',max_execution_ms:2000,...extra});
+  const movedShow=await yieldGraph('yield-move',small('moved',{alternates:[origin.id]}));
+  let moved;await until(async()=>{moved=await movedShow();return moved.status!=='running';},'moved part');
+  assert.equal(moved.status,'succeeded',JSON.stringify(moved));
+  assert.deepEqual([moved.parts[0].placed_on,moved.parts[0].moves],[origin.id,1]);
+  graphWorkload=(await get(origin.port,'/api/status')).last_workload;
+  const heldShow=await yieldGraph('yield-hold',small('held'));
+  let held;await until(async()=>{held=await heldShow();return held.parts[0].paused_ms!==null;},'held part');
+  assert.equal(held.status,'running');assert.equal(held.parts[0].attempts,0,'nothing was sent to the busy PC');
+  assert(held.parts[0].pause_reason.includes('owner_listed_app'),held.parts[0].pause_reason);
+  busy.kill();await busy.result;
+  await until(async()=>await executorBusy()===false,'executor free');
+  await until(async()=>{held=await heldShow();return held.status!=='running';},'resumed part');
+  assert.equal(held.status,'succeeded',JSON.stringify(held));
+  assert.deepEqual([held.parts[0].placed_on,held.parts[0].paused_ms,held.parts[0].attempts],[executor.id,null,1]);
+  console.log('Job graph yield: a part moved off a busy PC, another waited for it and then ran there');
  }
  step('offline-executor');executor.child.kill();await executor.child.result;await until(async()=>(await owner(['diagnostics'])).connected_node_count===1,'executor disconnected');
  const old=await a(['requests','result',plan.id,'--grant-id',attempt.grant.grant_id],false);assert.equal(old.error_code,'result_unavailable','Existing executor inspection must not fall back');

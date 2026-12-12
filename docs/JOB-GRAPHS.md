@@ -152,5 +152,29 @@ This is coordinator-renewed windows of finite grants. The eef node session
 leases for long-running media sources (`WORKLOAD-LEASES.md`) are a separate,
 older mechanism and are not used by job graphs yet.
 
-Not yet: moving a part to another PC, compiling a graph from a reviewed
-request, and the dashboard.
+## Increment 2c: yielding to the person at the PC
+
+eef nodes report when the person at their PC is busy: a full-screen app or
+game, heavy GPU use by other programs, or a program the owner listed under
+`local_activity.apps` in the eef node's settings. Job graph parts yield to
+them by default.
+
+- Before each attempt, and before each window of a continuous part, the
+  coordinator checks the part's eef node. If its user is busy, the part moves
+  to the first of its approved `alternates` whose user is not busy and that
+  can take it now, or else it is held (`paused_ms`, `pause_reason`).
+- A held part goes on as soon as the user is no longer busy. Nothing is sent
+  to a busy PC while the part is held.
+- A running attempt or window is never cut short for this. A continuous part
+  yields at its next window, so within one window (at most 30 s).
+- Alternates are listed in the graph and approved with it; a part never moves
+  to an eef node the owner did not approve. A moved part stays where it moved.
+  `placed_on` and `moves` show where each part is.
+- `"yield_to_user": false` runs a part on its node even while the user there
+  is busy. Such a part cannot have alternates.
+- Stop still works while a part is held.
+- Core CI makes this source's executor busy with an owner-listed program, then
+  checks that a part moves to its alternate and that a part without one waits,
+  sends nothing, and runs once the program exits.
+
+Not yet: compiling a graph from a reviewed request, and the dashboard.

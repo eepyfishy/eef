@@ -28,6 +28,14 @@ const MAX_CAPABILITY: usize = 128;
 fn one() -> u32 {
     1
 }
+fn yes() -> bool {
+    true
+}
+fn is_true(value: &bool) -> bool {
+    *value
+}
+/// Most other eef nodes one part may move to.
+pub const MAX_ALTERNATES: usize = 4;
 fn empty_object() -> Value {
     Value::Object(Default::default())
 }
@@ -76,6 +84,15 @@ pub struct PartSpec {
     /// Run the part continuously, as a series of short leased windows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuous: Option<Continuous>,
+    /// Hold the part while the person at its PC is busy (a full-screen app,
+    /// heavy GPU use or an app the owner listed), and go on when they are not.
+    /// On by default.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub yield_to_user: bool,
+    /// Other eef nodes, approved with the graph, the part may move to while
+    /// its PC is busy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternates: Vec<String>,
 }
 
 /// A continuous part runs its operation again and again for up to
@@ -169,6 +186,25 @@ impl GraphSpec {
                         part.part_id
                     )
                 }
+            }
+            if part.alternates.len() > MAX_ALTERNATES {
+                bail!("part '{}' has too many alternate eef nodes", part.part_id)
+            }
+            let mut nodes = BTreeSet::from([part.node_id.as_str()]);
+            for alternate in &part.alternates {
+                eefn::network::validate_remote_node_id(alternate)?;
+                if !nodes.insert(alternate.as_str()) {
+                    bail!(
+                        "part '{}' lists eef node '{alternate}' twice",
+                        part.part_id
+                    )
+                }
+            }
+            if !part.alternates.is_empty() && !part.yield_to_user {
+                bail!(
+                    "part '{}' moves only when it yields to the user",
+                    part.part_id
+                )
             }
             if part.depends_on.len() > MAX_DEPENDENCIES {
                 bail!("part '{}' has too many dependencies", part.part_id)
@@ -326,6 +362,11 @@ pub struct PartState {
     /// Lease windows a continuous part has started, and when its first began.
     pub windows: u32,
     pub session_started_ms: Option<u64>,
+    /// Since when the part has been held because the person at its PC is
+    /// busy, and why; and how often it moved to another eef node.
+    pub paused_ms: Option<u64>,
+    pub pause_reason: Option<String>,
+    pub moves: u32,
     /// Why the part could not be issued, when it failed before any attempt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
@@ -594,6 +635,10 @@ pub fn report(
                         "refusal":state.and_then(|s| s.refusal.as_deref()),
                         "continuous":part.continuous,"windows":state.map_or(0, |s| s.windows),
                         "session_started_ms":state.and_then(|s| s.session_started_ms),
+                        "yield_to_user":part.yield_to_user,"alternates":part.alternates,
+                        "placed_on":state.map(|s| s.node_id.as_str()),"moves":state.map_or(0, |s| s.moves),
+                        "paused_ms":state.and_then(|s| s.paused_ms),
+                        "pause_reason":state.and_then(|s| s.pause_reason.as_deref()),
                         "placement":placement.get(&key)})
                 })
                 .collect::<Vec<_>>();
@@ -633,6 +678,8 @@ pub(crate) mod tests {
             repeat_safe: false,
             max_attempts: 1,
             continuous: None,
+            yield_to_user: true,
+            alternates: Vec::new(),
         }
     }
 
@@ -664,9 +711,31 @@ pub(crate) mod tests {
         assert!(
             watch(|p| p.continuous.as_mut().unwrap().interval_ms = MAX_INTERVAL_MS + 1).is_err()
         );
-        // A part without `continuous` keeps the digest it had before.
+        // A part without `continuous` or yield settings keeps the digest it had before.
         let plain = serde_json::to_value(fan_out_fan_in()).unwrap();
         assert!(plain["parts"][0].get("continuous").is_none());
+        assert!(plain["parts"][0].get("yield_to_user").is_none());
+        assert!(plain["parts"][0].get("alternates").is_none());
+    }
+
+    #[test]
+    fn alternates_are_distinct_valid_nodes_of_a_yielding_part() {
+        let alternates = |change: fn(&mut PartSpec)| {
+            let mut spec = fan_out_fan_in();
+            change(&mut spec.parts[1]);
+            spec.validate()
+        };
+        assert!(alternates(|p| p.alternates = vec![B.into()]).is_ok());
+        assert!(alternates(|p| p.alternates = vec![A.into()]).is_err(), "its own node");
+        assert!(alternates(|p| p.alternates = vec![B.into(), B.into()]).is_err());
+        assert!(alternates(|p| p.alternates = vec!["local".into()]).is_err());
+        assert!(
+            alternates(|p| {
+                p.alternates = vec![B.into()];
+                p.yield_to_user = false;
+            })
+            .is_err()
+        );
     }
 
     pub(crate) fn fan_out_fan_in() -> GraphSpec {
@@ -697,6 +766,9 @@ pub(crate) mod tests {
                         attempts: 0,
                         windows: 0,
                         session_started_ms: None,
+                        paused_ms: None,
+                        pause_reason: None,
+                        moves: 0,
                         refusal: None,
                     },
                 )

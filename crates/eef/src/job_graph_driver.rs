@@ -180,6 +180,14 @@ impl GraphDriver {
         {
             return self.dispatch_continuous(graph_id, part_id).await;
         }
+        if !self.yield_to_user(graph_id, part_id).await? {
+            return Ok(());
+        }
+        // A held part may have moved to another eef node.
+        let graph = self
+            .store
+            .graph_read(graph_id)?
+            .context("Unknown job graph")?;
         let prepared = match self.prepare(&graph, part_id, false).await {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -238,6 +246,10 @@ impl GraphDriver {
     /// the session has room for a whole window; otherwise the part ends.
     async fn dispatch_continuous(&self, graph_id: &str, part_id: &str) -> Result<()> {
         loop {
+            // Between windows: hold, move or go on, as the user's PC allows.
+            if !self.yield_to_user(graph_id, part_id).await? {
+                return Ok(());
+            }
             let graph = self
                 .store
                 .graph_read(graph_id)?
@@ -315,6 +327,73 @@ impl GraphDriver {
         }
     }
 
+    /// Before a part's next attempt or window: while the person at its PC is
+    /// busy, move it to an approved alternate eef node that is free and can
+    /// take it, or hold it until they are not busy. A running attempt or
+    /// window is never interrupted for this. Returns false when the graph or
+    /// the part ended meanwhile.
+    async fn yield_to_user(&self, graph_id: &str, part_id: &str) -> Result<bool> {
+        let trust = self.registry.node_trust();
+        let freshness = self.registry.scheduling_policy().freshness_seconds;
+        loop {
+            let graph = self
+                .store
+                .graph_read(graph_id)?
+                .context("Unknown job graph")?;
+            let part = graph.spec.part(part_id).context("Unknown graph part")?;
+            let state = graph.parts.get(part_id).context("Unknown graph part")?;
+            if graph.status != GraphStatus::Running
+                || graph.stop_requested_ms.is_some()
+                || state.status.is_final()
+            {
+                return Ok(false);
+            }
+            if !part.yield_to_user {
+                return Ok(true);
+            }
+            let now = eefn::protocol::now_ms();
+            let reasons = trust.busy_reasons(&state.node_id);
+            if reasons.is_empty() {
+                if self.store.graph_part_resume(graph_id, part_id, now)? {
+                    tracing::info!(%graph_id, %part_id, "Job graph part resumes: its PC is free");
+                }
+                return Ok(true);
+            }
+            for node in std::iter::once(&part.node_id).chain(&part.alternates) {
+                if node != &state.node_id
+                    && trust.busy_reasons(node).is_empty()
+                    && crate::request_planning::live_peer(
+                        &self.server,
+                        node,
+                        &part.capability,
+                        freshness,
+                    )
+                    .await
+                    .is_ok()
+                {
+                    self.store.graph_part_move(graph_id, part_id, node, now)?;
+                    tracing::info!(%graph_id, %part_id, node_id = %node,
+                        "Job graph part moves to a free eef node");
+                    return Ok(true);
+                }
+            }
+            let reason = reasons
+                .iter()
+                .filter_map(|reason| {
+                    serde_json::to_value(reason)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            if self.store.graph_part_pause(graph_id, part_id, &reason, now)? {
+                tracing::info!(%graph_id, %part_id, %reason,
+                    "Job graph part held: the person at its PC is busy");
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
     /// Check the part's eef node and build the next grant: the part's next
     /// attempt, or for a continuous part a new window with its own task ID.
     async fn prepare(
@@ -327,8 +406,16 @@ impl GraphDriver {
         crate::capability::ProviderReservation,
         Instant,
     )> {
-        let part = graph.spec.part(part_id).context("Unknown graph part")?;
         let state = graph.parts.get(part_id).context("Unknown graph part")?;
+        // The part runs where it is placed now: its own eef node, or the
+        // approved alternate it moved to.
+        let mut part = graph
+            .spec
+            .part(part_id)
+            .context("Unknown graph part")?
+            .clone();
+        part.node_id = state.node_id.clone();
+        let part = &part;
         let approval = graph
             .approval_operation_id
             .clone()
