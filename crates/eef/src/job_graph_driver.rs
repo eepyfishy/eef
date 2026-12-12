@@ -3,6 +3,9 @@
 //! the same time, and each attempt's outcome comes from the eef node's
 //! confirmed grant report. A failed attempt of a repeat-safe part is retried
 //! with a new grant; an attempt whose outcome is unknown is never retried.
+//! A continuous part runs as one lease window after another, each under its
+//! own short grant, until its session ends, a window does not succeed or the
+//! owner stops the graph.
 use crate::capability::CapabilityRegistry;
 use crate::job_graph::{
     AttemptOutcome, GrantIdentity, GraphRecord, GraphStatus, PartStatus, part_grant, ready_parts,
@@ -27,17 +30,23 @@ pub(crate) fn report_outcome(report: &GrantReport) -> Option<AttemptOutcome> {
     }
 }
 
-/// Records one attempt's grant reports in the job journal.
+/// Records one attempt's, or one lease window's, grant reports in the job
+/// journal.
 pub(crate) struct AttemptRecorder {
     store: Arc<JobStore>,
     graph_id: String,
     part_id: String,
     attempt: u32,
+    /// The lease window, for a continuous part.
+    window: Option<u32>,
     grant: ExecutionGrant,
 }
 
 impl AttemptRecorder {
     fn still_running(&self) -> Result<bool> {
+        if let Some(window) = self.window {
+            return Ok(self.store.graph_window_open(&self.graph_id, &self.part_id)? == Some(window));
+        }
         let graph = self
             .store
             .graph_read(&self.graph_id)?
@@ -57,6 +66,17 @@ impl AttemptRecorder {
             .and_then(report_outcome)
             .unwrap_or(AttemptOutcome::Interrupted);
         let saved = report.map(serde_json::to_value).transpose()?;
+        if let Some(window) = self.window {
+            self.store.graph_window_finish(
+                &self.graph_id,
+                &self.part_id,
+                window,
+                outcome,
+                saved.as_ref(),
+                eefn::protocol::now_ms(),
+            )?;
+            return Ok(());
+        }
         self.store.graph_part_finish(
             &self.graph_id,
             &self.part_id,
@@ -76,12 +96,21 @@ impl GrantObserver for AttemptRecorder {
         }
         if report_outcome(report).is_none() {
             if self.still_running()? {
-                self.store.graph_part_accept(
-                    &self.graph_id,
-                    &self.part_id,
-                    self.attempt,
-                    eefn::protocol::now_ms(),
-                )?;
+                let now = eefn::protocol::now_ms();
+                match self.window {
+                    Some(window) => self.store.graph_window_accept(
+                        &self.graph_id,
+                        &self.part_id,
+                        window,
+                        now,
+                    )?,
+                    None => self.store.graph_part_accept(
+                        &self.graph_id,
+                        &self.part_id,
+                        self.attempt,
+                        now,
+                    )?,
+                };
             }
             return Ok(());
         }
@@ -141,7 +170,14 @@ impl GraphDriver {
             .store
             .graph_read(graph_id)?
             .context("Unknown job graph")?;
-        let prepared = match self.prepare(&graph, part_id).await {
+        if graph
+            .spec
+            .part(part_id)
+            .is_some_and(|part| part.continuous.is_some())
+        {
+            return self.dispatch_continuous(graph_id, part_id).await;
+        }
+        let prepared = match self.prepare(&graph, part_id, false).await {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.store.graph_part_refuse(
@@ -166,27 +202,119 @@ impl GraphDriver {
             graph_id: graph_id.into(),
             part_id: part_id.into(),
             attempt,
+            window: None,
             grant: grant.clone(),
         });
+        let report = self.issue(&grant, recorder.clone(), lease_deadline).await;
+        drop(reservation);
+        recorder.settle(report.as_ref())
+    }
+
+    /// Send a saved grant and return the eef node's confirmed final report.
+    async fn issue(
+        &self,
+        grant: &ExecutionGrant,
+        recorder: Arc<AttemptRecorder>,
+        lease_deadline: Instant,
+    ) -> Option<GrantReport> {
         let wait = Duration::from_millis(
             grant.expires_at_ms.saturating_sub(eefn::protocol::now_ms()) + 5000,
         );
         let reply = self
             .server
-            .invoke_grant_observed(grant.clone(), wait, recorder.clone(), lease_deadline)
+            .invoke_grant_observed(grant.clone(), wait, recorder, lease_deadline)
             .await;
-        drop(reservation);
-        let report = reply
+        reply
             .ok()
             .and_then(|value| serde_json::from_value::<GrantReport>(value["grant"].clone()).ok())
-            .filter(|report| report.confirms(&grant) && report_outcome(report).is_some());
-        recorder.settle(report.as_ref())
+            .filter(|report| report.confirms(grant) && report_outcome(report).is_some())
     }
 
+    /// Run a continuous part one lease window at a time. The next window is
+    /// issued only after the last one succeeded, while the graph runs and
+    /// the session has room for a whole window; otherwise the part ends.
+    async fn dispatch_continuous(&self, graph_id: &str, part_id: &str) -> Result<()> {
+        loop {
+            let graph = self
+                .store
+                .graph_read(graph_id)?
+                .context("Unknown job graph")?;
+            let part = graph.spec.part(part_id).context("Unknown graph part")?;
+            let continuous = part.continuous.clone().context("Part is not continuous")?;
+            let state = graph.parts.get(part_id).context("Unknown graph part")?;
+            if graph.status != GraphStatus::Running
+                || graph.stop_requested_ms.is_some()
+                || state.status.is_final()
+            {
+                return Ok(());
+            }
+            let session_over = |now: u64| {
+                state.session_started_ms.is_some_and(|started| {
+                    now.saturating_add(part.max_execution_ms)
+                        > started.saturating_add(continuous.session_ms)
+                })
+            };
+            if session_over(eefn::protocol::now_ms()) {
+                self.store
+                    .graph_window_close(graph_id, part_id, None, eefn::protocol::now_ms())?;
+                return Ok(());
+            }
+            let first = state.status == PartStatus::Waiting;
+            let prepared = self.prepare(&graph, part_id, true).await;
+            let (grant, reservation, lease_deadline) = match prepared {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    let reason = format!("{error:#}");
+                    let now = eefn::protocol::now_ms();
+                    if first {
+                        self.store.graph_part_refuse(graph_id, part_id, &reason, now)?;
+                    } else {
+                        self.store
+                            .graph_window_close(graph_id, part_id, Some(&reason), now)?;
+                    }
+                    return Ok(());
+                }
+            };
+            let window = match self.store.graph_window_start(
+                graph_id,
+                part_id,
+                &grant,
+                grant.issued_at_ms,
+            ) {
+                Ok(window) => window,
+                Err(error) => {
+                    // The session ran out while the window was prepared, or
+                    // the owner stopped the graph; nothing was sent.
+                    if !first && session_over(grant.issued_at_ms) {
+                        self.store
+                            .graph_window_close(graph_id, part_id, None, grant.issued_at_ms)?;
+                        return Ok(());
+                    }
+                    return Err(error);
+                }
+            };
+            let recorder = Arc::new(AttemptRecorder {
+                store: self.store.clone(),
+                graph_id: graph_id.into(),
+                part_id: part_id.into(),
+                attempt: 1,
+                window: Some(window),
+                grant: grant.clone(),
+            });
+            let report = self.issue(&grant, recorder.clone(), lease_deadline).await;
+            drop(reservation);
+            recorder.settle(report.as_ref())?;
+            tokio::time::sleep(Duration::from_millis(continuous.interval_ms)).await;
+        }
+    }
+
+    /// Check the part's eef node and build the next grant: the part's next
+    /// attempt, or for a continuous part a new window with its own task ID.
     async fn prepare(
         &self,
         graph: &GraphRecord,
         part_id: &str,
+        window: bool,
     ) -> Result<(
         ExecutionGrant,
         crate::capability::ProviderReservation,
@@ -245,10 +373,14 @@ impl GraphDriver {
                 .into(),
             grant_id: uuid::Uuid::new_v4().to_string(),
             job_id: graph.grant_job_id.clone(),
-            task_id: state.grant_task_id.clone(),
+            task_id: if window {
+                uuid::Uuid::new_v4().simple().to_string()
+            } else {
+                state.grant_task_id.clone()
+            },
             plan_sha256: spec_sha256(&graph.spec)?,
             origin,
-            attempt: state.attempts + 1,
+            attempt: if window { 1 } else { state.attempts + 1 },
             issued_at_ms: eefn::protocol::now_ms(),
         };
         let grant = part_grant(part, &identity)?;
@@ -289,6 +421,7 @@ mod tests {
             graph_id: "g1".into(),
             part_id: part_id.into(),
             attempt,
+            window: None,
             grant,
         }
     }

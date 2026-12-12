@@ -7,7 +7,7 @@ use crate::job_graph::{
     AttemptOutcome, GraphRecord, GraphSpec, GraphStatus, MAX_GRAPHS, PartState, PartStatus,
     after_attempt, graph_status, ready_parts, validate_graph_id,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn initialize(connection: &Connection) -> Result<()> {
     connection.execute_batch(
@@ -32,6 +32,9 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
             status TEXT NOT NULL CHECK(status IN
                 ('waiting','running','succeeded','failed','interrupted','stopped')),
             attempts INTEGER NOT NULL CHECK(attempts >= 0),
+            windows INTEGER NOT NULL DEFAULT 0 CHECK(windows >= 0),
+            session_started_ms INTEGER
+                CHECK(session_started_ms IS NULL OR session_started_ms >= 0),
             refusal TEXT CHECK(refusal IS NULL OR length(refusal) <= 1024),
             updated_ms INTEGER NOT NULL CHECK(updated_ms >= 0),
             PRIMARY KEY(graph_id, part_id));
@@ -51,7 +54,25 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
             stop_json TEXT CHECK(stop_json IS NULL OR length(stop_json) <= 65536),
             outcome TEXT
                 CHECK(outcome IS NULL OR outcome IN ('succeeded','failed','interrupted')),
-            PRIMARY KEY(graph_id, part_id, attempt));",
+            PRIMARY KEY(graph_id, part_id, attempt));
+        CREATE TABLE IF NOT EXISTS graph_part_windows (
+            graph_id TEXT NOT NULL,
+            part_id TEXT NOT NULL,
+            window_no INTEGER NOT NULL CHECK(window_no >= 1),
+            node_id TEXT NOT NULL CHECK(length(node_id) BETWEEN 1 AND 128),
+            grant_id TEXT NOT NULL UNIQUE CHECK(length(grant_id) BETWEEN 1 AND 64),
+            task_id TEXT NOT NULL UNIQUE CHECK(length(task_id) = 32),
+            grant_json TEXT NOT NULL CHECK(length(grant_json) <= 65536),
+            started_ms INTEGER NOT NULL CHECK(started_ms >= 0),
+            accepted_ms INTEGER CHECK(accepted_ms IS NULL OR accepted_ms >= 0),
+            finished_ms INTEGER CHECK(finished_ms IS NULL OR finished_ms >= 0),
+            report_json TEXT CHECK(report_json IS NULL OR length(report_json) <= 2097152),
+            stop_sent_ms INTEGER CHECK(stop_sent_ms IS NULL OR stop_sent_ms >= 0),
+            stop_settled_ms INTEGER CHECK(stop_settled_ms IS NULL OR stop_settled_ms >= 0),
+            stop_json TEXT CHECK(stop_json IS NULL OR length(stop_json) <= 65536),
+            outcome TEXT
+                CHECK(outcome IS NULL OR outcome IN ('succeeded','failed','interrupted')),
+            PRIMARY KEY(graph_id, part_id, window_no));",
     )?;
     Ok(())
 }
@@ -91,7 +112,8 @@ fn read_graph(connection: &Connection, graph_id: &str) -> Result<Option<GraphRec
     };
     let spec: GraphSpec = serde_json::from_str(&spec).context("Stored job graph is invalid")?;
     let mut statement = connection
-        .prepare("SELECT part_id,node_id,status,attempts,grant_task_id,refusal FROM graph_parts WHERE graph_id=?1")?;
+        .prepare("SELECT part_id,node_id,status,attempts,grant_task_id,refusal,windows,
+                  session_started_ms FROM graph_parts WHERE graph_id=?1")?;
     let rows = statement
         .query_map([graph_id], |row| {
             Ok((
@@ -101,16 +123,20 @@ fn read_graph(connection: &Connection, graph_id: &str) -> Result<Option<GraphRec
                 row.get::<_, i64>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, Option<String>>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, Option<i64>>(7)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut parts = BTreeMap::new();
-    for (part_id, node_id, status, attempts, grant_task_id, refusal) in rows {
+    for (part_id, node_id, status, attempts, grant_task_id, refusal, windows, session) in rows {
         let state = PartState {
             node_id,
             grant_task_id,
             status: PartStatus::parse(&status)?,
             attempts: u32::try_from(attempts)?,
+            windows: u32::try_from(windows)?,
+            session_started_ms: session.map(u64::try_from).transpose()?,
             refusal,
         };
         parts.insert(part_id, state);
@@ -174,6 +200,17 @@ fn settle(connection: &Connection, graph: &mut GraphRecord, now: u64) -> Result<
     Ok(status)
 }
 
+/// Parts of a graph with a lease window still open.
+fn open_windows(connection: &Connection, graph_id: &str) -> Result<BTreeSet<String>> {
+    let mut statement = connection.prepare(
+        "SELECT part_id FROM graph_part_windows WHERE graph_id=?1 AND outcome IS NULL",
+    )?;
+    let parts = statement
+        .query_map([graph_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+    Ok(parts)
+}
+
 fn set_graph(connection: &Connection, graph_id: &str, status: GraphStatus, now: u64) -> Result<()> {
     connection.execute(
         "UPDATE job_graphs SET status=?2,updated_ms=?3 WHERE graph_id=?1",
@@ -209,7 +246,12 @@ impl JobStore {
                     "The job journal holds the most unfinished graph jobs it allows; no graph was recorded"
                 )
             };
-            for table in ["graph_part_attempts", "graph_parts", "job_graphs"] {
+            for table in [
+                "graph_part_windows",
+                "graph_part_attempts",
+                "graph_parts",
+                "job_graphs",
+            ] {
                 tx.execute(&format!("DELETE FROM {table} WHERE graph_id=?1"), [&oldest])?;
             }
         }
@@ -468,6 +510,185 @@ impl JobStore {
         Ok(status)
     }
 
+    /// Start the next lease window of a continuous part and return its
+    /// number. The first window starts the part, like a first attempt; later
+    /// windows need the last one to have succeeded. The window's grant, with
+    /// its own task ID, is saved before it is sent.
+    pub(crate) fn graph_window_start(
+        &self,
+        graph_id: &str,
+        part_id: &str,
+        grant: &eefn::grants::ExecutionGrant,
+        now: u64,
+    ) -> Result<u32> {
+        let connection = self.connection.lock().expect("job journal");
+        let graph = read_graph(&connection, graph_id)?.context("Unknown job graph")?;
+        if graph.status != GraphStatus::Running || graph.stop_requested_ms.is_some() {
+            bail!("This job graph has finished or was stopped; no window was started")
+        }
+        let part = graph.spec.part(part_id).context("Unknown graph part")?;
+        let continuous = part.continuous.as_ref().context("This part is not continuous")?;
+        let state = &graph.parts[part_id];
+        let first = state.status == PartStatus::Waiting;
+        if first {
+            if !ready_parts(&graph.spec, &graph.parts)
+                .iter()
+                .any(|id| id == part_id)
+            {
+                bail!("This part is not ready to start")
+            }
+        } else if state.status != PartStatus::Running
+            || open_windows(&connection, graph_id)?.contains(part_id)
+        {
+            bail!("This continuous part has no window to start")
+        }
+        let started = state.session_started_ms.unwrap_or(now);
+        if now.saturating_add(part.max_execution_ms)
+            > started.saturating_add(continuous.session_ms)
+        {
+            bail!("A new window would outlast the part's session")
+        }
+        let window = state.windows + 1;
+        let tx = connection.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE graph_parts SET status='running',attempts=1,windows=?3,
+             session_started_ms=?4,updated_ms=?5 WHERE graph_id=?1 AND part_id=?2",
+            params![graph_id, part_id, window, ms(started)?, ms(now)?],
+        )?;
+        tx.execute(
+            "INSERT INTO graph_part_windows(graph_id,part_id,window_no,node_id,grant_id,task_id,
+             grant_json,started_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                graph_id,
+                part_id,
+                window,
+                part.node_id,
+                grant.grant_id,
+                grant.task_id,
+                serde_json::to_string(grant)?,
+                ms(now)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(window)
+    }
+
+    /// The open lease window of a continuous part, if one is open.
+    pub(crate) fn graph_window_open(&self, graph_id: &str, part_id: &str) -> Result<Option<u32>> {
+        let connection = self.connection.lock().expect("job journal");
+        Ok(connection
+            .query_row(
+                "SELECT window_no FROM graph_part_windows
+                 WHERE graph_id=?1 AND part_id=?2 AND outcome IS NULL",
+                params![graph_id, part_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Record that the eef node accepted an open window.
+    pub(crate) fn graph_window_accept(
+        &self,
+        graph_id: &str,
+        part_id: &str,
+        window: u32,
+        now: u64,
+    ) -> Result<bool> {
+        let connection = self.connection.lock().expect("job journal");
+        let changed = connection.execute(
+            "UPDATE graph_part_windows SET accepted_ms=?4 WHERE graph_id=?1 AND part_id=?2
+             AND window_no=?3 AND accepted_ms IS NULL AND outcome IS NULL",
+            params![graph_id, part_id, window, ms(now)?],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Record how an open window ended. A successful window keeps the part
+    /// running for its next window, unless the owner stopped the graph; any
+    /// other outcome ends the part, with no retry.
+    pub(crate) fn graph_window_finish(
+        &self,
+        graph_id: &str,
+        part_id: &str,
+        window: u32,
+        outcome: AttemptOutcome,
+        report: Option<&serde_json::Value>,
+        now: u64,
+    ) -> Result<GraphStatus> {
+        let connection = self.connection.lock().expect("job journal");
+        let mut graph = read_graph(&connection, graph_id)?.context("Unknown job graph")?;
+        let tx = connection.unchecked_transaction()?;
+        let changed = tx.execute(
+            "UPDATE graph_part_windows SET finished_ms=?4,outcome=?5,report_json=?6
+             WHERE graph_id=?1 AND part_id=?2 AND window_no=?3 AND outcome IS NULL",
+            params![
+                graph_id,
+                part_id,
+                window,
+                ms(now)?,
+                outcome.as_str(),
+                report.map(serde_json::to_string).transpose()?
+            ],
+        )?;
+        if changed != 1 {
+            bail!("This window is not open")
+        }
+        let stopped = graph.stop_requested_ms.is_some();
+        let state = graph.parts.get_mut(part_id).context("Unknown graph part")?;
+        state.status = match outcome {
+            // After a Stop, a window that ended, even cut short, ends the part as stopped.
+            AttemptOutcome::Succeeded | AttemptOutcome::Failed if stopped => PartStatus::Stopped,
+            AttemptOutcome::Succeeded => PartStatus::Running,
+            AttemptOutcome::Failed => PartStatus::Failed,
+            AttemptOutcome::Interrupted => PartStatus::Interrupted,
+        };
+        let (status, attempts) = (state.status, state.attempts);
+        set_part(&tx, graph_id, part_id, status, attempts, now)?;
+        let status = settle(&tx, &mut graph, now)?;
+        tx.commit()?;
+        Ok(status)
+    }
+
+    /// End a continuous part between windows: succeeded when its session is
+    /// over, or failed with the reason when its next window cannot be issued.
+    pub(crate) fn graph_window_close(
+        &self,
+        graph_id: &str,
+        part_id: &str,
+        failure: Option<&str>,
+        now: u64,
+    ) -> Result<GraphStatus> {
+        let connection = self.connection.lock().expect("job journal");
+        let mut graph = read_graph(&connection, graph_id)?.context("Unknown job graph")?;
+        if graph.spec.part(part_id).is_none_or(|p| p.continuous.is_none())
+            || graph.parts.get(part_id).map(|s| s.status) != Some(PartStatus::Running)
+            || open_windows(&connection, graph_id)?.contains(part_id)
+        {
+            bail!("Only a continuous part between windows can be closed")
+        }
+        let status = if failure.is_some() {
+            PartStatus::Failed
+        } else {
+            PartStatus::Succeeded
+        };
+        graph.parts.get_mut(part_id).unwrap().status = status;
+        let tx = connection.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE graph_parts SET status=?3,refusal=?4,updated_ms=?5
+             WHERE graph_id=?1 AND part_id=?2",
+            params![
+                graph_id,
+                part_id,
+                status.as_str(),
+                failure.map(|f| f.chars().take(512).collect::<String>()),
+                ms(now)?
+            ],
+        )?;
+        let status = settle(&tx, &mut graph, now)?;
+        tx.commit()?;
+        Ok(status)
+    }
+
     /// The owner's Stop for a running graph. Parts still waiting are stopped
     /// at once and no part starts again. Returns whether this was the first
     /// Stop, the graph's status and, the first time, the grants of the
@@ -496,12 +717,23 @@ impl JobStore {
             params![graph_id, ms(now)?],
         )?;
         graph.stop_requested_ms = Some(now);
+        // A continuous part between two windows ends now.
+        let between = open_windows(&tx, graph_id)?;
+        for (part_id, state) in graph.parts.iter_mut() {
+            let continuous = graph.spec.part(part_id).is_some_and(|p| p.continuous.is_some());
+            if continuous && state.status == PartStatus::Running && !between.contains(part_id) {
+                state.status = PartStatus::Stopped;
+                set_part(&tx, graph_id, part_id, PartStatus::Stopped, state.attempts, now)?;
+            }
+        }
         let status = settle(&tx, &mut graph, now)?;
         let mut statement = tx.prepare(
             "SELECT a.part_id,a.grant_json FROM graph_part_attempts a JOIN graph_parts p
              ON p.graph_id=a.graph_id AND p.part_id=a.part_id AND p.attempts=a.attempt
              WHERE a.graph_id=?1 AND p.status='running' AND a.outcome IS NULL
-             ORDER BY a.part_id",
+             UNION ALL SELECT part_id,grant_json FROM graph_part_windows
+             WHERE graph_id=?1 AND outcome IS NULL
+             ORDER BY 1",
         )?;
         let running: Vec<(String, eefn::grants::ExecutionGrant)> = statement
             .query_map([graph_id], |row| {
@@ -513,11 +745,15 @@ impl JobStore {
             .collect::<Result<Vec<_>>>()?;
         drop(statement);
         for (_, grant) in &running {
-            tx.execute(
-                "UPDATE graph_part_attempts SET stop_sent_ms=?3
-                 WHERE graph_id=?1 AND grant_id=?2 AND stop_sent_ms IS NULL",
-                params![graph_id, grant.grant_id, ms(now)?],
-            )?;
+            for table in ["graph_part_attempts", "graph_part_windows"] {
+                tx.execute(
+                    &format!(
+                        "UPDATE {table} SET stop_sent_ms=?3
+                         WHERE graph_id=?1 AND grant_id=?2 AND stop_sent_ms IS NULL"
+                    ),
+                    params![graph_id, grant.grant_id, ms(now)?],
+                )?;
+            }
         }
         tx.commit()?;
         Ok((true, status, running))
@@ -533,17 +769,18 @@ impl JobStore {
         now: u64,
     ) -> Result<()> {
         let connection = self.connection.lock().expect("job journal");
-        let changed = connection.execute(
-            "UPDATE graph_part_attempts SET stop_settled_ms=?3,stop_json=?4
-             WHERE graph_id=?1 AND grant_id=?2 AND stop_sent_ms IS NOT NULL
-             AND stop_settled_ms IS NULL",
-            params![
-                graph_id,
-                grant_id,
-                ms(now)?,
-                receipt.map(serde_json::to_string).transpose()?
-            ],
-        )?;
+        let receipt = receipt.map(serde_json::to_string).transpose()?;
+        let mut changed = 0;
+        for table in ["graph_part_attempts", "graph_part_windows"] {
+            changed += connection.execute(
+                &format!(
+                    "UPDATE {table} SET stop_settled_ms=?3,stop_json=?4
+                     WHERE graph_id=?1 AND grant_id=?2 AND stop_sent_ms IS NOT NULL
+                     AND stop_settled_ms IS NULL"
+                ),
+                params![graph_id, grant_id, ms(now)?, receipt],
+            )?;
+        }
         if changed != 1 {
             bail!("This attempt has no unsettled stop send")
         }
@@ -563,11 +800,15 @@ impl JobStore {
         drop(statement);
         let tx = connection.unchecked_transaction()?;
         for graph_id in &graphs {
-            tx.execute(
-                "UPDATE graph_part_attempts SET finished_ms=?2,outcome='interrupted'
-                 WHERE graph_id=?1 AND outcome IS NULL",
-                params![graph_id, ms(now)?],
-            )?;
+            for table in ["graph_part_attempts", "graph_part_windows"] {
+                tx.execute(
+                    &format!(
+                        "UPDATE {table} SET finished_ms=?2,outcome='interrupted'
+                         WHERE graph_id=?1 AND outcome IS NULL"
+                    ),
+                    params![graph_id, ms(now)?],
+                )?;
+            }
             tx.execute(
                 "UPDATE graph_parts SET status='interrupted',updated_ms=?2
                  WHERE graph_id=?1 AND status IN ('waiting','running')",
@@ -626,6 +867,113 @@ mod tests {
             .unwrap();
         assert_eq!(status, GraphStatus::Stopped);
         assert!(store.graph_stop("g1", 7).is_err());
+    }
+
+    fn window_grant() -> eefn::grants::ExecutionGrant {
+        let mut grant = grant();
+        grant.task_id = compact_id();
+        grant
+    }
+
+    fn continuous_running(store: &JobStore) {
+        store
+            .graph_propose("g1", &crate::job_graph::tests::with_continuous(), 1)
+            .unwrap();
+        store.graph_approve("g1", "approval-1", 1).unwrap();
+        let split = store.graph_part_start("g1", "split", &grant(), 2).unwrap();
+        store
+            .graph_part_finish("g1", "split", split, AttemptOutcome::Succeeded, None, 3)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_continuous_part_runs_window_after_window_until_its_session_ends() {
+        let store = JobStore::in_memory().unwrap();
+        continuous_running(&store);
+        // Session 60 s from the first window at 10 s; windows last 10 s.
+        assert_eq!(store.graph_window_start("g1", "watch", &window_grant(), 10_000).unwrap(), 1);
+        assert!(
+            store.graph_window_start("g1", "watch", &window_grant(), 10_001).is_err(),
+            "one window at a time"
+        );
+        assert_eq!(store.graph_window_open("g1", "watch").unwrap(), Some(1));
+        assert!(store.graph_window_accept("g1", "watch", 1, 10_002).unwrap());
+        store
+            .graph_window_finish("g1", "watch", 1, AttemptOutcome::Succeeded, None, 11_000)
+            .unwrap();
+        let graph = store.graph_read("g1").unwrap().unwrap();
+        assert_eq!(graph.parts["watch"].status, PartStatus::Running);
+        assert_eq!(graph.parts["watch"].session_started_ms, Some(10_000));
+        assert!(ready_parts(&graph.spec, &graph.parts).is_empty(), "merge waits");
+        assert_eq!(store.graph_window_start("g1", "watch", &window_grant(), 12_000).unwrap(), 2);
+        store
+            .graph_window_finish("g1", "watch", 2, AttemptOutcome::Succeeded, None, 13_000)
+            .unwrap();
+        assert!(
+            store.graph_window_start("g1", "watch", &window_grant(), 61_000).is_err(),
+            "a window may not outlast the session"
+        );
+        store.graph_window_close("g1", "watch", None, 61_000).unwrap();
+        let graph = store.graph_read("g1").unwrap().unwrap();
+        assert_eq!(graph.parts["watch"].status, PartStatus::Succeeded);
+        assert_eq!(graph.parts["watch"].windows, 2);
+        assert_eq!(ready_parts(&graph.spec, &graph.parts), ["merge".to_owned()]);
+    }
+
+    #[test]
+    fn a_failed_window_ends_a_continuous_part_without_retry() {
+        let store = JobStore::in_memory().unwrap();
+        continuous_running(&store);
+        store.graph_window_start("g1", "watch", &window_grant(), 10_000).unwrap();
+        let status = store
+            .graph_window_finish("g1", "watch", 1, AttemptOutcome::Failed, None, 11_000)
+            .unwrap();
+        assert_eq!(status, GraphStatus::Failed);
+        assert!(store.graph_window_start("g1", "watch", &window_grant(), 12_000).is_err());
+    }
+
+    #[test]
+    fn stop_ends_a_continuous_part_during_or_between_windows() {
+        // During a window: its grant gets the stop, and the part ends with it.
+        let store = JobStore::in_memory().unwrap();
+        continuous_running(&store);
+        let window = window_grant();
+        store.graph_window_start("g1", "watch", &window, 10_000).unwrap();
+        let (_, status, running) = store.graph_stop("g1", 10_500).unwrap();
+        assert_eq!(status, GraphStatus::Running);
+        assert_eq!(running, [("watch".to_owned(), window.clone())]);
+        store
+            .graph_attempt_stop("g1", &window.grant_id, None, 10_600)
+            .unwrap();
+        let status = store
+            .graph_window_finish("g1", "watch", 1, AttemptOutcome::Succeeded, None, 10_700)
+            .unwrap();
+        assert_eq!(status, GraphStatus::Stopped);
+        let graph = store.graph_read("g1").unwrap().unwrap();
+        assert_eq!(graph.parts["watch"].status, PartStatus::Stopped);
+        assert_eq!(graph.parts["merge"].status, PartStatus::Stopped);
+
+        // Between windows: the part ends at once, with nothing to send.
+        let store = JobStore::in_memory().unwrap();
+        continuous_running(&store);
+        store.graph_window_start("g1", "watch", &window_grant(), 10_000).unwrap();
+        store
+            .graph_window_finish("g1", "watch", 1, AttemptOutcome::Succeeded, None, 11_000)
+            .unwrap();
+        let (_, status, running) = store.graph_stop("g1", 11_500).unwrap();
+        assert_eq!(status, GraphStatus::Stopped);
+        assert!(running.is_empty());
+    }
+
+    #[test]
+    fn open_windows_are_interrupted_on_restart() {
+        let store = JobStore::in_memory().unwrap();
+        continuous_running(&store);
+        store.graph_window_start("g1", "watch", &window_grant(), 10_000).unwrap();
+        assert_eq!(store.graph_interrupt_unfinished(20_000).unwrap(), ["g1"]);
+        assert_eq!(store.graph_window_open("g1", "watch").unwrap(), None);
+        let graph = store.graph_read("g1").unwrap().unwrap();
+        assert_eq!(graph.parts["watch"].status, PartStatus::Interrupted);
     }
 
     #[test]

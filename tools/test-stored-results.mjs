@@ -124,6 +124,27 @@ try{
    assert(elapsed<20000,'Stop ended the running part early');
   }
   assert.notEqual((await owner(['graphs','stop','--graph','stop-graph'],false)).success,true,'A stopped graph cannot be stopped again');
+  // Continuous parts: one leased window after another, then the part after it.
+  step('job-graph-continuous');
+  const watch=(session)=>({part_id:'watch',node_id:executor.id,capability:'system.info',action:'run',repeat_safe:true,max_execution_ms:2000,
+   continuous:{session_ms:session,interval_ms:300}});
+  const after={part_id:'after',node_id:executor.id,capability:'system.info',action:'run',depends_on:['watch'],max_execution_ms:2000};
+  const runGraph=async(id,parts)=>{const f=join(scratch,id+'.json');await writeFile(f,JSON.stringify({parts}));
+   await owner(['graphs','propose','--graph',id,'--spec','@'+f]);await owner(['graphs','approve','--graph',id]);
+   return async()=>(await owner(['graphs','show','--graph',id])).graphs[0];};
+  const watchShow=await runGraph('watch-graph',[watch(5000),after]);
+  let watched;await until(async()=>{watched=await watchShow();return watched.status!=='running';},'continuous graph');
+  assert.equal(watched.status,'succeeded',JSON.stringify(watched));
+  const windows=watched.parts.find(p=>p.part_id==='watch').windows;assert(windows>=2,'Several lease windows ran: '+windows);
+  console.log(`Job graph continuous: ${windows} lease windows in a 5 s session, then the next part`);
+  const longShow=await runGraph('watch-stop',[watch(600000),after]);
+  await until(async()=>(await longShow()).parts.find(p=>p.part_id==='watch').windows>=2,'continuous windows running');
+  const continuousStopAt=Date.now();await owner(['graphs','stop','--graph','watch-stop']);
+  let long;await until(async()=>{long=await longShow();return long.status!=='running';},'stopped continuous graph');
+  const continuousElapsed=Date.now()-continuousStopAt;
+  assert.equal(long.status,'stopped');assert(['stopped','interrupted'].includes(long.parts[0].status));assert.equal(long.parts[1].status,'stopped');
+  assert(continuousElapsed<10000,'Stop ended the continuous session at once: '+continuousElapsed+' ms');
+  console.log(`Job graph continuous stop: ended ${continuousElapsed} ms after Stop, after ${long.parts[0].windows} windows`);
  }
  step('offline-executor');executor.child.kill();await executor.child.result;await until(async()=>(await owner(['diagnostics'])).connected_node_count===1,'executor disconnected');
  const old=await a(['requests','result',plan.id,'--grant-id',attempt.grant.grant_id],false);assert.equal(old.error_code,'result_unavailable','Existing executor inspection must not fall back');

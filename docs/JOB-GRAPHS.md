@@ -119,5 +119,38 @@ Approving a graph starts running it on the coordinator.
 - Every attempt's full grant is saved before it is sent, so the stop intent
   names exactly the grant that was issued.
 
+## Increment 2b: continuous parts with lease windows
+
+A part can run continuously:
+
+```json
+{"part_id":"watch","node_id":"device-…","capability":"system.info","action":"run",
+ "repeat_safe":true,"max_execution_ms":2000,
+ "continuous":{"session_ms":600000,"interval_ms":1000}}
+```
+
+- The part runs as one lease window after another. Each window is a new
+  schema 1 grant with its own task ID that ends after `max_execution_ms`
+  (at most 30 s), so it works with 0.4 eef nodes too.
+- The coordinator issues the next window only after the last one was
+  confirmed as succeeded, while the graph runs and the session (at most one
+  hour, from the first window) still has room for a whole window. Between
+  windows it waits `interval_ms` (at most 60 s).
+- That is the lease: if the coordinator stops, crashes or loses the eef node,
+  no new window is issued and the work ends with its current window, at most
+  30 s later. A coordinator restart interrupts the open window.
+- The part succeeds when its session ends, and the parts after it start then.
+  A window that fails or ends unknown ends the part with no retry.
+- A continuous part must be `repeat_safe`, with `max_attempts` 1, because
+  every window runs the operation again.
+- Stop between windows ends the part at once. Stop during a window sends the
+  window's grant its stop intent, and the part ends as `stopped` with it.
+- Core CI runs a 5-second session (several windows, then the next part) and
+  stops a 10-minute session after two windows.
+
+This is coordinator-renewed windows of finite grants. The eef node session
+leases for long-running media sources (`WORKLOAD-LEASES.md`) are a separate,
+older mechanism and are not used by job graphs yet.
+
 Not yet: moving a part to another PC, compiling a graph from a reviewed
 request, and the dashboard.

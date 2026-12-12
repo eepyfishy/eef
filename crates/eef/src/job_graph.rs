@@ -19,6 +19,9 @@ pub const MAX_DEPENDENCIES: usize = 16;
 pub const MAX_ATTEMPTS: u32 = 3;
 pub const MAX_GRAPHS: usize = 500;
 pub const MAX_PARAMS_BYTES: usize = 16 * 1024;
+/// Longest continuous part session, and longest pause between its windows.
+pub const MAX_SESSION_MS: u64 = 60 * 60 * 1000;
+pub const MAX_INTERVAL_MS: u64 = 60 * 1000;
 const MAX_ID: usize = 64;
 const MAX_CAPABILITY: usize = 128;
 
@@ -70,6 +73,23 @@ pub struct PartSpec {
     /// Attempts allowed, counting the first. Above 1 only when repeat_safe.
     #[serde(default = "one")]
     pub max_attempts: u32,
+    /// Run the part continuously, as a series of short leased windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuous: Option<Continuous>,
+}
+
+/// A continuous part runs its operation again and again for up to
+/// `session_ms`, each time as one lease window: a new grant that ends after
+/// `max_execution_ms` (at most 30 s). The next window is issued only after the
+/// last one was confirmed, so if the coordinator stops renewing, the work on
+/// the eef node ends with its current window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Continuous {
+    pub session_ms: u64,
+    /// Pause between one window's end and the next window's start.
+    #[serde(default)]
+    pub interval_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -133,6 +153,23 @@ impl GraphSpec {
                     part.part_id
                 )
             }
+            if let Some(continuous) = &part.continuous {
+                if !part.repeat_safe || part.max_attempts != 1 {
+                    bail!(
+                        "continuous part '{}' runs its operation repeatedly, so it must be repeat_safe with max_attempts 1",
+                        part.part_id
+                    )
+                }
+                if continuous.session_ms < part.max_execution_ms
+                    || continuous.session_ms > MAX_SESSION_MS
+                    || continuous.interval_ms > MAX_INTERVAL_MS
+                {
+                    bail!(
+                        "continuous part '{}' needs a session of one window to {MAX_SESSION_MS} ms and a pause of at most {MAX_INTERVAL_MS} ms",
+                        part.part_id
+                    )
+                }
+            }
             if part.depends_on.len() > MAX_DEPENDENCIES {
                 bail!("part '{}' has too many dependencies", part.part_id)
             }
@@ -183,7 +220,8 @@ pub enum PartStatus {
     Succeeded,
     Failed,
     Interrupted,
-    /// Never started: the owner stopped the graph first.
+    /// Ended by the owner's Stop: it never started, or it was a continuous
+    /// part whose session the Stop ended.
     Stopped,
 }
 impl PartStatus {
@@ -285,6 +323,9 @@ pub struct PartState {
     pub grant_task_id: String,
     pub status: PartStatus,
     pub attempts: u32,
+    /// Lease windows a continuous part has started, and when its first began.
+    pub windows: u32,
+    pub session_started_ms: Option<u64>,
     /// Why the part could not be issued, when it failed before any attempt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
@@ -551,6 +592,8 @@ pub fn report(
                         "repeat_safe":part.repeat_safe,"max_attempts":part.max_attempts,
                         "status":state.map(|s| s.status),"attempts":state.map_or(0, |s| s.attempts),
                         "refusal":state.and_then(|s| s.refusal.as_deref()),
+                        "continuous":part.continuous,"windows":state.map_or(0, |s| s.windows),
+                        "session_started_ms":state.and_then(|s| s.session_started_ms),
                         "placement":placement.get(&key)})
                 })
                 .collect::<Vec<_>>();
@@ -589,7 +632,43 @@ pub(crate) mod tests {
             depends_on: depends_on.iter().map(|d| d.to_string()).collect(),
             repeat_safe: false,
             max_attempts: 1,
+            continuous: None,
         }
+    }
+
+    /// split, then a continuous `watch` on A, then merge.
+    pub(crate) fn with_continuous() -> GraphSpec {
+        let mut watch = part("watch", A, &["split"]);
+        watch.repeat_safe = true;
+        watch.continuous = Some(Continuous {
+            session_ms: 60_000,
+            interval_ms: 1_000,
+        });
+        GraphSpec {
+            parts: vec![part("split", A, &[]), watch, part("merge", B, &["watch"])],
+        }
+    }
+
+    #[test]
+    fn continuous_parts_must_repeat_safely_within_bounds() {
+        assert!(with_continuous().validate().is_ok());
+        let watch = |change: fn(&mut PartSpec)| {
+            let mut spec = with_continuous();
+            change(&mut spec.parts[1]);
+            spec.validate()
+        };
+        assert!(watch(|p| p.repeat_safe = false).is_err());
+        assert!(watch(|p| p.max_attempts = 2).is_err());
+        assert!(watch(|p| p.continuous.as_mut().unwrap().session_ms = 5_000).is_err());
+        assert!(
+            watch(|p| p.continuous.as_mut().unwrap().session_ms = MAX_SESSION_MS + 1).is_err()
+        );
+        assert!(
+            watch(|p| p.continuous.as_mut().unwrap().interval_ms = MAX_INTERVAL_MS + 1).is_err()
+        );
+        // A part without `continuous` keeps the digest it had before.
+        let plain = serde_json::to_value(fan_out_fan_in()).unwrap();
+        assert!(plain["parts"][0].get("continuous").is_none());
     }
 
     pub(crate) fn fan_out_fan_in() -> GraphSpec {
@@ -618,6 +697,8 @@ pub(crate) mod tests {
                         grant_task_id: "0".repeat(32),
                         status,
                         attempts: 0,
+                        windows: 0,
+                        session_started_ms: None,
                         refusal: None,
                     },
                 )
