@@ -173,7 +173,10 @@ mod tests {
         install(root, "someone.renamed", "someone.other", "ui.dashboard");
         install(root, "eef.media", "eef.media", "capabilities");
         std::fs::create_dir_all(root.join("empty.folder")).unwrap();
-        let ids = installed(root).into_iter().map(|m| m.id).collect::<Vec<_>>();
+        let ids = installed(root)
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<Vec<_>>();
         assert_eq!(ids, ["someone.dark"]);
     }
 
@@ -209,7 +212,10 @@ mod tests {
         }
         assert_eq!(resolve(root, "..", "secret.txt"), None);
         assert_eq!(resolve(root, "eef.media", ""), None);
-        assert_eq!(content_type(Path::new("a/B.JS")), "text/javascript; charset=utf-8");
+        assert_eq!(
+            content_type(Path::new("a/B.JS")),
+            "text/javascript; charset=utf-8"
+        );
         assert_eq!(content_type(Path::new("a.exe")), "application/octet-stream");
     }
 
