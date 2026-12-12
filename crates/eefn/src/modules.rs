@@ -292,7 +292,7 @@ mod tests {
         dashboard.validate().unwrap();
         assert!(dashboard.supports("0.5.0-alpha.2") && dashboard.supports("0.6.0"));
         assert!(!dashboard.supports("0.4.1"));
-        for bad in ["Eef.media", "media", "eef.", ".media", "eef..x", "eef.media-"] {
+        for bad in ["Acme.media", "media", "eef.", ".media", "eef..x", "eef.media-"] {
             assert!(manifest(bad, &[]).validate().is_err(), "{bad}");
         }
         let mut wrong = manifest("eef.media", &["eef.media"]);
