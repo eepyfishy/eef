@@ -177,6 +177,7 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             get(credential_status).post(credential_command),
         )
         .route("/api/commands/nodes", get(nodes_status).post(nodes_command))
+        .route("/api/commands/ui", get(ui_dashboards).post(ui_dashboards_command))
         .route(
             "/api/commands/graphs",
             get(graphs_status).post(graphs_command),
@@ -761,6 +762,28 @@ async fn nodes_command(
     Json(request): Json<crate::node_trust::NodesRequest>,
 ) -> ApiResult<Value> {
     Ok(Json(runtime.nodes_command(request).await?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UiDashboardsRequest {
+    schema_version: u32,
+    /// The dashboard module /app/ opens, or null for the built-in page.
+    active: Option<String>,
+}
+async fn ui_dashboards(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    Ok(Json(crate::ui_modules::report(&runtime.ui_modules, false)))
+}
+async fn ui_dashboards_command(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<UiDashboardsRequest>,
+) -> ApiResult<Value> {
+    if request.schema_version != 1 {
+        return Err(anyhow::anyhow!("dashboard choice schema is not supported").into());
+    }
+    let before = crate::ui_modules::active(&runtime.ui_modules);
+    crate::ui_modules::set_active(&runtime.ui_modules, request.active.as_deref())?;
+    let changed = before != crate::ui_modules::active(&runtime.ui_modules);
+    Ok(Json(crate::ui_modules::report(&runtime.ui_modules, changed)))
 }
 async fn graphs_status(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
     let request = crate::job_graph::GraphsRequest {

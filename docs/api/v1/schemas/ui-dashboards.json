@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eef.local/api/v1/schemas/ui-dashboards.json",
+  "title": "Dashboard modules (eef ui list / use)",
+  "type": "object",
+  "required": [
+    "report_type",
+    "success",
+    "changed",
+    "active",
+    "dashboards"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "report_type": {
+      "const": "ui_dashboards"
+    },
+    "success": {
+      "const": true
+    },
+    "changed": {
+      "type": "boolean"
+    },
+    "active": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "note": {
+      "type": "string"
+    },
+    "dashboards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "description"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

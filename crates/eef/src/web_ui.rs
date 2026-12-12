@@ -14,11 +14,19 @@ pub(crate) fn router() -> Router<Arc<Runtime>> {
         .route("/app.js", get(ui_script))
         .route("/app.css", get(ui_style))
         .route("/advanced/legacy", get(legacy))
-        .route("/app", get(dashboards))
-        .route("/app/", get(dashboards))
+        .route("/app", get(open_dashboard))
+        .route("/app/", get(open_dashboard))
+        .route("/app/recovery", get(dashboards))
         .route("/app/{id}", get(module_root_redirect))
         .route("/app/{id}/", get(module_index))
         .route("/app/{id}/{*path}", get(module_file))
+}
+/// `/app/` opens the chosen dashboard, or the built-in page when none is set.
+async fn open_dashboard(State(runtime): State<Arc<Runtime>>) -> Response {
+    match crate::ui_modules::active(&runtime.ui_modules) {
+        Some(id) => axum::response::Redirect::temporary(&format!("/app/{id}/")).into_response(),
+        None => dashboards(State(runtime)).await.into_response(),
+    }
 }
 async fn dashboards(State(runtime): State<Arc<Runtime>>) -> impl IntoResponse {
     let page = crate::ui_modules::recovery_page(&crate::ui_modules::installed(&runtime.ui_modules));

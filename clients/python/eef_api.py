@@ -185,6 +185,14 @@ class EefClient:
         """POST /api/commands/nodes (response: schemas/node-trust.json)."""
         return self._call("POST", "/api/commands/nodes", query=None, body=body)
 
+    def ui_dashboards(self):
+        """GET /api/commands/ui (response: schemas/ui-dashboards.json)."""
+        return self._call("GET", "/api/commands/ui", query=None)
+
+    def ui_dashboards_command(self, body):
+        """POST /api/commands/ui (response: schemas/ui-dashboards.json)."""
+        return self._call("POST", "/api/commands/ui", query=None, body=body)
+
     def principals_status(self):
         """GET /api/commands/principals (shape only)."""
         return self._call("GET", "/api/commands/principals", query=None)

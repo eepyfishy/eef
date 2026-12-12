@@ -142,8 +142,42 @@ pub fn recovery_page(modules: &[Manifest]) -> String {
     format!(
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <title>eef dashboards</title></head><body><h1>eef dashboards</h1>{list}\
-         <p>The previous dashboard is still at <a href=\"/\">/</a>.</p></body></html>"
+         <p>Choose one with <code>eef ui use &lt;id&gt;</code>. The previous dashboard is \
+         still at <a href=\"/\">/</a>.</p></body></html>"
     )
+}
+
+/// The chosen dashboard, if it is still installed and valid. Stored in
+/// `active.json` beside the modules; a missing or broken choice means none.
+pub fn active(root: &Path) -> Option<String> {
+    let bytes = std::fs::read(root.join("active.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let id = value.get("active")?.as_str()?.to_owned();
+    manifest(&root.join(&id)).map(|_| id)
+}
+
+/// Choose the dashboard `/app/` opens, or none for the built-in page.
+pub fn set_active(root: &Path, id: Option<&str>) -> anyhow::Result<()> {
+    if let Some(id) = id {
+        if !installed(root).iter().any(|m| m.id == id) {
+            anyhow::bail!("no installed dashboard module named {id}; see eef ui list")
+        }
+    }
+    std::fs::create_dir_all(root)?;
+    let bytes = serde_json::to_vec_pretty(&serde_json::json!({"schema_version":1,"active":id}))?;
+    eefn::atomic_file::write(&root.join("active.json"), &bytes)?;
+    Ok(())
+}
+
+/// The dashboards report shared by `eef ui` and `/api/commands/ui`.
+pub fn report(root: &Path, changed: bool) -> serde_json::Value {
+    let dashboards = installed(root)
+        .into_iter()
+        .map(|m| serde_json::json!({"id":m.id,"version":m.version,"description":m.description}))
+        .collect::<Vec<_>>();
+    serde_json::json!({"schema_version":1,"report_type":"ui_dashboards","success":true,
+        "changed":changed,"active":active(root),"dashboards":dashboards,
+        "note":"Dashboards use only the public API with your normal sign-in and grants. The built-in page is always at /app/recovery."})
 }
 
 #[cfg(test)]
@@ -227,5 +261,23 @@ mod tests {
         assert!(page.contains("/app/someone.dark/"));
         assert!(page.contains("&lt;b&gt;dark&lt;/b&gt;") && !page.contains("<b>dark"));
         assert!(recovery_page(&[]).contains("No dashboard module is installed"));
+    }
+
+    #[test]
+    fn the_active_dashboard_must_be_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(active(root), None);
+        assert!(set_active(root, Some("someone.dark")).is_err());
+        install(root, "someone.dark", "someone.dark", "ui.dashboard");
+        set_active(root, Some("someone.dark")).unwrap();
+        assert_eq!(active(root).as_deref(), Some("someone.dark"));
+        assert_eq!(report(root, true)["active"], "someone.dark");
+        assert_eq!(report(root, false)["dashboards"][0]["id"], "someone.dark");
+        // A removed module is no longer active.
+        std::fs::remove_dir_all(root.join("someone.dark")).unwrap();
+        assert_eq!(active(root), None);
+        set_active(root, None).unwrap();
+        assert_eq!(report(root, true)["active"], serde_json::Value::Null);
     }
 }

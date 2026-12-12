@@ -117,6 +117,11 @@ enum Command {
         #[command(subcommand)]
         command: eef::node_trust::NodesCommand,
     },
+    /// Dashboard modules: list them, or choose the one /app/ opens.
+    Ui {
+        #[command(subcommand)]
+        command: UiCommand,
+    },
     /// Multi-PC job graphs: propose for review, approve once for every part, withdraw, or stop.
     Graphs {
         #[command(subcommand)]
@@ -2987,6 +2992,27 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             }
             return Ok(result);
         }
+        Command::Ui { command } => {
+            let active = match command {
+                UiCommand::List {} => {
+                    let response = client.get(format!("{base}/api/commands/ui")).send().await?;
+                    return command_response(response).await;
+                }
+                UiCommand::Use { id: Some(id), none: false } => Some(id.clone()),
+                UiCommand::Use { id: None, none: true } => None,
+                UiCommand::Use { .. } => bail!("name one dashboard module, or pass --none"),
+            };
+            let response = client
+                .post(format!("{base}/api/commands/ui"))
+                .json(&json!({"schema_version":1,"active":active}))
+                .send()
+                .await?;
+            let result = command_response(response).await?;
+            if result["report_type"] != "ui_dashboards" || result["active"] != json!(active) {
+                bail!("dashboard choice unconfirmed; inspect eef ui list")
+            }
+            return Ok(result);
+        }
         Command::Graphs { command } => {
             command.validate()?;
             let response = client
@@ -3579,6 +3605,20 @@ async fn follow_events(
         eprintln!("Event stream ended; resuming after sequence {cursor}");
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
+}
+
+#[derive(Debug, clap::Subcommand)]
+enum UiCommand {
+    /// List installed dashboard modules and the one /app/ opens.
+    List {},
+    /// Choose the dashboard /app/ opens; --none shows the built-in page.
+    Use {
+        /// A dashboard module id from eef ui list.
+        #[arg(conflicts_with = "none")]
+        id: Option<String>,
+        #[arg(long)]
+        none: bool,
+    },
 }
 
 async fn command_response(response: reqwest::Response) -> Result<serde_json::Value> {

@@ -309,6 +309,23 @@
       "contract": "published"
     },
     {
+      "operation": "ui_dashboards",
+      "method": "GET",
+      "path": "/api/commands/ui",
+      "request": null,
+      "response": "schemas/ui-dashboards.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
+      "operation": "ui_dashboards_command",
+      "method": "POST",
+      "path": "/api/commands/ui",
+      "request": "schemas/object.json",
+      "response": "schemas/ui-dashboards.json",
+      "contract": "published"
+    },
+    {
       "operation": "principals_status",
       "method": "GET",
       "path": "/api/commands/principals",
