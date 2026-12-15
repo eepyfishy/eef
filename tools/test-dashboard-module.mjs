@@ -40,6 +40,7 @@ const status = {version: '0.5.0', coordinator: {id: 'eef-pc', connected_nodes: 1
   {node_id: 'a', name: 'Desktop', connected: false},
 ]}};
 const trust = {nodes: [{node_id: 'b', trust: 'owner_controlled', busy: true, busy_reasons: ['fullscreen_app'],
+  link: {grade: 'degraded', samples: 30, lost: 3, loss_percent: 10, rtt_ms: 12.5, rtt_p95_ms: 40, jitter_ms: 3.2},
   displays: [{bounds: {x: 0, y: 0, width: 2560, height: 1440}, work_area: {x: 0, y: 0, width: 2560, height: 1392},
     scale_percent: 125, refresh_hz: 165, primary: true}]}]};
 const cards = nodeCards(status, trust, now);
@@ -50,9 +51,11 @@ assert.equal(laptop.RAM, '6.0 GB of 8.0 GB');
 assert.equal(laptop['Disk free'], '32 GB');
 assert.equal(laptop.Displays, '2560×1440 at 125%, 165 Hz (main)');
 assert.equal(laptop['Last heard'], '2s ago');
-assert.deepEqual(cards[1].badges.map(b => b[0]), ['connected', 'busy: fullscreen app', 'yours']);
+assert.equal(laptop.Link, '12.5 ms, ±3.2 ms, 10% lost');
+assert.deepEqual(cards[1].badges.map(b => b[0]), ['connected', 'busy: fullscreen app', 'yours', 'link degraded']);
 const desktop = Object.fromEntries(cards[0].rows.map(([k, v]) => [k, v]));
 for (const key of ['CPU', 'RAM', 'Disk free', 'Displays', 'Last heard']) assert.equal(desktop[key], 'not reported', key);
+assert.equal(desktop.Link, 'not measured yet');
 assert.deepEqual(cards[0].badges.map(b => b[0]), ['offline']);
 assert.equal(roleText(status), 'This PC runs the coordinator (eef-pc) · eef 0.5.0 · 1 eef node connected');
 assert.deepEqual(nodeCards({}, {}, now), []);

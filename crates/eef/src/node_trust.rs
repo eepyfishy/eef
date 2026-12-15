@@ -101,6 +101,8 @@ struct State {
     busy: BTreeMap<String, Vec<eefn::local_activity::Reason>>,
     /// The monitors each connected node last reported.
     displays: BTreeMap<String, Vec<eefn::displays::Display>>,
+    /// Recent pings to each connected node (crate::link_quality).
+    links: BTreeMap<String, crate::link_quality::Window>,
 }
 
 /// Shared, cheap-to-clone view used by placement. The default view does not
@@ -122,6 +124,7 @@ impl NodeTrust {
                 credentialed: credentialed.into_iter().collect(),
                 busy: BTreeMap::new(),
                 displays: BTreeMap::new(),
+                links: BTreeMap::new(),
             })),
         }
     }
@@ -157,10 +160,11 @@ impl NodeTrust {
         };
         previous.as_ref() != activity.busy.then_some(&activity.reasons)
     }
-    /// A disconnected node has no current activity or displays.
+    /// A disconnected node has no current activity, displays or link record.
     pub fn clear_activity(&self, node_id: &str) -> bool {
         let mut state = self.state.write().expect("node trust lock");
         state.displays.remove(node_id);
+        state.links.remove(node_id);
         state.busy.remove(node_id).is_some()
     }
     /// Record the monitors in a heartbeat. A heartbeat without them (0.4
@@ -179,6 +183,32 @@ impl NodeTrust {
             .displays
             .get(node_id)
             .cloned()
+    }
+    /// Record one ping to a connected node; `None` is a lost ping.
+    pub fn record_ping(&self, node_id: &str, rtt_ms: Option<f64>) {
+        self.state
+            .write()
+            .expect("node trust lock")
+            .links
+            .entry(node_id.into())
+            .or_default()
+            .push(rtt_ms);
+    }
+    /// Forget pings to nodes that are no longer connected.
+    pub fn retain_links(&self, connected: &BTreeSet<String>) {
+        self.state
+            .write()
+            .expect("node trust lock")
+            .links
+            .retain(|node, _| connected.contains(node));
+    }
+    pub fn link(&self, node_id: &str) -> Option<crate::link_quality::Summary> {
+        self.state
+            .read()
+            .expect("node trust lock")
+            .links
+            .get(node_id)
+            .and_then(crate::link_quality::Window::summary)
     }
     pub fn busy_reasons(&self, node_id: &str) -> Vec<eefn::local_activity::Reason> {
         self.state
@@ -302,7 +332,8 @@ pub fn report(
             let busy = trust.busy_reasons(node);
             serde_json::json!({"node_id":node,"trust":value,"source":source,
                 "connected":connected.contains(node),"busy":!busy.is_empty(),"busy_reasons":busy,
-                "schedulable":trust.schedulable(node),"displays":trust.displays(node)})
+                "schedulable":trust.schedulable(node),"displays":trust.displays(node),
+                "link":trust.link(node)})
         })
         .collect::<Vec<_>>();
     serde_json::json!({"schema_version":1,"report_type":"coordinator_node_trust","success":true,

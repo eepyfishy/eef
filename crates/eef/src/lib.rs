@@ -30,6 +30,7 @@ pub mod interpreter_usage;
 pub mod job_graph;
 mod job_graph_driver;
 pub mod jobs;
+pub mod link_quality;
 pub mod memory;
 pub mod microphone_submission;
 pub mod model;

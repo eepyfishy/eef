@@ -153,3 +153,25 @@ its exact definition and rows.
   with a 0.4.0 coordinator and this source's eef nodes.
 - Whether a node on the shared key should start borrowed instead is the owner's
   choice; the current default keeps 0.4 networks working after the upgrade.
+
+## Link quality
+
+The coordinator pings each connected eef node every 10 seconds with the
+authenticated `system.ping` control call, which 0.4 eef nodes also answer,
+and keeps the last 30 results. `eef nodes show` reports them as `link`:
+median round trip (`rtt_ms`), 95th percentile (`rtt_p95_ms`), jitter (mean
+change between answered pings), and lost pings (a ping with no answer in
+2 seconds). After three pings the link is graded:
+
+| Grade | Lost | 95th percentile | Jitter |
+| --- | --- | --- | --- |
+| good | up to 5% | up to 300 ms | up to 100 ms |
+| degraded | up to 20% | up to 1000 ms | up to 300 ms |
+| bad | anything worse | | |
+
+The default dashboard shows the grade on each eef node card. Placement
+prefers good (and not yet graded) links over degraded ones, and degraded over
+bad, after locality and before load. A bad link never refuses work: work that
+names an eef node still goes to it, and work goes to a bad link when no other
+eef node can do it. A disconnect starts a new window. Bandwidth is not
+measured.
