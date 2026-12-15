@@ -281,7 +281,7 @@ function modelsByNode(status) {
 }
 // Routes: #<page>, plus /node/<id> or /job/<id> when a panel is open, so
 // Back closes the panel and a link opens straight to it.
-const PAGE_IDS = ['overview', 'nodes', 'network', 'jobs', 'models', 'eve', 'avatar', 'modules', 'notifications', 'settings'];
+const PAGE_IDS = ['overview', 'nodes', 'network', 'jobs', 'models', 'modules', 'notifications', 'settings'];
 function parseRoute(hash) {
   const [page, kind, ...rest] = String(hash ?? '').replace(/^#\/?/, '').split('/');
   const id = rest.length ? decodeURIComponent(rest.join('/')) : '';
@@ -385,20 +385,57 @@ function rememberLinks(history, trust, now) {
   }
   return history;
 }
-// Where an eve module is present: a dashboard module, a python module on
-// the coordinator, or capabilities an eef node advertises.
-function moduleFound(status, ui, pattern) {
-  const found = [];
-  for (const d of ui?.dashboards ?? []) if (pattern.test(d.id)) found.push(`dashboard ${d.id} ${d.version ?? ''}`.trim());
-  for (const p of status?.python_plugins ?? []) {
-    const name = typeof p === 'string' ? p : p?.name ?? p?.id ?? '';
-    if (pattern.test(name)) found.push(`module ${name} on the coordinator`);
+// The modules eef ships (the same manifests as crates/eefn/src/modules.rs).
+// There is no module index to download from yet; this is the catalogue.
+const CATALOGUE = [
+  {id: 'eef.python', name: 'Python runtime', kind: 'runtime', description: 'Bundled Python runtime for plugins', requires: [], capabilities: [], permissions: [], platforms: ['windows']},
+  {id: 'eef.media', name: 'Media', kind: 'capabilities', description: 'Camera, microphone, screen capture, audio output and speech', requires: ['eef.python'],
+    capabilities: ['audio.capture', 'audio.play', 'camera.capture', 'screen.capture', 'tts.speak'],
+    permissions: ['media.audio_output', 'media.camera', 'media.microphone', 'media.screen_capture', 'media.tts'], platforms: ['windows']},
+  {id: 'eef.input', name: 'Input control', kind: 'capabilities', description: 'Keyboard and mouse control', requires: ['eef.python'],
+    capabilities: ['input.control', 'keyboard'], permissions: ['media.input_control'], platforms: ['windows']},
+];
+// Which PCs show a module running, from what they advertise. eef.python
+// counts where any module needing it runs.
+function modulesOn(devices, catalogue = CATALOGUE) {
+  const on = Object.fromEntries(catalogue.map(m => [m.id, []]));
+  for (const d of devices ?? []) {
+    const caps = new Set(d.capabilities ?? []);
+    for (const m of catalogue) if (m.capabilities.some(c => caps.has(c))) on[m.id].push(d.node_id);
   }
-  for (const d of status?.world?.devices ?? []) {
-    const caps = (d.capabilities ?? []).filter(c => pattern.test(c));
-    if (caps.length) found.push(`${caps.join(', ')} on ${d.name || d.node_id}`);
+  for (const m of catalogue) if (on[m.id].length) for (const r of m.requires) for (const n of on[m.id]) if (!on[r]?.includes(n)) on[r]?.push(n);
+  return on;
+}
+// A queue of changes ({id, node, action: 'enable'|'disable'}) turned into a
+// plan: requirements added, things that depend on a disabled module
+// disabled with it, permissions the change asks for, and the eefn command
+// for each step (only the person at that PC can change its modules).
+function modulePlan(queue, on, catalogue = CATALOGUE) {
+  const byId = Object.fromEntries(catalogue.map(m => [m.id, m]));
+  const steps = new Map(), notes = [];
+  const add = (id, node, action, why) => {
+    const key = `${node}|${id}`;
+    const had = steps.get(key);
+    if (had && had.action !== action) { notes.push(`${id}: both enable and disable asked on one PC; left out`); steps.delete(key); return; }
+    if (!had) steps.set(key, {id, node, action, why, command: `eefn modules ${action} ${id}`});
+  };
+  for (const q of queue ?? []) {
+    const m = byId[q.id];
+    if (!m) { notes.push(`${q.id} is not a known module`); continue; }
+    const running = (on?.[q.id] ?? []).includes(q.node);
+    if (q.action === 'enable') {
+      for (const r of m.requires) if (!(on?.[r] ?? []).includes(q.node)) add(r, q.node, 'enable', `needed by ${q.id}`);
+      if (!running) add(q.id, q.node, 'enable', null);
+    } else {
+      for (const other of catalogue) if (other.requires.includes(q.id) && (on?.[other.id] ?? []).includes(q.node)) add(other.id, q.node, 'disable', `needs ${q.id}`);
+      if (running) add(q.id, q.node, 'disable', null);
+    }
   }
-  return found;
+  // Per PC: requirements are enabled first, dependents disabled first.
+  const rank = step => (step.action === 'enable' ? 1 : -1) * byId[step.id].requires.length;
+  const list = [...steps.values()].sort((x, y) => x.node.localeCompare(y.node) || rank(x) - rank(y));
+  const permissions = [...new Set(list.filter(s => s.action === 'enable').flatMap(s => byId[s.id].permissions))];
+  return {steps: list, permissions, notes};
 }
 // view:end
 
@@ -1183,41 +1220,105 @@ function notificationsPage() {
   return page;
 }
 
-// Group capabilities into the module that provides them.
-const MODULE_OF = [
-  ['core', c => /^(system\.|node\.)/.test(c)], ['notices', c => c.startsWith('notify.')],
-  ['models', c => /^(llm|vlm)\./.test(c)], ['media', c => /^(audio|camera|screen|tts|stt)\./.test(c)],
-  ['input', c => c.startsWith('input.')], ['files', c => c === 'filesystem'],
-  ['programs', c => /^(process|application)\.|launch_application/.test(c)], ['network', c => /^(http|network|peer)\./.test(c)],
-];
+// Modules, like a mod manager: one table of every module with what runs
+// where, tick changes into a queue, review the plan, then run it on each PC.
+const moduleState = {tab: 'all', text: '', queue: [], pick: null, node: null};
 function modulesPage() {
-  const page = element('div', 'page');
-  const dashboards = element('div', 'table');
-  const head = element('div', 'trow head module-row');
-  for (const h of ['dashboard', 'version', 'about', 'state']) head.append(element('span', '', h));
-  dashboards.append(head);
-  for (const d of state.ui?.dashboards ?? []) {
-    const row = element('div', 'trow module-row');
-    row.append(element('span', 'title mono', d.id), num(d.version ?? ''), element('span', 'dim', d.description ?? ''),
-      element('span', `status ${d.id === state.ui.active ? 'running' : ''}`, d.id === state.ui.active ? 'in use' : `eef ui use ${d.id}`));
-    dashboards.append(row);
+  const page = element('div', 'page mods');
+  const devices = state.status?.world?.devices ?? [];
+  const on = modulesOn(devices);
+  const name = id => deviceOf(id)?.name ?? id;
+  moduleState.node ??= devices.find(d => d.connected)?.node_id ?? null;
+  const dashboards = (state.ui?.dashboards ?? []).map(d => ({id: d.id, name: d.id, kind: 'dashboard', description: d.description ?? '',
+    version: d.version, requires: [], capabilities: [], permissions: [], platforms: ['any browser'], dashboard: true}));
+  const rows = [...CATALOGUE.map(m => ({...m, version: null})), ...dashboards];
+  const installed = m => m.dashboard || (on[m.id] ?? []).length > 0;
+  const tabs = {all: () => true, installed, 'not installed': m => !installed(m), upgradable: () => false,
+    incompatible: m => !m.platforms.some(p => p === 'any browser' || devices.some(d => d.specs?.platform === p))};
+  const bar = element('div', 'filters');
+  for (const key of Object.keys(tabs)) {
+    const b = element('button', `chip${moduleState.tab === key ? ' on' : ''}`, `${key} ${rows.filter(tabs[key]).length}`);
+    b.type = 'button';
+    b.addEventListener('click', () => { moduleState.tab = key; render(true); });
+    bar.append(b);
   }
-  page.append(box('dashboards', 'The page you are looking at is a swappable module. The built-in page is always at /app/recovery.',
-    [(state.ui?.dashboards ?? []).length ? dashboards : empty('Reading…')]));
-  const table = element('div', 'table');
-  const top = element('div', 'trow head cap-row');
-  for (const h of ['pc', ...MODULE_OF.map(([name]) => name)]) top.append(element('span', '', h));
-  table.append(top);
-  for (const d of state.status?.world?.devices ?? []) {
-    const row = element('div', 'trow cap-row');
-    row.append(element('span', 'title', d.name));
-    for (const [, test] of MODULE_OF) {
-      const caps = (d.capabilities ?? []).filter(test);
-      row.append(caps.length ? element('span', 'cap', caps.join(' ')) : element('span', 'v missing', '–'));
-    }
+  const find = element('input', 'filter-text');
+  find.type = 'search'; find.placeholder = 'search modules'; find.value = moduleState.text;
+  find.addEventListener('input', () => { moduleState.text = find.value; render(true); find.focus(); });
+  const pcPick = element('select', 'pc-pick');
+  for (const d of devices) { const o = element('option', '', `changes on ${d.name}`); o.value = d.node_id; o.selected = d.node_id === moduleState.node; pcPick.append(o); }
+  pcPick.addEventListener('change', () => { moduleState.node = pcPick.value; render(true); });
+  bar.append(pcPick, find);
+  const table = element('div', 'table mods-table');
+  const head = element('div', 'trow head');
+  for (const h of ['', 'module', 'id', 'kind', 'version', 'size', 'runs on', 'on PCs', 'source']) head.append(element('span', '', h));
+  table.append(head);
+  const text = moduleState.text.toLowerCase();
+  const shown = rows.filter(tabs[moduleState.tab]).filter(m => !text || `${m.id} ${m.name} ${m.description}`.toLowerCase().includes(text));
+  for (const m of shown) {
+    const row = element('div', `trow${moduleState.pick === m.id ? ' picked' : ''}`);
+    const tick = element('input');
+    tick.type = 'checkbox';
+    const here = (on[m.id] ?? []).includes(moduleState.node);
+    const queued = moduleState.queue.find(q => q.id === m.id && q.node === moduleState.node);
+    tick.checked = m.dashboard || (queued ? queued.action === 'enable' : here);
+    tick.disabled = Boolean(m.dashboard) || !moduleState.node;
+    tick.title = m.dashboard ? 'dashboards are changed with eef ui' : here ? 'untick to disable on this PC' : 'tick to enable on this PC';
+    tick.addEventListener('click', e => e.stopPropagation());
+    tick.addEventListener('change', () => {
+      moduleState.queue = moduleState.queue.filter(q => !(q.id === m.id && q.node === moduleState.node));
+      if (tick.checked !== here) moduleState.queue.push({id: m.id, node: moduleState.node, action: tick.checked ? 'enable' : 'disable'});
+      render(true);
+    });
+    const pcs = m.dashboard ? [state.status?.coordinator?.pc ?? 'coordinator'] : (on[m.id] ?? []).map(name);
+    row.append(tick, element('span', 'title', m.name), element('span', 'mono dim', m.id), element('span', 'dim', m.kind),
+      m.version ? num(m.version) : element('span', 'dim', `bundled`), missing('–'), element('span', 'dim', m.platforms.join(', ')),
+      pcs.length ? element('span', '', pcs.join(', ')) : element('span', 'v missing', 'none'),
+      element('span', 'dim', m.dashboard ? 'dashboard module' : 'bundled with eef'));
+    if (queued) row.classList.add(`queued-${queued.action}`);
+    row.addEventListener('click', () => { moduleState.pick = moduleState.pick === m.id ? null : m.id; render(true); });
     table.append(row);
   }
-  page.append(box('modules on each PC', 'What each PC offers, by module. Versions, sizes and module APIs are not reported by eef nodes yet. Modules are installed and switched on each PC (eefn modules), never from here.', [table]));
+  page.append(box('modules', 'Every module eef knows and where it runs. Tick or untick to queue a change on the PC chosen above; click a row for details.',
+    [bar, shown.length ? table : empty('No module matches.'), element('p', 'dim small note',
+      'No module index exists yet, so this lists the modules bundled with eef and the dashboards installed here. Where a module runs is read from what each PC advertises. Versions and sizes are not reported by eef nodes yet.')], {className: 'wide'}));
+  // Details of the picked module.
+  const m = rows.find(r => r.id === moduleState.pick);
+  if (m) {
+    page.append(box(m.name, m.description, [
+      line('id', m.id), line('kind', m.kind), line('needs', m.requires.join(', ') || 'nothing'),
+      line('needed by', CATALOGUE.filter(o => o.requires.includes(m.id)).map(o => o.id).join(', ') || 'nothing'),
+      line('APIs it adds', m.capabilities.join(' · ') || (m.dashboard ? `the page /app/${m.id}/` : 'none of its own')),
+      line('permissions', m.permissions.join(' · ') || 'none'),
+      line('runs on', (on[m.id] ?? []).map(name).join(', ') || (m.dashboard ? 'this coordinator' : missing('no PC'))),
+      line('changes', missing('no changelog published yet')),
+    ], {className: 'detail'}));
+  }
+  // Review: the plan for the queue.
+  const plan = modulePlan(moduleState.queue, on);
+  const steps = element('ol', 'plan');
+  for (const step of plan.steps) {
+    const li = element('li', `plan-${step.action}`);
+    li.append(element('span', 'title', `${name(step.node)}: ${step.action} ${step.id}`), step.why ? element('span', 'dim', step.why) : '',
+      element('code', 'try', step.command));
+    steps.append(li);
+  }
+  const clear = element('button', 'chip', 'clear queue');
+  clear.type = 'button';
+  clear.addEventListener('click', () => { moduleState.queue = []; render(true); });
+  const copy = element('button', 'go', 'Copy commands');
+  copy.type = 'button';
+  copy.disabled = !plan.steps.length;
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(plan.steps.map(s => `# on ${name(s.node)}\n${s.command}`).join('\n')); toast('Copied. Run them on each PC.'); }
+    catch { toast('Could not copy; select the commands instead.', 'bad'); }
+  });
+  page.append(box('review changes', 'The full plan before anything changes. Each PC changes its own modules: run the commands there, and they take effect at its next start.',
+    plan.steps.length ? [steps,
+      line('new permissions', plan.permissions.length ? plan.permissions.join(' · ') : 'none'),
+      line('download', 'nothing: bundled modules are already on each PC'),
+      ...plan.notes.map(n => line('note', n)), (() => { const a = element('div', 'box-actions'); a.append(clear, copy); return a; })()]
+      : [empty('Nothing queued. Tick or untick a module above.'), ...plan.notes.map(n => line('note', n))], {className: 'review'}));
   return page;
 }
 
@@ -1283,40 +1384,8 @@ function settingsPage() {
   return page;
 }
 
-// eve and its avatar: modules that run on eef. Shown when present;
-// otherwise what they will use that this network already has.
-function evePage() {
-  const page = element('div', 'page cols');
-  const found = moduleFound(state.status, state.ui, /^eve(\.|$)(?!avatar)/);
-  const models = modelsByNode(state.status).flatMap(g => g.models.map(m => `${m.id} on ${g.name}`));
-  const devices = state.status?.world?.devices ?? [];
-  const has = cap => devices.filter(d => (d.capabilities ?? []).includes(cap)).map(d => d.name);
-  page.append(box('eve', 'The assistant, built on eef: it asks your PCs for what it needs, and every request is one you can see and stop.',
-    found.length ? found.map(f => line('found', f)) : [empty('eve is not installed on this network yet. When its module is added it shows here, with its conversations and what it is doing.')]),
-    box('what eve can use here', 'Read from this network now; eve asks for each through grants like any job.', [
-      line('models', models.length ? models.join(' · ') : missing('no model advertised')),
-      line('speak', has('tts.speak').join(', ') || missing('no PC offers speech')),
-      line('listen', has('audio.capture').join(', ') || missing('no PC offers a microphone')),
-      line('see', [...new Set([...has('camera.capture'), ...has('screen.capture')])].join(', ') || missing('no PC offers a camera or screen')),
-      line('notices', has('notify.show').join(', ') || missing('no PC shows notices')),
-    ]));
-  return page;
-}
-function avatarPage() {
-  const page = element('div', 'page cols');
-  const found = moduleFound(state.status, state.ui, /^(eve\.)?avatar|^eve\.avatar/);
-  const screens = (state.status?.world?.devices ?? []).filter(d => d.connected && (d.telemetry?.displays ?? []).length);
-  page.append(box('eve avatar', 'How eve appears on a screen.',
-    found.length ? found.map(f => line('found', f)) : [empty('The eve avatar module is not installed yet. When it is, it shows here with where it is showing.')]),
-    box('screens it could appear on', 'PCs online that report a display.', screens.length
-      ? screens.map(d => line(d.name, displayText(d.telemetry.displays))) : [empty('No PC online reports a display.')]));
-  return page;
-}
-
 // Each page: label, group, icon (monoline paths in a 24-unit box), builder.
 const ICONS = {
-  eve: ['M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z', 'M18 16l.8 2.2L21 19l-2.2.8L18 22l-.8-2.2L15 19l2.2-.8z'],
-  avatar: ['M12 9m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0', 'M4 21a8 8 0 0 1 16 0'],
   overview: ['M3 12h4l3-7 4 14 3-7h4'],
   network: ['M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0', 'M5 5m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M19 19m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M19 5m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M6.5 6.5L9.8 9.8M14.2 14.2L17.5 17.5M14.2 9.8L17.5 6.5'],
   nodes: ['M3 5h18v11H3z', 'M8 20h8M12 16v4'],
@@ -1330,7 +1399,7 @@ const PAGES = {
   overview: ['overview', 'your network', overviewPage], nodes: ['nodes', 'your network', nodesPage],
   network: ['network', 'your network', networkPage],
   jobs: ['jobs', 'work', jobsPage], models: ['models', 'work', modelsPage],
-  eve: ['eve', 'modules', evePage], avatar: ['eve avatar', 'modules', avatarPage], modules: ['modules', 'modules', modulesPage],
+  modules: ['modules', 'modules', modulesPage],
   notifications: ['notices', 'setup', notificationsPage], settings: ['settings', 'setup', settingsPage],
 };
 function icon(name) {
@@ -1407,14 +1476,15 @@ async function readEvents() {
 // Force reload, like Ctrl+F5: drop any service worker and Cache Storage,
 // download every file of this module again past the browser cache, then
 // open the page at a fresh address so nothing in memory survives. Only the
-// 10-minute chart history (kept in this browser) stays; the intro does not
-// replay in the same window.
+// 10-minute chart history (kept in this browser) stays. The logo intro
+// plays again, as in a new window; moving between pages never replays it.
 async function fullReload() {
   const button = $('reload');
   button.disabled = true;
   button.textContent = 'reloading…';
   document.body.classList.add('reloading');
   saveHistory();
+  try { sessionStorage.removeItem(INTRO_KEY); } catch { /* the intro plays anyway */ }
   try {
     for (const worker of await navigator.serviceWorker?.getRegistrations?.() ?? []) await worker.unregister();
     if (globalThis.caches) for (const key of await caches.keys()) await caches.delete(key);
@@ -1448,7 +1518,7 @@ async function refresh() {
     }
     await readEvents();
     rememberLinks(state.history, trust, Date.now());
-    if (ui) state.ui = ui;
+    if (ui) { state.ui = ui; moduleLinks(); }
     remember(state.history, status, Date.now());
     saveHistory();
     state.link = {last_ok_ms: Date.now(), failures: 0, since_ms: null};
@@ -1467,6 +1537,20 @@ function schedule() {
   if (document.visibilityState === 'visible') refresh().finally(() => { timer = setTimeout(schedule, REFRESH_MS); });
 }
 
+// Other installed dashboard modules add themselves to the sidebar, under
+// modules. Nothing about any one module is built in here.
+function moduleLinks() {
+  const box = $('nav-modules');
+  if (!box) return;
+  const others = (state.ui?.dashboards ?? []).filter(d => d.id !== state.ui.active);
+  box.replaceChildren(...others.map(d => {
+    const a = element('a', 'external');
+    a.href = `/app/${encodeURIComponent(d.id)}/`;
+    a.title = d.description ?? '';
+    a.append(icon('modules'), element('span', '', d.id), element('kbd', '', '↗'));
+    return a;
+  }));
+}
 function start() {
   const mark = logo(150);
   $('brand').append(mark.mark);
@@ -1481,6 +1565,7 @@ function start() {
     a.dataset.page = id;
     a.append(icon(id), element('span', '', label), element('kbd', '', String(index)));
     nav.append(a);
+    if (id === 'modules') { const extra = element('div'); extra.id = 'nav-modules'; nav.append(extra); }
   }
   searchBox();
   $('reload').addEventListener('click', fullReload);

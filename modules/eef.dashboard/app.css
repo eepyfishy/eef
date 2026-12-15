@@ -250,3 +250,16 @@ a.trow:hover,a.lrow:hover{background:var(--surface2)}
 .kv .v.missing{font-style:italic}
 code.try{font:12px var(--mono);color:var(--dim);user-select:all;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (max-width:1200px){.overview{grid-template-columns:1fr}.node-summary{grid-template-columns:1fr}.node-body{grid-template-columns:1fr}}
+/* modules */
+.mods{grid-template-columns:minmax(0,1fr) 380px;align-items:start}
+.mods .wide{grid-column:1/-1}
+.mods-table .trow{grid-template-columns:22px minmax(130px,1fr) 120px 100px 80px 50px 110px minmax(120px,1fr) 130px;cursor:pointer}
+.mods-table .trow.picked{background:var(--surface2)}
+.mods-table .queued-enable{box-shadow:inset 3px 0 0 var(--accent)}.mods-table .queued-disable{box-shadow:inset 3px 0 0 var(--alarm)}
+.mods-table input[type=checkbox]{accent-color:var(--accent)}
+.pc-pick{font-size:12.5px;width:auto}
+.plan{margin:0;padding:0 0 0 18px;display:grid;gap:10px}
+.plan li{display:grid;gap:2px;font-size:13px}
+.plan-enable::marker{color:var(--accent)}.plan-disable::marker{color:var(--alarm)}
+.mods .detail,.mods .review{grid-column:auto}
+#nav-modules a{opacity:.85}

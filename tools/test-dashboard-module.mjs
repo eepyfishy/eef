@@ -33,8 +33,8 @@ for (const [, path] of js.matchAll(/get\('([^']+)'\)/g)) {
 // View functions.
 const block = js.slice(js.indexOf('// view:begin'), js.indexOf('// view:end'));
 assert(block.length > 200, 'view markers are missing');
-const {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems, totalsText, eventLine, graphChanges, linkWords, rememberLinks, moduleFound} = new Function(
-  `${block};return {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems, totalsText, eventLine, graphChanges, linkWords, rememberLinks, moduleFound};`)();
+const {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems, totalsText, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE} = new Function(
+  `${block};return {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems, totalsText, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE};`)();
 const now = 1_000_000;
 const status = {version: '0.5.0', coordinator: {id: 'eef-pc', connected_nodes: 1}, world: {devices: [
   {node_id: 'b', name: 'Laptop', connected: true, last_seen_ms: now - 2000,
@@ -104,11 +104,18 @@ assert.equal(totalsText({world: {devices: [
   [{status: 'running'}, {status: 'succeeded'}]), '2/3 PCs online · 30% CPU · 3.0/16.0 GB memory · 1 job running · 1 model');
 assert.deepEqual(eventLine({topic: 'node.local_activity', timestamp_ms: 5, data: {node_id: 'n', busy: true, reasons: ['gpu_in_use']}}, {n: 'Gigabyte'}), [5, 'Gigabyte is busy (gpu in use)']);
 assert.deepEqual(eventLine({topic: 'node.disconnected', timestamp_ms: 6, data: {node_id: 'n'}}, {n: 'Gigabyte'}), [6, 'Gigabyte left']);
-assert.deepEqual(moduleFound({python_plugins: [{name: 'eve.core'}], world: {devices: [{name: 'A', capabilities: ['eve.chat', 'llm.infer']}]}},
-  {dashboards: [{id: 'eve.avatar', version: '1'}, {id: 'eef.dashboard'}]}, /^eve(\.|$)(?!avatar)/),
-  ['module eve.core on the coordinator', 'eve.chat on A']);
-assert.deepEqual(moduleFound({}, {dashboards: [{id: 'eve.avatar', version: '1'}]}, /^(eve\.)?avatar|^eve\.avatar/), ['dashboard eve.avatar 1']);
-assert.deepEqual(moduleFound({}, {}, /^eve/), []);
+// Modules: what runs where, and a plan from a queue.
+const on = modulesOn([{node_id: 'a', capabilities: ['tts.speak']}, {node_id: 'b', capabilities: ['system.info']}]);
+assert.deepEqual(on, {'eef.python': ['a'], 'eef.media': ['a'], 'eef.input': []});
+const plan = modulePlan([{id: 'eef.input', node: 'b', action: 'enable'}], on);
+assert.deepEqual(plan.steps.map(s => s.command), ['eefn modules enable eef.python', 'eefn modules enable eef.input']);
+assert.equal(plan.steps[0].why, 'needed by eef.input');
+assert.deepEqual(plan.permissions, ['media.input_control']);
+const off = modulePlan([{id: 'eef.python', node: 'a', action: 'disable'}], on);
+assert.deepEqual(off.steps.map(s => `${s.action} ${s.id}`), ['disable eef.media', 'disable eef.python'], 'dependents go first');
+assert.deepEqual(modulePlan([{id: 'eef.media', node: 'a', action: 'enable'}], on).steps, [], 'already running');
+assert.deepEqual(modulePlan([{id: 'x.y', node: 'a', action: 'enable'}], on).notes, ['x.y is not a known module']);
+assert.equal(CATALOGUE.length, 3);
 assert.equal(eventLine({topic: 'node.state_reconciled', timestamp_ms: 7, data: {}}, {}), null);
 assert.equal(eventLine({topic: 'runtime.started', data: {}}, {}), null, 'no time, no line');
 assert.deepEqual(graphChanges([{graph_id: 'a', status: 'running'}], [{graph_id: 'a', status: 'succeeded', updated_ms: 9}, {graph_id: 'b', status: 'proposed', updated_ms: 8}], 1),

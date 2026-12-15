@@ -51,3 +51,17 @@ there, also a disabled one, is left as the owner set it.
 At start an eef node uses, in order: the `python` set in its config,
 `EEF_PYTHON`, the enabled `eef.python` module under `modules/`, then the Python
 bundled with it.
+
+## The modules page in the dashboard
+
+The default dashboard lists every module like a mod manager: the modules
+bundled with eef (the manifests above) and the dashboard modules installed on
+the coordinator, with which PCs run each one, filters and search. Ticking or
+unticking queues a change for one PC; the review step shows the whole plan
+first (requirements enabled first, dependents disabled with what they need,
+the permissions an enabled module asks for) and the `eefn modules` command
+for each step. Each PC still changes its own modules: the page changes
+nothing itself. There is no module index to download from yet, so nothing is
+"available" beyond the bundled modules; versions and sizes are not reported by
+eef nodes yet. Other installed dashboard modules add a link to themselves in
+the sidebar under modules.
