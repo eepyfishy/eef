@@ -219,16 +219,16 @@ try{
  assert(drafts.some(p=>p.request_review.original_text===browserText));
  assert(drafts.every(p=>p.goal.request_context.origin_node===id&&p.execution===undefined));
  assert.equal(interpretations,4);assert.equal((await json(eef+'/api/status')).world.devices.filter(n=>n.connected).length,1);
- const coordinator=await context.newPage();coordinator.on('pageerror',e=>{throw e;});await coordinator.goto(eef+'/#devices');await coordinator.getByRole('button',{name:'Configure node'}).click();await coordinator.locator('#remoteBanner').waitFor({state:'visible'});await coordinator.getByRole('link',{name:'Settings',exact:true}).click();await coordinator.locator('[data-field=name]').fill('Named from eef UI');await coordinator.locator('[data-field="metadata.area"]').fill('Home / Remote study');await coordinator.locator('[data-resource-field="name"]').last().fill('Remotely named camera');await coordinator.locator('#saveRestart').click();
+ const coordinator=await context.newPage();coordinator.on('pageerror',e=>{throw e;});await coordinator.goto(eef+'/advanced/classic#devices');await coordinator.getByRole('button',{name:'Configure node'}).click();await coordinator.locator('#remoteBanner').waitFor({state:'visible'});await coordinator.getByRole('link',{name:'Settings',exact:true}).click();await coordinator.locator('[data-field=name]').fill('Named from eef UI');await coordinator.locator('[data-field="metadata.area"]').fill('Home / Remote study');await coordinator.locator('[data-resource-field="name"]').last().fill('Remotely named camera');await coordinator.locator('#saveRestart').click();
  await until(async()=>{const s=await json(eef+'/api/status');return s.world?.devices?.some(n=>n.node_id===id&&n.name==='Named from eef UI'&&n.connected);},'configuration from eef UI');
  assert.deepEqual((await json(node+'/api/status')).metadata.area,['Home','Remote study']);
  assert.equal((await json(node+'/api/config')).config.metadata.resources[1].name,'Remotely named camera');
  const remoteResource=(await manage('status')).metadata;
  assert.deepEqual(remoteResource.area,['Home','Remote study']);
- await coordinator.locator('#backToEEF').click();await coordinator.goto(eef+'/#devices');
+ await coordinator.locator('#backToEEF').click();await coordinator.goto(eef+'/advanced/classic#devices');
  await coordinator.locator('#devices details').evaluate(e=>{e.open=true;window.keptDetails=e;});
  await sleep(3500);assert(await coordinator.evaluate(()=>window.keptDetails===document.querySelector('#devices details')&&window.keptDetails.open));
- await coordinator.goto(eef+'/#home');await coordinator.screenshot({path:join(scratch,'eef-home.png'),fullPage:true});
+ await coordinator.goto(eef+'/advanced/classic#home');await coordinator.screenshot({path:join(scratch,'eef-home.png'),fullPage:true});
  await page.setViewportSize({width:390,height:844});await page.screenshot({path:join(scratch,'device-mobile.png'),fullPage:true});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  const oldRuntime=(await json(eef+'/api/status')).runtime_id;assert(oldRuntime);
  await json(eef+'/api/restart',{});await until(async()=>{const s=await json(eef+'/api/status');return s.runtime_id!==oldRuntime&&s.world?.devices?.some(n=>n.node_id===id&&n.connected)&&(await json(node+'/api/status')).connection?.state==='connected';},'new eef instance and node reconnect');
@@ -245,7 +245,7 @@ try{
  const legacy=await fetch(eef+'/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({description:'owner-only fixture',template:'read_file',params:{resource_id:id+'::fixture-file'},request_context:routed.request_context})});
  assert.equal(legacy.status,400);assert.equal((await legacy.json()).error_code,'execution_grant_required');
  assert.equal((await json(eef+'/api/jobs')).jobs.length,beforeLegacy);
- await coordinator.goto(eef+'/#settings');
+ await coordinator.goto(eef+'/advanced/classic#settings');
  await coordinator.locator('[data-field="jobs.max_count"]').fill('250');
  await coordinator.locator('[data-field="jobs.max_bytes"]').fill('32');
  await coordinator.locator('#save').click();

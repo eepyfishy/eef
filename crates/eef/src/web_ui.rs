@@ -10,7 +10,11 @@ use axum::{
 use std::sync::Arc;
 pub(crate) fn router() -> Router<Arc<Runtime>> {
     Router::new()
-        .route("/", get(root))
+        // / opens the chosen dashboard. The 0.4 page stays at
+        // /advanced/classic, unlinked, only until its fixtures move to the
+        // new dashboard; then it is removed.
+        .route("/", get(open_root))
+        .route("/advanced/classic", get(root))
         .route("/app.js", get(ui_script))
         .route("/app.css", get(ui_style))
         .route("/advanced/legacy", get(legacy))
@@ -20,6 +24,9 @@ pub(crate) fn router() -> Router<Arc<Runtime>> {
         .route("/app/{id}", get(module_root_redirect))
         .route("/app/{id}/", get(module_index))
         .route("/app/{id}/{*path}", get(module_file))
+}
+async fn open_root() -> Response {
+    axum::response::Redirect::temporary("/app/").into_response()
 }
 /// `/app/` opens the chosen dashboard, or the built-in page when none is set.
 async fn open_dashboard(State(runtime): State<Arc<Runtime>>) -> Response {
