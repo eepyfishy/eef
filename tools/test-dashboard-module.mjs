@@ -33,8 +33,8 @@ for (const [, path] of js.matchAll(/get\('([^']+)'\)/g)) {
 // View functions.
 const block = js.slice(js.indexOf('// view:begin'), js.indexOf('// view:end'));
 assert(block.length > 200, 'view markers are missing');
-const {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode} = new Function(
-  `${block};return {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode};`)();
+const {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems} = new Function(
+  `${block};return {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems};`)();
 const now = 1_000_000;
 const status = {version: '0.5.0', coordinator: {id: 'eef-pc', connected_nodes: 1}, world: {devices: [
   {node_id: 'b', name: 'Laptop', connected: true, last_seen_ms: now - 2000,
@@ -85,6 +85,22 @@ remember(history, status, now + 2000);
 assert.equal(history.b.cpu.length, 2);
 assert.equal(linePath(history.b.cpu, 100, 50, now + 2000, 4000), 'M50.0 31.5 L100.0 31.5');
 assert.equal(linePath([], 100, 50, now, 1000), '');
+assert.equal(linePath([[0, 0], [1000, 0], [30000, 0]], 100, 10, 30000, 30000), 'M0.0 10.0 L3.3 10.0 M100.0 10.0', 'a gap breaks the line');
+// Cached history: trimmed by age, merged under the coordinator's.
+const cached = trimHistory({b: {cpu: [[now - 700000, 1], [now - 1000, 2], 'x'], ram: []}, gone: {cpu: [[now - 900000, 1]]}}, now);
+assert.deepEqual(cached, {b: {cpu: [[now - 1000, 2]], ram: []}});
+assert.deepEqual(mergeSeries([[10000, 5]], [[8000, 1], [20000, 2]]), [[10000, 5], [20000, 2]]);
+assert.deepEqual(mergeSeries([], [[1, 1]]), [[1, 1]]);
+// Routes and search.
+assert.deepEqual(parseRoute('#jobs/job/a%2Fb'), {page: 'jobs', panel: {kind: 'job', id: 'a/b'}});
+assert.deepEqual(parseRoute('#nope'), {page: 'network', panel: null});
+assert.deepEqual(parseRoute(''), {page: 'network', panel: null});
+assert.equal(routeHash('network', {kind: 'node', id: 'a b'}), '#network/node/a%20b');
+assert.equal(routeHash('models', null), '#models');
+const found = searchItems({world: {devices: [{node_id: 'n1', name: 'Gigabyte'}, {node_id: 'n2', name: 'LAPTOP'}]},
+  models: [{model_id: 'gemma4:latest'}, {model_id: 'gemma4:latest'}]}, [{graph_id: 'big-job', status: 'running'}], 'g');
+assert.deepEqual(found.map(i => i.label), ['gemma4:latest', 'Gigabyte', 'big-job']);
+assert.deepEqual(searchItems({}, [], ' '), []);
 const graphs = [
   {graph_id: 'two-pc', status: 'running', parts: [
     {part_id: 'a', node_id: 'b', placed_on: 'b', status: 'succeeded', depends_on: []},

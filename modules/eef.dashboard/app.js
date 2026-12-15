@@ -114,7 +114,8 @@ function roleText(status) {
 
 // Recent samples kept by the page: {node_id: {cpu: [[ms, 0..100]], ram: [...]}}.
 // Nothing is stored; a reload starts empty.
-const HISTORY_POINTS = 180;
+const HISTORY_POINTS = 300;
+const HISTORY_SPAN_MS = 10 * 60 * 1000;
 function remember(history, status, now) {
   for (const device of status?.world?.devices ?? []) {
     if (!device.connected) continue;
@@ -134,14 +135,41 @@ function remember(history, status, now) {
 
 // An SVG path for samples [[ms, 0..100]] drawn into width × height,
 // the newest at the right edge and `span` ms across.
-function linePath(samples, width, height, now, span) {
+// A time gap longer than `gap` (the page was closed, the PC was offline)
+// breaks the line rather than drawing across it.
+function linePath(samples, width, height, now, span, gap = 15000) {
   const points = (samples ?? []).filter(([ms]) => now - ms <= span);
   if (points.length === 0) return '';
   return points.map(([ms, value], index) => {
     const x = width - ((now - ms) / span) * width;
     const y = height - (Math.max(0, Math.min(100, value)) / 100) * height;
-    return `${index === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`;
+    const jump = index === 0 || ms - points[index - 1][0] > gap;
+    return `${jump ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`;
   }).join(' ');
+}
+
+// Drop samples older than the span, and PCs with none left.
+function trimHistory(history, now, span = HISTORY_SPAN_MS) {
+  const out = {};
+  for (const [id, keys] of Object.entries(history ?? {})) {
+    const kept = {};
+    for (const [key, samples] of Object.entries(keys ?? {})) {
+      if (!Array.isArray(samples)) continue;
+      const fresh = samples.filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && now - p[0] <= span && p[0] <= now);
+      if (fresh.length) kept[key] = fresh.slice(-HISTORY_POINTS);
+    }
+    if (Object.keys(kept).length) out[id] = {cpu: [], ram: [], ...kept};
+  }
+  return out;
+}
+
+// The coordinator's history first; this browser's samples fill the times
+// the coordinator has nothing for.
+function mergeSeries(server, local, step = 5000) {
+  const kept = [...(server ?? [])];
+  const near = ms => kept.some(([at]) => Math.abs(at - ms) < step);
+  const merged = kept.concat((local ?? []).filter(([ms]) => !near(ms)));
+  return merged.sort((a, b) => a[0] - b[0]);
 }
 
 // Tiles across the top of the overview.
@@ -251,6 +279,37 @@ function modelsByNode(status) {
   }
   return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
+// Routes: #<page>, plus /node/<id> or /job/<id> when a panel is open, so
+// Back closes the panel and a link opens straight to it.
+const PAGE_IDS = ['network', 'nodes', 'jobs', 'models', 'notifications', 'modules', 'settings'];
+function parseRoute(hash) {
+  const [page, kind, ...rest] = String(hash ?? '').replace(/^#\/?/, '').split('/');
+  const id = rest.length ? decodeURIComponent(rest.join('/')) : '';
+  return {page: PAGE_IDS.includes(page) ? page : 'network',
+    panel: ['node', 'job'].includes(kind) && id ? {kind, id} : null};
+}
+function routeHash(page, panel) {
+  return `#${page}${panel ? `/${panel.kind}/${encodeURIComponent(panel.id)}` : ''}`;
+}
+
+// Quick search over PCs, jobs and models: best matches first (name starts
+// with the text, then contains it), at most `limit`.
+function searchItems(status, graphs, text, limit = 6) {
+  const q = String(text ?? '').trim().toLowerCase();
+  if (!q) return [];
+  const items = [
+    ...(status?.world?.devices ?? []).map(d => ({kind: 'node', id: d.node_id, label: d.name || d.node_id, hint: 'PC'})),
+    ...(graphs ?? []).map(g => ({kind: 'job', id: g.graph_id, label: g.graph_id, hint: String(g.status ?? '').replaceAll('_', ' ')})),
+    ...(status?.models ?? []).map(m => ({kind: 'model', id: m.model_id, label: m.model_id, hint: 'model'})),
+  ];
+  const seen = new Set();
+  return items
+    .map(item => ({item, at: item.label.toLowerCase().indexOf(q)}))
+    .filter(({item, at}) => at >= 0 && !seen.has(`${item.kind}:${item.id}`) && seen.add(`${item.kind}:${item.id}`))
+    .sort((a, b) => (a.at !== 0) - (b.at !== 0) || a.item.label.localeCompare(b.item.label))
+    .slice(0, limit)
+    .map(({item}) => item);
+}
 // view:end
 
 // ---- page --------------------------------------------------------------
@@ -291,6 +350,7 @@ function markProgress(t) {
     return x * x * (3 - 2 * x);
   });
 }
+// A mark whose draw-in is driven from outside: paint(t) for t in 0..1.
 function logo(width) {
   const mark = svg('svg', {viewBox: '0 80 256 90', width, height: width * 90 / 256, class: 'mark', 'aria-hidden': 'true'});
   const pieces = MARK.map(pair => pair.map(d => {
@@ -304,17 +364,52 @@ function logo(width) {
       path.style.visibility = f > 0 ? 'visible' : 'hidden';
     }
   });
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { paint(1); return mark; }
-  paint(0);
+  return {mark, paint};
+}
+
+// The first load of a visit opens like an eef notice (crates/tray/src/
+// overlay.rs): the mark draws in large in the middle (1 s), waits 0.25 s,
+// then shrinks into its place in the sidebar (0.4 s, in-out cubic) while
+// the page fades in (0.45 s). Later loads in the same visit show it in place.
+const INTRO = {build: 1000, pause: 250, move: 400, fade: 450};
+const INTRO_KEY = 'eef.intro-played';
+const easeInOut = x => x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2;
+const smooth = x => x * x * (3 - 2 * x);
+const clamp01 = x => Math.max(0, Math.min(1, x));
+function intro(small) {
+  const shell = $('shell');
+  let played = false;
+  try { played = Boolean(sessionStorage.getItem(INTRO_KEY)); sessionStorage.setItem(INTRO_KEY, '1'); } catch { /* no storage: play */ }
+  if (played || matchMedia('(prefers-reduced-motion: reduce)').matches) { small.paint(1); return; }
+  const big = logo(Math.min(560, innerWidth * 0.5));
+  const layer = $('intro');
+  layer.append(big.mark);
+  layer.hidden = false;
+  small.mark.style.visibility = 'hidden';
+  shell.style.setProperty('--fade', '0');
+  big.paint(0);
+  const from = big.mark.getBoundingClientRect();
   let began = null;
   const step = now => {
     began ??= now;
-    const t = Math.min(1, (now - began) / MARK_MS);
-    paint(t);
-    if (t < 1) requestAnimationFrame(step);
+    const elapsed = now - began;
+    big.paint(clamp01(elapsed / INTRO.build));
+    const moved = easeInOut(clamp01((elapsed - INTRO.build - INTRO.pause) / INTRO.move));
+    const to = small.mark.getBoundingClientRect();
+    const scale = 1 + (to.width / from.width - 1) * moved;
+    const dx = (to.left + to.width / 2 - (from.left + from.width / 2)) * moved;
+    const dy = (to.top + to.height / 2 - (from.top + from.height / 2)) * moved;
+    big.mark.style.transform = `translate(${dx}px, ${dy}px) scale(${scale})`;
+    const fadeStart = INTRO.build + INTRO.pause + INTRO.move - 50;
+    shell.style.setProperty('--fade', String(smooth(clamp01((elapsed - fadeStart) / INTRO.fade))));
+    if (elapsed < fadeStart + INTRO.fade) { requestAnimationFrame(step); return; }
+    small.paint(1);
+    small.mark.style.visibility = '';
+    layer.replaceChildren();
+    layer.hidden = true;
+    shell.style.removeProperty('--fade');
   };
   requestAnimationFrame(step);
-  return mark;
 }
 
 const state = {
@@ -324,11 +419,23 @@ const state = {
 const names = () => Object.fromEntries((state.status?.world?.devices ?? []).map(d => [d.node_id, d.name || d.node_id]));
 const trustOf = id => (state.trust?.nodes ?? []).find(n => n.node_id === id) ?? {};
 const deviceOf = id => (state.status?.world?.devices ?? []).find(d => d.node_id === id);
-// Coordinator history first; the page's own samples when the coordinator keeps none.
-const series = (id, key) => {
-  const kept = historySeries(trustOf(id).history, key === 'cpu' ? 1 : key === 'ram' ? 2 : 3);
-  return kept.length ? kept : state.history[id]?.[key] ?? [];
-};
+// Coordinator history first; this browser's cached samples fill the rest.
+const series = (id, key) => mergeSeries(
+  historySeries(trustOf(id).history, key === 'cpu' ? 1 : key === 'ram' ? 2 : 3), state.history[id]?.[key]);
+// Chart history survives reloads: kept in this browser for 10 minutes.
+const HISTORY_KEY = 'eef.history.v1';
+function loadHistory() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? 'null');
+    return saved?.version === 1 ? trimHistory(saved.nodes, Date.now()) : {};
+  } catch { return {}; }
+}
+function saveHistory() {
+  try {
+    state.history = trimHistory(state.history, Date.now());
+    localStorage.setItem(HISTORY_KEY, JSON.stringify({version: 1, nodes: state.history}));
+  } catch { /* storage full or blocked: charts still work for this visit */ }
+}
 
 async function get(path) {
   const response = await fetch(path, {headers: {Accept: 'application/json'}});
@@ -371,19 +478,29 @@ function chartSvg(lines, {width = 560, height = 120, span = 10 * 60 * 1000} = {}
 }
 
 // ---- side panel --------------------------------------------------------
+// Opening or closing a panel changes the address, so Back closes it.
 function openPanel(kind, id) {
-  state.panel = {kind, id};
-  renderPanel();
+  location.hash = routeHash(state.page, {kind, id});
 }
+function closePanel() {
+  location.hash = routeHash(state.page, null);
+}
+const panelLink = (kind, id, text) => {
+  const a = element('a', 'jump', text);
+  a.href = routeHash(state.page, {kind, id});
+  return a;
+};
 function renderPanel() {
   const panel = $('panel');
   if (!state.panel) { panel.classList.remove('open'); panel.replaceChildren(); return; }
-  const close = element('button', 'close', '×');
-  close.setAttribute('aria-label', 'Close');
-  close.addEventListener('click', () => { state.panel = null; renderPanel(); });
+  const scroll = panel.scrollTop;
+  const close = element('button', 'close', 'close  esc');
+  close.setAttribute('aria-label', 'Close details');
+  close.addEventListener('click', closePanel);
   const body = state.panel.kind === 'node' ? nodePanel(state.panel.id) : jobPanel(state.panel.id);
   panel.replaceChildren(close, ...body);
   panel.classList.add('open');
+  panel.scrollTop = scroll;
 }
 
 function nodePanel(id) {
@@ -427,9 +544,12 @@ function nodePanel(id) {
   }
   out.push(element('h3', '', 'details'));
   for (const [label, value] of card?.rows ?? []) if (!['CPU', 'RAM'].includes(label)) out.push(line(label.toLowerCase(), value));
-  const running = state.graphs.filter(g => g.status === 'running').flatMap(g => (g.parts ?? [])
-    .filter(p => p.status === 'running' && (p.placed_on || p.node_id) === id).map(p => `${g.graph_id} / ${p.part_id}`));
-  out.push(line('running', running.length ? running.join(', ') : 'nothing'));
+  const running = state.graphs.filter(g => g.status === 'running' && (g.parts ?? [])
+    .some(p => p.status === 'running' && (p.placed_on || p.node_id) === id));
+  const jobs = element('span', 'v links');
+  if (!running.length) jobs.append('nothing');
+  for (const g of running) jobs.append(panelLink('job', g.graph_id, g.graph_id));
+  out.push(line('running', jobs));
   const models = modelsByNode(state.status).find(g => g.node_id === id)?.models ?? [];
   out.push(line('models', models.length ? models.map(m => m.id).join(', ') : 'none advertised'));
   return out;
@@ -452,7 +572,8 @@ function jobPanel(id) {
   const lanes = element('div', 'lanes');
   for (const lane of layout.lanes) {
     const row = element('div', 'lane');
-    row.append(element('span', 'lane-name', lane.name));
+    const nodeId = Object.entries(names()).find(([, name]) => name === lane.name)?.[0];
+    row.append(nodeId ? panelLink('node', nodeId, lane.name) : element('span', 'lane-name', lane.name));
     const track = element('div', 'track');
     track.style.setProperty('--columns', Math.max(1, layout.columns));
     for (const part of lane.parts) {
@@ -474,61 +595,148 @@ function jobPanel(id) {
 // ---- pages -------------------------------------------------------------
 // Home: the network itself. Each PC is a lens with its CPU (outer) and
 // memory (inner) as arcs; running parts travel along the links.
+// Home: the network itself. Each PC is a lens with its CPU (outer) and
+// memory (inner) as arcs; running parts travel along the links. Built once
+// and then updated in place, so hover, focus and moving dots are never reset.
+let mapView = null;
+const HINT_KEY = 'eef.map-hint-seen';
+function mapShape() {
+  const devices = state.status?.world?.devices ?? [];
+  return `${state.status?.coordinator?.pc ?? ''}|${devices.map(d => d.node_id).join(',')}`;
+}
 function networkPage() {
+  if (mapView && mapView.shape === mapShape()) { updateMap(); return mapView.page; }
   const page = element('section', 'map-page');
   const width = 1000, height = 600;
   const devices = state.status?.world?.devices ?? [];
   const {hub, spots} = mapLayout(devices, state.status?.coordinator?.pc, width, height);
   const plot = svg('svg', {viewBox: `0 0 ${width} ${height}`, class: 'map'});
-  const links = Object.fromEntries((state.trust?.nodes ?? []).map(n => [n.node_id, n.link]));
-  const running = state.graphs.filter(g => g.status === 'running').flatMap(g => (g.parts ?? []).filter(p => p.status === 'running'));
+  const wires = svg('g'), dots = svg('g'), pcs = svg('g');
+  plot.append(wires, dots, pcs);
+  const view = {shape: mapShape(), page, wires: new Map(), pcs: new Map(), dots, dotKey: ''};
   for (const spot of spots) {
-    const d = spot.device, link = links[d.node_id];
-    const grade = d.connected ? (link?.grade ?? 'unmeasured') : 'down';
+    const id = spot.device.node_id;
     const path = `M${hub.x} ${hub.y} L${spot.x.toFixed(1)} ${spot.y.toFixed(1)}`;
-    plot.append(svg('path', {d: path, class: `wire ${grade}`}));
-    const mx = (hub.x + spot.x) / 2, my = (hub.y + spot.y) / 2;
-    plot.append(svgText({x: mx, y: my - 12, class: 'wire-label'},
-      !d.connected ? 'offline' : link ? `${link.rtt_ms?.toFixed?.(0) ?? '?'} ms  ±${link.jitter_ms?.toFixed?.(0) ?? '?'}  ${link.loss_percent ?? 0}% lost` : 'link not measured'));
-    for (const [index] of running.filter(p => (p.placed_on || p.node_id) === d.node_id).entries()) {
-      const dot = svg('circle', {r: 4, class: 'work'});
-      dot.append(svg('animateMotion', {dur: '1.6s', repeatCount: 'indefinite', path, begin: `${index * 0.4}s`}));
-      plot.append(dot);
-    }
+    const group = svg('g', {class: 'link', tabindex: '0', role: 'button'});
+    const hit = svg('path', {d: path, class: 'wire-hit'});
+    const wire = svg('path', {d: path, class: 'wire'});
+    const label = svgText({x: (hub.x + spot.x) / 2, y: (hub.y + spot.y) / 2 - 12, class: 'wire-label'}, '');
+    group.append(hit, wire, label);
+    group.addEventListener('click', () => openPanel('node', id));
+    group.addEventListener('keydown', e => { if (e.key === 'Enter') openPanel('node', id); });
+    wires.append(group);
+    view.wires.set(id, {wire, label, path});
   }
   const pc = (spot, isHub) => {
     const d = spot.device;
-    const g = svg('g', {class: `pc${d?.connected === false ? ' down' : ''}${trustOf(d?.node_id).busy ? ' busy' : ''}${isHub ? ' hub' : ''}`,
-      transform: `translate(${spot.x.toFixed(1)} ${spot.y.toFixed(1)})`, tabindex: '0', role: 'button'});
-    const cpu = percent(d?.telemetry?.cpu);
-    const t = d?.telemetry ?? {};
-    const ram = t.ram_total_bytes ? Math.round((t.ram_used_bytes / t.ram_total_bytes) * 100) : null;
-    g.append(svg('circle', {r: 58, class: 'hit'}));
-    for (const [r, value, cls] of [[46, cpu, 'arc-cpu'], [40, ram, 'arc-ram']]) {
+    const g = svg('g', {class: 'pc', transform: `translate(${spot.x.toFixed(1)} ${spot.y.toFixed(1)})`, tabindex: '0', role: 'button'});
+    g.append(svg('circle', {r: 62, class: 'hit'}), svg('circle', {r: 52, class: 'halo'}));
+    const arcs = {};
+    for (const [r, cls] of [[46, 'arc-cpu'], [40, 'arc-ram']]) {
       g.append(svg('circle', {r, class: 'track'}));
-      if (value !== null) g.append(svg('circle', {r, class: cls, pathLength: 100, 'stroke-dasharray': `${value} 100`, transform: 'rotate(-90)'}));
+      arcs[cls] = svg('circle', {r, class: cls, pathLength: 100, 'stroke-dasharray': '0 100', transform: 'rotate(-90)'});
+      g.append(arcs[cls]);
     }
     g.append(svg('circle', {r: 30, class: 'lens'}));
     if (isHub) g.append(svg('circle', {r: 24, class: 'lens inner'}));
-    g.append(svgText({y: 6, class: 'big'}, cpu === null ? '–' : `${cpu}`));
-    g.append(svgText({y: 82, class: 'name'}, d?.name ?? state.status?.coordinator?.pc ?? 'coordinator'));
-    g.append(svgText({y: 100, class: 'detail'}, [isHub ? 'coordinator' : null, d?.connected === false ? 'offline' : `cpu ${cpu ?? '–'}  ram ${ram ?? '–'}`].filter(Boolean).join(' · ')));
+    const big = svgText({y: 6, class: 'big'}, '–');
+    const name = svgText({y: 82, class: 'name'}, d?.name ?? state.status?.coordinator?.pc ?? 'coordinator');
+    const detail = svgText({y: 100, class: 'detail'}, '');
+    g.append(big, name, detail);
     if (d) {
-      const open = () => openPanel('node', d.node_id);
-      g.addEventListener('click', open);
-      g.addEventListener('keydown', e => { if (e.key === 'Enter') open(); });
+      g.setAttribute('aria-label', `${d.name || d.node_id}: open details`);
+      g.addEventListener('click', () => openPanel('node', d.node_id));
+      g.addEventListener('keydown', e => { if (e.key === 'Enter') openPanel('node', d.node_id); });
     }
-    return g;
+    pcs.append(g);
+    view.pcs.set(d?.node_id ?? '', {g, arcs, big, detail, isHub, id: d?.node_id});
   };
-  plot.append(pc(hub, true));
-  for (const spot of spots) plot.append(pc(spot, false));
+  pc(hub, true);
+  for (const spot of spots) pc(spot, false);
+  const stage = element('div', 'stage');
+  const hint = element('p', 'hint', 'Click a PC or a link for details. Keys 1–7 switch pages, / searches.');
+  if (localStorage.getItem(HINT_KEY)) hint.hidden = true;
+  stage.append(plot, hint);
+  const side = element('aside', 'map-list');
   const foot = element('p', 'map-foot');
-  const online = devices.filter(d => d.connected).length;
-  foot.append(num(`${online}/${devices.length}`), ' PCs online   ', num(`${running.length}`), ' parts running   ',
-    element('span', 'dim', 'outer arc cpu · inner arc memory · click a PC'));
-  page.append(plot, foot);
+  page.append(stage, side, foot);
+  view.side = side;
+  view.foot = foot;
+  view.hint = hint;
+  mapView = view;
+  updateMap();
   if (!devices.length) page.append(element('p', 'dim', 'No eef node has connected yet. Pair one with eef invite.'));
   return page;
+}
+function updateMap() {
+  const view = mapView;
+  const devices = state.status?.world?.devices ?? [];
+  const links = Object.fromEntries((state.trust?.nodes ?? []).map(n => [n.node_id, n.link]));
+  const running = state.graphs.filter(g => g.status === 'running')
+    .flatMap(g => (g.parts ?? []).filter(p => p.status === 'running').map(p => ({graph: g.graph_id, part: p.part_id, node: p.placed_on || p.node_id})));
+  for (const d of devices) {
+    const wire = view.wires.get(d.node_id);
+    if (wire) {
+      const link = links[d.node_id];
+      wire.wire.setAttribute('class', `wire ${d.connected ? (link?.grade ?? 'unmeasured') : 'down'}`);
+      wire.label.textContent = !d.connected ? 'offline' : link
+        ? `${link.rtt_ms?.toFixed?.(0) ?? '?'} ms  ±${link.jitter_ms?.toFixed?.(0) ?? '?'}  ${link.loss_percent ?? 0}% lost` : 'link not measured';
+    }
+  }
+  for (const item of view.pcs.values()) {
+    const d = item.id ? deviceOf(item.id) : null;
+    const t = d?.telemetry ?? {};
+    const cpu = percent(t.cpu);
+    const ram = t.ram_total_bytes ? Math.round((t.ram_used_bytes / t.ram_total_bytes) * 100) : null;
+    item.arcs['arc-cpu'].setAttribute('stroke-dasharray', `${cpu ?? 0} 100`);
+    item.arcs['arc-ram'].setAttribute('stroke-dasharray', `${ram ?? 0} 100`);
+    item.big.textContent = cpu === null ? '–' : `${cpu}`;
+    item.detail.textContent = [item.isHub ? 'coordinator' : null, d?.connected === false ? 'offline' : `cpu ${cpu ?? '–'}  ram ${ram ?? '–'}`].filter(Boolean).join(' · ');
+    const selected = state.panel?.kind === 'node' && state.panel.id === item.id;
+    item.g.setAttribute('class', `pc${d?.connected === false ? ' down' : ''}${trustOf(item.id).busy ? ' busy' : ''}${item.isHub ? ' hub' : ''}${selected ? ' selected' : ''}`);
+  }
+  // Moving dots are re-made only when the running parts change, so they
+  // keep moving smoothly between refreshes.
+  const key = running.map(r => `${r.graph}/${r.part}@${r.node}`).join(',');
+  if (key !== view.dotKey) {
+    view.dotKey = key;
+    const dots = [];
+    const perNode = {};
+    for (const r of running) {
+      const wire = view.wires.get(r.node);
+      if (!wire) continue;
+      const index = (perNode[r.node] = (perNode[r.node] ?? -1) + 1);
+      const dot = svg('circle', {r: 4, class: 'work'});
+      dot.append(svg('animateMotion', {dur: '1.6s', repeatCount: 'indefinite', path: wire.path, begin: `${index * 0.4}s`}));
+      dots.push(dot);
+    }
+    view.dots.replaceChildren(...dots);
+  }
+  // The list beside the map: the same PCs and jobs, to pick from.
+  const side = [element('h3', '', 'PCs')];
+  for (const d of devices) {
+    const cpu = percent(d.telemetry?.cpu);
+    const row = element('a', `pick${state.panel?.kind === 'node' && state.panel.id === d.node_id ? ' on' : ''}${d.connected ? '' : ' off'}`);
+    row.href = routeHash('network', {kind: 'node', id: d.node_id});
+    row.append(element('span', '', d.name || d.node_id), num(d.connected ? `${cpu ?? '–'}%` : 'offline'));
+    side.push(row);
+  }
+  side.push(element('h3', '', 'jobs'));
+  const recent = [...state.graphs].reverse().slice(0, 6);
+  if (!recent.length) side.push(element('p', 'dim small', 'none yet'));
+  for (const g of recent) {
+    const row = element('a', `pick${state.panel?.kind === 'job' && state.panel.id === g.graph_id ? ' on' : ''}`);
+    row.href = routeHash('network', {kind: 'job', id: g.graph_id});
+    row.append(element('span', '', g.graph_id), element('span', `status ${g.status}`, String(g.status).replaceAll('_', ' ')));
+    side.push(row);
+  }
+  const all = element('a', 'more', 'all jobs →');
+  all.href = '#jobs';
+  side.push(all);
+  view.side.replaceChildren(...side);
+  const online = devices.filter(d => d.connected).length;
+  view.foot.replaceChildren(num(`${online}/${devices.length}`), ' PCs online   ', num(`${running.length}`), ' parts running   ',
+    element('span', 'dim', 'outer arc cpu · inner arc memory'));
 }
 
 function nodesPage() {
@@ -716,25 +924,70 @@ function settingsPage() {
   return page;
 }
 
-const PAGES = {network: ['network', networkPage], nodes: ['eef nodes', nodesPage], jobs: ['jobs', jobsPage],
-  models: ['models', modelsPage], notifications: ['notices', notificationsPage],
-  modules: ['modules', modulesPage], settings: ['settings', settingsPage]};
+// Each page: label, group, icon (monoline paths in a 24-unit box), builder.
+const ICONS = {
+  network: ['M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0', 'M5 5m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M19 19m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M19 5m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M6.5 6.5L9.8 9.8M14.2 14.2L17.5 17.5M14.2 9.8L17.5 6.5'],
+  nodes: ['M3 5h18v11H3z', 'M8 20h8M12 16v4'],
+  jobs: ['M4 6h10M4 12h16M4 18h7', 'M17 4l3 2-3 2'],
+  models: ['M12 3l8 4.5v9L12 21l-8-4.5v-9z', 'M12 12l8-4.5M12 12v9M12 12L4 7.5'],
+  notifications: ['M6 16V11a6 6 0 0 1 12 0v5l2 2H4z', 'M10 20a2 2 0 0 0 4 0'],
+  modules: ['M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4z', 'M16.5 13v7M13 16.5h7'],
+  settings: ['M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0', 'M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1'],
+};
+const PAGES = {
+  network: ['network', 'your network', networkPage], nodes: ['eef nodes', 'your network', nodesPage],
+  jobs: ['jobs', 'work', jobsPage], models: ['models', 'work', modelsPage],
+  notifications: ['notices', 'setup', notificationsPage], modules: ['modules', 'setup', modulesPage],
+  settings: ['settings', 'setup', settingsPage],
+};
+function icon(name) {
+  const box = svg('svg', {viewBox: '0 0 24 24', class: 'icon', 'aria-hidden': 'true'});
+  for (const d of ICONS[name]) box.append(svg('path', {d}));
+  return box;
+}
 
 // Pages with forms are built once (again when the first data arrives), so
 // typing is never lost; the others follow every refresh.
 const LIVE = new Set(['network', 'nodes', 'jobs', 'models', 'modules']);
 let builtPage = null, builtWithData = false;
 function render(force = true) {
-  const page = PAGES[state.page] ? state.page : 'network';
-  for (const link of document.querySelectorAll('nav a')) link.classList.toggle('on', link.dataset.page === page);
+  const page = state.page;
+  for (const link of document.querySelectorAll('#nav a')) {
+    const on = link.dataset.page === page;
+    link.classList.toggle('on', on);
+    if (on) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+  }
   $('role').textContent = state.status ? roleText(state.status) : 'connecting…';
-  if (!force && builtPage === page && !LIVE.has(page) && builtWithData) { if (state.panel) renderPanel(); return; }
+  $('page-title').textContent = PAGES[page][0];
+  if (!force && builtPage === page && !LIVE.has(page) && builtWithData) { renderPanel(); return; }
   builtWithData = Boolean(state.status);
-  const view = PAGES[page][1]();
+  const view = PAGES[page][2]();
   if (builtPage !== page) view.classList.add('enter');
   builtPage = page;
-  $('view').replaceChildren(view);
-  if (state.panel) renderPanel();
+  if ($('view').firstChild !== view) $('view').replaceChildren(view);
+  renderPanel();
+}
+
+function searchBox() {
+  const input = $('search');
+  const list = $('results');
+  let items = [];
+  const show = () => {
+    items = searchItems(state.status, state.graphs, input.value);
+    list.replaceChildren(...items.map((item, i) => {
+      const a = element('a', `result${i === 0 ? ' first' : ''}`);
+      a.href = item.kind === 'model' ? '#models' : routeHash(state.page, item);
+      a.append(element('span', '', item.label), element('span', 'dim', item.hint));
+      a.addEventListener('click', () => { input.value = ''; show(); input.blur(); });
+      return a;
+    }));
+    list.hidden = !items.length;
+  };
+  input.addEventListener('input', show);
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && items[0]) { list.firstChild.click(); location.hash = list.firstChild.getAttribute('href'); }
+    if (e.key === 'Escape') { input.value = ''; show(); input.blur(); e.stopPropagation(); }
+  });
 }
 
 // ---- refresh -----------------------------------------------------------
@@ -753,6 +1006,7 @@ async function refresh() {
     if (graphs) state.graphs = graphs.graphs ?? [];
     if (ui) state.ui = ui;
     remember(state.history, status, Date.now());
+    saveHistory();
     state.link = {last_ok_ms: Date.now(), failures: 0, since_ms: null};
     $('conn').className = 'conn ok';
     $('conn').textContent = 'live';
@@ -770,17 +1024,40 @@ function schedule() {
 }
 
 function start() {
-  $('brand').prepend(logo(54));
+  const mark = logo(150);
+  $('brand').append(mark.mark);
+  intro(mark);
   const nav = $('nav');
-  for (const [id, [label]] of Object.entries(PAGES)) {
-    const a = element('a', '', label);
+  let group = null, index = 0;
+  for (const [id, [label, section]] of Object.entries(PAGES)) {
+    index += 1;
+    if (section !== group) { group = section; nav.append(element('p', 'group', section)); }
+    const a = element('a');
     a.href = `#${id}`;
     a.dataset.page = id;
+    a.append(icon(id), element('span', '', label), element('kbd', '', String(index)));
     nav.append(a);
   }
-  const route = () => { state.page = location.hash.slice(1) || 'network'; render(true); };
+  searchBox();
+  const route = () => {
+    const {page, panel} = parseRoute(location.hash);
+    const pageChanged = page !== state.page;
+    state.page = page;
+    state.panel = panel;
+    if (panel && mapView?.hint && !mapView.hint.hidden) { mapView.hint.hidden = true; localStorage.setItem(HINT_KEY, '1'); }
+    render(pageChanged);
+  };
   addEventListener('hashchange', route);
-  addEventListener('keydown', e => { if (e.key === 'Escape' && state.panel) { state.panel = null; renderPanel(); } });
+  addEventListener('keydown', e => {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? '');
+    if (e.key === 'Escape' && state.panel) { closePanel(); return; }
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === '/') { e.preventDefault(); $('search').focus(); return; }
+    const page = Object.keys(PAGES)[Number(e.key) - 1];
+    if (page) location.hash = `#${page}`;
+  });
+  state.history = loadHistory();
+  state.page = null;
   route();
   document.addEventListener('visibilitychange', schedule);
   schedule();

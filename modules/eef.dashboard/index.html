@@ -8,15 +8,30 @@
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<header>
-  <a id="brand" class="brand" href="#network" aria-label="eef network"></a>
-  <nav id="nav" aria-label="Pages"></nav>
-  <span id="conn" class="conn">connecting</span>
-</header>
-<p id="role" class="role">connecting…</p>
-<main id="view"></main>
+<div id="shell" class="shell">
+  <aside class="sidebar">
+    <a id="brand" class="brand" href="#network" aria-label="eef network"></a>
+    <div class="find">
+      <input id="search" type="search" placeholder="find a PC, job or model" aria-label="Find a PC, job or model" autocomplete="off">
+      <kbd>/</kbd>
+      <div id="results" class="results" hidden></div>
+    </div>
+    <nav id="nav" aria-label="Pages"></nav>
+    <div class="side-foot">
+      <span id="conn" class="conn">connecting</span>
+      <a href="/app/recovery">built-in page</a>
+    </div>
+  </aside>
+  <div class="main">
+    <header>
+      <h1 id="page-title">network</h1>
+      <p id="role" class="role">connecting…</p>
+    </header>
+    <main id="view"></main>
+  </div>
+</div>
 <aside id="panel" class="panel" aria-live="polite"></aside>
-<footer><a href="/app/recovery">built-in page</a></footer>
+<div id="intro" class="intro" hidden></div>
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 </body>
 </html>
