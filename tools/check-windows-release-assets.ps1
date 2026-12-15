@@ -7,17 +7,19 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $names = @('eef-installer.exe', 'eefn-installer.exe')
+# Module archives released beside the installers (eef.python-<version>-module.zip).
+$names += @(Get-ChildItem -LiteralPath $ReleaseDir -File -Filter 'eef.*-module.zip' | Sort-Object Name | ForEach-Object Name)
 $githubRelease = $null
 if ($GitHubReleaseJson) {
     $githubRelease = Get-Content -LiteralPath $GitHubReleaseJson -Raw | ConvertFrom-Json
     if (@($githubRelease.assets).Count -ne $names.Count) {
-        throw 'The GitHub release must contain exactly two installer assets'
+        throw 'The GitHub release must contain exactly the two installers and the module archives'
     }
 }
 
 $verified = @(foreach ($name in $names) {
     $artifact = Get-Item -LiteralPath (Join-Path $ReleaseDir $name)
-    if ($artifact.PSIsContainer) { throw "Expected an installer file: $name" }
+    if ($artifact.PSIsContainer) { throw "Expected a release file: $name" }
     $sha256 = (Get-FileHash -LiteralPath $artifact.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     $reportPath = Join-Path $ScanReportDir "$name.scan.json"
     $scan = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json

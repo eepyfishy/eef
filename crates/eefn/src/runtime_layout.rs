@@ -59,6 +59,11 @@ impl RuntimeLayout {
         }
     }
 
+    /// Module archive pins shipped beside the selected executable.
+    pub fn module_pins(&self) -> PathBuf {
+        self.bundle.join("module-pins.json")
+    }
+
     /// Read-only module templates shipped beside the selected executable.
     pub fn bundled_modules(&self) -> PathBuf {
         self.bundle.join("modules")

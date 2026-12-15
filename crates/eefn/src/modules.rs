@@ -391,13 +391,58 @@ pub enum Action {
     /// given; its files go under `modules/<id>/<version>/` beside the config.
     Install {
         archive: PathBuf,
-        /// The archive's expected SHA-256, from its release notes.
+        /// The archive's expected SHA-256, from its release notes. Leave it
+        /// out for a module this eef node's installer pins in module-pins.json.
         #[arg(long)]
-        sha256: String,
+        sha256: Option<String>,
     },
 }
 
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
+const PINS_SCHEMA: u32 = 1;
+
+/// One pinned module archive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pin {
+    pub version: String,
+    pub sha256: String,
+}
+
+/// `module-pins.json`, shipped by the eef node installer beside eefn.exe and
+/// covered by its installed-file hash inventory. It names the module archives
+/// released with this eef version. Modules never write there. It stops a
+/// mismatched or altered archive, not code already running as this Windows
+/// user, which could change it like any installed file; a signed release
+/// manifest replaces it once release signing exists.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pins {
+    pub schema_version: u32,
+    pub modules: BTreeMap<String, Pin>,
+}
+impl Pins {
+    /// The pins of the running eef node's installed package; none when absent
+    /// or unreadable (then only an owner-given SHA-256 installs a module).
+    pub fn current() -> Self {
+        crate::runtime_layout::RuntimeLayout::current()
+            .ok()
+            .and_then(|layout| Self::load(&layout.module_pins()).ok())
+            .unwrap_or_default()
+    }
+    pub fn load(path: &Path) -> Result<Self> {
+        let pins: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+        if pins.schema_version != PINS_SCHEMA {
+            bail!("module pins version is not supported")
+        }
+        Ok(pins)
+    }
+    fn matching(&self, sha256: &str) -> Option<(&String, &Pin)> {
+        self.modules
+            .iter()
+            .find(|(_, pin)| pin.sha256.eq_ignore_ascii_case(sha256))
+    }
+}
 
 /// Where installed module files live: `modules/` beside the eef node's config.
 pub fn files_dir(config: &Path) -> PathBuf {
@@ -429,11 +474,15 @@ fn install(
     state: &mut State,
     manifests: &BTreeMap<String, Manifest>,
     archive: &Path,
-    sha256: &str,
+    sha256: Option<&str>,
+    pins: &Pins,
 ) -> Result<(String, String)> {
     use sha2::Digest;
-    let expected = sha256.trim().to_ascii_lowercase();
-    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let given = sha256.map(|s| s.trim().to_ascii_lowercase());
+    if given
+        .as_ref()
+        .is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
         bail!("give the archive's SHA-256 as 64 hexadecimal characters")
     }
     let size = std::fs::metadata(archive)
@@ -443,8 +492,16 @@ fn install(
         bail!("module archive is larger than 512 MiB")
     }
     let bytes = std::fs::read(archive).context("module archive could not be read")?;
-    if format!("{:x}", sha2::Sha256::digest(&bytes)) != expected {
-        bail!("module archive does not match the given SHA-256; nothing was installed")
+    let actual = format!("{:x}", sha2::Sha256::digest(&bytes));
+    let pinned = pins.matching(&actual);
+    match &given {
+        Some(given) if *given != actual => {
+            bail!("module archive does not match the given SHA-256; nothing was installed")
+        }
+        None if pinned.is_none() => bail!(
+            "this archive is not one released with this eef node; give its SHA-256 with --sha256 to install it anyway"
+        ),
+        _ => {}
     }
     if !bytes.starts_with(b"PK\x03\x04") {
         bail!("module archive is not a .zip file")
@@ -462,6 +519,13 @@ fn install(
     )
     .context("module.json is not in a known shape")?;
     manifest.validate()?;
+    if given.is_none() {
+        if let Some((id, pin)) = pinned {
+            if *id != manifest.id || pin.version != manifest.version {
+                bail!("module archive does not contain the pinned module; nothing was installed")
+            }
+        }
+    }
     let known = manifests
         .get(&manifest.id)
         .with_context(|| format!("this eef node does not know module {}", manifest.id))?;
@@ -512,7 +576,14 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
         if origin != Origin::Local {
             bail!("modules are installed only by the person at this PC")
         }
-        install(config, &mut state, &manifests, archive, sha256)?;
+        install(
+            config,
+            &mut state,
+            &manifests,
+            archive,
+            sha256.as_deref(),
+            &Pins::current(),
+        )?;
         state.save(&path)?;
         changed = true;
     }
@@ -795,7 +866,7 @@ mod tests {
                 &config,
                 &Action::Install {
                     archive: file.clone(),
-                    sha256: sha.into(),
+                    sha256: Some(sha.into()),
                 },
                 origin,
             )
@@ -867,6 +938,47 @@ mod tests {
             None,
             "disabled runtime is not used"
         );
+    }
+
+    #[test]
+    fn a_pinned_archive_installs_without_a_given_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let manifests = catalogue();
+        let python = json!({"schema_version":1,"id":"eef.python","version":"3.11.9",
+            "kind":"runtime","description":"Python","min_engine":"0.4.0"});
+        let (bytes, sha) = archive(python, &[("python/python.exe", "x")]);
+        let file = dir.path().join("eef.python.zip");
+        std::fs::write(&file, &bytes).unwrap();
+        let pin = |id: &str, version: &str| Pins {
+            schema_version: PINS_SCHEMA,
+            modules: [(
+                id.to_owned(),
+                Pin {
+                    version: version.into(),
+                    sha256: sha.to_uppercase(),
+                },
+            )]
+            .into(),
+        };
+        let mut state = State::default();
+        // No pins and no hash: refused.
+        assert!(install(&config, &mut state, &manifests, &file, None, &Pins::default()).is_err());
+        // A pin naming another module or version for these bytes: refused.
+        for wrong in [pin("eef.media", "3.11.9"), pin("eef.python", "3.12.0")] {
+            assert!(install(&config, &mut state, &manifests, &file, None, &wrong).is_err());
+        }
+        assert!(state.modules.is_empty());
+        let installed =
+            install(&config, &mut state, &manifests, &file, None, &pin("eef.python", "3.11.9"))
+                .unwrap();
+        assert_eq!(installed, ("eef.python".into(), "3.11.9".into()));
+        // Pins load from their file and refuse an unknown schema.
+        let path = dir.path().join("module-pins.json");
+        std::fs::write(&path, serde_json::to_vec(&pin("eef.python", "3.11.9")).unwrap()).unwrap();
+        assert_eq!(Pins::load(&path).unwrap(), pin("eef.python", "3.11.9"));
+        std::fs::write(&path, r#"{"schema_version":2,"modules":{}}"#).unwrap();
+        assert!(Pins::load(&path).is_err());
     }
 
     #[test]

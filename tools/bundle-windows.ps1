@@ -373,6 +373,26 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $nodeTools 'llama-server.exe'))) { throw 'llama-server.exe is missing from the verified runtime' }
     Write-Utf8NoBom -Path (Join-Path $eefnPackage "bundle.json") -Content (([ordered]@{name="eefn";version=$version;architecture="x86_64-windows";runtime="rust";python="$pythonVersion-embedded";llamacpp="b10621";models_included=$false}) | ConvertTo-Json)
 
+    # The Python runtime as an eef.python module archive, released beside the
+    # installers. Its SHA-256 is pinned in module-pins.json inside the eef node
+    # package, before that package's file inventory is written. Plugins and the
+    # plugin host stay in the package; the archive holds only the runtime.
+    New-Item -ItemType Directory -Path $release -Force | Out-Null
+    $pythonModuleName = "eef.python-$pythonVersion-module.zip"
+    $pythonModule = Join-Path $release $pythonModuleName
+    $moduleStaging = Join-Path $packageRoot 'module-eef.python'
+    New-Item -ItemType Directory -Path $moduleStaging | Out-Null
+    Copy-Item -LiteralPath (Join-Path $eefnPackage 'python') -Destination $moduleStaging -Recurse
+    Remove-Item -LiteralPath (Join-Path $moduleStaging 'python\plugins') -Recurse -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $moduleStaging 'python\eef_plugin_host.py') -ErrorAction SilentlyContinue
+    Write-Utf8NoBom -Path (Join-Path $moduleStaging 'module.json') -Content (([ordered]@{schema_version=1;id='eef.python';version=$pythonVersion;kind='runtime';description="Python $pythonVersion runtime and packages for eef node plugins";min_engine=$version}) | ConvertTo-Json)
+    if (Test-Path -LiteralPath $pythonModule) { Remove-Item -LiteralPath $pythonModule }
+    Compress-Archive -Path (Join-Path $moduleStaging '*') -DestinationPath $pythonModule -CompressionLevel Optimal
+    $pythonModuleSha256 = (Get-FileHash -LiteralPath $pythonModule -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Utf8NoBom -Path (Join-Path $eefnPackage 'module-pins.json') -Content (([ordered]@{schema_version=1;modules=[ordered]@{'eef.python'=[ordered]@{version=$pythonVersion;sha256=$pythonModuleSha256}}}) | ConvertTo-Json -Depth 4)
+    & $scanScript -Path $pythonModule -ReportPath (Join-Path $validation "$pythonModuleName.scan.json")
+    Write-Host "Python module archive $pythonModuleName sha256 $pythonModuleSha256"
+
     foreach ($package in @($eefPackage, $eefnPackage)) {
         $product = Split-Path -Leaf $package
         $python = Join-Path $package 'python\python.exe'
