@@ -19,7 +19,8 @@ pub const MAX_DURATION_MS: u64 = 30_000;
 pub const MAX_MODEL_DURATION_MS: u64 = 600_000;
 /// The longest any grant for this operation may last.
 pub fn duration_ceiling(capability: &str, params: &Value) -> u64 {
-    if matches!(capability, "llm.infer" | "vlm.analyze") && params.get("interpreter_task").is_none() {
+    if matches!(capability, "llm.infer" | "vlm.analyze") && params.get("interpreter_task").is_none()
+    {
         MAX_MODEL_DURATION_MS
     } else {
         MAX_DURATION_MS
@@ -1548,16 +1549,25 @@ pub(crate) mod tests {
     fn model_parts_may_run_longer_only_where_the_pc_allows() {
         let plain = json!({});
         assert_eq!(duration_ceiling("llm.infer", &plain), MAX_MODEL_DURATION_MS);
-        assert_eq!(duration_ceiling("vlm.analyze", &plain), MAX_MODEL_DURATION_MS);
+        assert_eq!(
+            duration_ceiling("vlm.analyze", &plain),
+            MAX_MODEL_DURATION_MS
+        );
         let interpreter = json!({"interpreter_task": {}});
         assert_eq!(duration_ceiling("llm.infer", &interpreter), MAX_DURATION_MS);
         assert_eq!(duration_ceiling("system.ping", &plain), MAX_DURATION_MS);
         let mut policy = GrantPolicy::default();
-        assert_eq!(policy.duration_limit("llm.infer", &plain), MAX_MODEL_DURATION_MS);
+        assert_eq!(
+            policy.duration_limit("llm.infer", &plain),
+            MAX_MODEL_DURATION_MS
+        );
         policy.max_model_duration_ms = 90_000;
         policy.validate().unwrap();
         assert_eq!(policy.duration_limit("llm.infer", &plain), 90_000);
-        assert_eq!(policy.duration_limit("system.ping", &plain), MAX_DURATION_MS);
+        assert_eq!(
+            policy.duration_limit("system.ping", &plain),
+            MAX_DURATION_MS
+        );
         // Never sent to a coordinator, which may be older and refuse it.
         let sent = serde_json::to_value(&policy).unwrap();
         assert!(sent.get("max_model_duration_ms").is_none());

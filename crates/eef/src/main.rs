@@ -2579,8 +2579,8 @@ async fn model_run_cli(
         },
     )
     .await?;
-    let deadline = std::time::Instant::now()
-        + std::time::Duration::from_millis(timeout * 1000 + 15_000);
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(timeout * 1000 + 15_000);
     loop {
         let shown = graph_command(
             client,
