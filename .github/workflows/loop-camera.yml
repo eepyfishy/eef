@@ -62,14 +62,15 @@ jobs:
       - name: Build the tests once
         run: |
           $env:EEF_TEST_PYTHON = (Get-Command python.exe -ErrorAction Stop).Source
-          cargo test -p eef -p eefn --lib --no-default-features --features 'eefn/native-test-fixtures,eef/native-test-fixtures' --locked --offline --no-run -j2
+          cargo test -p eefn --lib --no-default-features --features native-test-fixtures --locked --offline --no-run -j2
           exit $LASTEXITCODE
       - name: Loop the camera and microphone release tests
         run: |
           $env:EEF_TEST_PYTHON = (Get-Command python.exe -ErrorAction Stop).Source
-          $features = @('--no-default-features', '--features', 'eefn/native-test-fixtures,eef/native-test-fixtures', '--locked', '--offline', '-j2')
+          # Run 1 (49444510772) measured the eef suite (0/20 failures on each
+          # commit) but passed an eef feature to eefn, so eefn never ran.
+          $features = @('--no-default-features', '--features', 'native-test-fixtures', '--locked', '--offline', '-j2')
           $suites = @(
-            @{ name = 'eef full native real camera/workload'; package = 'eef'; filter = 'workload_full_native_acceptance::real_' },
             @{ name = 'eefn camera ownership'; package = 'eefn'; filter = 'camera_ownership_tests' },
             @{ name = 'eefn capture ownership'; package = 'eefn'; filter = 'capture_ownership' }
           )
