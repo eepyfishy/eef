@@ -32,7 +32,7 @@ for (const [, path] of js.matchAll(/get\('([^']+)'\)/g)) {
 // View functions.
 const block = js.slice(js.indexOf('// view:begin'), js.indexOf('// view:end'));
 assert(block.length > 200, 'view markers are missing');
-const {nodeCards, roleText} = new Function(`${block};return {nodeCards, roleText};`)();
+const {nodeCards, roleText, coordinatorCard} = new Function(`${block};return {nodeCards, roleText, coordinatorCard};`)();
 const now = 1_000_000;
 const status = {version: '0.5.0', coordinator: {id: 'eef-pc', connected_nodes: 1}, world: {devices: [
   {node_id: 'b', name: 'Laptop', connected: true, last_seen_ms: now - 2000,
@@ -56,4 +56,21 @@ for (const key of ['CPU', 'RAM', 'Disk free', 'Displays', 'Last heard']) assert.
 assert.deepEqual(cards[0].badges.map(b => b[0]), ['offline']);
 assert.equal(roleText(status), 'This PC runs the coordinator (eef-pc) · eef 0.5.0 · 1 eef node connected');
 assert.deepEqual(nodeCards({}, {}, now), []);
+// The coordinator card: which PC, state, reachability and any standby.
+const coordStatus = {name: 'Gigabyte', version: '0.5.0', coordinator: {id: 'eef-pc', priority: 100, state: 'active', connected_nodes: 2},
+  world: {uptime: 7200, devices: [{node_id: 'c', name: 'IdeaPad', connected: true, network: {coordinator: {coordinator_id: 'eef-b', state: 'standby'}}}]}};
+const up = coordinatorCard(coordStatus, {last_ok_ms: now - 3000, failures: 0, since_ms: null}, now);
+const upRows = Object.fromEntries(up.rows.map(([k, v]) => [k, v]));
+assert.deepEqual(up.badges.map(b => b[0]), ['answering', 'active']);
+assert.equal(upRows.PC, 'Gigabyte');
+assert.equal(upRows['Last answer'], '3s ago');
+assert.equal(upRows['Running for'], '2h');
+assert.equal(upRows['Standby coordinator'], 'IdeaPad (connected)');
+const down = coordinatorCard(coordStatus, {last_ok_ms: now - 30000, failures: 3, since_ms: now - 15000}, now);
+const downRows = Object.fromEntries(down.rows.map(([k, v]) => [k, v]));
+assert.equal(down.badges[0][0], 'not answering');
+assert.equal(downRows.Unreachable, '3 tries since 15s ago');
+assert.equal(downRows['Last answer'], '30s ago');
+const none = coordinatorCard({}, {last_ok_ms: null, failures: 1, since_ms: now}, now);
+assert.equal(Object.fromEntries(none.rows.map(([k, v]) => [k, v]))['Standby coordinator'], 'none');
 console.log(`Default dashboard module passed: ${total} bytes, CSP-safe, public routes only, view functions`);

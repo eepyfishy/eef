@@ -61,6 +61,37 @@ function nodeCards(status, trust, now) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+// The coordinator this page talks to: which PC, its state, whether this page
+// still reaches it, and any eef node that advertises itself as a standby.
+// `link` is {last_ok_ms, failures, since_ms} kept by the page.
+function coordinatorCard(status, link, now) {
+  const c = status?.coordinator ?? {};
+  const reachable = link.failures === 0 && Number.isFinite(link.last_ok_ms);
+  const badges = [];
+  badges.push(reachable ? ['answering', 'ok'] : ['not answering', 'off']);
+  if (c.state === 'active') badges.push(['active', 'ok']);
+  else if (c.state === 'waiting_for_node') badges.push(['waiting for an eef node', 'warn']);
+  else if (c.state) badges.push([String(c.state).replaceAll('_', ' '), 'warn']);
+  const standby = (status?.world?.devices ?? [])
+    .filter(d => d?.network?.coordinator?.state === 'standby')
+    .map(d => `${d.name || d.node_id} (${d.connected ? 'connected' : 'offline'})`);
+  const uptime = status?.world?.uptime;
+  const rows = [
+    ['PC', status?.name || 'not reported'],
+    ['Coordinator ID', c.id || 'not reported'],
+    ['Priority', Number.isFinite(c.priority) ? String(c.priority) : 'not reported'],
+    ['eef nodes connected', String(c.connected_nodes ?? 0)],
+    ['Version', status?.version ?? 'not reported'],
+    ['Running for', Number.isFinite(uptime) ? ago(now - uptime * 1000, now)?.replace(' ago', '') ?? 'not reported' : 'not reported'],
+    ['Last answer', ago(link.last_ok_ms, now) ?? 'none yet'],
+    ['Standby coordinator', standby.length ? standby.join(', ') : 'none'],
+  ];
+  if (!reachable && link.failures > 0) {
+    rows.splice(6, 0, ['Unreachable', `${link.failures} tr${link.failures === 1 ? 'y' : 'ies'} since ${ago(link.since_ms, now) ?? 'just now'}`]);
+  }
+  return {id: c.id || 'coordinator', name: status?.name || 'Coordinator', badges, rows: rows.map(([k, v]) => [k, v, null])};
+}
+
 function roleText(status) {
   const id = status?.coordinator?.id;
   const count = status?.coordinator?.connected_nodes ?? 0;
@@ -76,8 +107,8 @@ const element = (tag, className, text) => {
   return node;
 };
 
-function renderCards(cards) {
-  const root = document.getElementById('nodes');
+function renderCards(cards, id = 'nodes') {
+  const root = document.getElementById(id);
   if (cards.length === 0) {
     root.replaceChildren(element('p', 'muted', 'No eef node has connected yet. Pair one with eef invite.'));
     return;
@@ -105,6 +136,10 @@ function renderCards(cards) {
   }));
 }
 
+// Kept across refreshes: when this page last reached the coordinator.
+const link = {last_ok_ms: null, failures: 0, since_ms: null};
+let lastStatus = null;
+
 async function get(path) {
   const response = await fetch(path, {headers: {Accept: 'application/json'}});
   if (!response.ok) throw new Error(`${path} answered ${response.status}`);
@@ -118,13 +153,21 @@ async function refresh() {
     const [status, trust, ui] = await Promise.all([
       get('/api/status'), get('/api/commands/nodes'), get('/api/commands/ui'),
     ]);
+    link.last_ok_ms = Date.now();
+    link.failures = 0;
+    link.since_ms = null;
+    lastStatus = status;
     document.getElementById('role').textContent = roleText(status);
+    renderCards([coordinatorCard(status, link, Date.now())], 'coordinator');
     renderCards(nodeCards(status, trust, Date.now()));
     const names = (ui.dashboards ?? []).map(d => d.id + (d.id === ui.active ? ' (open)' : ''));
     document.getElementById('dashboards').textContent =
       `${names.join(', ') || 'none installed'}. Switch with eef ui use <id>.`;
     state.textContent = '';
   } catch (error) {
+    link.failures += 1;
+    link.since_ms ??= Date.now();
+    renderCards([coordinatorCard(lastStatus ?? {}, link, Date.now())], 'coordinator');
     state.textContent = `Cannot reach the coordinator right now (${error.message}). Retrying.`;
   }
 }
