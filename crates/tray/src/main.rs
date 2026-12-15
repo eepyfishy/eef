@@ -13,6 +13,9 @@ mod icon;
 mod local_api;
 mod logo;
 mod logs;
+mod overlay;
+#[cfg(windows)]
+mod overlay_win;
 #[cfg(windows)]
 mod platform;
 #[allow(dead_code)]

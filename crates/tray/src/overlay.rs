@@ -1,0 +1,490 @@
+//! The notification overlay's timing, paging and drawing, without Windows:
+//! the default renderer of eef notices (docs/NOTIFICATIONS.md). The o-v-o
+//! draws itself in, shrinks and moves up, and the message appears under it.
+//! Notices that are waiting or arrive meanwhile only change the text; after
+//! the last one the logo moves back, grows and undraws. A barely visible
+//! rounded box wraps the logo and the message. `overlay_win` puts the frames
+//! on screen in a window that never takes focus.
+
+/// Seconds for each step of the animation.
+pub const BUILD: f32 = 1.0;
+pub const PAUSE: f32 = 0.25;
+pub const MOVE: f32 = 0.4;
+pub const TEXT_IN: f32 = 0.45;
+pub const TEXT_OUT: f32 = 0.3;
+pub const UNDRAW: f32 = 0.6;
+/// Swap: the next text starts fading in this long after the old one left.
+const SWAP_GAP: f32 = 0.3;
+
+/// Box colour (RGB) and text colours.
+pub const BOX_RGB: [u8; 3] = [13, 13, 16];
+pub const TEXT_RGB: [u8; 3] = [244, 244, 246];
+pub const MARKER_RGB: [u8; 3] = [154, 154, 162];
+
+pub fn clamp01(value: f32) -> f32 {
+    value.clamp(0.0, 1.0)
+}
+pub fn smooth(x: f32) -> f32 {
+    x * x * (3.0 - 2.0 * x)
+}
+/// In-out cubic.
+pub fn ease(x: f32) -> f32 {
+    if x < 0.5 {
+        4.0 * x * x * x
+    } else {
+        1.0 - (-2.0 * x + 2.0).powi(3) / 2.0
+    }
+}
+
+/// One screen of text: a notice's title and one page of its body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page {
+    /// The notice it belongs to; the last page of a notice reports it shown.
+    pub notice: String,
+    pub title: String,
+    pub body: String,
+    /// "2/5" on paged bodies, else empty.
+    pub marker: String,
+    pub last: bool,
+}
+
+/// Split a long body into pages of text that `fits` (at most three lines),
+/// at sentence ends where possible, then at clause ends, then between words.
+pub fn pages(body: &str, fits: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let mut split = vec![];
+    for sentence in split_after(body.trim(), &['.', '!', '?']) {
+        if fits(&sentence) {
+            split.push(sentence);
+            continue;
+        }
+        for clause in split_after(&sentence, &[',', ';', ':']) {
+            if fits(&clause) {
+                split.push(clause);
+                continue;
+            }
+            let mut line = String::new();
+            for word in clause.split_whitespace() {
+                let trial = join(&line, word);
+                if !line.is_empty() && !fits(&trial) {
+                    split.push(std::mem::take(&mut line));
+                    line = word.to_owned();
+                } else {
+                    line = trial;
+                }
+            }
+            if !line.is_empty() {
+                split.push(line);
+            }
+        }
+    }
+    let mut out = vec![];
+    let mut page = String::new();
+    for piece in split {
+        let trial = join(&page, &piece);
+        if !page.is_empty() && !fits(&trial) {
+            out.push(std::mem::replace(&mut page, piece));
+        } else {
+            page = trial;
+        }
+    }
+    if !page.is_empty() || out.is_empty() {
+        out.push(page);
+    }
+    out
+}
+
+fn join(a: &str, b: &str) -> String {
+    if a.is_empty() {
+        b.to_owned()
+    } else {
+        format!("{a} {b}")
+    }
+}
+
+/// Split after any of `ends` that is followed by whitespace.
+fn split_after(text: &str, ends: &[char]) -> Vec<String> {
+    let mut out = vec![];
+    let mut current = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        current.push(c);
+        if ends.contains(&c) && chars.peek().is_some_and(|next| next.is_whitespace()) {
+            out.push(current.trim().to_owned());
+            current.clear();
+        }
+    }
+    if !current.trim().is_empty() {
+        out.push(current.trim().to_owned());
+    }
+    out
+}
+
+/// The pages of one notice, with page markers.
+pub fn notice_pages(
+    notice: &str,
+    title: &str,
+    body: &str,
+    fits: &dyn Fn(&str) -> bool,
+) -> Vec<Page> {
+    let bodies = if body.trim().is_empty() {
+        vec![String::new()]
+    } else {
+        pages(body, fits)
+    };
+    let count = bodies.len();
+    bodies
+        .into_iter()
+        .enumerate()
+        .map(|(index, body)| Page {
+            notice: notice.to_owned(),
+            title: title.to_owned(),
+            body,
+            marker: if count > 1 {
+                format!("{}/{count}", index + 1)
+            } else {
+                String::new()
+            },
+            last: index + 1 == count,
+        })
+        .collect()
+}
+
+/// Reading time: about `wpm` words a minute, never under 2.5 s. The title is
+/// read with the first page only.
+pub fn hold(page: &Page, wpm: u32) -> f32 {
+    let first = page.marker.is_empty() || page.marker.starts_with("1/");
+    let words = page.body.split_whitespace().count()
+        + if first {
+            page.title.split_whitespace().count()
+        } else {
+            0
+        };
+    (1.0 + words as f32 * 60.0 / wpm.max(1) as f32).max(2.5)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Intro,
+    Show,
+    Swap,
+    Exit,
+    Done,
+}
+
+/// Sizes the timeline needs, in pixels.
+pub struct Layout {
+    pub width: f32,
+    /// The group's bottom edge; longer messages grow it upward.
+    pub bottom: f32,
+    pub big: f32,
+    pub small: f32,
+    pub gap: f32,
+}
+
+/// What to draw in one frame.
+#[derive(Debug, PartialEq)]
+pub struct Frame {
+    /// 0 to 1 along the logo's draw-in.
+    pub logo: f32,
+    pub logo_cy: f32,
+    pub logo_size: f32,
+    /// Pages and how far each is faded in.
+    pub texts: Vec<(usize, f32)>,
+    pub box_width: f32,
+    /// How far the box has grown around the message, 0 to 1.
+    pub presence: f32,
+}
+
+/// The animation through a list of pages that can grow while it plays.
+pub struct Timeline {
+    pub phase: Phase,
+    pub index: usize,
+    started: f32,
+}
+
+impl Default for Timeline {
+    fn default() -> Self {
+        Self {
+            phase: Phase::Intro,
+            index: 0,
+            started: 0.0,
+        }
+    }
+}
+
+impl Timeline {
+    /// Advance to time `now` (seconds since the overlay appeared) and return
+    /// the frame, plus the pages that finished in this step. `content` gives a
+    /// page's (width, height); `holds` its reading time; `count` the pages.
+    pub fn step(
+        &mut self,
+        now: f32,
+        layout: &Layout,
+        count: usize,
+        content: &dyn Fn(usize) -> (f32, f32),
+        holds: &dyn Fn(usize) -> f32,
+        finished: &mut Vec<usize>,
+    ) -> Option<Frame> {
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let small_cy = |i: usize| layout.bottom - content(i).1 - layout.gap - layout.small * 0.17;
+        let big_cy = |i: usize| layout.bottom - content(i).1 / 2.0 - layout.big * 0.08;
+        let i = self.index;
+        let elapsed = now - self.started;
+        let (mut by, mut sy) = (big_cy(i), small_cy(i));
+        let mut box_width = content(i).0;
+        let mut presence = 1.0;
+        let (moved, logo, texts);
+        match self.phase {
+            Phase::Done => return None,
+            Phase::Intro => {
+                moved = ease(clamp01((elapsed - BUILD - PAUSE) / MOVE));
+                let text_in = BUILD + PAUSE + MOVE - 0.05;
+                logo = clamp01(elapsed / BUILD);
+                let fade = smooth(clamp01((elapsed - text_in) / TEXT_IN));
+                texts = vec![(i, fade)];
+                presence = fade;
+                if elapsed >= text_in + TEXT_IN {
+                    self.go(Phase::Show, now);
+                }
+            }
+            Phase::Show => {
+                moved = 1.0;
+                logo = 1.0;
+                texts = vec![(i, 1.0)];
+                if elapsed >= holds(i) {
+                    finished.push(i);
+                    self.go(if i + 1 < count { Phase::Swap } else { Phase::Exit }, now);
+                }
+            }
+            Phase::Swap => {
+                moved = 1.0;
+                logo = 1.0;
+                let text_in = TEXT_OUT + SWAP_GAP;
+                let shift = ease(clamp01((elapsed - TEXT_OUT + 0.05) / 0.35));
+                sy += (small_cy(i + 1) - sy) * shift;
+                box_width += (content(i + 1).0 - box_width) * shift;
+                texts = if elapsed < TEXT_OUT {
+                    vec![(i, 1.0 - smooth(clamp01(elapsed / TEXT_OUT))), (i + 1, 0.0)]
+                } else {
+                    vec![(i, 0.0), (i + 1, smooth(clamp01((elapsed - text_in) / TEXT_IN)))]
+                };
+                if elapsed >= text_in + TEXT_IN {
+                    self.index += 1;
+                    self.go(Phase::Show, now);
+                }
+            }
+            Phase::Exit => {
+                let back = TEXT_OUT - 0.05;
+                let undraw = back + MOVE + PAUSE;
+                moved = 1.0 - ease(clamp01((elapsed - back) / MOVE));
+                logo = 1.0 - clamp01((elapsed - undraw) / UNDRAW);
+                texts = vec![(i, 1.0 - smooth(clamp01(elapsed / TEXT_OUT)))];
+                presence = 1.0 - ease(clamp01(elapsed / (back + MOVE)));
+                if elapsed > undraw + UNDRAW + 0.05 {
+                    self.phase = Phase::Done;
+                    return None;
+                }
+            }
+        }
+        // Keep big/small centres for the current page.
+        by = by.min(layout.bottom);
+        sy = sy.min(by);
+        Some(Frame {
+            logo,
+            logo_cy: lerp(by, sy, moved),
+            logo_size: lerp(layout.big, layout.small, moved),
+            texts,
+            box_width,
+            presence,
+        })
+    }
+
+    /// A page added while the last one is leaving: swap to it instead.
+    pub fn more(&mut self, now: f32) {
+        if self.phase == Phase::Exit && now - self.started < TEXT_OUT {
+            self.go(Phase::Swap, now);
+        }
+    }
+
+    fn go(&mut self, phase: Phase, now: f32) {
+        self.phase = phase;
+        self.started = now;
+    }
+}
+
+/// Premultiplied BGRA pixels, top-down, as UpdateLayeredWindow expects.
+pub struct Canvas {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u8>,
+}
+
+impl Canvas {
+    pub fn new(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            height,
+            pixels: vec![0; width * height * 4],
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.pixels.fill(0);
+    }
+
+    fn over(&mut self, x: usize, y: usize, rgb: [u8; 3], alpha: f32) {
+        if alpha <= 0.0 {
+            return;
+        }
+        let at = (y * self.width + x) * 4;
+        let a = alpha.min(1.0);
+        let keep = 1.0 - a;
+        for (channel, value) in [rgb[2], rgb[1], rgb[0]].into_iter().enumerate() {
+            let old = f32::from(self.pixels[at + channel]);
+            self.pixels[at + channel] = (f32::from(value) * a + old * keep).round() as u8;
+        }
+        let old = f32::from(self.pixels[at + 3]);
+        self.pixels[at + 3] = (255.0 * a + old * keep).round() as u8;
+    }
+
+    /// A rounded box of opacity `alpha`, with smooth edges.
+    pub fn rounded_box(&mut self, area: [f32; 4], radius: f32, alpha: f32) {
+        let [x0, y0, x1, y1] = area;
+        let radius = radius.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.5);
+        let rows = (y0.floor().max(0.0) as usize)..(y1.ceil().min(self.height as f32) as usize);
+        let columns = (x0.floor().max(0.0) as usize)..(x1.ceil().min(self.width as f32) as usize);
+        for y in rows {
+            for x in columns.clone() {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                // Distance outside the rounded rectangle (negative inside).
+                let qx = (x0 + radius - px).max(px - (x1 - radius)).max(0.0);
+                let qy = (y0 + radius - py).max(py - (y1 - radius)).max(0.0);
+                let inside_x = (px - x0).min(x1 - px);
+                let inside_y = (py - y0).min(y1 - py);
+                let distance = if qx > 0.0 && qy > 0.0 {
+                    (qx * qx + qy * qy).sqrt() - radius
+                } else {
+                    -inside_x.min(inside_y)
+                };
+                let coverage = clamp01(0.5 - distance);
+                self.over(x, y, BOX_RGB, coverage * alpha);
+            }
+        }
+    }
+
+    /// Draw straight-alpha BGRA `pixels` of `width` at (x, y), faded by `fade`.
+    pub fn blit(&mut self, pixels: &[u8], width: usize, x: i32, y: i32, fade: f32) {
+        if width == 0 || fade <= 0.0 {
+            return;
+        }
+        let height = pixels.len() / 4 / width;
+        for row in 0..height {
+            let ty = y + row as i32;
+            if ty < 0 || ty as usize >= self.height {
+                continue;
+            }
+            for column in 0..width {
+                let tx = x + column as i32;
+                if tx < 0 || tx as usize >= self.width {
+                    continue;
+                }
+                let at = (row * width + column) * 4;
+                let alpha = f32::from(pixels[at + 3]) / 255.0 * fade;
+                let rgb = [pixels[at + 2], pixels[at + 1], pixels[at]];
+                self.over(tx as usize, ty as usize, rgb, alpha);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words_fit(limit: usize) -> impl Fn(&str) -> bool {
+        move |text: &str| text.split_whitespace().count() <= limit
+    }
+
+    #[test]
+    fn long_bodies_page_at_sentences_then_clauses_then_words() {
+        let fits = words_fit(6);
+        assert_eq!(pages("Short one. Another short.", &fits), ["Short one. Another short."]);
+        assert_eq!(
+            pages("One two three four. Five six seven eight.", &fits),
+            ["One two three four.", "Five six seven eight."]
+        );
+        assert_eq!(
+            pages("a b c d, e f g h i j k l", &fits),
+            ["a b c d,", "e f g h i j", "k l"]
+        );
+        assert_eq!(pages("", &fits), [""]);
+        let paged = notice_pages("n", "Title", "One two three four. Five six seven eight.", &fits);
+        assert_eq!(paged.len(), 2);
+        assert_eq!((paged[0].marker.as_str(), paged[0].last), ("1/2", false));
+        assert_eq!((paged[1].marker.as_str(), paged[1].last), ("2/2", true));
+        let single = notice_pages("n", "Title", "", &fits);
+        assert_eq!((single[0].marker.as_str(), single[0].last), ("", true));
+    }
+
+    #[test]
+    fn reading_time_follows_the_words_and_never_drops_under_two_and_a_half_seconds() {
+        let page = |marker: &str, body: &str| Page {
+            notice: "n".into(),
+            title: "Job finished".into(),
+            body: body.into(),
+            marker: marker.into(),
+            last: true,
+        };
+        assert_eq!(hold(&page("", "ok"), 250), 2.5);
+        let long = "word ".repeat(48);
+        // 48 body words + 2 title words at 250 a minute, plus a second.
+        assert!((hold(&page("1/2", &long), 250) - 13.0).abs() < 0.01);
+        // The title is read once: later pages count the body only.
+        assert!((hold(&page("2/2", &long), 250) - 12.52).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_timeline_draws_in_swaps_text_and_undraws_reporting_each_page_once() {
+        let layout = Layout {
+            width: 800.0,
+            bottom: 300.0,
+            big: 130.0,
+            small: 64.0,
+            gap: 14.0,
+        };
+        let mut timeline = Timeline::default();
+        let mut finished = vec![];
+        let content = |_: usize| (200.0, 60.0);
+        let holds = |_: usize| 2.5;
+        let mut now = 0.0;
+        let mut frames = 0;
+        let mut first_logo = None;
+        let mut swapped = false;
+        while let Some(frame) = timeline.step(now, &layout, 2, &content, &holds, &mut finished) {
+            first_logo.get_or_insert(frame.logo);
+            swapped |= timeline.phase == Phase::Swap;
+            assert!(frame.logo_size <= 130.0 && frame.logo_size >= 64.0);
+            frames += 1;
+            now += 1.0 / 60.0;
+            assert!(frames < 60 * 30, "the overlay must end");
+        }
+        assert_eq!(first_logo, Some(0.0));
+        assert!(swapped);
+        assert_eq!(finished, [0, 1]);
+        assert_eq!(timeline.phase, Phase::Done);
+    }
+
+    #[test]
+    fn the_box_has_soft_corners_and_text_blends_over_it() {
+        let mut canvas = Canvas::new(40, 20);
+        canvas.rounded_box([0.0, 0.0, 40.0, 20.0], 8.0, 0.5);
+        let alpha = |canvas: &Canvas, x: usize, y: usize| canvas.pixels[(y * 40 + x) * 4 + 3];
+        assert_eq!(alpha(&canvas, 20, 10), 128);
+        assert_eq!(alpha(&canvas, 0, 0), 0, "the corner is cut");
+        let white = [255u8, 255, 255, 255];
+        canvas.blit(&white, 1, 20, 10, 1.0);
+        assert_eq!(&canvas.pixels[(10 * 40 + 20) * 4..][..4], &[255, 255, 255, 255]);
+        canvas.blit(&white, 1, 25, 10, 0.0);
+        assert_eq!(alpha(&canvas, 25, 10), 128, "a faded-out sprite leaves the box");
+    }
+}

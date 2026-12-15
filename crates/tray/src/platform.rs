@@ -268,8 +268,16 @@ pub fn run() -> i32 {
     if SHARED.set(state).is_err() {
         return 1;
     }
+    let node_configs = launch
+        .roles
+        .iter()
+        .filter(|spec| spec.role == TrayRole::Node)
+        .map(RoleSpec::config)
+        .collect();
     send(Request::Add(launch));
     std::thread::spawn(move || supervise(received));
+    // The default notification renderer for the eef node on this PC.
+    crate::overlay_win::start(window, node_configs);
     // SAFETY: our window and a standard message loop on this thread.
     animate(window, Animation::Intro(0));
     unsafe {
@@ -701,6 +709,14 @@ unsafe extern "system" fn window_proc(
                 finish(window);
                 0
             }
+            WM_TIMER if wparam == crate::overlay_win::TIMER_OVERLAY => {
+                crate::overlay_win::on_timer(window);
+                0
+            }
+            crate::overlay_win::WM_NOTICES => {
+                crate::overlay_win::on_notices(window);
+                0
+            }
             WM_ENDSESSION => {
                 if wparam != 0 {
                     SESSION_ENDING.store(true, Ordering::Relaxed);
@@ -708,6 +724,7 @@ unsafe extern "system" fn window_proc(
                 0
             }
             WM_DESTROY => {
+                crate::overlay_win::close();
                 PostQuitMessage(0);
                 0
             }
