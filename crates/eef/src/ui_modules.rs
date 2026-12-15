@@ -169,6 +169,27 @@ pub fn set_active(root: &Path, id: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Remove an installed dashboard module by moving its folder aside to
+/// `.removed/<id>-<seconds>` (hidden from listing), so nothing is lost.
+pub fn remove(root: &Path, id: &str) -> anyhow::Result<()> {
+    if !installed(root).iter().any(|m| m.id == id) {
+        anyhow::bail!("no installed dashboard module named {id}; see eef ui list")
+    }
+    let removed = root.join(".removed");
+    std::fs::create_dir_all(&removed)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let mut target = removed.join(format!("{id}-{stamp}"));
+    let mut n = 1;
+    while target.exists() {
+        target = removed.join(format!("{id}-{stamp}-{n}"));
+        n += 1;
+    }
+    std::fs::rename(root.join(id), target)?;
+    Ok(())
+}
+
 /// The dashboard shipped with eef and selected on first start.
 pub const DEFAULT: &str = "eef.dashboard";
 const SEEDED: &str = "seeded.json";
@@ -457,18 +478,23 @@ mod tests {
         // The owner chose none: a later start does not choose for them.
         set_active(&root, None).unwrap();
         // The owner removes it: it stays removed, also after an upgrade.
-        std::fs::remove_dir_all(root.join(DEFAULT)).unwrap();
+        remove(&root, DEFAULT).unwrap();
+        assert!(remove(&root, DEFAULT).is_err(), "already removed");
         ship(&source, "1.3.0", "v4");
         assert!(seed(&root, &source).unwrap().is_empty());
         assert!(!root.join(DEFAULT).exists());
         assert_eq!(active(&root), None);
-        // No staging folders are left behind.
-        let leftovers = std::fs::read_dir(&root)
+        // Only the removed copy is kept aside; no staging folders remain.
+        let hidden = std::fs::read_dir(&root)
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with('.'))
-            .count();
-        assert_eq!(leftovers, 0);
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
+            .collect::<Vec<_>>();
+        assert_eq!(hidden, [".removed"]);
+        let kept = std::fs::read_dir(root.join(".removed")).unwrap().count();
+        assert_eq!(kept, 1);
+        assert!(installed(&root).is_empty());
     }
 
     #[test]

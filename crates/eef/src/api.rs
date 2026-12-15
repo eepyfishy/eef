@@ -771,7 +771,17 @@ async fn nodes_command(
 struct UiDashboardsRequest {
     schema_version: u32,
     /// The dashboard module /app/ opens, or null for the built-in page.
-    active: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    active: Option<Option<String>>,
+    /// A dashboard module to remove (moved aside, not deleted).
+    #[serde(default)]
+    remove: Option<String>,
+}
+/// Tells a field sent as null apart from one not sent at all.
+fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 async fn ui_dashboards(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
     Ok(Json(crate::ui_modules::report(&runtime.ui_modules, false)))
@@ -784,7 +794,15 @@ async fn ui_dashboards_command(
         return Err(anyhow::anyhow!("dashboard choice schema is not supported").into());
     }
     let before = crate::ui_modules::active(&runtime.ui_modules);
-    crate::ui_modules::set_active(&runtime.ui_modules, request.active.as_deref())?;
+    match (request.active, request.remove) {
+        (Some(active), None) => {
+            crate::ui_modules::set_active(&runtime.ui_modules, active.as_deref())?
+        }
+        (None, Some(id)) => crate::ui_modules::remove(&runtime.ui_modules, &id)?,
+        _ => {
+            return Err(anyhow::anyhow!("send exactly one of active or remove").into());
+        }
+    }
     let changed = before != crate::ui_modules::active(&runtime.ui_modules);
     Ok(Json(crate::ui_modules::report(
         &runtime.ui_modules,
