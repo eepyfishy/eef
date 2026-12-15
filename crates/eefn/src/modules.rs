@@ -386,6 +386,101 @@ pub enum Action {
     /// Mark a module disabled, keeping its files and settings. From the next
     /// start of this eef node its plugins are not started.
     Disable { id: String },
+    /// Install a module from a local archive: a .zip with `module.json` at its
+    /// root. Nothing is downloaded. The archive's SHA-256 must match the one
+    /// given; its files go under `modules/<id>/<version>/` beside the config.
+    Install {
+        archive: PathBuf,
+        /// The archive's expected SHA-256, from its release notes.
+        #[arg(long)]
+        sha256: String,
+    },
+}
+
+const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Where installed module files live: `modules/` beside the eef node's config.
+pub fn files_dir(config: &Path) -> PathBuf {
+    config.with_file_name("modules")
+}
+
+/// Install a verified module archive and record it in `modules.json`.
+/// Returns the module id and version.
+fn install(
+    config: &Path,
+    state: &mut State,
+    manifests: &BTreeMap<String, Manifest>,
+    archive: &Path,
+    sha256: &str,
+) -> Result<(String, String)> {
+    use sha2::Digest;
+    let expected = sha256.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("give the archive's SHA-256 as 64 hexadecimal characters")
+    }
+    let size = std::fs::metadata(archive)
+        .context("module archive could not be read")?
+        .len();
+    if size > MAX_ARCHIVE_BYTES {
+        bail!("module archive is larger than 512 MiB")
+    }
+    let bytes = std::fs::read(archive).context("module archive could not be read")?;
+    if format!("{:x}", sha2::Sha256::digest(&bytes)) != expected {
+        bail!("module archive does not match the given SHA-256; nothing was installed")
+    }
+    if !bytes.starts_with(b"PK\x03\x04") {
+        bail!("module archive is not a .zip file")
+    }
+    let root = files_dir(config);
+    std::fs::create_dir_all(&root)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".installing-")
+        .tempdir_in(&root)
+        .context("module staging folder could not be created")?;
+    crate::updater::extract_zip(&bytes, staging.path())?;
+    let manifest: Manifest = serde_json::from_slice(
+        &std::fs::read(staging.path().join("module.json"))
+            .context("module archive has no module.json at its root")?,
+    )
+    .context("module.json is not in a known shape")?;
+    manifest.validate()?;
+    let known = manifests
+        .get(&manifest.id)
+        .with_context(|| format!("this eef node does not know module {}", manifest.id))?;
+    if known.kind != manifest.kind {
+        bail!("module {} is not a {:?} module", manifest.id, known.kind)
+    }
+    if !manifest.supports(crate::VERSION) {
+        bail!(
+            "module {} needs eef {} or newer",
+            manifest.id,
+            manifest.min_engine
+        )
+    }
+    let target = root.join(&manifest.id).join(&manifest.version);
+    if target.exists() {
+        bail!(
+            "module {} {} is already installed",
+            manifest.id,
+            manifest.version
+        )
+    }
+    std::fs::create_dir_all(root.join(&manifest.id))?;
+    std::fs::rename(staging.keep(), &target).context("module files could not be put in place")?;
+    // Enabled when everything it needs is usable; otherwise installed only.
+    let ready = manifest
+        .requires
+        .iter()
+        .all(|need| state.permits(need, manifests));
+    state.modules.insert(
+        manifest.id.clone(),
+        Installed {
+            version: manifest.version.clone(),
+            kind: manifest.kind,
+            enabled: ready,
+        },
+    );
+    Ok((manifest.id, manifest.version))
 }
 
 /// Run a module command against `modules.json` beside `config`. Only module
@@ -395,6 +490,14 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
     let manifests = catalogue();
     let mut state = State::load(&path)?;
     let mut changed = false;
+    if let Action::Install { archive, sha256 } = action {
+        if origin != Origin::Local {
+            bail!("modules are installed only by the person at this PC")
+        }
+        install(config, &mut state, &manifests, archive, sha256)?;
+        state.save(&path)?;
+        changed = true;
+    }
     if let Action::Enable { id } | Action::Disable { id } = action {
         match origin {
             Origin::Local | Origin::Remote(RemoteMode::Always) => {}
@@ -642,6 +745,92 @@ mod tests {
         assert!(!state.permits("eef.media", &manifests));
         // Input has no record of its own but needs the disabled runtime.
         assert!(!state.permits("eef.input", &manifests));
+    }
+
+    fn archive(manifest: serde_json::Value, extra: &[(&str, &str)]) -> (Vec<u8>, String) {
+        use sha2::Digest;
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("module.json", options).unwrap();
+        zip.write_all(manifest.to_string().as_bytes()).unwrap();
+        for (name, text) in extra {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        let sha = format!("{:x}", sha2::Sha256::digest(&bytes));
+        (bytes, sha)
+    }
+
+    #[test]
+    fn modules_install_only_from_a_matching_local_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let python = json!({"schema_version":1,"id":"eef.python","version":"3.11.9",
+            "kind":"runtime","description":"Python","min_engine":"0.4.0"});
+        let (bytes, sha) = archive(python.clone(), &[("python/python.exe", "x")]);
+        let file = dir.path().join("eef.python.zip");
+        std::fs::write(&file, &bytes).unwrap();
+        let install = |sha: &str, origin| {
+            execute(
+                &config,
+                &Action::Install {
+                    archive: file.clone(),
+                    sha256: sha.into(),
+                },
+                origin,
+            )
+        };
+        // Wrong hash, or asked from another PC: nothing happens.
+        let wrong = "0".repeat(64);
+        assert!(install(&wrong, Origin::Local).is_err());
+        assert!(install(&sha, Origin::Remote(RemoteMode::Always)).is_err());
+        assert!(!files_dir(&config).join("eef.python").exists());
+        assert!(!State::path_for(&config).exists());
+        // Right hash, locally: files in place, recorded and enabled.
+        let report = install(&sha.to_uppercase(), Origin::Local).unwrap();
+        assert_eq!(report["applied"], true);
+        let placed = files_dir(&config).join("eef.python").join("3.11.9");
+        assert_eq!(std::fs::read_to_string(placed.join("python/python.exe")).unwrap(), "x");
+        let state = State::load(&State::path_for(&config)).unwrap();
+        assert!(state.modules["eef.python"].enabled);
+        assert!(install(&sha, Origin::Local).is_err(), "already installed");
+        // No staging folder is left behind.
+        let hidden = std::fs::read_dir(files_dir(&config))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
+            .count();
+        assert_eq!(hidden, 0);
+        // Unknown module, or a manifest of another kind, is refused.
+        for manifest in [
+            json!({"schema_version":1,"id":"someone.thing","version":"1.0.0",
+                "kind":"runtime","description":"x","min_engine":"0.4.0"}),
+            json!({"schema_version":1,"id":"eef.media","version":"1.0.0",
+                "kind":"runtime","description":"x","min_engine":"0.4.0"}),
+        ] {
+            let (bytes, sha) = archive(manifest, &[]);
+            std::fs::write(&file, &bytes).unwrap();
+            assert!(install(&sha, Origin::Local).is_err());
+        }
+        // A media module installed while Python is disabled stays disabled.
+        execute(
+            &config,
+            &Action::Disable {
+                id: "eef.python".into(),
+            },
+            Origin::Local,
+        )
+        .unwrap();
+        let media = json!({"schema_version":1,"id":"eef.media","version":"1.0.0",
+            "kind":"capabilities","description":"media","min_engine":"0.4.0",
+            "requires":["eef.python"]});
+        let (bytes, sha) = archive(media, &[]);
+        std::fs::write(&file, &bytes).unwrap();
+        install(&sha, Origin::Local).unwrap();
+        let state = State::load(&State::path_for(&config)).unwrap();
+        assert!(!state.modules["eef.media"].enabled);
     }
 
     #[test]
