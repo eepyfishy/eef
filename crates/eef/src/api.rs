@@ -298,6 +298,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             post(node_workload_sources).layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route(
+            "/api/commands/node/busy",
+            post(node_busy).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
             "/api/commands/node/notification-settings",
             post(node_notification_settings).layer(axum::extract::DefaultBodyLimit::max(8192)),
         )
@@ -689,6 +693,47 @@ struct NodeNotificationSettingsRequest {
     schema_version: u32,
     node_id: String,
     command: eefn::notifications::SettingsAction,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeBusyRequest {
+    schema_version: u32,
+    node_id: String,
+    command: eefn::local_activity::Command,
+}
+/// Show an eef node's use against its busy limits, set or clear an override,
+/// or change the limits. Changes apply only where that PC allows remote
+/// management; each one is journaled as `node.busy_command`.
+async fn node_busy(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<NodeBusyRequest>,
+) -> ApiResult<Value> {
+    if request.schema_version != 1 {
+        return Err(anyhow::anyhow!("Unsupported busy schema").into());
+    }
+    eefn::network::validate_remote_node_id(&request.node_id)?;
+    let params = serde_json::to_value(&request.command).map_err(anyhow::Error::from)?;
+    let response = runtime
+        .node_server
+        .invoke_remote(
+            &request.node_id,
+            "node.configure",
+            "busy",
+            params.clone(),
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+    if !matches!(request.command, eefn::local_activity::Command::Show {}) {
+        runtime
+            .bus
+            .publish(
+                "node.busy_command",
+                serde_json::json!({"node_id":request.node_id,"command":params,
+                    "applied":response.as_ref().is_ok_and(|r| r["changed"] == true)}),
+            )
+            .await;
+    }
+    Ok(Json(response?))
 }
 /// Show or change an eef node's notification settings. A change applies only
 /// where that PC allows remote management; it can never change that switch.

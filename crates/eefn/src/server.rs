@@ -2001,6 +2001,14 @@ impl NodeServer {
                             .expect("heartbeat object")
                             .remove("local_activity");
                     }
+                    if let Some(raw) = message.get("local_usage")
+                        && crate::local_activity::Usage::from_value(raw).is_none()
+                    {
+                        message
+                            .as_object_mut()
+                            .expect("heartbeat object")
+                            .remove("local_usage");
+                    }
                     if let Some(raw) = message.get("displays")
                         && crate::displays::from_value(raw).is_none()
                     {
@@ -2031,6 +2039,7 @@ impl NodeServer {
                                     // Kept so the coordinator's reads of the stored
                                     // heartbeat see the monitors too.
                                     "displays",
+                                    "local_usage",
                                 ],
                                 received_at_ms,
                             ));

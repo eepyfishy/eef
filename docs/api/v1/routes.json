@@ -403,6 +403,14 @@
       "contract": "shape_only"
     },
     {
+      "operation": "node_busy",
+      "method": "POST",
+      "path": "/api/commands/node/busy",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "node_notification_settings",
       "method": "POST",
       "path": "/api/commands/node/notification-settings",

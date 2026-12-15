@@ -735,12 +735,13 @@ impl NodeClient {
                     message["memory_availability"] = memory.clone();
                 }
                 let sampler = local_activity.clone();
-                if let Ok(activity) = tokio::task::spawn_blocking(move || {
+                if let Ok((activity, usage)) = tokio::task::spawn_blocking(move || {
                     sampler.lock().expect("local activity sampler").sample()
                 })
                 .await
                 {
                     message["local_activity"] = json!(activity);
+                    message["local_usage"] = json!(usage);
                 }
                 if let Ok(displays) = tokio::task::spawn_blocking(crate::displays::current).await {
                     message["displays"] = json!(displays);

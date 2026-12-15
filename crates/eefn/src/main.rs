@@ -161,6 +161,11 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::assistant_slot::Action,
     },
+    /// Show or override whether this PC counts as busy, and change the limits.
+    Busy {
+        #[command(subcommand)]
+        command: eefn::local_activity::Command,
+    },
     /// Show notices on this PC's screen, answer them, and change how they show.
     Notify {
         #[command(subcommand)]
@@ -514,6 +519,48 @@ async fn execute_notify(
             value["error"]
                 .as_str()
                 .unwrap_or("the notification command failed")
+        )
+    }
+    Ok(value)
+}
+
+/// `eefn busy`: sent to the running eef node, where the override lives.
+/// Without one, only the limits (saved in the config) can be read or changed.
+async fn execute_busy(
+    args: &Args,
+    command: &eefn::local_activity::Command,
+) -> Result<serde_json::Value> {
+    use eefn::local_activity::{Command, Origin, execute};
+    if let Some(_offline_lock) = eefn::setup::instance_lock(&args.config)? {
+        if matches!(command, Command::Set { .. }) {
+            bail!("this eef node is not running; an override lasts only while it runs")
+        }
+        return execute(&args.config, command, Origin::Local);
+    }
+    let file = load_file(&args.config)?;
+    let local = file.dashboard.unwrap_or_default();
+    let address = eefn::local_commands::endpoint(
+        &args.config,
+        &file.node_id,
+        &local.host,
+        local.port,
+        local.enabled,
+    )?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .post(format!("http://{address}/api/commands/busy"))
+        .timeout(Duration::from_secs(10))
+        .json(command)
+        .send()
+        .await?;
+    let ok = response.status().is_success();
+    let value = eefn::model_manager::bounded_json(response).await?;
+    if !ok {
+        bail!(
+            "{}",
+            value["error"].as_str().unwrap_or("the busy command failed")
         )
     }
     Ok(value)
@@ -3014,6 +3061,9 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     }
     if let Commands::Notify { command } = command {
         return execute_notify(args, command).await;
+    }
+    if let Commands::Busy { command } = command {
+        return execute_busy(args, command).await;
     }
     if let Commands::Modules { command } = command {
         // Show (and record) an earlier bundled Python kept by an upgrade.

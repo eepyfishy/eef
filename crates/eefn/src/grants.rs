@@ -336,6 +336,7 @@ impl OperationShape<'_> {
                 | ("stt.transcribe", "transcribe")
                 | ("network.wol", "wake")
                 | ("notify.show", "show")
+                | ("node.busy", "set" | "clear")
                 | ("llm.infer" | "vlm.analyze", "run" | "analyze")
                 | ("camera.capture" | "screen.capture", "capture")
                 | ("audio.capture", "record")

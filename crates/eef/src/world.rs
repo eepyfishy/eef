@@ -261,6 +261,13 @@ pub fn heartbeat_telemetry(heartbeat: &Value, received_ms: u64) -> Value {
     {
         telemetry.insert("displays".into(), json!(displays));
     }
+    // The person's own use against the eef node's busy limits, and any override.
+    if let Some(usage) = heartbeat
+        .get("local_usage")
+        .and_then(eefn::local_activity::Usage::from_value)
+    {
+        telemetry.insert("local_usage".into(), json!(usage));
+    }
     Value::Object(telemetry)
 }
 

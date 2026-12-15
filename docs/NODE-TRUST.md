@@ -90,47 +90,109 @@ one node or that a model runs on one node.
 ## When the person at a PC is busy
 
 People don't always wait for a job to finish before starting a game. Each eef node
-(v0.5) checks every heartbeat whether the person at that PC is busy:
+(v0.5) works out at every heartbeat whether the person at that PC is busy. eef
+only provides the mechanism. Who decides is the owner's choice: the built-in
+detector below is the fallback, and a person or a granted client (eve, or any
+other) can override it.
 
-- `gpu_in_use`: other programs use at least `gpu_busy_percent` of one GPU
-  engine. eef's own processes, and programs in `gpu_ignored_apps` (by default
-  eef's model servers: `ollama.exe`, `ollama app.exe`, `llama-server.exe`), don't
-  count.
-- `owner_listed_app`: a program in `apps` is running.
-- `fullscreen_app`: a full-screen app, game or presentation is in front. Off
-  by default: a full-screen window alone (a video, a maximised browser) does
-  not mean the person needs the PC. Turn it on with `"fullscreen": true`.
+### The built-in detector
 
-By default only `gpu_in_use` and `owner_listed_app` count as busy.
+A PC is busy when the person's own use of it passes a limit:
 
-The heartbeat carries only `local_activity`:
-`{"schema_version":1,"busy":true,"reasons":["fullscreen_app"]}`. App names
-and GPU figures stay on that PC. The coordinator then gives the node no new work
-unless the work names it, exactly as for a borrowed node. When the node reports idle
-again, or disconnects, it is schedulable again. Each change publishes the event
+| Reason | When | Default limit |
+|---|---|---|
+| `cpu_in_use` | programs outside eef use this much CPU (all cores) | 80% |
+| `ram_in_use` | memory in use, less eef's own, reaches this share | 90% |
+| `gpu_in_use` | programs outside eef use this much of one GPU engine | 60% |
+| `vram_in_use` | programs outside eef hold this much dedicated memory on one GPU | 4096 MiB |
+| `owner_listed_app` | a program in `apps` is running | none listed |
+| `fullscreen_app` | a full-screen app, game or presentation is in front | off |
+
+eef's own processes, and programs in `ignored_apps` (by default eef's model
+servers: `ollama.exe`, `ollama app.exe`, `llama-server.exe`), never count. A
+full-screen window alone (a video, a maximised browser) does not mean the person
+needs the PC, so that signal is off unless the owner turns it on.
+
+Short spikes don't count. A figure must stay at or over its limit for
+`sustain_seconds` (10 s) before the PC becomes busy, and below its release level
+(`release_margin_percent`, 10%, under the limit) for `release_seconds` (30 s)
+before it is idle again. A figure that cannot be read counts as not busy. Disk
+and network use are not measured.
+
+So by default the PC is busy when CPU, memory, GPU or VRAM use by other programs
+stays over its limit, or when a listed app runs.
+
+### Overrides
+
+An override marks the PC `busy` or `idle` in place of the detector, until it is
+cleared, it expires (at most 7 days) or the eef node restarts. It can be set by:
+
+- the person at that PC: `eefn busy set busy|idle [--reason TEXT]
+  [--expires-in-s N]` and `eefn busy clear`, or `POST /api/commands/busy` on the
+  eef node's local API. They can always see (`eefn busy show`) and clear any
+  override, whoever set it;
+- the owner through the coordinator: `POST /api/commands/node/busy` with
+  `{"schema_version":1,"node_id":…,"command":{"set":{"mode":"busy"}}}`
+  (`show`, `set`, `clear`, `limits`). Reading is always allowed; a change
+  applies only where that PC allows remote management, and each one is
+  journaled as `node.busy_command`;
+- any client holding an execution grant for the capability `node.busy`
+  (actions `set` with `{mode, reason?, expires_in_s?}`, and `clear` with `{}`).
+  Nothing here is specific to eve. The grant is scoped and journaled like any
+  other, and `node.busy` is in the `other` class, so it is not on the safe
+  list: by default it asks. A grant can set or clear an override, never change
+  the limits.
+
+An override set to `idle` and renewed by a client replaces the detector
+entirely; `busy` reports the reason `override_busy`.
+
+### What the coordinator sees
+
+The heartbeat carries `local_activity`
+(`{"schema_version":1,"busy":true,"reasons":["cpu_in_use"]}`) and `local_usage`:
+the figures above (CPU, RAM and GPU in percent, VRAM in MiB), the limits in
+effect and any override. App names stay on that PC. `/api/status` shows
+`local_usage` in each device's telemetry, and the dashboard draws it on the
+eef node card.
+
+The coordinator then gives the node no new work unless the work names it,
+exactly as for a borrowed node. When the node reports idle again, or
+disconnects, it is schedulable again. Each change publishes the event
 `node.local_activity` with the node, `busy` and `reasons`, and `eef nodes show`
-lists `busy` and `busy_reasons` for each node.
+lists `busy` and `busy_reasons` for each node. Being busy never blocks an action
+the owner asks for; it only steers where new work is placed.
 
 Work already running on the node keeps running; pausing, moving or resuming it
 is planned for slice 2. A 0.4 eef node sends no activity and is never treated as
-busy. A signal that cannot be read counts as not busy. The coordinator's own
-adapters (`local`) are not checked.
+busy. An older coordinator does not know the new reasons and treats such a node
+as idle. The coordinator's own adapters (`local`) are not checked.
 
-Each signal can be tuned or turned off in the eef node's config file (restart
-the eef node to apply):
+### Changing the limits
+
+`eefn busy limits --cpu 80 --ram 90 --gpu 60 --vram-mb 4096
+--sustain-seconds 10 --release-seconds 30 --fullscreen false`, or the `limits`
+command through the coordinator, saves them in the eef node's config and
+applies them at the next sample. They can also be edited there:
 
 ```json
 "local_activity": {
   "enabled": true,
-  "fullscreen": false,
+  "cpu_busy_percent": 80,
+  "ram_busy_percent": 90,
   "gpu_busy_percent": 60,
+  "vram_busy_mb": 4096,
+  "sustain_seconds": 10,
+  "release_seconds": 30,
+  "release_margin_percent": 10,
+  "fullscreen": false,
   "apps": ["game.exe"],
-  "gpu_ignored_apps": ["ollama.exe", "ollama app.exe", "llama-server.exe"]
+  "ignored_apps": ["ollama.exe", "ollama app.exe", "llama-server.exe"]
 }
 ```
 
-`gpu_busy_percent: 0` turns the GPU signal off; `enabled: false` turns all of
-them off. App entries are program file names, matched without regard to case.
+A limit of 0 turns that signal off; `enabled: false` turns the detector off
+(overrides still apply). App entries are program file names, matched without
+regard to case. `gpu_ignored_apps`, the earlier name, is still read.
 
 ## Storage
 

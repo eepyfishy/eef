@@ -17,7 +17,13 @@ use crate::model_server::ModelServer;
 use crate::python::{PythonPlugin, PythonRuntime};
 use crate::updater;
 
-pub const CAPABILITIES: &[&str] = &["system.ping", "system.info", "node.update", "notify.show"];
+pub const CAPABILITIES: &[&str] = &[
+    "system.ping",
+    "system.info",
+    "node.update",
+    "notify.show",
+    "node.busy",
+];
 
 const MODEL_CAPABILITIES: &[&str] = &["llm.infer", "vlm.analyze"];
 #[path = "engine_vision.rs"]
@@ -898,6 +904,9 @@ impl NodeEngine {
             "system.info" | "system.ping" => None,
             // Shown under this PC's own notification settings (and off switch).
             "notify.show" => None,
+            // Sets or clears this PC's busy override; the person here can
+            // always see and clear it.
+            "node.busy" => None,
             "filesystem" => Some("filesystem"),
             "process.exec" => Some("process"),
             "application.control" => Some("applications"),
@@ -1106,6 +1115,15 @@ impl NodeEngine {
             })),
             "system.info" => self.system_info(action).await,
             "notify.show" => self.notify_show(action, params),
+            "node.busy" => crate::local_activity::granted(
+                &self
+                    .service
+                    .as_ref()
+                    .context("Busy overrides are unavailable")?
+                    .config_path,
+                action,
+                params,
+            ),
             "filesystem" => self.filesystem(action, params).await,
             "process.exec" => {
                 self.process_exec(action, params, execution_deadline, process_stop)

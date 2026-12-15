@@ -106,6 +106,7 @@ impl NodeService {
                 get(notification_settings).put(notification_settings_set),
             )
             .route("/api/commands/notifications", post(notifications_command))
+            .route("/api/commands/busy", post(busy_command))
             .route("/api/diagnostics", get(diagnostics))
             .route("/api/commands/network", post(network_command))
             .route("/api/commands/connection", post(connection_command))
@@ -441,6 +442,18 @@ async fn notification_settings_set(
     Json(command): Json<crate::notifications::SettingsAction>,
 ) -> Result<Json<Value>, ApiError> {
     notify(&state, crate::notifications::Action::Settings { command })
+}
+/// `eefn busy` while this eef node runs: the person at this PC can always
+/// see and clear an override.
+async fn busy_command(
+    State(state): State<Arc<NodeService>>,
+    Json(command): Json<crate::local_activity::Command>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(crate::local_activity::execute(
+        &state.config_path,
+        &command,
+        crate::local_activity::Origin::Local,
+    )?))
 }
 /// `eefn notify` while this eef node runs.
 async fn notifications_command(

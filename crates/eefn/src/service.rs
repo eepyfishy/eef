@@ -1239,6 +1239,18 @@ impl NodeService {
                     Origin::Remote(mode),
                 )
             }
+            // Reading is open to the coordinator; changes follow this PC's
+            // remote-settings switch, like notification settings.
+            "busy" => {
+                let command: crate::local_activity::Command = serde_json::from_value(params)?;
+                crate::local_activity::execute(
+                    &self.config_path,
+                    &command,
+                    crate::local_activity::Origin::Coordinator {
+                        remote_allowed: allowed,
+                    },
+                )
+            }
             "diagnostics" => Ok(self.diagnostics()),
             "get" => {
                 config["psk"] = json!(SECRET_PLACEHOLDER);
