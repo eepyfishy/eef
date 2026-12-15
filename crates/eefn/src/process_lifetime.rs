@@ -761,12 +761,16 @@ pub(crate) mod tests {
     async fn live_root_wait_retains_a_helper_before_root_and_helper_exit() {
         let dir = tempfile::tempdir().unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let (mut child, tree) = spawn_with_job_memory_limit_before(
+        // This guards the member listing on its own, so the job port watcher
+        // (which would hold the helper at once) is left out here.
+        UNWATCHED.with(|unwatched| unwatched.set(true));
+        let spawned = spawn_with_job_memory_limit_before(
             &mut command("tracked-proxy-root", dir.path()),
             None,
             deadline,
-        )
-        .unwrap();
+        );
+        UNWATCHED.with(|unwatched| unwatched.set(false));
+        let (mut child, tree) = spawned.unwrap();
         let tree = std::sync::Arc::new(tree);
         let processes = Processes::observe_until(dir.path(), deadline).await;
         processes.alive();

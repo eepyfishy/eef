@@ -75,4 +75,8 @@ What changed:
 - New `short_lived_descendants_are_held_and_witnessed_through_the_job_port`:
   twenty helpers start and exit one after another with no member listing
   running; the witness must now succeed.
+- `live_root_wait_retains_a_helper_before_root_and_helper_exit` checks that
+  the 10 ms listing alone holds a helper before the root may exit. With the
+  watcher the helper is already held before the first listing, so that test
+  now also runs without the watcher (CI 49433256028 showed it).
 
