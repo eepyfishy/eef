@@ -1,4 +1,18 @@
 # Shared full-payload checks; importing this file does not start any process.
+
+# The eef.python module as eefn recorded it in modules.json beside config.json.
+function Get-RecordedPythonModule {
+    param([Parameter(Mandatory)][string]$Destination)
+    $state = Get-Content -Raw -LiteralPath (Join-Path $Destination 'modules.json') | ConvertFrom-Json
+    $module = $state.modules.'eef.python'
+    if (-not $module -or $module.enabled -ne $true) { throw 'eefn did not record an enabled eef.python module' }
+    return $module
+}
+
+function Get-ModulePythonFolder([string]$Location) {
+    if ($Location.StartsWith('\\?\')) { $Location = $Location.Substring(4) }
+    return [IO.Path]::GetFullPath($Location).TrimEnd([char[]]'\/')
+}
 function Assert-InstalledInventory {
     param([Parameter(Mandatory)][string]$Destination,[Parameter(Mandatory)][ValidateSet('eef','eefn')][string]$Product)
     $directory = [IO.Path]::GetFullPath($Destination).TrimEnd([char[]]'\/')
@@ -58,8 +72,9 @@ function Invoke-InstalledRuntimeProbe {
 }
 
 function Test-BundledMediaRuntime {
-    param([Parameter(Mandatory)][string]$Destination)
+    param([Parameter(Mandatory)][string]$Destination,[string]$Python)
+    if (-not $Python) { $Python = Join-Path $Destination 'python/python.exe' }
     $code = "import PIL.Image, pyautogui, sounddevice, soundfile, cv2, pyttsx3, win32api, pythoncom, pywintypes, os, sys, _win32sysloader; assert os.path.samefile(_win32sysloader.__file__, os.path.join(os.path.dirname(sys.executable), '_win32sysloader.py')); print('Bundled media imports passed')"
-    Invoke-InstalledRuntimeProbe -Executable (Join-Path $Destination 'python/python.exe') -Arguments ('-I -B -c "'+$code+'"')
+    Invoke-InstalledRuntimeProbe -Executable $Python -Arguments ('-I -B -c "'+$code+'"')
     Invoke-InstalledRuntimeProbe -Executable (Join-Path $Destination 'tools/llama-server.exe') -Arguments '--version'
 }

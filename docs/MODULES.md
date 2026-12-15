@@ -31,6 +31,21 @@ which could change `module-pins.json` (or `eefn.exe`) like any other installed
 file. Once release signing exists, a signed release manifest replaces this
 file and is checked before any pin is trusted.
 
+## Fresh installs and upgrades
+
+A fresh eef node is core-only: its installer carries no Python runtime, so an
+eef node without modules pairs, reports and runs models but starts no Python,
+media or input plugins. Install the runtime with
+`eefn modules install eef.python-<version>-module.zip` (released beside the
+installers and pinned, so no hash is needed).
+
+An upgrade never removes Python that an earlier eef node bundled. The installer
+removes no earlier files, and in-app updates keep earlier `versions/` folders.
+On its first start (or `eefn modules list`) the upgraded eef node records that
+runtime in `modules.json` as the eef.python module, enabled, at the folder
+where it already is; nothing is moved or copied. A record that is already
+there, also a disabled one, is left as the owner set it.
+
 ## Python lookup
 
 At start an eef node uses, in order: the `python` set in its config,

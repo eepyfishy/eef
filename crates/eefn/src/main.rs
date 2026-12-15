@@ -2946,6 +2946,10 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
         return eefn::profile_presets::execute(command).await;
     }
     if let Commands::Modules { command } = command {
+        // Show (and record) an earlier bundled Python kept by an upgrade.
+        if let Ok(layout) = eefn::runtime_layout::RuntimeLayout::current() {
+            eefn::modules::keep_earlier_python(&args.config, &layout.earlier_python_folders())?;
+        }
         return eefn::modules::execute(&args.config, command, eefn::modules::Origin::Local);
     }
     if let Commands::Doctor { options } = command {

@@ -371,7 +371,7 @@ try {
         Copy-Item -LiteralPath $_.FullName -Destination $nodeTools
     }
     if (-not (Test-Path -LiteralPath (Join-Path $nodeTools 'llama-server.exe'))) { throw 'llama-server.exe is missing from the verified runtime' }
-    Write-Utf8NoBom -Path (Join-Path $eefnPackage "bundle.json") -Content (([ordered]@{name="eefn";version=$version;architecture="x86_64-windows";runtime="rust";python="$pythonVersion-embedded";llamacpp="b10621";models_included=$false}) | ConvertTo-Json)
+    Write-Utf8NoBom -Path (Join-Path $eefnPackage "bundle.json") -Content (([ordered]@{name="eefn";version=$version;architecture="x86_64-windows";runtime="rust";python_module="eef.python-$pythonVersion";llamacpp="b10621";models_included=$false}) | ConvertTo-Json)
 
     # The Python runtime as an eef.python module archive, released beside the
     # installers. Its SHA-256 is pinned in module-pins.json inside the eef node
@@ -392,10 +392,17 @@ try {
     Write-Utf8NoBom -Path (Join-Path $eefnPackage 'module-pins.json') -Content (([ordered]@{schema_version=1;modules=[ordered]@{'eef.python'=[ordered]@{version=$pythonVersion;sha256=$pythonModuleSha256}}}) | ConvertTo-Json -Depth 4)
     & $scanScript -Path $pythonModule -ReportPath (Join-Path $validation "$pythonModuleName.scan.json")
     Write-Host "Python module archive $pythonModuleName sha256 $pythonModuleSha256"
+    # A fresh eef node is core-only: the runtime ships only as that module.
+    # The package keeps the eef node's own plugin files under python/.
+    Get-ChildItem -LiteralPath (Join-Path $eefnPackage 'python') -Force |
+        Where-Object { $_.Name -cne 'plugins' -and $_.Name -cne 'eef_plugin_host.py' } |
+        Remove-Item -Recurse -Force
+    if (Test-Path -LiteralPath (Join-Path $eefnPackage 'python\python.exe')) { throw 'The eef node package still holds the Python runtime' }
 
     foreach ($package in @($eefPackage, $eefnPackage)) {
         $product = Split-Path -Leaf $package
-        $python = Join-Path $package 'python\python.exe'
+        # The eef node's Python is probed in the module archive's files.
+        $python = if ($product -eq 'eefn') { Join-Path $moduleStaging 'python\python.exe' } else { Join-Path $package 'python\python.exe' }
         $toolchainPath = $env:PATH
         Push-Location -LiteralPath $package
         try {
@@ -414,6 +421,7 @@ try {
 
         # Inventory only immutable payload files, including after import checks.
         & (Join-Path $PSScriptRoot 'assert-python-payload.ps1') -PythonDirectory (Join-Path $package 'python') | Out-Null
+        if ($product -eq 'eefn') { & (Join-Path $PSScriptRoot 'assert-python-payload.ps1') -PythonDirectory (Join-Path $moduleStaging 'python') | Out-Null }
         if ($RepairSourceTemplate) {
             & $repairHintScript -Product $product -Version $version -ManifestTemplate $RepairSourceTemplate -Output (Join-Path $package "$product.repair-source.json")
         }

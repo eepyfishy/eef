@@ -140,7 +140,13 @@ function Test-PreviousInstallerUpgrade {
             throw "Upgraded $Product binary differs from the fresh installation"
         }
         $inventory = Assert-InstalledInventory -Destination $destination -Product $Product
-        if ($Product -ceq 'eefn') { Test-BundledMediaRuntime -Destination $destination }
+        if ($Product -ceq 'eefn') {
+            # The earlier package bundled Python; the upgrade keeps it as eef.python.
+            Invoke-InstalledRuntimeProbe -Executable $binary -Arguments 'modules list'
+            $kept = Get-RecordedPythonModule -Destination $destination
+            if ((Get-ModulePythonFolder $kept.location) -ne (Join-Path $destination 'python')) { throw 'The upgrade did not keep the earlier bundled Python where it was' }
+            Test-BundledMediaRuntime -Destination $destination
+        }
         Write-Host "Installed-package upgrade passed for $Product ($oldVersion -> $CandidateVersion)"
         return [ordered]@{
             previous_version = $oldVersion
@@ -199,7 +205,29 @@ try {
         if ($name -eq 'eefn') {
             $node = Get-Content -Raw -LiteralPath $config | ConvertFrom-Json
             if ($node.models.ollama.selected.Count -or $node.models.llamacpp.slots.Count -or $node.endpoints.Count) { throw 'Fresh node unexpectedly configured a model or endpoint' }
-            Test-BundledMediaRuntime -Destination $destination
+            # Fresh installs are core-only; Python is the eef.python module archive.
+            if (Test-Path -LiteralPath (Join-Path $destination 'python/python.exe')) { throw 'A fresh eef node installed the Python runtime' }
+            $moduleArchive = @(Get-ChildItem -LiteralPath $release -File -Filter 'eef.python-*-module.zip')
+            if ($moduleArchive.Count -ne 1) { throw 'Expected one eef.python module archive beside the installers' }
+            # No --sha256: the archive must match module-pins.json shipped with eefn.exe.
+            Invoke-InstalledRuntimeProbe -Executable $binary -Arguments ('modules install "' + $moduleArchive[0].FullName + '"') -TimeoutSeconds 120
+            $installedModule = Get-RecordedPythonModule -Destination $destination
+            $modulePython = Join-Path $destination ('modules/eef.python/' + $installedModule.version + '/python/python.exe')
+            Test-BundledMediaRuntime -Destination $destination -Python $modulePython
+
+            # Upgrade from a package that bundled Python: its runtime stays in
+            # python/ (the installer removes no earlier files) and is recorded.
+            $upgraded = Join-Path $scratch 'eefn-kept-python'
+            Invoke-Installer $installer $upgraded @('--no-startup')
+            $unpacked = Join-Path $scratch 'eef.python-unpacked'
+            Expand-Archive -LiteralPath $moduleArchive[0].FullName -DestinationPath $unpacked
+            Copy-Item -Path (Join-Path $unpacked 'python\*') -Destination (Join-Path $upgraded 'python') -Recurse -Force
+            Invoke-Installer $installer $upgraded @('--no-startup')
+            if (-not (Test-Path -LiteralPath (Join-Path $upgraded 'python/python.exe'))) { throw 'Upgrading removed the earlier bundled Python' }
+            Invoke-InstalledRuntimeProbe -Executable (Join-Path $upgraded 'eefn.exe') -Arguments 'modules list'
+            $kept = Get-RecordedPythonModule -Destination $upgraded
+            if ((Get-ModulePythonFolder $kept.location) -ne (Join-Path $upgraded 'python')) { throw 'The upgrade did not keep the earlier bundled Python where it was' }
+            Test-BundledMediaRuntime -Destination $upgraded
         }
         $result = [ordered]@{product=$name;version=$version;inventory_files=$inventory.inventory_files;immutable_files_verified=$inventory.immutable_files_verified;mutable_files_skipped=$inventory.mutable_files_skipped;quiet_launch_disabled=$true;startup_preserved=$true;config_preserved=$true;manual_upgrade_selects_new_root=$true;previous_update_selection_backed_up=$true;quiet_reporting=$quietReporting}
         if ($ExpectedSourceCommit) {
