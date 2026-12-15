@@ -43,7 +43,7 @@ try{
   await writeFile(file,JSON.stringify(value));const child=launch('eefn',file,['--no-ui']);await until(async()=>(await get(apiPort,'/api/status')).node_id===id,'standalone node');
   const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address','127.0.0.1:'+gateway])),pairing=join(scratch,label+'-PRIVATE-pairing.json');await writeFile(pairing,JSON.stringify(invitation));nodes.push({id,file,port:apiPort,child,pairing});
  }
- const noModules=(await get(nodes[1].port,'/api/status')).python_startup;
+ let noModules;await until(async()=>(noModules=(await get(nodes[1].port,'/api/status')).python_startup)?.complete,'python startup recorded on the eef node without modules');
  assert.equal(noModules.interpreter.state,'not_requested','no Python on the eef node without modules');
  assert.equal(noModules.builtin_plugins.requested,0,'no media or input plugins without modules');
  const [origin,executor]=nodes,a=(args,success=true,plain=false)=>cli('eefn',origin.file,args,success,plain);
