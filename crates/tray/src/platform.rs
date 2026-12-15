@@ -673,6 +673,14 @@ unsafe extern "system" fn window_proc(
                 let units = std::slice::from_raw_parts(data.lpData as *const u16, length);
                 match args::decode(&String::from_utf16_lossy(units)) {
                     Some(launch) => {
+                        // An eef node handed over at sign-in gets its notices shown too.
+                        crate::overlay_win::add_node_configs(
+                            launch
+                                .roles
+                                .iter()
+                                .filter(|spec| spec.role == TrayRole::Node)
+                                .map(RoleSpec::config),
+                        );
                         send(Request::Add(launch));
                         1
                     }

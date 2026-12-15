@@ -62,18 +62,31 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Ask the eef node(s) on this PC for notices, and report the ones shown.
-pub fn start(window: HWND, node_configs: Vec<PathBuf>) {
-    if node_configs.is_empty() {
-        return;
+/// The eef nodes this tray renders notices for. A node handed over by a
+/// second tray at sign-in is added later, so it is read on every poll.
+static NODE_CONFIGS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Add eef node configs to ask for notices (from start or a hand-over).
+pub fn add_node_configs(configs: impl IntoIterator<Item = PathBuf>) {
+    let mut known = NODE_CONFIGS.lock().unwrap();
+    for config in configs {
+        if !known.contains(&config) {
+            known.push(config);
+        }
     }
+}
+
+/// Ask the eef node(s) on this PC for notices, and report the ones shown.
+/// Starts even for a coordinator-only tray: the eef node may be handed over.
+pub fn start(window: HWND, node_configs: Vec<PathBuf>) {
+    add_node_configs(node_configs);
     let (sender, shown) = mpsc::channel();
     *SHOWN.lock().unwrap() = Some(sender);
     let window = window as isize;
-    std::thread::spawn(move || poll(window as HWND, node_configs, shown));
+    std::thread::spawn(move || poll(window as HWND, shown));
 }
 
-fn poll(window: HWND, configs: Vec<PathBuf>, shown: Receiver<String>) {
+fn poll(window: HWND, shown: Receiver<String>) {
     let timeout = Duration::from_secs(5);
     let mut next = Instant::now();
     let mut owner: HashMap<String, SocketAddr> = HashMap::new();
@@ -89,6 +102,7 @@ fn poll(window: HWND, configs: Vec<PathBuf>, shown: Receiver<String>) {
             continue;
         }
         next = Instant::now() + POLL;
+        let configs = NODE_CONFIGS.lock().unwrap().clone();
         for config in &configs {
             let Some(address) = local_api::node_address(config) else {
                 continue;
