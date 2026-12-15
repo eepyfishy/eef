@@ -28,13 +28,13 @@ assert(!/innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function/.test(js), '
 // Only public API routes.
 const routes = JSON.parse(readFileSync(new URL('../docs/api/v1/routes.json', import.meta.url), 'utf8')).routes;
 for (const [, path] of js.matchAll(/get\('([^']+)'\)/g)) {
-  assert(routes.some(r => r.method === 'GET' && r.path === path), `${path} is not a documented route`);
+  assert(routes.some(r => r.method === 'GET' && r.path === path.split('?')[0]), `${path} is not a documented route`);
 }
 // View functions.
 const block = js.slice(js.indexOf('// view:begin'), js.indexOf('// view:end'));
 assert(block.length > 200, 'view markers are missing');
-const {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems} = new Function(
-  `${block};return {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems};`)();
+const {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems, totalsText, eventLine, graphChanges, linkWords, rememberLinks} = new Function(
+  `${block};return {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems, totalsText, eventLine, graphChanges, linkWords, rememberLinks};`)();
 const now = 1_000_000;
 const status = {version: '0.5.0', coordinator: {id: 'eef-pc', connected_nodes: 1}, world: {devices: [
   {node_id: 'b', name: 'Laptop', connected: true, last_seen_ms: now - 2000,
@@ -59,7 +59,7 @@ const desktop = Object.fromEntries(cards[0].rows.map(([k, v]) => [k, v]));
 for (const key of ['CPU', 'RAM', 'Disk free', 'Displays', 'Last heard']) assert.equal(desktop[key], 'not reported', key);
 assert.equal(desktop.Link, 'not measured yet');
 assert.deepEqual(cards[0].badges.map(b => b[0]), ['offline']);
-assert.equal(roleText(status), 'This PC runs the coordinator (eef-pc) · eef 0.5.0 · 1 eef node connected');
+assert.equal(roleText(status), 'This PC runs the coordinator (eef-pc) · eef 0.5.0 · 1 node connected');
 assert.deepEqual(nodeCards({}, {}, now), []);
 // The coordinator card: which PC, state, reachability and any standby.
 const coordStatus = {name: 'eef', version: '0.5.0', coordinator: {id: 'eef-pc', priority: 100, state: 'active', connected_nodes: 2, pc: 'Gigabyte'},
@@ -93,8 +93,26 @@ assert.deepEqual(mergeSeries([[10000, 5]], [[8000, 1], [20000, 2]]), [[10000, 5]
 assert.deepEqual(mergeSeries([], [[1, 1]]), [[1, 1]]);
 // Routes and search.
 assert.deepEqual(parseRoute('#jobs/job/a%2Fb'), {page: 'jobs', panel: {kind: 'job', id: 'a/b'}});
-assert.deepEqual(parseRoute('#nope'), {page: 'network', panel: null});
-assert.deepEqual(parseRoute(''), {page: 'network', panel: null});
+assert.deepEqual(parseRoute('#nope'), {page: 'overview', panel: null});
+assert.deepEqual(parseRoute(''), {page: 'overview', panel: null});
+assert.deepEqual(parseRoute('#network'), {page: 'network', panel: null});
+// Totals, the activity feed and links.
+assert.equal(totalsText({world: {devices: [
+  {connected: true, telemetry: {cpu: 0.4, ram_used_bytes: 2 * 1024 ** 3, ram_total_bytes: 8 * 1024 ** 3}},
+  {connected: true, telemetry: {cpu: 0.2, ram_used_bytes: 1024 ** 3, ram_total_bytes: 8 * 1024 ** 3}},
+  {connected: false}]}, models: [{node_id: 'a', model_id: 'm'}, {node_id: 'a', model_id: 'm'}]},
+  [{status: 'running'}, {status: 'succeeded'}]), '2/3 PCs online · 30% CPU · 3.0/16.0 GB memory · 1 job running · 1 model');
+assert.deepEqual(eventLine({topic: 'node.local_activity', timestamp_ms: 5, data: {node_id: 'n', busy: true, reasons: ['gpu_in_use']}}, {n: 'Gigabyte'}), [5, 'Gigabyte is busy (gpu in use)']);
+assert.deepEqual(eventLine({topic: 'node.disconnected', timestamp_ms: 6, data: {node_id: 'n'}}, {n: 'Gigabyte'}), [6, 'Gigabyte left']);
+assert.equal(eventLine({topic: 'node.state_reconciled', timestamp_ms: 7, data: {}}, {}), null);
+assert.equal(eventLine({topic: 'runtime.started', data: {}}, {}), null, 'no time, no line');
+assert.deepEqual(graphChanges([{graph_id: 'a', status: 'running'}], [{graph_id: 'a', status: 'succeeded', updated_ms: 9}, {graph_id: 'b', status: 'proposed', updated_ms: 8}], 1),
+  [[9, 'job a: running → succeeded'], [8, 'job b proposed']]);
+assert.equal(linkWords({grade: 'degraded'}, true), 'ok');
+assert.equal(linkWords(null, true), 'not measured');
+assert.equal(linkWords({grade: 'good'}, false), 'offline');
+const links = rememberLinks({}, {nodes: [{node_id: 'x', link: {rtt_ms: 12, last_rtt_ms: 14}}, {node_id: 'y', link: null}]}, 100);
+assert.deepEqual(links, {x: {cpu: [], ram: [], rtt: [[100, 14]]}});
 assert.equal(routeHash('network', {kind: 'node', id: 'a b'}), '#network/node/a%20b');
 assert.equal(routeHash('models', null), '#models');
 const found = searchItems({world: {devices: [{node_id: 'n1', name: 'Gigabyte'}, {node_id: 'n2', name: 'LAPTOP'}]},
