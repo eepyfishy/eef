@@ -5167,8 +5167,7 @@ fn python_present(
         || eefn::runtime_layout::RuntimeLayout::current()
             .ok()
             .is_none_or(|layout| {
-                layout.ships_python()
-                    || layout.bundled_python().is_some_and(|path| path.is_file())
+                layout.ships_python() || layout.bundled_python().is_some_and(|path| path.is_file())
             })
 }
 
