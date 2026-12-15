@@ -4532,7 +4532,10 @@ mod tests {
         assert!(received_at <= Instant::now());
         assert_eq!(observed["memory_availability"], memory);
         assert_eq!(observed["local_activity"], activity);
-        assert_eq!(observed["displays"], displays, "the coordinator reads monitors from here");
+        assert_eq!(
+            observed["displays"], displays,
+            "the coordinator reads monitors from here"
+        );
         let registration_time = old.registration["gateway_received_ms"].as_u64().unwrap();
         let heartbeat_time = old.heartbeat.as_ref().unwrap()["gateway_received_ms"]
             .as_u64()

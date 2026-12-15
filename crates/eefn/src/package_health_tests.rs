@@ -506,4 +506,7 @@ async fn doctor_core_only_package_has_no_python_to_probe() {
         .collect::<Vec<_>>();
     assert_eq!(ids, ["llama_version"]);
     assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+    // It says so, rather than leave media imports looking checked.
+    assert_eq!(report["python_in_module_not_probed"], true);
+    assert!(render(&report).contains("eefn modules list"));
 }
