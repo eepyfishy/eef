@@ -59,24 +59,6 @@ async fn module_file(
     serve_module(&runtime, &id, &path).await
 }
 async fn serve_module(runtime: &Runtime, id: &str, path: &str) -> Response {
-    if let Some((text, kind)) = crate::ui_modules::bundled_file(id, path) {
-        return (
-            [
-                (header::CONTENT_TYPE, kind),
-                (
-                    header::CONTENT_SECURITY_POLICY,
-                    crate::ui_modules::CONTENT_SECURITY_POLICY,
-                ),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                (header::CACHE_CONTROL, "no-cache"),
-            ],
-            text,
-        )
-            .into_response();
-    }
-    if id == crate::ui_modules::DEFAULT {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     let Some(file) = crate::ui_modules::resolve(&runtime.ui_modules, id, path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
