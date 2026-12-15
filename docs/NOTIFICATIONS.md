@@ -79,6 +79,7 @@ eef notify settings set --quiet "mon-fri 23:00-07:30" --quiet "sat-sun 01:00-10:
 eef notify settings set --no-quiet
 eef notify settings set --sound "C:\Users\<you>\Downloads\alert.wav"
 eef notify settings set --no-sound
+eef notify settings set --sound-volume 150
 eef notify send --title "Job finished" --sound none
 ```
 
@@ -152,9 +153,19 @@ needs it, so each eef node will report its monitors:
 `quiet_hours` (per weekday windows; empty and off by default, set by the
 owner or a granted client), `remind_every` and `max_reminders` defaults,
 `sound_enabled` and `sound_path` (a .wav file on that PC, referenced in
-place, never copied or changed; default: a short built-in sound), per-eef-node
-permission to show notices, and an off switch. Quiet hours also silence the
-sound.
+place, never copied or changed; default: a short built-in sound),
+`sound_volume_percent` (0 to 200, default 100: the file as it is; the tray
+plays a scaled copy of a 16-bit PCM WAV in memory, other files at 100),
+per-eef-node permission to show notices, and an off switch. Quiet hours also
+silence the sound.
+
+### Network default sound (planned)
+
+The owner of a network can set a default notification sound and volume for
+the whole network: the coordinator keeps it and eef nodes that have not
+chosen their own use it. A choice made on an eef node, or by the person at
+that PC, always wins, and turning sound off locally always works. Not
+implemented yet; today each eef node has only its own settings.
 
 ## Tests
 

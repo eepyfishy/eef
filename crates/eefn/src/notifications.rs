@@ -37,6 +37,10 @@ fn built_in_renderer() -> String {
     BUILT_IN_RENDERER.into()
 }
 
+fn full_volume() -> u32 {
+    100
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, clap::Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -114,6 +118,10 @@ pub enum SettingsAction {
         #[arg(long)]
         #[serde(default)]
         default_sound: bool,
+        /// Sound volume, 0 to 200 percent of the sound file (100 plays it as is).
+        #[arg(long)]
+        #[serde(default)]
+        sound_volume: Option<u32>,
         /// A quiet-hours window such as "mon-fri 23:00-07:30"; repeat for more.
         /// Replaces the windows saved before.
         #[arg(long)]
@@ -238,6 +246,9 @@ pub struct Settings {
     pub sound_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound_path: Option<PathBuf>,
+    /// 0 to 200 percent of the sound file; 100 (the default) plays it as is.
+    #[serde(default = "full_volume")]
+    pub sound_volume_percent: u32,
     /// Off by default: eef sets no quiet hours on the owner's behalf.
     #[serde(default)]
     pub quiet_hours: Vec<Quiet>,
@@ -258,6 +269,7 @@ impl Default for Settings {
             max_width_percent: 45,
             sound_enabled: true,
             sound_path: None,
+            sound_volume_percent: full_volume(),
             quiet_hours: vec![],
             remind_every_s: 240,
             max_reminders: 3,
@@ -279,6 +291,9 @@ impl Settings {
         }
         if !(20..=90).contains(&self.max_width_percent) {
             bail!("max_width_percent must be between 20 and 90")
+        }
+        if self.sound_volume_percent > 200 {
+            bail!("sound volume must be between 0 and 200 percent")
         }
         check_reminders(self.remind_every_s, self.max_reminders)?;
         if self.quiet_hours.len() > 14 {
@@ -676,6 +691,7 @@ fn settings(
         sound,
         no_sound,
         default_sound,
+        sound_volume,
         quiet,
         no_quiet,
         remind_every,
@@ -742,6 +758,9 @@ fn settings(
     if *default_sound {
         settings.sound_enabled = true;
         settings.sound_path = None;
+    }
+    if let Some(value) = sound_volume {
+        settings.sound_volume_percent = *value;
     }
     if *no_quiet && !quiet.is_empty() {
         bail!("choose --quiet or --no-quiet")
@@ -1013,6 +1032,7 @@ mod tests {
                         sound: None,
                         no_sound: false,
                         default_sound: false,
+                sound_volume: None,
                         quiet,
                         no_quiet: false,
                         remind_every: None,
@@ -1054,6 +1074,40 @@ mod tests {
     }
 
     #[test]
+    fn the_sound_volume_defaults_to_the_file_as_is_and_stays_in_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        assert_eq!(load_settings(&config).unwrap().sound_volume_percent, 100);
+        let volume = |percent| Action::Settings {
+            command: SettingsAction::Set {
+                enabled: None,
+                anchor: None,
+                box_opacity: None,
+                hold_wpm: None,
+                max_width_percent: None,
+                sound: None,
+                no_sound: false,
+                default_sound: false,
+                sound_volume: Some(percent),
+                quiet: vec![],
+                no_quiet: false,
+                remind_every: None,
+                max_reminders: None,
+                renderer: None,
+            },
+        };
+        execute(&config, &volume(150), "local", Origin::Local).unwrap();
+        assert_eq!(load_settings(&config).unwrap().sound_volume_percent, 150);
+        assert!(execute(&config, &volume(201), "local", Origin::Local).is_err());
+        assert_eq!(load_settings(&config).unwrap().sound_volume_percent, 150);
+        // Settings saved before the field existed read as 100.
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("sound_volume_percent");
+        let old: Settings = serde_json::from_value(old).unwrap();
+        assert_eq!(old.sound_volume_percent, 100);
+    }
+
+    #[test]
     fn settings_from_another_pc_follow_its_remote_settings_mode() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.json");
@@ -1067,6 +1121,7 @@ mod tests {
                 sound: None,
                 no_sound: false,
                 default_sound: false,
+                sound_volume: None,
                 quiet: vec![],
                 no_quiet: false,
                 remind_every: None,
@@ -1155,6 +1210,7 @@ mod tests {
                 sound: None,
                 no_sound: false,
                 default_sound: false,
+                sound_volume: None,
                 quiet: vec![],
                 no_quiet: false,
                 remind_every: None,

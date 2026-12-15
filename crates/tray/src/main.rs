@@ -23,6 +23,7 @@ mod platform;
 mod startup_link;
 mod supervise;
 mod view;
+mod wav;
 
 #[cfg(windows)]
 fn main() {

@@ -26,7 +26,10 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     PropertyTagFrameDelay, Rect,
 };
 use windows_sys::Win32::Media::Audio::{
-    PlaySoundW, SND_ALIAS, SND_ASYNC, SND_FILENAME, SND_NODEFAULT,
+    PlaySoundW, SND_ALIAS, SND_ASYNC, SND_FILENAME, SND_MEMORY, SND_NODEFAULT,
+};
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -470,9 +473,74 @@ fn primary_display() -> (RECT, f32) {
     }
 }
 
+/// The scaled copy being played; it must stay alive while it plays.
+static PLAYING: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// The file Windows plays for its notification sound, if one is set.
+fn system_notification_file() -> Option<PathBuf> {
+    let key = wide(r"AppEvents\Schemes\Apps\.Default\Notification.Default\.Current");
+    let mut buffer = vec![0u16; 1024];
+    let mut size = (buffer.len() * 2) as u32;
+    // SAFETY: valid key name, null value name (the default value) and a
+    // buffer of the size given; environment strings are expanded.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            std::ptr::null(),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
+    (length > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..length])))
+}
+
+/// Play the sound at a volume other than 100%: a scaled copy in memory.
+/// False when the file cannot be read or is not 16-bit PCM WAV.
+fn play_scaled(settings: &Value, percent: u32) -> bool {
+    let file = match settings["sound_path"].as_str() {
+        Some(path) => Some(PathBuf::from(path)),
+        None => system_notification_file(),
+    };
+    let Some(bytes) = file
+        .and_then(|file| std::fs::read(file).ok())
+        .and_then(|bytes| crate::wav::scaled(&bytes, percent))
+    else {
+        return false;
+    };
+    let mut playing = PLAYING.lock().unwrap();
+    // SAFETY: stop any sound still playing from the old buffer before it is
+    // replaced; the new buffer then stays in PLAYING while it plays.
+    unsafe {
+        PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0);
+        *playing = bytes;
+        PlaySoundW(
+            playing.as_ptr().cast(),
+            std::ptr::null_mut(),
+            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+        );
+    }
+    true
+}
+
 fn play_sound(settings: &Value, notices: &[Value]) {
     if settings["sound_enabled"] == false || notices.iter().all(|notice| notice["sound"] == "none")
     {
+        return;
+    }
+    let percent = settings["sound_volume_percent"]
+        .as_u64()
+        .map_or(100, |value| value.min(200) as u32);
+    if percent == 0 {
+        return;
+    }
+    if percent != 100 && play_scaled(settings, percent) {
         return;
     }
     // SAFETY: asynchronous playback of a file or a system sound; a missing

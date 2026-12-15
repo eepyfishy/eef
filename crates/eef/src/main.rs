@@ -3869,6 +3869,11 @@ mod command_response_tests {
     }
 }
 
+/// What the tray and --open-dashboard open: the chosen dashboard module,
+/// which falls back to the built-in page when none is chosen. The 0.4 page
+/// stays at /.
+const DASHBOARD_PAGE: &str = "/app/";
+
 fn main() -> Result<()> {
     // Argument parsing and the command future are large in debug builds, and
     // Windows gives the main thread 1 MiB of stack (Linux 8 MiB): run eef on
@@ -4288,9 +4293,10 @@ async fn run_application(
             if args.open_dashboard && !args.no_ui && cfg!(feature = "dashboard") {
                 let config = eef::config::Config::load(Some(&args.config))?;
                 if config.bool("web.ui_enabled", true) {
-                    eefn::setup::open_dashboard(
+                    eefn::setup::open_page(
                         &config.string("web.host", "127.0.0.1"),
                         config.u64("web.port", 51334) as u16,
+                        DASHBOARD_PAGE,
                     );
                 }
             }
@@ -4360,7 +4366,7 @@ async fn run_application(
             }
         }
         if open_dashboard && runtime.config.bool("web.ui_enabled", true) {
-            eefn::setup::open_dashboard(&host, port);
+            eefn::setup::open_page(&host, port, DASHBOARD_PAGE);
             open_dashboard = false;
         }
         // Clear legacy local pairing advertisements while that transport is disabled;

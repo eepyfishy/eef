@@ -231,8 +231,13 @@ fn named_instance_lock(config: &Path, extension: &str) -> Result<Option<std::fs:
 }
 
 pub fn open_dashboard(host: &str, port: u16) {
+    open_page(host, port, "/")
+}
+
+/// Open a page of a local dashboard in the default browser.
+pub fn open_page(host: &str, port: u16, path: &str) {
     let host = if host == "0.0.0.0" { "127.0.0.1" } else { host };
-    let url = format!("http://{host}:{port}/");
+    let url = format!("http://{host}:{port}{path}");
     #[cfg(windows)]
     {
         let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
