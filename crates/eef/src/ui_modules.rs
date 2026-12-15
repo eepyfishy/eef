@@ -276,8 +276,7 @@ pub fn seed(root: &Path, source: &Path) -> anyhow::Result<Vec<String>> {
         } else {
             std::fs::rename(&staging, &target)?;
         }
-        record["modules"][&module.id] =
-            serde_json::json!({"version":module.version,"files":files});
+        record["modules"][&module.id] = serde_json::json!({"version":module.version,"files":files});
         eefn::atomic_file::write(&record_path, &serde_json::to_vec_pretty(&record)?)?;
         changed.push(module.id);
     }
@@ -434,18 +433,27 @@ mod tests {
         ship(&source, "1.0.0", "v1");
         // First start: added as an ordinary folder and chosen by default.
         assert_eq!(seed(&root, &source).unwrap(), [DEFAULT]);
-        assert_eq!(std::fs::read_to_string(root.join(DEFAULT).join("index.html")).unwrap(), "v1");
+        assert_eq!(
+            std::fs::read_to_string(root.join(DEFAULT).join("index.html")).unwrap(),
+            "v1"
+        );
         assert_eq!(active(&root).as_deref(), Some(DEFAULT));
         assert!(seed(&root, &source).unwrap().is_empty(), "already there");
         // Upgrade with an untouched copy: replaced by the new version.
         ship(&source, "1.1.0", "v2");
         assert_eq!(seed(&root, &source).unwrap(), [DEFAULT]);
-        assert_eq!(std::fs::read_to_string(root.join(DEFAULT).join("index.html")).unwrap(), "v2");
+        assert_eq!(
+            std::fs::read_to_string(root.join(DEFAULT).join("index.html")).unwrap(),
+            "v2"
+        );
         // The owner edits it: a later upgrade leaves it alone.
         std::fs::write(root.join(DEFAULT).join("index.html"), "mine").unwrap();
         ship(&source, "1.2.0", "v3");
         assert!(seed(&root, &source).unwrap().is_empty());
-        assert_eq!(std::fs::read_to_string(root.join(DEFAULT).join("index.html")).unwrap(), "mine");
+        assert_eq!(
+            std::fs::read_to_string(root.join(DEFAULT).join("index.html")).unwrap(),
+            "mine"
+        );
         // The owner chose none: a later start does not choose for them.
         set_active(&root, None).unwrap();
         // The owner removes it: it stays removed, also after an upgrade.
