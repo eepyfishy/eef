@@ -31,11 +31,7 @@ fn bundled_manifest(bundle: Bundle) -> Option<Manifest> {
 }
 
 /// A file of the bundled default dashboard: its text and Content-Type.
-pub fn bundled_file(
-    bundle: Bundle,
-    id: &str,
-    path: &str,
-) -> Option<(&'static str, &'static str)> {
+pub fn bundled_file(bundle: Bundle, id: &str, path: &str) -> Option<(&'static str, &'static str)> {
     if id != DEFAULT || bundled_manifest(bundle).is_none() {
         return None;
     }
@@ -226,7 +222,10 @@ mod tests {
     use super::*;
 
     const B: Bundle = &[
-        ("module.json", r#"{"schema_version":1,"id":"eef.dashboard","version":"9.0.0","kind":"ui.dashboard","min_engine":"0.4.0","description":"default"}"#),
+        (
+            "module.json",
+            r#"{"schema_version":1,"id":"eef.dashboard","version":"9.0.0","kind":"ui.dashboard","min_engine":"0.4.0","description":"default"}"#,
+        ),
         ("index.html", "<script src=\"app.js\"></script>"),
         ("app.js", "1"),
     ];
@@ -327,7 +326,10 @@ mod tests {
         set_active(root, B, Some("someone.dark")).unwrap();
         assert_eq!(active(root, B).as_deref(), Some("someone.dark"));
         assert_eq!(report(root, B, true)["active"], "someone.dark");
-        assert_eq!(report(root, B, false)["dashboards"][1]["id"], "someone.dark");
+        assert_eq!(
+            report(root, B, false)["dashboards"][1]["id"],
+            "someone.dark"
+        );
         // A removed module is no longer active.
         std::fs::remove_dir_all(root.join("someone.dark")).unwrap();
         assert_eq!(active(root, B), None);

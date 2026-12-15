@@ -779,7 +779,11 @@ struct UiDashboardsRequest {
     active: Option<String>,
 }
 async fn ui_dashboards(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
-    Ok(Json(crate::ui_modules::report(&runtime.ui_modules, BUNDLED_UI, false)))
+    Ok(Json(crate::ui_modules::report(
+        &runtime.ui_modules,
+        BUNDLED_UI,
+        false,
+    )))
 }
 async fn ui_dashboards_command(
     State(runtime): State<Arc<Runtime>>,
