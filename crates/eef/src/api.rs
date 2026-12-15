@@ -766,11 +766,6 @@ async fn nodes_command(
 ) -> ApiResult<Value> {
     Ok(Json(runtime.nodes_command(request).await?))
 }
-/// The bundled default dashboard exists only in builds with browser assets.
-#[cfg(feature = "dashboard")]
-const BUNDLED_UI: crate::ui_modules::Bundle = crate::web_ui::BUNDLED;
-#[cfg(not(feature = "dashboard"))]
-const BUNDLED_UI: crate::ui_modules::Bundle = &[];
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UiDashboardsRequest {
@@ -779,7 +774,7 @@ struct UiDashboardsRequest {
     active: Option<String>,
 }
 async fn ui_dashboards(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
-    Ok(Json(crate::ui_modules::report(&runtime.ui_modules, BUNDLED_UI, false)))
+    Ok(Json(crate::ui_modules::report(&runtime.ui_modules, false)))
 }
 async fn ui_dashboards_command(
     State(runtime): State<Arc<Runtime>>,
@@ -788,12 +783,11 @@ async fn ui_dashboards_command(
     if request.schema_version != 1 {
         return Err(anyhow::anyhow!("dashboard choice schema is not supported").into());
     }
-    let before = crate::ui_modules::active(&runtime.ui_modules, BUNDLED_UI);
-    crate::ui_modules::set_active(&runtime.ui_modules, BUNDLED_UI, request.active.as_deref())?;
-    let changed = before != crate::ui_modules::active(&runtime.ui_modules, BUNDLED_UI);
+    let before = crate::ui_modules::active(&runtime.ui_modules);
+    crate::ui_modules::set_active(&runtime.ui_modules, request.active.as_deref())?;
+    let changed = before != crate::ui_modules::active(&runtime.ui_modules);
     Ok(Json(crate::ui_modules::report(
         &runtime.ui_modules,
-        BUNDLED_UI,
         changed,
     )))
 }
