@@ -800,7 +800,9 @@ pub fn deliver_to(
     let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let settings = load_settings(config)?;
     let serves = {
-        let mut asked = LAST_ASKED.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut asked = LAST_ASKED
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let asked = asked.get_or_insert_with(Default::default);
         if asked.len() < 32 || asked.contains_key(renderer) {
             asked.insert(renderer.to_owned(), now);
@@ -1120,8 +1122,11 @@ mod tests {
             renderer: "someone.big-banner".into(),
             ..Settings::default()
         };
-        crate::setup::write_json(&settings_path(&config), &serde_json::to_value(&settings).unwrap())
-            .unwrap();
+        crate::setup::write_json(
+            &settings_path(&config),
+            &serde_json::to_value(&settings).unwrap(),
+        )
+        .unwrap();
         // The chosen module never asked: the built-in overlay covers.
         send(&config, "one", false);
         assert_eq!(ids(&deliver(&config, 1_000, (0, 600)).unwrap()).len(), 1);
