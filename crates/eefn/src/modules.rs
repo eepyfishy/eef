@@ -792,7 +792,10 @@ mod tests {
         let report = install(&sha.to_uppercase(), Origin::Local).unwrap();
         assert_eq!(report["applied"], true);
         let placed = files_dir(&config).join("eef.python").join("3.11.9");
-        assert_eq!(std::fs::read_to_string(placed.join("python/python.exe")).unwrap(), "x");
+        assert_eq!(
+            std::fs::read_to_string(placed.join("python/python.exe")).unwrap(),
+            "x"
+        );
         let state = State::load(&State::path_for(&config)).unwrap();
         assert!(state.modules["eef.python"].enabled);
         assert!(install(&sha, Origin::Local).is_err(), "already installed");
