@@ -962,7 +962,13 @@ mod tests {
         // SAFETY: reading window state only.
         let before = unsafe { GetForegroundWindow() };
         let style = unsafe { GetWindowLongPtrW(overlay.window, GWL_EXSTYLE) } as u32;
-        for flag in [WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST] {
+        for flag in [
+            WS_EX_LAYERED,
+            WS_EX_TRANSPARENT,
+            WS_EX_TOOLWINDOW,
+            WS_EX_NOACTIVATE,
+            WS_EX_TOPMOST,
+        ] {
             assert_eq!(style & flag, flag, "extended style {flag:#x}");
         }
         let mut drawn = false;
@@ -970,10 +976,19 @@ mod tests {
         while overlay.tick() {
             drawn |= overlay.canvas.pixels.chunks(4).any(|pixel| pixel[3] > 0);
             let now = unsafe { GetForegroundWindow() };
-            assert_ne!(now, overlay.window, "the overlay became the foreground window");
-            assert_eq!(now, before, "the foreground window changed while the overlay played");
+            assert_ne!(
+                now, overlay.window,
+                "the overlay became the foreground window"
+            );
+            assert_eq!(
+                now, before,
+                "the foreground window changed while the overlay played"
+            );
             std::thread::sleep(Duration::from_millis(16));
-            assert!(started.elapsed() < Duration::from_secs(60), "the overlay must end");
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the overlay must end"
+            );
         }
         assert!(drawn, "frames were drawn");
         assert_eq!(overlay.timeline.phase, overlay::Phase::Done);

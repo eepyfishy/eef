@@ -3126,8 +3126,10 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     )
                 }
             }
-            return Ok(json!({"schema_version":1,"report_type":"coordinator_notice",
-                "graph":graph,"node_id":node,"graphs":result}));
+            return Ok(
+                json!({"schema_version":1,"report_type":"coordinator_notice",
+                "graph":graph,"node_id":node,"graphs":result}),
+            );
         }
         Command::Graphs { command } => {
             command.validate()?;

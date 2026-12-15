@@ -735,7 +735,10 @@ pub(crate) mod tests {
         let spec = notice_graph(A, notice).unwrap();
         assert_eq!(spec.parts.len(), 1);
         let part = &spec.parts[0];
-        assert_eq!((part.capability.as_str(), part.action.as_str()), ("notify.show", "show"));
+        assert_eq!(
+            (part.capability.as_str(), part.action.as_str()),
+            ("notify.show", "show")
+        );
         assert!(!part.repeat_safe && part.max_attempts == 1 && part.yield_to_user);
         assert!(part.params.get("sender").is_none() && part.params.get("media").is_none());
         let forged = json!({"title":"x","sender":"someone"});

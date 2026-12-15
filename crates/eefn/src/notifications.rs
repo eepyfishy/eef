@@ -1101,7 +1101,15 @@ mod tests {
         let video = dir.path().join("clip.mp4");
         std::fs::write(&video, b"mp4").unwrap();
         assert!(execute(&config, &with(&video), "local", Origin::Local).is_err());
-        assert!(execute(&config, &with(&dir.path().join("missing.png")), "local", Origin::Local).is_err());
+        assert!(
+            execute(
+                &config,
+                &with(&dir.path().join("missing.png")),
+                "local",
+                Origin::Local
+            )
+            .is_err()
+        );
     }
 
     #[test]
