@@ -201,7 +201,8 @@ pub struct Usage {
 impl Usage {
     pub fn from_value(raw: &Value) -> Option<Self> {
         let usage: Self = Deserialize::deserialize(raw).ok()?;
-        let percent = |value: Option<f64>| value.is_none_or(|v| v.is_finite() && (0.0..=100.0).contains(&v));
+        let percent =
+            |value: Option<f64>| value.is_none_or(|v| v.is_finite() && (0.0..=100.0).contains(&v));
         (usage.schema_version == 1
             && percent(usage.cpu_percent)
             && percent(usage.ram_percent)
@@ -209,7 +210,10 @@ impl Usage {
             && usage
                 .vram_mb
                 .is_none_or(|v| v.is_finite() && (0.0..=16.0 * 1024.0 * 1024.0).contains(&v))
-            && usage.override_.as_ref().is_none_or(|o| o.validate().is_ok()))
+            && usage
+                .override_
+                .as_ref()
+                .is_none_or(|o| o.validate().is_ok()))
         .then_some(usage)
     }
 }
@@ -290,10 +294,30 @@ impl Detector {
             return LocalActivity::idle();
         }
         let signals = [
-            (&mut self.cpu, observed.cpu_percent, policy.cpu_busy_percent, Reason::CpuInUse),
-            (&mut self.ram, observed.ram_percent, policy.ram_busy_percent, Reason::RamInUse),
-            (&mut self.gpu, observed.gpu_percent(), policy.gpu_busy_percent, Reason::GpuInUse),
-            (&mut self.vram, observed.vram_mb(), policy.vram_busy_mb, Reason::VramInUse),
+            (
+                &mut self.cpu,
+                observed.cpu_percent,
+                policy.cpu_busy_percent,
+                Reason::CpuInUse,
+            ),
+            (
+                &mut self.ram,
+                observed.ram_percent,
+                policy.ram_busy_percent,
+                Reason::RamInUse,
+            ),
+            (
+                &mut self.gpu,
+                observed.gpu_percent(),
+                policy.gpu_busy_percent,
+                Reason::GpuInUse,
+            ),
+            (
+                &mut self.vram,
+                observed.vram_mb(),
+                policy.vram_busy_mb,
+                Reason::VramInUse,
+            ),
         ];
         for (signal, value, limit, reason) in signals {
             if signal.step(value, f64::from(limit), policy, now_ms) {
@@ -335,11 +359,12 @@ pub struct Override {
 }
 impl Override {
     fn validate(&self) -> Result<()> {
-        if !matches!(self.set_by.as_str(), "local" | "coordinator" | "granted_client")
-            || self.reason.as_ref().is_some_and(|r| {
-                r.is_empty() || r.chars().count() > MAX_REASON_CHARS || r.chars().any(char::is_control)
-            })
-            || self.expires_ms.is_some_and(|e| e <= self.set_ms)
+        if !matches!(
+            self.set_by.as_str(),
+            "local" | "coordinator" | "granted_client"
+        ) || self.reason.as_ref().is_some_and(|r| {
+            r.is_empty() || r.chars().count() > MAX_REASON_CHARS || r.chars().any(char::is_control)
+        }) || self.expires_ms.is_some_and(|e| e <= self.set_ms)
         {
             bail!("invalid busy override")
         }
@@ -362,7 +387,9 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     last: None,
 });
 fn shared() -> std::sync::MutexGuard<'static, Shared> {
-    SHARED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    SHARED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 pub fn now_ms() -> u64 {
@@ -481,7 +508,8 @@ fn report(changed: bool, policy: &Policy, now_ms: u64) -> Value {
 
 fn read_policy(config: &Path) -> Result<(Value, Policy)> {
     let file: Value = serde_json::from_str(
-        &std::fs::read_to_string(config).with_context(|| format!("cannot read {}", config.display()))?,
+        &std::fs::read_to_string(config)
+            .with_context(|| format!("cannot read {}", config.display()))?,
     )
     .context("invalid eef node config")?;
     let policy = Policy::parse(file.get("local_activity"))?;
@@ -495,16 +523,26 @@ pub fn execute(config: &Path, command: &Command, origin: Origin) -> Result<Value
     let (mut file, mut policy) = read_policy(config)?;
     let allowed = |change_limits: bool| match origin {
         Origin::Local => Ok(()),
-        Origin::Coordinator { remote_allowed: true } => Ok(()),
-        Origin::Coordinator { remote_allowed: false } => bail!(
+        Origin::Coordinator {
+            remote_allowed: true,
+        } => Ok(()),
+        Origin::Coordinator {
+            remote_allowed: false,
+        } => bail!(
             "remote settings changes are disabled on this eef node; the owner can allow them locally"
         ),
         Origin::Granted if !change_limits => Ok(()),
-        Origin::Granted => bail!("a node.busy grant can set or clear an override, not change the limits"),
+        Origin::Granted => {
+            bail!("a node.busy grant can set or clear an override, not change the limits")
+        }
     };
     match command {
         Command::Show {} => Ok(report(false, &policy, now)),
-        Command::Set { mode, reason, expires_in_s } => {
+        Command::Set {
+            mode,
+            reason,
+            expires_in_s,
+        } => {
             allowed(false)?;
             if expires_in_s.is_some_and(|s| s == 0 || s > MAX_OVERRIDE_SECONDS) {
                 bail!("expires_in_s must be between 1 and {MAX_OVERRIDE_SECONDS}")
@@ -529,17 +567,42 @@ pub fn execute(config: &Path, command: &Command, origin: Origin) -> Result<Value
             }
             Ok(report(removed.is_some(), &policy, now))
         }
-        Command::Limits { enabled, cpu, ram, gpu, vram_mb, sustain_seconds, release_seconds, fullscreen } => {
+        Command::Limits {
+            enabled,
+            cpu,
+            ram,
+            gpu,
+            vram_mb,
+            sustain_seconds,
+            release_seconds,
+            fullscreen,
+        } => {
             allowed(true)?;
             let before = policy.clone();
-            if let Some(v) = enabled { policy.enabled = *v; }
-            if let Some(v) = cpu { policy.cpu_busy_percent = *v; }
-            if let Some(v) = ram { policy.ram_busy_percent = *v; }
-            if let Some(v) = gpu { policy.gpu_busy_percent = *v; }
-            if let Some(v) = vram_mb { policy.vram_busy_mb = *v; }
-            if let Some(v) = sustain_seconds { policy.sustain_seconds = *v; }
-            if let Some(v) = release_seconds { policy.release_seconds = *v; }
-            if let Some(v) = fullscreen { policy.fullscreen = *v; }
+            if let Some(v) = enabled {
+                policy.enabled = *v;
+            }
+            if let Some(v) = cpu {
+                policy.cpu_busy_percent = *v;
+            }
+            if let Some(v) = ram {
+                policy.ram_busy_percent = *v;
+            }
+            if let Some(v) = gpu {
+                policy.gpu_busy_percent = *v;
+            }
+            if let Some(v) = vram_mb {
+                policy.vram_busy_mb = *v;
+            }
+            if let Some(v) = sustain_seconds {
+                policy.sustain_seconds = *v;
+            }
+            if let Some(v) = release_seconds {
+                policy.release_seconds = *v;
+            }
+            if let Some(v) = fullscreen {
+                policy.fullscreen = *v;
+            }
             policy.validate()?;
             let changed = policy != before;
             if changed {
@@ -568,7 +631,11 @@ pub fn granted(config: &Path, action: &str, params: Value) -> Result<Value> {
     let command = match action {
         "set" => {
             let p: SetParams = serde_json::from_value(params).context("invalid node.busy set")?;
-            Command::Set { mode: p.mode, reason: p.reason, expires_in_s: p.expires_in_s }
+            Command::Set {
+                mode: p.mode,
+                reason: p.reason,
+                expires_in_s: p.expires_in_s,
+            }
         }
         "clear" if params.as_object().is_some_and(|o| o.is_empty()) => Command::Clear {},
         _ => bail!("node.busy supports set and clear"),
@@ -704,6 +771,7 @@ pub fn engine_totals<'a>(
 #[cfg(windows)]
 mod windows {
     use std::collections::BTreeSet;
+    use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -714,7 +782,6 @@ mod windows {
         PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery,
         PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
     };
-    use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
@@ -907,10 +974,7 @@ mod windows {
 
     impl PdhArray {
         pub fn open(path: &str) -> Option<Self> {
-            let path = path
-                .encode_utf16()
-                .chain([0])
-                .collect::<Vec<_>>();
+            let path = path.encode_utf16().chain([0]).collect::<Vec<_>>();
             let mut query = std::ptr::null_mut();
             let mut counter = std::ptr::null_mut();
             // SAFETY: out-parameters owned by this frame; the path is
@@ -1035,7 +1099,10 @@ mod tests {
             LocalActivity::idle()
         );
         assert_eq!(step(&seen(true, &[], &[])).reasons, [Reason::FullscreenApp]);
-        assert_eq!(step(&seen(false, &[5.0, 60.0], &[])).reasons, [Reason::GpuInUse]);
+        assert_eq!(
+            step(&seen(false, &[5.0, 60.0], &[])).reasons,
+            [Reason::GpuInUse]
+        );
         assert_eq!(
             step(&seen(false, &[], &["game.exe"])).reasons,
             [Reason::OwnerListedApp]
@@ -1115,7 +1182,10 @@ mod tests {
             set_ms: 10,
             expires_ms: Some(20),
         };
-        assert_eq!(apply(Some(&busy), LocalActivity::idle()).reasons, [Reason::OverrideBusy]);
+        assert_eq!(
+            apply(Some(&busy), LocalActivity::idle()).reasons,
+            [Reason::OverrideBusy]
+        );
         let detected = LocalActivity::from_reasons(BTreeSet::from([Reason::CpuInUse]));
         let idle = Override {
             mode: Mode::Idle,
@@ -1124,10 +1194,22 @@ mod tests {
         assert_eq!(apply(Some(&idle), detected.clone()), LocalActivity::idle());
         assert_eq!(apply(None, detected.clone()), detected);
         for bad in [
-            Override { set_by: "eve".into(), ..busy.clone() },
-            Override { reason: Some(String::new()), ..busy.clone() },
-            Override { reason: Some("a\nb".into()), ..busy.clone() },
-            Override { expires_ms: Some(10), ..busy.clone() },
+            Override {
+                set_by: "eve".into(),
+                ..busy.clone()
+            },
+            Override {
+                reason: Some(String::new()),
+                ..busy.clone()
+            },
+            Override {
+                reason: Some("a\nb".into()),
+                ..busy.clone()
+            },
+            Override {
+                expires_ms: Some(10),
+                ..busy.clone()
+            },
         ] {
             assert!(bad.validate().is_err(), "{bad:?}");
         }
@@ -1138,7 +1220,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("eefn-busy-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config = dir.join("config.json");
-        std::fs::write(&config, r#"{"node_id":"n","local_activity":{"apps":["game.exe"]}}"#).unwrap();
+        std::fs::write(
+            &config,
+            r#"{"node_id":"n","local_activity":{"apps":["game.exe"]}}"#,
+        )
+        .unwrap();
         let set = Command::Set {
             mode: Mode::Busy,
             reason: Some("rendering".into()),
@@ -1159,17 +1245,49 @@ mod tests {
             fullscreen: Some(true),
         };
         assert!(execute(&config, &limits, Origin::Granted).is_err());
-        assert!(execute(&config, &limits, Origin::Coordinator { remote_allowed: false }).is_err());
-        assert!(execute(&config, &Command::Clear {}, Origin::Coordinator { remote_allowed: false }).is_err());
+        assert!(
+            execute(
+                &config,
+                &limits,
+                Origin::Coordinator {
+                    remote_allowed: false
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            execute(
+                &config,
+                &Command::Clear {},
+                Origin::Coordinator {
+                    remote_allowed: false
+                }
+            )
+            .is_err()
+        );
         // The person at this PC always sees and clears it.
         let shown = execute(&config, &Command::Show {}, Origin::Local).unwrap();
         assert_eq!(shown["override"]["reason"], "rendering");
-        assert_eq!(execute(&config, &Command::Clear {}, Origin::Local).unwrap()["changed"], true);
-        assert_eq!(execute(&config, &Command::Show {}, Origin::Local).unwrap()["override"], Value::Null);
+        assert_eq!(
+            execute(&config, &Command::Clear {}, Origin::Local).unwrap()["changed"],
+            true
+        );
+        assert_eq!(
+            execute(&config, &Command::Show {}, Origin::Local).unwrap()["override"],
+            Value::Null
+        );
         // Limits are saved in the config, keeping the rest of it.
-        let report = execute(&config, &limits, Origin::Coordinator { remote_allowed: true }).unwrap();
+        let report = execute(
+            &config,
+            &limits,
+            Origin::Coordinator {
+                remote_allowed: true,
+            },
+        )
+        .unwrap();
         assert_eq!(report["limits"]["cpu_percent"], 50);
-        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
         assert_eq!(saved["node_id"], "n");
         assert_eq!(saved["local_activity"]["apps"], json!(["game.exe"]));
         assert_eq!(saved["local_activity"]["fullscreen"], true);
@@ -1256,7 +1374,10 @@ mod tests {
         assert_eq!(Policy::parse(None).unwrap(), Policy::default());
         assert!(Policy::parse(Some(&json!({"apps":["game.exe"]}))).is_ok());
         // Configs written before the rename still load.
-        let old = Policy::parse(Some(&json!({"gpu_ignored_apps":["x.exe"],"fullscreen":true}))).unwrap();
+        let old = Policy::parse(Some(
+            &json!({"gpu_ignored_apps":["x.exe"],"fullscreen":true}),
+        ))
+        .unwrap();
         assert_eq!(old.ignored_apps, ["x.exe"]);
         for bad in [
             json!({"gpu_busy_percent":101}),

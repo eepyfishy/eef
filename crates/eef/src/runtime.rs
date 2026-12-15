@@ -1259,7 +1259,10 @@ impl Runtime {
         }
         let now = eefn::protocol::now_ms();
         let telemetry = crate::world::heartbeat_telemetry(&message, now);
-        let percent = |v: Option<f64>| v.filter(|v| v.is_finite()).map(|v| (v * 10.0).round() / 10.0);
+        let percent = |v: Option<f64>| {
+            v.filter(|v| v.is_finite())
+                .map(|v| (v * 10.0).round() / 10.0)
+        };
         let ram = telemetry["ram_used_bytes"]
             .as_f64()
             .zip(telemetry["ram_total_bytes"].as_f64().filter(|t| *t > 0.0))

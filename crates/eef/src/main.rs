@@ -2478,7 +2478,8 @@ async fn graph_command(
             .await?,
     )
     .await?;
-    if result["report_type"] != "coordinator_job_graphs" || result["runtime_id"] != runtime_id.as_str()
+    if result["report_type"] != "coordinator_job_graphs"
+        || result["runtime_id"] != runtime_id.as_str()
     {
         bail!("job graph outcome unconfirmed; inspect eef graphs show. No retry was attempted")
     }
@@ -2518,7 +2519,12 @@ async fn model_run_cli(
         .flat_map(|n| n["models"].as_array().into_iter().flatten())
         .map(|m| &m["instance"])
         .find(|i| i["model_id"] == model && node.is_none_or(|n| i["node_id"] == n))
-        .and_then(|i| Some((i["node_id"].as_str()?.to_owned(), i["backend"].as_str()?.to_owned())))
+        .and_then(|i| {
+            Some((
+                i["node_id"].as_str()?.to_owned(),
+                i["backend"].as_str()?.to_owned(),
+            ))
+        })
         .with_context(|| format!("no connected eef node advertises {model} for llm.infer"))?;
     let graph = format!(
         "model-run-{}",
@@ -2549,19 +2555,46 @@ async fn model_run_cli(
             alternates: vec![],
         }],
     };
-    graph_command(client, base, GraphsCommand::Propose { graph: graph.clone(), spec }).await?;
-    graph_command(client, base, GraphsCommand::Approve { graph: graph.clone() }).await?;
+    graph_command(
+        client,
+        base,
+        GraphsCommand::Propose {
+            graph: graph.clone(),
+            spec,
+        },
+    )
+    .await?;
+    graph_command(
+        client,
+        base,
+        GraphsCommand::Approve {
+            graph: graph.clone(),
+        },
+    )
+    .await?;
     let deadline = std::time::Instant::now()
         + std::time::Duration::from_millis(eefn::grants::MAX_DURATION_MS + 15_000);
     loop {
-        let shown =
-            graph_command(client, base, GraphsCommand::Show { graph: Some(graph.clone()) }).await?;
-        let status = shown["graphs"][0]["status"].as_str().unwrap_or_default().to_owned();
+        let shown = graph_command(
+            client,
+            base,
+            GraphsCommand::Show {
+                graph: Some(graph.clone()),
+            },
+        )
+        .await?;
+        let status = shown["graphs"][0]["status"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         if !matches!(status.as_str(), "approved" | "running" | "proposed") {
             let output = graph_command(
                 client,
                 base,
-                GraphsCommand::Output { graph: graph.clone(), part: "infer".into() },
+                GraphsCommand::Output {
+                    graph: graph.clone(),
+                    part: "infer".into(),
+                },
             )
             .await?;
             let data = &output["output"]["data"];
@@ -2569,12 +2602,16 @@ async fn model_run_cli(
                 .iter()
                 .find_map(|key| data[key].as_str())
                 .or_else(|| data["message"]["content"].as_str());
-            return Ok(json!({"schema_version":1,"report_type":"model_run","graph":graph,
+            return Ok(
+                json!({"schema_version":1,"report_type":"model_run","graph":graph,
                 "node_id":node_id,"model":model,"status":status,"text":text,
-                "output":output["output"]}));
+                "output":output["output"]}),
+            );
         }
         if std::time::Instant::now() > deadline {
-            bail!("{graph} is still {status}; read it later with eef graphs output --graph {graph} --part infer")
+            bail!(
+                "{graph} is still {status}; read it later with eef graphs output --graph {graph} --part infer"
+            )
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
@@ -3588,7 +3625,9 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     node,
                     max_tokens,
                 },
-        } => return model_run_cli(&client, &base, model, prompt, node.as_deref(), *max_tokens).await,
+        } => {
+            return model_run_cli(&client, &base, model, prompt, node.as_deref(), *max_tokens).await;
+        }
         Command::Models {
             command:
                 ModelsCommand::List {

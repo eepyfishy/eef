@@ -463,7 +463,11 @@ mod tests {
         }
         let points = trust.history("n");
         assert_eq!(points.len(), HISTORY_POINTS);
-        assert!(points.windows(2).all(|w| w[1].0 - w[0].0 == HISTORY_STEP_MS));
+        assert!(
+            points
+                .windows(2)
+                .all(|w| w[1].0 - w[0].0 == HISTORY_STEP_MS)
+        );
         assert_eq!(points.last().unwrap().0, 995_000);
         assert!(trust.history("other").is_empty());
     }
