@@ -390,13 +390,29 @@ async fn notifications_respond(
     )
 }
 /// The renderer on this PC asks for the notices to show now.
+/// The body may name the renderer asking (`{"renderer":"<module id>"}`);
+/// without one it is the built-in tray overlay.
 async fn notifications_deliver(
     State(state): State<Arc<NodeService>>,
+    body: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(crate::notifications::deliver(
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Asking {
+        renderer: String,
+    }
+    let renderer = if body.iter().all(u8::is_ascii_whitespace) {
+        crate::notifications::BUILT_IN_RENDERER.to_owned()
+    } else {
+        serde_json::from_slice::<Asking>(&body)
+            .map_err(|error| anyhow::anyhow!("invalid delivery request: {error}"))?
+            .renderer
+    };
+    Ok(Json(crate::notifications::deliver_to(
         &state.config_path,
         crate::notifications::now_ms(),
         crate::notifications::local_now(),
+        &renderer,
     )?))
 }
 /// The renderer finished showing a notice.

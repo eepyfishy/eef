@@ -238,7 +238,16 @@ the implementation; the real one belongs in the eef tray app.
   (the owner's .wav, or the system notification sound; none when turned
   off or when every notice asks for none).
 
-Not yet: video, other renderers registering for
-delivery, choosing the active renderer, a busy-PC hold for local notices,
+- **Renderers**: `renderer` in the settings names the one renderer that
+  shows notices: `eef.tray-overlay` (built in, the default) or an installed,
+  enabled `ui.notifications` module (`eefn notify settings set --renderer
+  <id>`). A renderer is a program on this PC that asks
+  `POST /api/v1/notifications/deliver` with `{"renderer":"<its id>"}` every
+  few seconds, draws what it gets and reports each one with `/{id}/shown`.
+  Only the active renderer gets notices; when a chosen module has not asked
+  for 30 s (or since the eef node started), the tray overlay shows them
+  until it is back, so a closed renderer loses nothing.
+
+Not yet: video, a busy-PC hold for local notices,
 responses travelling back to the coordinator, and placement chosen by a
 granted client.

@@ -94,7 +94,8 @@ fn poll(window: HWND, configs: Vec<PathBuf>, shown: Receiver<String>) {
                 continue;
             };
             let path = "/api/v1/notifications/deliver";
-            match local_api::json(address, "POST", path, None, timeout) {
+            let asking = serde_json::json!({"renderer": "eef.tray-overlay"});
+            match local_api::json(address, "POST", path, Some(&asking), timeout) {
                 Ok(value) => {
                     let notices = value["notices"].as_array().cloned().unwrap_or_default();
                     if notices.is_empty() {

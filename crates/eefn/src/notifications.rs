@@ -24,6 +24,19 @@ const MAX_DELIVERED: usize = 10;
 /// line while eefn is stopped) holds the eef node's instance lock instead.
 static LOCK: Mutex<()> = Mutex::new(());
 
+/// The built-in renderer: the overlay the eef tray draws.
+pub const BUILT_IN_RENDERER: &str = "eef.tray-overlay";
+/// A chosen renderer module that has not asked for this long is taken to be
+/// gone, and the built-in overlay shows notices until it is back.
+const RENDERER_GONE_MS: u64 = 30_000;
+/// When each renderer last asked for notices (in memory: a restart starts
+/// with the built-in overlay covering until the chosen one asks).
+static LAST_ASKED: Mutex<Option<std::collections::BTreeMap<String, u64>>> = Mutex::new(None);
+
+fn built_in_renderer() -> String {
+    BUILT_IN_RENDERER.into()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, clap::Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -110,6 +123,11 @@ pub enum SettingsAction {
         remind_every: Option<u64>,
         #[arg(long)]
         max_reminders: Option<u32>,
+        /// The renderer that shows notices: `eef.tray-overlay` (built in) or
+        /// an installed, enabled ui.notifications module.
+        #[arg(long)]
+        #[serde(default)]
+        renderer: Option<String>,
     },
 }
 
@@ -221,6 +239,8 @@ pub struct Settings {
     pub quiet_hours: Vec<Quiet>,
     pub remind_every_s: u64,
     pub max_reminders: u32,
+    #[serde(default = "built_in_renderer")]
+    pub renderer: String,
 }
 
 impl Default for Settings {
@@ -237,6 +257,7 @@ impl Default for Settings {
             quiet_hours: vec![],
             remind_every_s: 240,
             max_reminders: 3,
+            renderer: built_in_renderer(),
         }
     }
 }
@@ -655,6 +676,7 @@ fn settings(
         no_quiet,
         remind_every,
         max_reminders,
+        renderer,
     } = command
     else {
         return Ok(report(
@@ -735,6 +757,19 @@ fn settings(
     if let Some(value) = max_reminders {
         settings.max_reminders = *value;
     }
+    if let Some(value) = renderer {
+        if value != BUILT_IN_RENDERER {
+            let state = crate::modules::State::load(&crate::modules::State::path_for(config))?;
+            let module = state
+                .modules
+                .get(value.as_str())
+                .with_context(|| format!("module {value} is not installed on this PC"))?;
+            if module.kind != crate::modules::Kind::NotificationRenderer || !module.enabled {
+                bail!("{value} is not an enabled ui.notifications module")
+            }
+        }
+        settings.renderer = value.clone();
+    }
     settings.validate()?;
     let changed = settings != before;
     if changed {
@@ -751,8 +786,38 @@ fn settings(
 /// with the settings to show them by. Quiet hours hold them (and reminders)
 /// until they end; turned-off notices are kept and never handed out.
 pub fn deliver(config: &Path, now: u64, local: (u8, u32)) -> Result<serde_json::Value> {
+    deliver_to(config, now, local, BUILT_IN_RENDERER)
+}
+
+/// `deliver` for one renderer. Only the active renderer gets notices; the
+/// built-in overlay covers for a chosen module that stopped asking.
+pub fn deliver_to(
+    config: &Path,
+    now: u64,
+    local: (u8, u32),
+    renderer: &str,
+) -> Result<serde_json::Value> {
     let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let settings = load_settings(config)?;
+    let serves = {
+        let mut asked = LAST_ASKED.lock().unwrap_or_else(|poison| poison.into_inner());
+        let asked = asked.get_or_insert_with(Default::default);
+        if asked.len() < 32 || asked.contains_key(renderer) {
+            asked.insert(renderer.to_owned(), now);
+        }
+        renderer == settings.renderer
+            || (renderer == BUILT_IN_RENDERER
+                && asked
+                    .get(&settings.renderer)
+                    .is_none_or(|last| now.saturating_sub(*last) > RENDERER_GONE_MS))
+    };
+    if !serves {
+        return Ok(report(
+            "notification_delivery",
+            false,
+            serde_json::json!({"notices":[],"settings":settings,"active_renderer":settings.renderer}),
+        ));
+    }
     let mut store = load_store(config)?;
     let mut changed = false;
     // Reminders run out into expiry whatever the settings say.
@@ -946,6 +1011,7 @@ mod tests {
                         no_quiet: false,
                         remind_every: None,
                         max_reminders: None,
+                        renderer: None,
                     },
                 },
                 "local",
@@ -1036,6 +1102,49 @@ mod tests {
         std::fs::write(&video, b"mp4").unwrap();
         assert!(execute(&config, &with(&video), "local", Origin::Local).is_err());
         assert!(execute(&config, &with(&dir.path().join("missing.png")), "local", Origin::Local).is_err());
+    }
+
+    #[test]
+    fn only_the_active_renderer_gets_notices_and_the_overlay_covers() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let settings = Settings {
+            renderer: "someone.big-banner".into(),
+            ..Settings::default()
+        };
+        crate::setup::write_json(&settings_path(&config), &serde_json::to_value(&settings).unwrap())
+            .unwrap();
+        // The chosen module never asked: the built-in overlay covers.
+        send(&config, "one", false);
+        assert_eq!(ids(&deliver(&config, 1_000, (0, 600)).unwrap()).len(), 1);
+        // Once it asks, it gets them and the overlay gets none.
+        send(&config, "two", false);
+        let module = deliver_to(&config, 2_000, (0, 600), "someone.big-banner").unwrap();
+        assert_eq!(ids(&module).len(), 1);
+        send(&config, "three", false);
+        assert!(ids(&deliver(&config, 3_000, (0, 600)).unwrap()).is_empty());
+        assert!(ids(&deliver_to(&config, 3_000, (0, 600), "someone.other").unwrap()).is_empty());
+        // It went quiet for over 30 s: the overlay shows them again.
+        assert_eq!(ids(&deliver(&config, 40_000, (0, 600)).unwrap()).len(), 1);
+        // Choosing a module that is not installed is refused.
+        let choose = Action::Settings {
+            command: SettingsAction::Set {
+                enabled: None,
+                anchor: None,
+                box_opacity: None,
+                hold_wpm: None,
+                max_width_percent: None,
+                sound: None,
+                no_sound: false,
+                default_sound: false,
+                quiet: vec![],
+                no_quiet: false,
+                remind_every: None,
+                max_reminders: None,
+                renderer: Some("someone.missing".into()),
+            },
+        };
+        assert!(execute(&config, &choose, "local", Origin::Local).is_err());
     }
 
     #[test]
