@@ -84,9 +84,13 @@
             "type": "array",
             "items": {
               "enum": [
+                "cpu_in_use",
                 "fullscreen_app",
                 "gpu_in_use",
-                "owner_listed_app"
+                "override_busy",
+                "owner_listed_app",
+                "ram_in_use",
+                "vram_in_use"
               ]
             }
           },
@@ -173,6 +177,13 @@
                   "type": "boolean"
                 }
               }
+            }
+          },
+          "history": {
+            "description": "The node's use over the last 10 minutes, at most one point per 5 s, kept in coordinator memory: [ms, cpu %, ram %, gpu %], each figure null when not reported.",
+            "type": "array",
+            "items": {
+              "type": "array"
             }
           }
         }

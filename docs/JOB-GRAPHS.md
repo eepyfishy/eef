@@ -182,3 +182,26 @@ them by default.
   sends nothing, and runs once the program exits.
 
 Not yet: compiling a graph from a reviewed request, and the dashboard.
+
+## Running a model
+
+Inference is an ordinary graph part, so it is approved, journaled and stopped
+like any other work. One `llm.infer` part names the model, its backend and the
+eef node, and carries a `messages` array: multi-turn input is just more
+messages (`{"role":"system"|"user"|"assistant","content":…}`), so a client keeps
+its own conversation and sends it each turn. `max_tokens` bounds the answer.
+
+- `eef models run <model> "prompt"` (or `@file`) finds an eef node that
+  advertises the model, proposes and approves a one-part graph, waits, and
+  prints the answer. `--node` picks the eef node.
+- Any client does the same through `/api/commands/graphs`: `propose`,
+  `approve`, poll `show`, then `output` (`{"operation":"output","graph":…,
+  "part":…}`) returns the part's latest saved report: what it returned, or its
+  error code. `stop` stops it.
+
+Limits today: a part may run for at most 30 s (the grant limit), so a model
+that has to load first may not answer in time; and the answer arrives whole when
+the part ends, not streamed. Streaming part output to clients is planned.
+
+A chat or voice interface is not part of eef: that is eve's (or any other
+client's) job, built on this API.

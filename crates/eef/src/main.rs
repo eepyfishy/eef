@@ -372,6 +372,19 @@ enum ModelsCommand {
         #[arg(long, default_value_t = 8)]
         limit: usize,
     },
+    /// Send one prompt to a model as an ordinary job graph (proposed and
+    /// approved by you, like any other) and print its answer.
+    Run {
+        /// A model ID from eef models list, such as gemma4:latest.
+        model: String,
+        /// The prompt, or @path to read it from a file.
+        prompt: String,
+        /// The eef node to run on; by default the first that advertises it.
+        #[arg(long)]
+        node: Option<String>,
+        #[arg(long, default_value_t = 512)]
+        max_tokens: u64,
+    },
 }
 
 #[cfg(test)]
@@ -2438,6 +2451,135 @@ async fn remote_python_policy_cli(
 }
 
 /// `eef notify --node`: propose and approve a one-part notice graph.
+/// One graph command against the coordinator, under its current runtime ID.
+async fn graph_command(
+    client: &reqwest::Client,
+    base: &str,
+    command: eef::job_graph::GraphsCommand,
+) -> Result<serde_json::Value> {
+    use serde_json::json;
+    command.validate()?;
+    let state = command_response(
+        client
+            .get(format!("{base}/api/commands/graphs"))
+            .send()
+            .await?,
+    )
+    .await?;
+    let runtime_id = state["runtime_id"]
+        .as_str()
+        .context("coordinator returned no runtime ID")?
+        .to_owned();
+    let result = command_response(
+        client
+            .post(format!("{base}/api/commands/graphs"))
+            .json(&json!({"schema_version":1,"expected_runtime_id":runtime_id,"command":command}))
+            .send()
+            .await?,
+    )
+    .await?;
+    if result["report_type"] != "coordinator_job_graphs" || result["runtime_id"] != runtime_id.as_str()
+    {
+        bail!("job graph outcome unconfirmed; inspect eef graphs show. No retry was attempted")
+    }
+    Ok(result)
+}
+
+/// `eef models run`: the generic inference path any client can use. One
+/// llm.infer part with a messages array (multi-turn input is just more
+/// messages), proposed and approved like any graph, then its output read.
+async fn model_run_cli(
+    client: &reqwest::Client,
+    base: &str,
+    model: &str,
+    prompt: &str,
+    node: Option<&str>,
+    max_tokens: u64,
+) -> Result<serde_json::Value> {
+    use eef::job_graph::{GraphSpec, GraphsCommand, PartSpec};
+    use serde_json::json;
+    let prompt = match prompt.strip_prefix('@') {
+        Some(path) => std::fs::read_to_string(path)
+            .with_context(|| format!("could not read the prompt from {path}"))?,
+        None => prompt.to_owned(),
+    };
+    let models = command_response(
+        client
+            .get(format!("{base}/api/commands/models"))
+            .query(&[("capability", "llm.infer"), ("limit", "32")])
+            .send()
+            .await?,
+    )
+    .await?;
+    let (node_id, backend) = models["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|n| n["models"].as_array().into_iter().flatten())
+        .map(|m| &m["instance"])
+        .find(|i| i["model_id"] == model && node.is_none_or(|n| i["node_id"] == n))
+        .and_then(|i| Some((i["node_id"].as_str()?.to_owned(), i["backend"].as_str()?.to_owned())))
+        .with_context(|| format!("no connected eef node advertises {model} for llm.infer"))?;
+    let graph = format!(
+        "model-run-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+    );
+    let spec = GraphSpec {
+        parts: vec![PartSpec {
+            part_id: "infer".into(),
+            node_id: node_id.clone(),
+            capability: "llm.infer".into(),
+            action: "run".into(),
+            params: json!({"model_id":model,"model":model,"backend":backend,
+                "messages":[{"role":"user","content":prompt}],"max_tokens":max_tokens}),
+            resource_id: None,
+            model_id: Some(model.into()),
+            backend: Some(backend.clone()),
+            model_role: None,
+            max_execution_ms: eefn::grants::MAX_DURATION_MS,
+            max_result_bytes: 64 * 1024,
+            depends_on: vec![],
+            repeat_safe: false,
+            max_attempts: 1,
+            continuous: None,
+            yield_to_user: false,
+            alternates: vec![],
+        }],
+    };
+    graph_command(client, base, GraphsCommand::Propose { graph: graph.clone(), spec }).await?;
+    graph_command(client, base, GraphsCommand::Approve { graph: graph.clone() }).await?;
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_millis(eefn::grants::MAX_DURATION_MS + 15_000);
+    loop {
+        let shown =
+            graph_command(client, base, GraphsCommand::Show { graph: Some(graph.clone()) }).await?;
+        let status = shown["graphs"][0]["status"].as_str().unwrap_or_default().to_owned();
+        if !matches!(status.as_str(), "approved" | "running" | "proposed") {
+            let output = graph_command(
+                client,
+                base,
+                GraphsCommand::Output { graph: graph.clone(), part: "infer".into() },
+            )
+            .await?;
+            let data = &output["output"]["data"];
+            let text = ["content", "response", "text", "output"]
+                .iter()
+                .find_map(|key| data[key].as_str())
+                .or_else(|| data["message"]["content"].as_str());
+            return Ok(json!({"schema_version":1,"report_type":"model_run","graph":graph,
+                "node_id":node_id,"model":model,"status":status,"text":text,
+                "output":output["output"]}));
+        }
+        if std::time::Instant::now() > deadline {
+            bail!("{graph} is still {status}; read it later with eef graphs output --graph {graph} --part infer")
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
+
 async fn notify_cli(
     client: &reqwest::Client,
     base: &str,
@@ -3438,6 +3580,15 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .send()
                 .await?
         }
+        Command::Models {
+            command:
+                ModelsCommand::Run {
+                    model,
+                    prompt,
+                    node,
+                    max_tokens,
+                },
+        } => return model_run_cli(&client, &base, model, prompt, node.as_deref(), *max_tokens).await,
         Command::Models {
             command:
                 ModelsCommand::List {

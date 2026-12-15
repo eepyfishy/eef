@@ -1257,10 +1257,26 @@ impl Runtime {
             )
             .await;
         }
+        let now = eefn::protocol::now_ms();
+        let telemetry = crate::world::heartbeat_telemetry(&message, now);
+        let percent = |v: Option<f64>| v.filter(|v| v.is_finite()).map(|v| (v * 10.0).round() / 10.0);
+        let ram = telemetry["ram_used_bytes"]
+            .as_f64()
+            .zip(telemetry["ram_total_bytes"].as_f64().filter(|t| *t > 0.0))
+            .map(|(used, total)| used * 100.0 / total);
+        self.registry.node_trust().record_usage(
+            node_id,
+            (
+                now,
+                percent(telemetry["cpu"].as_f64().map(|c| c * 100.0)),
+                percent(ram),
+                percent(telemetry["local_usage"]["gpu_percent"].as_f64()),
+            ),
+        );
         self.publish_or_observe_node(
             "node.updated",
             json!({"node_id": node_id, "load": combined, "latency_ms": collection_ms,
-                "telemetry": crate::world::heartbeat_telemetry(&message, eefn::protocol::now_ms())}),
+                "telemetry": telemetry}),
             publish,
         )
         .await;

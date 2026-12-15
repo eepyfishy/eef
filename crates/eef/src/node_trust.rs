@@ -103,7 +103,16 @@ struct State {
     displays: BTreeMap<String, Vec<eefn::displays::Display>>,
     /// Recent pings to each connected node (crate::link_quality).
     links: BTreeMap<String, crate::link_quality::Window>,
+    /// A short rolling history of each node's use, for charts that open
+    /// with data. Kept in memory only.
+    history: BTreeMap<String, std::collections::VecDeque<UsageSample>>,
 }
+
+/// One point of a node's recent use: `[ms, cpu, ram, gpu]`, percentages or null.
+pub type UsageSample = (u64, Option<f64>, Option<f64>, Option<f64>);
+/// At most one point per this many ms, and this many points (10 minutes).
+pub const HISTORY_STEP_MS: u64 = 5_000;
+pub const HISTORY_POINTS: usize = 120;
 
 /// Shared, cheap-to-clone view used by placement. The default view does not
 /// enforce anything, so registries built without a runtime behave as before.
@@ -125,6 +134,7 @@ impl NodeTrust {
                 busy: BTreeMap::new(),
                 displays: BTreeMap::new(),
                 links: BTreeMap::new(),
+                history: BTreeMap::new(),
             })),
         }
     }
@@ -183,6 +193,33 @@ impl NodeTrust {
             .displays
             .get(node_id)
             .cloned()
+    }
+    /// Add a point to a node's rolling history, at most one per step.
+    pub fn record_usage(&self, node_id: &str, sample: UsageSample) {
+        let mut state = self.state.write().expect("node trust lock");
+        if !state.history.contains_key(node_id) && state.history.len() >= MAX_RECORDS {
+            return;
+        }
+        let points = state.history.entry(node_id.into()).or_default();
+        if points
+            .back()
+            .is_some_and(|last| sample.0 < last.0 + HISTORY_STEP_MS)
+        {
+            return;
+        }
+        points.push_back(sample);
+        while points.len() > HISTORY_POINTS {
+            points.pop_front();
+        }
+    }
+    pub fn history(&self, node_id: &str) -> Vec<UsageSample> {
+        self.state
+            .read()
+            .expect("node trust lock")
+            .history
+            .get(node_id)
+            .map(|points| points.iter().copied().collect())
+            .unwrap_or_default()
     }
     /// Record one ping to a connected node; `None` is a lost ping.
     pub fn record_ping(&self, node_id: &str, rtt_ms: Option<f64>) {
@@ -333,7 +370,7 @@ pub fn report(
             serde_json::json!({"node_id":node,"trust":value,"source":source,
                 "connected":connected.contains(node),"busy":!busy.is_empty(),"busy_reasons":busy,
                 "schedulable":trust.schedulable(node),"displays":trust.displays(node),
-                "link":trust.link(node)})
+                "link":trust.link(node),"history":trust.history(node)})
         })
         .collect::<Vec<_>>();
     serde_json::json!({"schema_version":1,"report_type":"coordinator_node_trust","success":true,
@@ -416,6 +453,19 @@ mod tests {
         let open = NodeTrust::default();
         open.set_activity("pc", &gaming);
         assert!(open.schedulable("pc"));
+    }
+
+    #[test]
+    fn usage_history_is_rolling_and_one_point_per_step() {
+        let trust = NodeTrust::default();
+        for second in 0..1000u64 {
+            trust.record_usage("n", (second * 1000, Some(1.0), None, None));
+        }
+        let points = trust.history("n");
+        assert_eq!(points.len(), HISTORY_POINTS);
+        assert!(points.windows(2).all(|w| w[1].0 - w[0].0 == HISTORY_STEP_MS));
+        assert_eq!(points.last().unwrap().0, 995_000);
+        assert!(trust.history("other").is_empty());
     }
 
     #[test]
