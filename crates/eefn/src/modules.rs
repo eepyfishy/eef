@@ -862,7 +862,11 @@ mod tests {
         install(&sha, Origin::Local).unwrap();
         let state = State::load(&State::path_for(&config)).unwrap();
         assert!(!state.modules["eef.media"].enabled);
-        assert_eq!(installed_python(&config), None, "disabled runtime is not used");
+        assert_eq!(
+            installed_python(&config),
+            None,
+            "disabled runtime is not used"
+        );
     }
 
     #[test]
