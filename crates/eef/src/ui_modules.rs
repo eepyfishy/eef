@@ -202,7 +202,10 @@ pub fn active(root: &Path) -> Option<String> {
     };
     let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let id = value.get("active")?.as_str()?.to_owned();
-    installed(root).into_iter().any(|m| m.id == id).then_some(id)
+    installed(root)
+        .into_iter()
+        .any(|m| m.id == id)
+        .then_some(id)
 }
 
 /// Choose the dashboard `/app/` opens, or none for the built-in page.
@@ -318,7 +321,11 @@ mod tests {
     fn the_active_dashboard_must_be_installed() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        assert_eq!(active(root).as_deref(), Some(DEFAULT), "default before any choice");
+        assert_eq!(
+            active(root).as_deref(),
+            Some(DEFAULT),
+            "default before any choice"
+        );
         assert!(set_active(root, Some("someone.dark")).is_err());
         install(root, "someone.dark", "someone.dark", "ui.dashboard");
         set_active(root, Some("someone.dark")).unwrap();
@@ -340,7 +347,12 @@ mod tests {
         assert_eq!(bundled_manifest().unwrap().id, DEFAULT);
         let (index, kind) = bundled_file(DEFAULT, "").unwrap();
         assert!(index.contains("app.js") && kind.starts_with("text/html"));
-        assert!(bundled_file(DEFAULT, "app.js").unwrap().1.starts_with("text/javascript"));
+        assert!(
+            bundled_file(DEFAULT, "app.js")
+                .unwrap()
+                .1
+                .starts_with("text/javascript")
+        );
         for bad in ["module.json", "../app.js", "missing.html", "app.js/"] {
             assert!(bundled_file(DEFAULT, bad).is_none(), "{bad}");
         }
