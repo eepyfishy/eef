@@ -2103,9 +2103,16 @@ impl NodeEngine {
         sampling: Option<&crate::interpreter_sampling::InterpreterSampling>,
     ) -> Result<Value> {
         let _request_slot = self.reserve_model_request()?;
+        // A part that asked for live output (and only an ordinary call, never
+        // a structured or interpreter one) streams, so its text can be sent
+        // on while it is written; the result is the same whole answer.
+        let live = crate::live_output::current().filter(|_| schema.is_none() && sampling.is_none());
         let mut payload = self.ollama_payload(params, schema)?;
         if let Some(sampling) = sampling {
             Self::apply_interpreter_sampling(&mut payload, sampling, true);
+        }
+        if live.is_some() {
+            payload["stream"] = json!(true);
         }
         let response = self
             .http
@@ -2117,7 +2124,13 @@ impl NodeEngine {
             .send()
             .await?
             .error_for_status()?;
-        crate::model_response::chat(response, crate::model_selection::Backend::Ollama).await
+        match live {
+            Some(sink) => crate::model_response::ollama_stream(response, &sink).await,
+            None => {
+                crate::model_response::chat(response, crate::model_selection::Backend::Ollama)
+                    .await
+            }
+        }
     }
 
     async fn llamacpp(

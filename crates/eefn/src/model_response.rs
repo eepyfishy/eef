@@ -66,6 +66,65 @@ pub(crate) async fn chat(response: reqwest::Response, backend: Backend) -> Resul
     normalize(&response, backend)
 }
 
+/// A streamed Ollama chat (`"stream": true`, one JSON object per line):
+/// each piece of the answer goes to `sink` as it arrives, and the result is
+/// what `chat` returns for the same answer sent whole. Bounded like `chat`.
+pub(crate) async fn ollama_stream(
+    response: reqwest::Response,
+    sink: &crate::live_output::Sink,
+) -> Result<Value> {
+    use futures_util::StreamExt;
+    let mut body = response.bytes_stream();
+    let mut pending = Vec::<u8>::new();
+    let mut total = 0usize;
+    let mut content = String::new();
+    let mut thinking = String::new();
+    let mut last = Value::Null;
+    let mut take = |line: &[u8], last: &mut Value| -> Result<()> {
+        let line = std::str::from_utf8(line)?.trim();
+        if line.is_empty() {
+            return Ok(());
+        }
+        let value: Value = serde_json::from_str(line)?;
+        if value.get("error").is_some_and(|value| !value.is_null()) {
+            bail!("model backend reported an inference error");
+        }
+        if let Some(text) = value.pointer("/message/content").and_then(Value::as_str) {
+            content.push_str(text);
+            sink.send(text);
+        }
+        if let Some(text) = value.pointer("/message/thinking").and_then(Value::as_str) {
+            thinking.push_str(text);
+        }
+        *last = value;
+        Ok(())
+    };
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk?;
+        total += chunk.len();
+        if total > STREAM_LIMIT {
+            bail!("model response is too large");
+        }
+        pending.extend_from_slice(&chunk);
+        while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = pending.drain(..=end).collect();
+            take(&line, &mut last)?;
+        }
+    }
+    take(&pending, &mut last)?;
+    drop(take);
+    if !last.is_object() {
+        bail!("model backend returned no textual completion");
+    }
+    last["message"] = json!({"role": "assistant", "content": content});
+    if !thinking.is_empty() {
+        last["message"]["thinking"] = json!(thinking);
+    }
+    normalize(&last, Backend::Ollama)
+}
+/// Most bytes a streamed answer may take, with its per-line overhead.
+const STREAM_LIMIT: usize = 8 * 1024 * 1024;
+
 pub(crate) fn owned_decode_sample(
     raw: &Value,
     result: &Value,

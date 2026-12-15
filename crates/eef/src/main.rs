@@ -2547,7 +2547,7 @@ async fn model_run_cli(
             action: "run".into(),
             params: json!({"model_id":model,"model":model,"backend":backend,
                 "messages":[{"role":"user","content":prompt}],"max_tokens":max_tokens,
-                "timeout":timeout}),
+                "timeout":timeout,"live_output":true}),
             resource_id: None,
             model_id: Some(model.into()),
             backend: Some(backend.clone()),
@@ -2581,6 +2581,9 @@ async fn model_run_cli(
     .await?;
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_millis(timeout * 1000 + 15_000);
+    // The answer is shown on stderr as it is written; the final report
+    // carries the whole answer.
+    let mut printed = 0usize;
     loop {
         let shown = graph_command(
             client,
@@ -2594,7 +2597,30 @@ async fn model_run_cli(
             .as_str()
             .unwrap_or_default()
             .to_owned();
+        if status == "running" {
+            let output = graph_command(
+                client,
+                base,
+                GraphsCommand::Output {
+                    graph: graph.clone(),
+                    part: "infer".into(),
+                },
+            )
+            .await?;
+            if let Some(text) = output["output"]["live_text"].as_str()
+                && text.len() > printed
+                && text.is_char_boundary(printed)
+            {
+                use std::io::Write;
+                eprint!("{}", &text[printed..]);
+                let _ = std::io::stderr().flush();
+                printed = text.len();
+            }
+        }
         if !matches!(status.as_str(), "approved" | "running" | "proposed") {
+            if printed > 0 {
+                eprintln!();
+            }
             let output = graph_command(
                 client,
                 base,
@@ -2622,7 +2648,7 @@ async fn model_run_cli(
         }
         // Ctrl+C stops the run on its PC, like eef graphs stop.
         tokio::select! {
-            _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
+            _ = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
             _ = tokio::signal::ctrl_c() => {
                 graph_command(client, base, GraphsCommand::Stop { graph: graph.clone() }).await?;
                 bail!("{graph} was asked to stop")

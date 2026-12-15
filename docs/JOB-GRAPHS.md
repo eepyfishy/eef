@@ -207,7 +207,14 @@ configuration; that value stays on the PC, which refuses a longer part when it
 arrives. `eef models run --timeout <seconds>` (default 300, at most 600) sets
 the part's limit, and Ctrl+C stops the run on its PC.
 
-The answer arrives whole when the part ends, not streamed yet.
+Live output: a model part with `"live_output": true` in its parameters sends
+its text to the coordinator while it is written (Ollama models; llama.cpp
+answers still arrive whole). `output` on a running part returns it as
+`live_text`, so a client polls `output` to show the answer as it grows.
+`eef models run` asks for it and prints the text on stderr as it arrives. Live
+text is a preview, at most 64 KiB, and may skip pieces on a slow link; the
+part's report is the whole answer. A part that did not ask for it sends
+nothing extra, and an older coordinator never receives it.
 
 A chat or voice interface is not part of eef: that is eve's (or any other
 client's) job, built on this API.

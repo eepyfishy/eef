@@ -52,6 +52,7 @@ pub mod interpreter_task;
 pub mod job_accounting;
 pub mod job_commands;
 pub mod listening;
+pub mod live_output;
 pub mod local_activity;
 pub mod local_commands;
 pub mod local_enrollment;

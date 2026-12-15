@@ -487,6 +487,24 @@ impl JobStore {
             .transpose()
     }
 
+    /// The grant an attempt of a part was sent with.
+    pub(crate) fn graph_part_grant(
+        &self,
+        graph_id: &str,
+        part_id: &str,
+        attempt: u32,
+    ) -> Result<Option<String>> {
+        let connection = self.connection.lock().expect("job journal");
+        Ok(connection
+            .query_row(
+                "SELECT grant_id FROM graph_part_attempts
+                 WHERE graph_id=?1 AND part_id=?2 AND attempt=?3",
+                params![graph_id, part_id, attempt],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Record how a running attempt ended, with the eef node's report when
     /// there is one, and return the graph's status.
     pub(crate) fn graph_part_finish(

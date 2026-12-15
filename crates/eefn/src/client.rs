@@ -1212,7 +1212,18 @@ impl NodeClient {
                                             "model_id":grant.model_id,"backend":grant.backend,
                                             "execution_may_have_started":true});
                                     }
-                                    accepted.run(&engine).await
+                                    if crate::live_output::wanted(&grant.capability,&grant.params){
+                                        // The model's text goes to the coordinator as it is written.
+                                        let send=|frame:Value|{
+                                            let crypto=&crypto;
+                                            let writer=&writer;
+                                            let write_failed=&write_failed;
+                                            async move{write_session_frame(crypto,writer,write_failed,&frame).await.is_ok()}
+                                        };
+                                        crate::live_output::run(&request_id,&grant.grant_id,send,accepted.run(&engine)).await
+                                    }else{
+                                        accepted.run(&engine).await
+                                    }
                                 }
                             };
                             status.lock().expect("status")["last_grant"]=json!({"grant_id":report.grant_id,"state":report.state,"persisted":report.persisted,"success":report.success});

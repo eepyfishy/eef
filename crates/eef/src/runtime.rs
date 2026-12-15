@@ -606,10 +606,20 @@ impl Runtime {
             } else {
                 store.graph_part_report(graph, part, attempts)?
             };
+            // A model part that asked for live output shows what it has
+            // written so far, before its report arrives.
+            let live = if attempts == 0 {
+                None
+            } else {
+                store
+                    .graph_part_grant(graph, part, attempts)?
+                    .and_then(|grant| self.node_server.live_output(&grant))
+            };
             report["output"] = json!({"part_id":part,"attempt":attempts,
                 "success":saved.as_ref().map(|r| r["success"].clone()),
                 "data":saved.as_ref().map(|r| r["data"].clone()),
-                "error_code":saved.as_ref().map(|r| r["error_code"].clone())});
+                "error_code":saved.as_ref().map(|r| r["error_code"].clone()),
+                "live_text":live});
         }
         Ok(report)
     }

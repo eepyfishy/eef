@@ -104,7 +104,19 @@ struct Inner {
     events: broadcast::Sender<NodeEvent>,
     accept_task: Mutex<Option<GatewayTask>>,
     active_ids: std::sync::Mutex<HashSet<String>>,
+    /// Live text of running model parts that asked for it, by grant.
+    live: std::sync::Mutex<HashMap<String, LiveText>>,
 }
+
+/// Text a running model part has written so far (a preview; the final
+/// report is the whole answer).
+struct LiveText {
+    text: String,
+    sequence: u64,
+    updated: Instant,
+}
+/// Parts whose live text is kept at once; the oldest is dropped first.
+const MAX_LIVE_PARTS: usize = 64;
 
 struct GatewayTask {
     stop: Option<oneshot::Sender<()>>,
@@ -222,6 +234,7 @@ impl NodeServer {
                 events,
                 accept_task: Mutex::new(None),
                 active_ids: std::sync::Mutex::new(HashSet::new()),
+                live: std::sync::Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -1670,6 +1683,59 @@ impl NodeServer {
         }
     }
 
+    /// Keep a live-output frame, only for a grant this eef node is running
+    /// now, on this session, that asked for live output. Anything else is
+    /// dropped without ending the session.
+    async fn record_live_output(&self, node: &str, session: Uuid, message: &Value) {
+        let Some((id, grant_id, sequence, text)) = crate::live_output::frame(message) else {
+            return;
+        };
+        let allowed = self.inner.pending.lock().await.get(id).is_some_and(|p| {
+            p.node_id == node
+                && p.session_id == session
+                && p.grant.as_ref().is_some_and(|g| {
+                    g.grant_id == grant_id && crate::live_output::wanted(&g.capability, &g.params)
+                })
+        });
+        if !allowed {
+            return;
+        }
+        let mut live = self.inner.live.lock().expect("live output");
+        if live.len() >= MAX_LIVE_PARTS
+            && !live.contains_key(grant_id)
+            && let Some(oldest) = live
+                .iter()
+                .min_by_key(|(_, entry)| entry.updated)
+                .map(|(key, _)| key.clone())
+        {
+            live.remove(&oldest);
+        }
+        let entry = live.entry(grant_id.to_owned()).or_insert_with(|| LiveText {
+            text: String::new(),
+            sequence: 0,
+            updated: Instant::now(),
+        });
+        if sequence <= entry.sequence {
+            return;
+        }
+        let room = crate::live_output::MAX_PART_BYTES.saturating_sub(entry.text.len());
+        entry
+            .text
+            .push_str(crate::live_output::clip(text, room));
+        entry.sequence = sequence;
+        entry.updated = Instant::now();
+    }
+
+    /// What a running (or just finished) model part has written so far.
+    pub fn live_output(&self, grant_id: &str) -> Option<String> {
+        self.inner
+            .live
+            .lock()
+            .ok()?
+            .get(grant_id)
+            .map(|entry| entry.text.clone())
+    }
+
     async fn classify_report(&self, node: &str, session: Uuid, message: &Value) -> ReportClass {
         let Some(id) = message["id"].as_str() else {
             return ReportClass::Ignore;
@@ -2126,6 +2192,12 @@ impl NodeServer {
                     }
                 }
                 Some("announce") => {}
+                Some(crate::live_output::KIND) => {
+                    if registered {
+                        self.record_live_output(authenticated_id, session_id, &message)
+                            .await;
+                    }
+                }
                 Some(kind) => warn!(
                     node_id = authenticated_id,
                     kind, "ignored unknown node message"
