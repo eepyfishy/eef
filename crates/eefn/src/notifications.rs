@@ -1067,6 +1067,7 @@ mod tests {
                 no_quiet: false,
                 remind_every: None,
                 max_reminders: None,
+                renderer: None,
             },
         };
         assert!(execute(&config, &off, "peer", Origin::Remote(RemoteMode::Disabled)).is_err());
