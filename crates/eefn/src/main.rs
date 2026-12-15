@@ -5151,8 +5151,10 @@ fn python_runtime_requested(
 }
 
 /// Whether any Python is there to run: configured, EEF_PYTHON, an installed
-/// eef.python module, or the one bundled with this eef node. A development
-/// build without a bundle still looks on PATH, as before.
+/// eef.python module, or one in this eef node's folder. Only a core-only
+/// package (its bundle.json names no Python) counts as having none; a package
+/// that ships Python but lost it still reports the missing runtime, and a
+/// development build still looks on PATH, as before.
 fn python_present(
     config: &Path,
     configured: &Option<PathBuf>,
@@ -5162,10 +5164,12 @@ fn python_present(
         || command_line.is_some()
         || std::env::var_os("EEF_PYTHON").is_some()
         || eefn::modules::installed_python(config).is_some()
-        || !eefn::runtime_layout::RuntimeLayout::current()
+        || eefn::runtime_layout::RuntimeLayout::current()
             .ok()
-            .and_then(|layout| layout.bundled_python())
-            .is_some_and(|bundled| !bundled.is_file())
+            .is_none_or(|layout| {
+                layout.ships_python()
+                    || layout.bundled_python().is_some_and(|path| path.is_file())
+            })
 }
 
 fn python_for_startup(

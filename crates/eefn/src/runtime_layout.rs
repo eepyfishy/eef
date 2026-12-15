@@ -60,20 +60,23 @@ impl RuntimeLayout {
     }
 
     /// Module archive pins shipped beside the selected executable.
+    /// Whether this package's bundle.json names a bundled Python. A core-only
+    /// eef node package names none; a missing or unreadable marker (also a
+    /// development build) counts as naming one, so its absence is reported.
+    pub fn ships_python(&self) -> bool {
+        std::fs::read(self.bundle.join("bundle.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_none_or(|marker| marker.get("python").is_some())
+    }
+
     /// Folders that may hold the Python runtime an earlier eef node bundled,
     /// for a package that ships none (its bundle.json names no `python`):
     /// this package's own folder (an installer upgrade leaves earlier files),
     /// the installation folder, then earlier versions/ folders, newest first.
     /// Empty for a package that bundles Python and for development builds.
     pub fn earlier_python_folders(&self) -> Vec<PathBuf> {
-        if !self.managed {
-            return vec![];
-        }
-        let bundles_python = std::fs::read(self.bundle.join("bundle.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_none_or(|marker| marker.get("python").is_some());
-        if bundles_python {
+        if !self.managed || self.ships_python() {
             return vec![];
         }
         let mut folders = vec![self.bundle.join("python"), self.installation.join("python")];
