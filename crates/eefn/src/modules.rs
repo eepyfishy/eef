@@ -857,12 +857,18 @@ mod tests {
         std::fs::create_dir_all(python_in(&kept).parent().unwrap()).unwrap();
         std::fs::write(python_in(&kept), b"fixture interpreter").unwrap();
         // Core-only fresh install: nothing to keep, nothing written.
-        assert_eq!(keep_earlier_python(&config, &[empty.clone()]).unwrap(), None);
+        assert_eq!(
+            keep_earlier_python(&config, &[empty.clone()]).unwrap(),
+            None
+        );
         assert!(!State::path_for(&config).exists());
         assert_eq!(installed_python(&config), None);
         // Upgrade: the earlier runtime is recorded where it is, enabled.
         let roots = [empty, kept.clone()];
-        assert_eq!(keep_earlier_python(&config, &roots).unwrap(), Some(kept.clone()));
+        assert_eq!(
+            keep_earlier_python(&config, &roots).unwrap(),
+            Some(kept.clone())
+        );
         let state = State::load(&State::path_for(&config)).unwrap();
         let module = &state.modules["eef.python"];
         assert!(module.enabled);
