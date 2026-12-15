@@ -485,7 +485,7 @@ async fn doctor_loader_error_mode_is_restored_before_wait() {
 async fn doctor_core_only_package_has_no_python_to_probe() {
     let (root, ctx) = fixture("eefn");
     std::fs::remove_dir_all(root.path().join("python")).unwrap();
-    let marker = json!({"name":"eefn","version":crate::VERSION,"architecture":"x86_64-windows","llamacpp":"b10621"});
+    let marker = json!({"name":"eefn","version":crate::VERSION,"architecture":"x86_64-windows","python_module":"eef.python-3.11.9","llamacpp":"b10621"});
     std::fs::write(
         root.path().join("bundle.json"),
         serde_json::to_vec(&marker).unwrap(),

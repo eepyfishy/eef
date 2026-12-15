@@ -5152,7 +5152,7 @@ fn python_runtime_requested(
 
 /// Whether any Python is there to run: configured, EEF_PYTHON, an installed
 /// eef.python module, or one in this eef node's folder. Only a core-only
-/// package (its bundle.json names no Python) counts as having none; a package
+/// package (bundle.json names python_module) counts as having none; a package
 /// that ships Python but lost it still reports the missing runtime, and a
 /// development build still looks on PATH, as before.
 fn python_present(

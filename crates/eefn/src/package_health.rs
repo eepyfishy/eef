@@ -116,6 +116,9 @@ struct Marker {
     version: String,
     architecture: String,
     python: Option<String>,
+    /// Set instead of `python` by a core-only eef node package.
+    #[serde(default)]
+    python_module: Option<String>,
     llamacpp: Option<String>,
 }
 #[derive(Clone, PartialEq, Eq)]
@@ -525,9 +528,9 @@ async fn execute_with(ctx: &Context, args: &Args, runner: &impl Runner) -> Resul
     let ctx = &target;
     let (identity, marker) = snapshot(ctx)?;
     let mut probes = vec![];
-    // A core-only package (no `python` in bundle.json) ships no Python; the
-    // eef.python module is checked separately, so there is nothing to probe.
-    let packaged_python = marker.python.is_some();
+    // A core-only package (`python_module` and no `python` in bundle.json)
+    // ships no Python; the eef.python module is separate, so nothing to probe.
+    let packaged_python = marker.python.is_some() || marker.python_module.is_none();
     let mut ids = vec![];
     if packaged_python {
         ids.push((
