@@ -3857,6 +3857,18 @@ mod command_response_tests {
 }
 
 fn main() -> Result<()> {
+    // Argument parsing and the command future are large in debug builds, and
+    // Windows gives the main thread 1 MiB of stack (Linux 8 MiB): run eef on
+    // a thread sized like Linux's main thread.
+    std::thread::Builder::new()
+        .name("eef-main".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(eef_main)?
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+fn eef_main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(
@@ -3875,15 +3887,7 @@ fn main() -> Result<()> {
     } else {
         None
     };
-    // The command future is large in debug builds; Windows gives the main
-    // thread 1 MiB of stack (Linux 8 MiB), so run on a thread sized like
-    // Linux's main thread. The package-use guard above stays on this thread.
-    std::thread::Builder::new()
-        .name("eef-main".into())
-        .stack_size(8 * 1024 * 1024)
-        .spawn(move || run_application(executable, install_root, parsed))?
-        .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    run_application(executable, install_root, parsed)
 }
 
 #[tokio::main]
