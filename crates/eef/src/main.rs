@@ -377,6 +377,19 @@ enum ModelsCommand {
 #[cfg(test)]
 mod credential_cli_tests {
     use super::*;
+    /// The parsed command stays small: a large variant belongs in a Box.
+    #[test]
+    fn parsed_commands_stay_small() {
+        let sizes = [
+            ("Args", std::mem::size_of::<Args>()),
+            ("Command", std::mem::size_of::<Command>()),
+            ("NodeCommand", std::mem::size_of::<NodeCommand>()),
+        ];
+        assert!(
+            sizes.iter().all(|(_, size)| *size <= 1024),
+            "command sizes in bytes: {sizes:?}"
+        );
+    }
     #[test]
     fn only_a_read_only_journal_busy_refusal_is_reported_as_busy() {
         let busy = serde_json::json!({"success":false,"error_code":"journal_busy"});
