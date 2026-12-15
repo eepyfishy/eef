@@ -1331,6 +1331,7 @@ impl NodeEngine {
                 remind_every: show.remind_every_s,
                 max_reminders: show.max_reminders,
                 sound: show.sound,
+                media: None,
             },
             "coordinator",
             crate::modules::Origin::Local,

@@ -16,6 +16,15 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Graphics::GdiPlus::{
+    BitmapData, FrameDimensionTime, GdipBitmapLockBits, GdipBitmapUnlockBits,
+    GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage,
+    GdipDrawImageRectI, GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth,
+    GdipGetPropertyItem, GdipGetPropertyItemSize, GdipImageGetFrameCount,
+    GdipImageSelectActiveFrame, GdipSetInterpolationMode, GdiplusStartup, GdiplusStartupInput,
+    GpImage, ImageLockModeRead, InterpolationModeHighQualityBicubic, PropertyItem,
+    PropertyTagFrameDelay, Rect,
+};
 use windows_sys::Win32::Media::Audio::{
     PlaySoundW, SND_ALIAS, SND_ASYNC, SND_FILENAME, SND_NODEFAULT,
 };
@@ -123,7 +132,8 @@ pub fn on_notices(window: HWND) {
         OVERLAY.with(|cell| {
             let mut slot = cell.borrow_mut();
             if slot.is_none() {
-                match Overlay::create(&delivery.settings) {
+                let with_media = delivery.notices.iter().any(|n| n["media"].is_string());
+                match Overlay::create(&delivery.settings, with_media) {
                     Some(created) => {
                         play_sound(&delivery.settings, &delivery.notices);
                         *slot = Some(created);
@@ -183,6 +193,196 @@ impl Sprite {
     }
 }
 
+/// An image or animated GIF, decoded once at its shown size: straight-alpha
+/// BGRA frames with rounded corners, and each frame's delay in seconds.
+struct Media {
+    width: usize,
+    height: usize,
+    frames: Vec<Vec<u8>>,
+    delays: Vec<f32>,
+}
+impl Media {
+    fn total(&self) -> f32 {
+        self.delays.iter().sum()
+    }
+    fn frame(&self, elapsed: f32) -> &[u8] {
+        let total = self.total();
+        if self.frames.len() < 2 || total <= 0.0 {
+            return &self.frames[0];
+        }
+        let mut at = elapsed % total;
+        for (frame, delay) in self.frames.iter().zip(&self.delays) {
+            if at < *delay {
+                return frame;
+            }
+            at -= delay;
+        }
+        &self.frames[0]
+    }
+}
+
+const PIXEL_32BPP_ARGB: i32 = 0x0026_200A;
+const PIXEL_32BPP_PARGB: i32 = 0x000E_200B;
+const MAX_FRAMES: u32 = 300;
+
+fn gdiplus_ready() -> bool {
+    static READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *READY.get_or_init(|| {
+        let mut token = 0usize;
+        let input = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            ..Default::default()
+        };
+        // SAFETY: process-wide GDI+ start, kept for the life of the tray.
+        unsafe { GdiplusStartup(&mut token, &input, std::ptr::null_mut()) == 0 }
+    })
+}
+
+/// Decode `path` with GDI+ (PNG, JPEG, GIF, BMP), scaled down to fit `max`.
+fn load_media(path: &str, max: (i32, i32), radius: f32) -> Option<Media> {
+    if !gdiplus_ready() {
+        return None;
+    }
+    let name = wide(path);
+    // SAFETY: every GDI+ object created here is disposed before returning;
+    // locked bits are read within their stride.
+    unsafe {
+        let mut bitmap = std::ptr::null_mut();
+        if GdipCreateBitmapFromFile(name.as_ptr(), &mut bitmap) != 0 || bitmap.is_null() {
+            return None;
+        }
+        let image = bitmap.cast::<GpImage>();
+        let (mut width, mut height) = (0u32, 0u32);
+        GdipGetImageWidth(image, &mut width);
+        GdipGetImageHeight(image, &mut height);
+        if width == 0 || height == 0 {
+            GdipDisposeImage(image);
+            return None;
+        }
+        let fit = (max.0 as f32 / width as f32)
+            .min(max.1 as f32 / height as f32)
+            .min(1.0);
+        let shown = (
+            ((width as f32 * fit).round() as i32).max(1),
+            ((height as f32 * fit).round() as i32).max(1),
+        );
+        let mut count = 1u32;
+        if GdipImageGetFrameCount(image, &FrameDimensionTime, &mut count) != 0 {
+            count = 1;
+        }
+        let count = count.clamp(1, MAX_FRAMES) as usize;
+        let mut delays = vec![0.1f32; count];
+        let mut size = 0u32;
+        if count > 1
+            && GdipGetPropertyItemSize(image, PropertyTagFrameDelay, &mut size) == 0
+            && size as usize >= std::mem::size_of::<PropertyItem>()
+        {
+            let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+            let item = buffer.as_mut_ptr().cast::<PropertyItem>();
+            if GdipGetPropertyItem(image, PropertyTagFrameDelay, size, item) == 0
+                && !(*item).value.is_null()
+            {
+                let values = std::slice::from_raw_parts(
+                    (*item).value.cast::<u32>(),
+                    ((*item).length / 4) as usize,
+                );
+                for (delay, value) in delays.iter_mut().zip(values) {
+                    // Hundredths of a second; browsers treat 0 or 1 as 0.1 s.
+                    *delay = if *value <= 1 {
+                        0.1
+                    } else {
+                        *value as f32 / 100.0
+                    };
+                }
+            }
+        }
+        let mut frames = Vec::with_capacity(count);
+        for index in 0..count {
+            if count > 1 {
+                GdipImageSelectActiveFrame(image, &FrameDimensionTime, index as u32);
+            }
+            let mut target = std::ptr::null_mut();
+            if GdipCreateBitmapFromScan0(
+                shown.0,
+                shown.1,
+                0,
+                PIXEL_32BPP_PARGB,
+                std::ptr::null(),
+                &mut target,
+            ) != 0
+                || target.is_null()
+            {
+                break;
+            }
+            let mut graphics = std::ptr::null_mut();
+            GdipGetImageGraphicsContext(target.cast(), &mut graphics);
+            if !graphics.is_null() {
+                GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+                GdipDrawImageRectI(graphics, image, 0, 0, shown.0, shown.1);
+                GdipDeleteGraphics(graphics);
+            }
+            let area = Rect {
+                X: 0,
+                Y: 0,
+                Width: shown.0,
+                Height: shown.1,
+            };
+            let mut data = BitmapData::default();
+            let row_bytes = shown.0 as usize * 4;
+            let mut pixels = vec![0u8; row_bytes * shown.1 as usize];
+            if GdipBitmapLockBits(
+                target,
+                &area,
+                ImageLockModeRead as u32,
+                PIXEL_32BPP_ARGB,
+                &mut data,
+            ) == 0
+            {
+                for row in 0..shown.1 as usize {
+                    let source = data
+                        .Scan0
+                        .cast::<u8>()
+                        .offset(row as isize * data.Stride as isize);
+                    pixels[row * row_bytes..(row + 1) * row_bytes]
+                        .copy_from_slice(std::slice::from_raw_parts(source, row_bytes));
+                }
+                GdipBitmapUnlockBits(target, &mut data);
+            }
+            GdipDisposeImage(target.cast());
+            round_corners(&mut pixels, shown.0 as usize, shown.1 as usize, radius);
+            frames.push(pixels);
+        }
+        GdipDisposeImage(image);
+        if frames.is_empty() {
+            return None;
+        }
+        delays.truncate(frames.len());
+        Some(Media {
+            width: shown.0 as usize,
+            height: shown.1 as usize,
+            frames,
+            delays,
+        })
+    }
+}
+
+/// Fade the alpha outside a rounded rectangle of corner radius `radius`.
+fn round_corners(pixels: &mut [u8], width: usize, height: usize, radius: f32) {
+    let radius = radius.min(width as f32 / 2.0).min(height as f32 / 2.0);
+    for y in 0..height {
+        for x in 0..width {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let qx = (radius - px).max(px - (width as f32 - radius)).max(0.0);
+            let qy = (radius - py).max(py - (height as f32 - radius)).max(0.0);
+            if qx > 0.0 && qy > 0.0 {
+                let coverage = overlay::clamp01(radius + 0.5 - (qx * qx + qy * qy).sqrt());
+                let at = (y * width + x) * 4 + 3;
+                pixels[at] = (f32::from(pixels[at]) * coverage).round() as u8;
+            }
+        }
+    }
+}
+
 struct Fonts {
     title: HFONT,
     body: HFONT,
@@ -199,6 +399,9 @@ struct Overlay {
     canvas: Canvas,
     scale: f32,
     max_text: i32,
+    media_max: (i32, i32),
+    media: HashMap<usize, Media>,
+    media_started: HashMap<usize, f32>,
     fonts: Fonts,
     pages: Vec<Page>,
     sprites: Vec<Sprite>,
@@ -282,21 +485,32 @@ fn play_sound(settings: &Value, notices: &[Value]) {
 }
 
 impl Overlay {
-    fn create(settings: &Value) -> Option<Self> {
+    fn create(settings: &Value, with_media: bool) -> Option<Self> {
         let (work, scale) = primary_display();
         let work_width = (work.right - work.left) as f32;
         let percent = settings["max_width_percent"].as_f64().unwrap_or(45.0) as f32;
         let max_text = (work_width * percent / 100.0).round() as i32;
-        let width = max_text + (120.0 * scale) as i32;
-        let height = (340.0 * scale) as i32;
+        let work_height = (work.bottom - work.top) as f32;
+        // Media up to 40% by 35% of the screen, above the title.
+        let media_max = if with_media {
+            ((work_width * 0.40) as i32, (work_height * 0.35) as i32)
+        } else {
+            (0, 0)
+        };
+        let width = max_text.max(media_max.0) + (120.0 * scale) as i32;
+        // Placed for the text; room for media is added above it, except at
+        // the top of the screen, where the text moves down below the media.
+        let base = (340.0 * scale) as i32;
+        let height = base + media_max.1;
         let margin = (36.0 * scale) as i32;
         let x = work.left + ((work.right - work.left) - width) / 2;
         let y = match settings["anchor"].as_str() {
-            Some("top-centre") => work.top + margin - (height as f32 * 0.55) as i32,
+            Some("top-centre") => work.top + margin - (base as f32 * 0.55) as i32,
             Some("centre") => {
-                work.top + ((work.bottom - work.top) - height) / 2 + (height as f32 * 0.2) as i32
+                work.top + ((work.bottom - work.top) - base) / 2 + (base as f32 * 0.2) as i32
+                    - media_max.1
             }
-            _ => work.bottom - height - margin,
+            _ => work.bottom - base - margin - media_max.1,
         };
         let class = wide(CLASS);
         // SAFETY: a plain popup window owned by this thread, drawn only with
@@ -379,6 +593,9 @@ impl Overlay {
                 pages: vec![],
                 sprites: vec![],
                 logos: HashMap::new(),
+                media_max,
+                media: HashMap::new(),
+                media_started: HashMap::new(),
                 timeline: Timeline::default(),
                 started: Instant::now(),
                 shown_window: false,
@@ -422,6 +639,15 @@ impl Overlay {
             let body = notice["body"].as_str().unwrap_or_default();
             let fits = |text: &str| self.measure(self.fonts.body, text).1 <= line * 3;
             let pages = overlay::notice_pages(id, title, body, &fits);
+            // Media shows above the notice's first page. An overlay opened
+            // without room for media (text only) keeps showing text.
+            let media = notice["media"]
+                .as_str()
+                .filter(|_| self.media_max.1 > 0)
+                .and_then(|path| load_media(path, self.media_max, 16.0 * self.scale));
+            if let Some(media) = media {
+                self.media.insert(self.pages.len(), media);
+            }
             for page in pages {
                 let sprite = self.text_sprite(&page);
                 self.pages.push(page);
@@ -566,16 +792,31 @@ impl Overlay {
             small: 64.0 * scale,
             gap: 14.0 * scale,
         };
+        let media_gap = 12.0 * scale;
         let sizes: Vec<(f32, f32)> = self
             .sprites
             .iter()
-            .map(|sprite| (sprite.width as f32, sprite.height() as f32))
+            .enumerate()
+            .map(|(index, sprite)| match self.media.get(&index) {
+                Some(media) => (
+                    (sprite.width as f32).max(media.width as f32),
+                    sprite.height() as f32 + media.height as f32 + media_gap,
+                ),
+                None => (sprite.width as f32, sprite.height() as f32),
+            })
             .collect();
         let content = |index: usize| sizes.get(index).copied().unwrap_or((0.0, 0.0));
+        // An animation plays at least once, up to 15 s on screen.
         let holds: Vec<f32> = self
             .pages
             .iter()
-            .map(|page| overlay::hold(page, self.wpm))
+            .enumerate()
+            .map(|(index, page)| {
+                let text = overlay::hold(page, self.wpm);
+                self.media
+                    .get(&index)
+                    .map_or(text, |media| text.max(media.total().min(15.0)))
+            })
             .collect();
         let hold = |index: usize| holds.get(index).copied().unwrap_or(2.5);
         let mut finished = vec![];
@@ -637,6 +878,13 @@ impl Overlay {
             let x = (centre - sprite.width as f32 / 2.0).round() as i32;
             self.canvas
                 .blit(&sprite.pixels, sprite.width, x, top.round() as i32, *fade);
+            if let Some(media) = self.media.get(index) {
+                let started = *self.media_started.entry(*index).or_insert(now);
+                let x = (centre - media.width as f32 / 2.0).round() as i32;
+                let y = (top - media_gap - media.height as f32).round() as i32;
+                self.canvas
+                    .blit(media.frame(now - started), media.width, x, y, *fade);
+            }
         }
         self.present();
         true
@@ -694,5 +942,39 @@ impl Drop for Overlay {
                 DeleteObject(font);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The overlay plays through without ever becoming the foreground window,
+    /// and is layered, click-through, toolwindow and non-activating.
+    #[test]
+    fn the_overlay_never_takes_the_foreground_window() {
+        let settings = serde_json::json!({"anchor":"bottom-centre","box_opacity":0.28,
+            "hold_wpm":600,"max_width_percent":45,"sound_enabled":false});
+        let mut overlay = Overlay::create(&settings, false).expect("overlay window");
+        overlay.add(&[serde_json::json!({"id":"a","title":"Job finished",
+            "body":"Two parts ran. Both finished without errors, and the results are saved."})]);
+        // SAFETY: reading window state only.
+        let before = unsafe { GetForegroundWindow() };
+        let style = unsafe { GetWindowLongPtrW(overlay.window, GWL_EXSTYLE) } as u32;
+        for flag in [WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST] {
+            assert_eq!(style & flag, flag, "extended style {flag:#x}");
+        }
+        let mut drawn = false;
+        let started = Instant::now();
+        while overlay.tick() {
+            drawn |= overlay.canvas.pixels.chunks(4).any(|pixel| pixel[3] > 0);
+            let now = unsafe { GetForegroundWindow() };
+            assert_ne!(now, overlay.window, "the overlay became the foreground window");
+            assert_eq!(now, before, "the foreground window changed while the overlay played");
+            std::thread::sleep(Duration::from_millis(16));
+            assert!(started.elapsed() < Duration::from_secs(60), "the overlay must end");
+        }
+        assert!(drawn, "frames were drawn");
+        assert_eq!(overlay.timeline.phase, overlay::Phase::Done);
     }
 }

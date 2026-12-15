@@ -464,6 +464,13 @@ async fn execute_notify(
     action: &eefn::notifications::Action,
 ) -> Result<serde_json::Value> {
     let mut action = action.clone();
+    // The running eef node reads media from where this command was run.
+    if let eefn::notifications::Action::Send {
+        media: Some(media), ..
+    } = &mut action
+    {
+        *media = std::path::absolute(&*media)?;
+    }
     if let eefn::notifications::Action::Send {
         body: Some(body), ..
     } = &mut action

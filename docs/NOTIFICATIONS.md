@@ -217,6 +217,14 @@ the implementation; the real one belongs in the eef tray app.
   recorded is the coordinator; request fields cannot set it. An
   `eef notify send --node` shortcut on top of the request flow is not there
   yet.
+- **Media**: `eefn notify send --media <file>` (or `media` in the local
+  API) attaches a PNG, JPEG, GIF or BMP image of at most 32 MiB on this PC.
+  It is used in place, never copied, and only the owner on this PC can
+  attach one; a notice from another PC cannot name a file. The overlay draws
+  it above the notice's first page, scaled down to fit 40% by 35% of the
+  screen, with rounded corners; an animated GIF plays at its own frame
+  delays (at most 300 frames) and stays at least one loop, up to 15 s.
+  Video needs a media module and is not drawn.
 - **Default renderer**: the eef tray asks the eef node on its PC every two
   seconds and draws the overlay described above (draw-in, shrink and move up,
   text swap, subtitle paging with a page marker, undraw), with per-pixel
@@ -227,6 +235,6 @@ the implementation; the real one belongs in the eef tray app.
   (the owner's .wav, or the system notification sound; none when turned
   off or when every notice asks for none).
 
-Not yet: media (images, GIFs, video), other renderers registering for
+Not yet: video, other renderers registering for
 delivery, choosing the active renderer, a busy-PC hold, the coordinator-side
 `eef notify` shortcut, and placement chosen by a granted client.

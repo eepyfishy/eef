@@ -336,6 +336,8 @@ struct NoticeRequest {
     max_reminders: Option<u32>,
     #[serde(default)]
     sound: Option<crate::notifications::Sound>,
+    #[serde(default)]
+    media: Option<std::path::PathBuf>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -363,6 +365,7 @@ async fn notifications_send(
             remind_every: request.remind_every_s,
             max_reminders: request.max_reminders,
             sound: request.sound,
+            media: request.media,
         },
     )
 }

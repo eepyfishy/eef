@@ -46,6 +46,11 @@ pub enum Action {
         /// `default` plays this PC's sound setting, `none` plays nothing.
         #[arg(long, value_enum)]
         sound: Option<Sound>,
+        /// An image or animated GIF on this PC, shown above the title. Used in
+        /// place, never copied; only the owner on this PC can attach one.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        media: Option<PathBuf>,
     },
     /// List the notices kept on this PC, newest first.
     List {},
@@ -165,6 +170,8 @@ pub struct Notice {
     pub remind_every_s: u64,
     pub max_reminders: u32,
     pub sound: Sound,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<PathBuf>,
     pub state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown_ms: Option<u64>,
@@ -287,6 +294,27 @@ fn check_reminders(every: u64, count: u32) -> Result<()> {
         bail!("at most 10 reminders")
     }
     Ok(())
+}
+
+const MAX_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
+
+/// An image file on this PC the renderer can draw: PNG, JPEG, GIF or BMP.
+fn media_file(path: &Path) -> Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp") {
+        bail!("media must be a PNG, JPEG, GIF or BMP image (video needs the media module)")
+    }
+    let metadata = std::fs::metadata(&path)
+        .with_context(|| format!("{} is not a file on this PC", path.display()))?;
+    if !metadata.is_file() || metadata.len() > MAX_MEDIA_BYTES {
+        bail!("media must be an image file of at most 32 MiB")
+    }
+    Ok(path)
 }
 
 fn minutes(text: &str) -> Option<u32> {
@@ -469,8 +497,16 @@ pub fn execute(
             remind_every,
             max_reminders,
             sound,
+            media,
         } => {
             let settings = load_settings(config)?;
+            let media = match media {
+                None => None,
+                Some(_) if sender != "local" => {
+                    bail!("only the owner on this PC can attach media")
+                }
+                Some(path) => Some(media_file(path)?),
+            };
             let title = text(title, MAX_TITLE, "the title")?;
             if title.is_empty() {
                 bail!("a notice needs a title")
@@ -490,6 +526,7 @@ pub fn execute(
                 remind_every_s,
                 max_reminders,
                 sound: sound.unwrap_or_default(),
+                media,
                 state: State::Queued,
                 shown_ms: None,
                 reminders_sent: 0,
@@ -785,6 +822,7 @@ mod tests {
                 remind_every: None,
                 max_reminders: Some(1),
                 sound: None,
+                media: None,
             },
             "local",
             Origin::Local,
@@ -946,6 +984,30 @@ mod tests {
     }
 
     #[test]
+    fn only_the_owner_here_attaches_media_and_only_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let image = dir.path().join("photo.png");
+        std::fs::write(&image, b"png bytes").unwrap();
+        let with = |media: &Path| Action::Send {
+            title: "Photo".into(),
+            body: None,
+            needs_response: false,
+            remind_every: None,
+            max_reminders: None,
+            sound: None,
+            media: Some(media.to_path_buf()),
+        };
+        let sent = execute(&config, &with(&image), "local", Origin::Local).unwrap();
+        assert_eq!(sent["notice"]["media"], image.to_str().unwrap());
+        assert!(execute(&config, &with(&image), "coordinator", Origin::Local).is_err());
+        let video = dir.path().join("clip.mp4");
+        std::fs::write(&video, b"mp4").unwrap();
+        assert!(execute(&config, &with(&video), "local", Origin::Local).is_err());
+        assert!(execute(&config, &with(&dir.path().join("missing.png")), "local", Origin::Local).is_err());
+    }
+
+    #[test]
     fn senders_cannot_be_set_and_sizes_are_bounded() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.json");
@@ -959,6 +1021,7 @@ mod tests {
             remind_every: None,
             max_reminders: None,
             sound: None,
+            media: None,
         };
         assert!(execute(&config, &long, "local", Origin::Local).is_err());
         let early = Action::Send {
@@ -968,6 +1031,7 @@ mod tests {
             remind_every: Some(30),
             max_reminders: None,
             sound: None,
+            media: None,
         };
         assert!(execute(&config, &early, "local", Origin::Local).is_err());
         for _ in 0..MAX_KEPT + 5 {
