@@ -665,7 +665,11 @@ async fn execute_with(ctx: &Context, args: &Args, runner: &impl Runner) -> Resul
         "selected_target_resolved":selection_resolved,"inspector_application_version":origin.version,"target_application_launch_checked":false,
         "program":ctx.program,"application_version":ctx.version,"application_sha256":identity.app,"bundle_marker_sha256":identity.marker,"selection_pending":pending,
         "probes_requested":args.probe,"media_imports_requested":args.media,"timeout_seconds_per_probe":args.timeout_seconds,"max_job_memory_mib":args.max_job_memory_mib,
-        "probes":probes,"all_requested_probes_passed":all_passed,"probe_identity_unchanged":args.probe.then_some(identity_unchanged),"running_service_inspected":false,
+        "probes":probes,"all_requested_probes_passed":all_passed,
+        // A core-only package ships no Python: its runtime is the eef.python
+        // module, which this doctor does not probe. Say so rather than stay silent.
+        "python_in_module_not_probed":!packaged_python,
+        "python_module_hint":(!packaged_python).then_some("Python comes from the eef.python module, which doctor does not probe. Check it with eefn modules list; the eef node status shows python_startup."),"probe_identity_unchanged":args.probe.then_some(identity_unchanged),"running_service_inspected":false,
         "model_inference_checked":false,"ollama_checked":false,"hardware_operations_requested":false,"permissions_changed":false,"models_changed":false,
         "repair_requested":false,"restart_requested":false,"automatically_retried":false,"publisher_signature_verified":false,"system_ready":null,
         "note":"Point-in-time selected-package runtime/import observations, not live service, application launch, model inference, feature permission, device health or safe restart certification. Broken selection permits invoked metadata only, never old-root runtime probing. No PATH fallback. Media imports can initialize libraries. Use repair --status for selection and explicit repair commands for broken package files."}),
@@ -704,6 +708,9 @@ pub fn render(report: &Value) -> String {
             out,
             "Package selection differs or is unknown; inspect repair --status before assuming an update was adopted."
         );
+    }
+    if let Some(hint) = report["python_module_hint"].as_str() {
+        let _ = writeln!(out, "{hint}");
     }
     if let Some(rows) = report["probes"].as_array() {
         for row in rows {
