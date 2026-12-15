@@ -372,6 +372,39 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn short_lived_descendants_are_held_and_witnessed_through_the_job_port() {
+        use crate::process_lifetime::{spawn, tests::args};
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(args("burst-children", dir.path()))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let (mut child, tree) = spawn(&mut command).unwrap();
+        let tree = Arc::new(tree);
+        let pool = Pool::default();
+        let capture = pool.reserve().unwrap().bind(tree.clone());
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while !dir.path().join("child-finished").is_file() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // Nothing listed the job while the helpers ran; only the port saw them.
+        // Before the port, this witness failed with "coverage is incomplete".
+        tree.terminate_and_witness_until(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        child.wait().await.unwrap();
+        drop(capture);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn missed_descendant_handle_cannot_be_replaced_by_empty_job_accounting() {
         use crate::process_lifetime::{spawn, tests::args};
         let dir = tempfile::tempdir().unwrap();
@@ -381,7 +414,12 @@ mod tests {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        let (mut child, tree) = spawn(&mut command).unwrap();
+        // Without the member watcher nobody holds the short-lived child, which
+        // is the case this test guards: it must stay unconfirmed.
+        crate::process_lifetime::UNWATCHED.with(|unwatched| unwatched.set(true));
+        let spawned = spawn(&mut command);
+        crate::process_lifetime::UNWATCHED.with(|unwatched| unwatched.set(false));
+        let (mut child, tree) = spawned.unwrap();
         let tree = Arc::new(tree);
         let pool = Pool::default();
         let capture = pool.reserve().unwrap().bind(tree.clone());

@@ -48,3 +48,31 @@ needs review:
 The interpreter recovery test and the camera stop-status test now print what
 they received when they fail, so the next failure can be diagnosed from the
 CI log.
+
+## Decision and change (2026-12-15)
+
+Option 1 only. The proof rule stays as it is: an exit is confirmed only when
+every process that was ever in the job is held by a unique handle and every
+handle has signalled. Windows' job accounting alone is never accepted
+(`process_exit.rs`, `docs/OWNED-SOURCE-OBSERVATION.md`), because it can show a
+process gone before that process has finished closing its own handles, and the
+confirmed exit is what releases a camera or microphone reservation.
+
+What changed:
+
+- Each owned job is associated with an I/O completion port before any process
+  is assigned to it. A dedicated thread reads the port and, for every
+  `JOB_OBJECT_MSG_NEW_PROCESS`, opens and retains that member at once, with
+  the same membership and identity checks as the 10 ms listing. The listing
+  stays as a second source.
+- The port only adds handles. If Windows drops a message (it does not
+  guarantee delivery) or the process is gone before it can be opened, coverage
+  is still incomplete and the exit is still unconfirmed, as before.
+- Kill path, deadlines, limits and the proof itself are unchanged.
+- `missed_descendant_handle_cannot_be_replaced_by_empty_job_accounting` now
+  spawns its tree without the watcher (a test-only, per-thread switch), so it
+  still proves that a member nobody held keeps the device reserved.
+- New `short_lived_descendants_are_held_and_witnessed_through_the_job_port`:
+  twenty helpers start and exit one after another with no member listing
+  running; the witness must now succeed.
+

@@ -13,6 +13,8 @@ mod process_thread;
 
 #[cfg(windows)]
 pub(crate) use windows::ProcessTree;
+#[cfg(all(test, windows))]
+pub(crate) use windows::UNWATCHED;
 
 #[cfg(not(windows))]
 pub(crate) struct ProcessTree;
@@ -171,7 +173,19 @@ mod windows {
         },
     };
 
-    pub(crate) struct ProcessTree(OwnedHandle, super::process_exit::Tracker);
+    /// The job, its retained member handles, and the watcher that retains each
+    /// new member as Windows reports it (dropped last, after the job handle).
+    pub(crate) struct ProcessTree(
+        OwnedHandle,
+        std::sync::Arc<super::process_exit::Tracker>,
+        Option<super::process_exit::Watcher>,
+    );
+    #[cfg(test)]
+    thread_local! {
+        /// Test-only: spawn the next trees on this thread without the member
+        /// watcher, to prove that a member nobody held keeps exit unconfirmed.
+        pub(crate) static UNWATCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
     fn owned(raw: HANDLE, operation: &str) -> Result<OwnedHandle> {
         if raw.is_null() || raw == INVALID_HANDLE_VALUE {
             return Err(std::io::Error::last_os_error()).context(operation.to_owned());
@@ -389,7 +403,19 @@ mod windows {
             {
                 return Err(std::io::Error::last_os_error()).context("Set process tree lifetime");
             }
-            let tree = Self(job, Default::default());
+            let tracker = std::sync::Arc::<super::process_exit::Tracker>::default();
+            #[cfg(test)]
+            let watched = !UNWATCHED.with(std::cell::Cell::get);
+            #[cfg(not(test))]
+            let watched = true;
+            // Associated before any process is assigned, so no member can start
+            // unreported. Refusal fails closed like the other job settings.
+            let watcher = if watched {
+                Some(super::process_exit::Watcher::start(&job, tracker.clone())?)
+            } else {
+                None
+            };
+            let tree = Self(job, tracker, watcher);
             let actual = tree.memory_information()?;
             if actual.BasicLimitInformation.LimitFlags != limits.BasicLimitInformation.LimitFlags
                 || actual.JobMemoryLimit != limits.JobMemoryLimit
@@ -615,6 +641,26 @@ pub(crate) mod tests {
             panic!("Synthetic proxy child was not released");
         }
         if mode == "exit-child-once" {
+            return;
+        }
+        if mode == "burst-children" {
+            // Twenty helpers that start and exit one after another, each far
+            // faster than the 10 ms member listing.
+            for _ in 0..20 {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(args("exit-child-once", &root))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            }
+            std::fs::write(root.join("child-finished"), b"observed child exits").unwrap();
+            let end = std::time::Instant::now() + Duration::from_secs(30);
+            while std::time::Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             return;
         }
         if mode == "missed-child" {

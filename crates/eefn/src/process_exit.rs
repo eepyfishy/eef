@@ -4,15 +4,19 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use windows_sys::Win32::{
-    Foundation::{CompareObjectHandles, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{
+        CompareObjectHandles, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    },
     System::{
+        IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED, PostQueuedCompletionStatus},
         JobObjects::{
-            IsProcessInJob, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            IsProcessInJob, JOBOBJECT_ASSOCIATE_COMPLETION_PORT,
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectAssociateCompletionPortInformation,
             JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
-            QueryInformationJobObject,
+            QueryInformationJobObject, SetInformationJobObject,
         },
         Threading::{
             OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -53,6 +57,24 @@ impl Tracker {
         held.push(process);
         Ok(())
     }
+    /// Retain the member with this PID. The PID is only a lookup hint for our
+    /// exact unnamed job: membership and kernel-object identity are checked
+    /// before retaining/waiting, never PID-based termination.
+    fn open_and_hold(&self, job: HANDLE, pid: u32) -> Result<()> {
+        // SAFETY: plain query-only open; the result is checked and wrapped once.
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
+        ensure!(!raw.is_null(), "Owned process handle could not be retained");
+        // SAFETY: OpenProcess returned a new owned handle, wrapped once.
+        let process =
+            unsafe { <OwnedHandle as std::os::windows::io::FromRawHandle>::from_raw_handle(raw) };
+        self.hold(job, process)
+    }
     pub(super) fn hold_root(&self, job: HANDLE, process: HANDLE) -> Result<()> {
         // SAFETY: caller holds the suspended, already assigned Child. Duplicate
         // that exact handle before user code resumes; never reopen the root PID.
@@ -90,25 +112,9 @@ impl Tracker {
         );
         let mut first_error = None;
         for pid in &members.ids[..members.listed as usize] {
-            let result = (|| -> Result<()> {
-                let pid = u32::try_from(*pid)?;
-                // This list belongs only to our exact unnamed job. A PID is only a
-                // lookup hint: membership and kernel-object identity are checked
-                // before retaining/waiting, never PID-based termination.
-                let raw = unsafe {
-                    OpenProcess(
-                        PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-                        0,
-                        pid,
-                    )
-                };
-                ensure!(!raw.is_null(), "Owned process handle could not be retained");
-                // SAFETY: OpenProcess returned a new owned handle, wrapped once.
-                let process = unsafe {
-                    <OwnedHandle as std::os::windows::io::FromRawHandle>::from_raw_handle(raw)
-                };
-                self.hold(job, process)
-            })();
+            let result = u32::try_from(*pid)
+                .map_err(anyhow::Error::from)
+                .and_then(|pid| self.open_and_hold(job, pid));
             if let Err(error) = result {
                 if first_error.is_none() {
                     first_error = Some(error);
@@ -184,5 +190,96 @@ impl Tracker {
             }
         }
         Ok(true)
+    }
+}
+
+const JOB_KEY: usize = 1;
+const STOP_KEY: usize = usize::MAX;
+/// JOB_OBJECT_MSG_NEW_PROCESS: the message's overlapped pointer is the PID.
+const MESSAGE_NEW_PROCESS: u32 = 6;
+
+/// Retains each new member as soon as Windows reports it through the job's
+/// completion port, so a helper that starts and exits between two member
+/// listings is still held. This only adds handles to the same coverage: the
+/// proof is unchanged (every lifetime member held, every handle signalled).
+/// Windows does not guarantee port delivery, so a missed message still leaves
+/// coverage incomplete and the exit unconfirmed.
+pub(super) struct Watcher {
+    port: OwnedHandle,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Watcher {
+    /// Associate before any process is assigned to the job.
+    pub(super) fn start(job: &OwnedHandle, tracker: Arc<Tracker>) -> Result<Self> {
+        // SAFETY: a new port not bound to any file; checked and wrapped once.
+        let raw = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1) };
+        ensure!(!raw.is_null(), "Owned job event port unavailable");
+        // SAFETY: CreateIoCompletionPort returned a new owned handle.
+        let port =
+            unsafe { <OwnedHandle as std::os::windows::io::FromRawHandle>::from_raw_handle(raw) };
+        let association = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
+            CompletionKey: JOB_KEY as *mut std::ffi::c_void,
+            CompletionPort: port.as_raw_handle(),
+        };
+        // SAFETY: live owned job and port; correctly sized initialized input.
+        ensure!(
+            unsafe {
+                SetInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectAssociateCompletionPortInformation,
+                    (&association as *const JOBOBJECT_ASSOCIATE_COMPLETION_PORT).cast(),
+                    std::mem::size_of_val(&association) as u32,
+                )
+            } != 0,
+            "Owned job event port could not be associated"
+        );
+        let watched_job = job.try_clone().context("Retain owned job for its event port")?;
+        let watched_port = port.try_clone().context("Retain owned job event port")?;
+        let thread = std::thread::Builder::new()
+            .name("eefn-job-members".into())
+            .spawn(move || watch(watched_job, watched_port, tracker))
+            .context("Start owned job member watcher")?;
+        Ok(Self {
+            port,
+            thread: Some(thread),
+        })
+    }
+}
+fn watch(job: OwnedHandle, port: OwnedHandle, tracker: Arc<Tracker>) {
+    loop {
+        let mut message = 0u32;
+        let mut key = 0usize;
+        let mut overlapped: *mut OVERLAPPED = std::ptr::null_mut();
+        // SAFETY: live port and out-parameters owned by this frame.
+        let received = unsafe {
+            GetQueuedCompletionStatus(
+                port.as_raw_handle(),
+                &mut message,
+                &mut key,
+                &mut overlapped,
+                u32::MAX,
+            )
+        };
+        if received == 0 || key == STOP_KEY {
+            return;
+        }
+        if key == JOB_KEY && message == MESSAGE_NEW_PROCESS {
+            if let Ok(pid) = u32::try_from(overlapped as usize) {
+                // A failed open (already gone, PID reused outside the job) is
+                // never evidence; the final accounting still decides.
+                let _ = tracker.open_and_hold(job.as_raw_handle(), pid);
+            }
+        }
+    }
+}
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        // SAFETY: live port; a null overlapped carries no data.
+        unsafe {
+            PostQueuedCompletionStatus(self.port.as_raw_handle(), 0, STOP_KEY, std::ptr::null())
+        };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
