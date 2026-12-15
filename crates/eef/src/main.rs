@@ -3483,6 +3483,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             eefn::network::validate_remote_node_id(node)?;
             let body = json!({"schema_version":1,"node_id":node,"command":command});
             let url = format!("{base}/api/commands/node/notification-settings");
+            let client = client.clone();
             // Boxed: the debug build's main future would overflow the stack.
             return Box::pin(async move {
                 let response = client
