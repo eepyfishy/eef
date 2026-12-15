@@ -86,7 +86,7 @@ button.listrow{cursor:pointer}button.listrow:hover,.listrow.on{background:var(--
 .netmap .halo{fill:rgba(122,162,255,.06)}
 .netmap .disc{fill:var(--panel2);stroke-width:3}
 .netmap .pc.down .disc{opacity:.4}
-.netmap text{text-anchor:middle;fill:var(--text);font-size:14px}
+.netmap text{text-anchor:middle;fill:var(--text);font-size:14px;paint-order:stroke;stroke:#191c24;stroke-width:6px;stroke-linejoin:round}
 .netmap .detail,.netmap .wire-label{fill:var(--muted);font-size:12px}
 .netmap .wire-label{text-anchor:start}
 .form{display:grid;gap:12px}

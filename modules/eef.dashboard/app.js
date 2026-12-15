@@ -631,13 +631,15 @@ function go(page) {
 
 // Pages with forms are not rebuilt on every refresh, so typing is never lost.
 const LIVE = new Set(['overview', 'nodes', 'jobs', 'network']);
-let builtPage = null;
+let builtPage = null, builtWithData = false;
 function render(force = true) {
   const page = PAGES[state.page] ? state.page : 'overview';
   for (const link of document.querySelectorAll('nav a')) link.classList.toggle('on', link.dataset.page === page);
   $('title').textContent = PAGES[page][0];
   $('role').textContent = state.status ? roleText(state.status) : 'Connecting…';
-  if (!force && builtPage === page && !LIVE.has(page)) return;
+  // Pages with forms are built once, but again when the first data arrives.
+  if (!force && builtPage === page && !LIVE.has(page) && builtWithData) return;
+  builtWithData = Boolean(state.status);
   const view = PAGES[page][1]();
   if (builtPage !== page) view.classList.add('enter');
   builtPage = page;
