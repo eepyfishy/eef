@@ -384,6 +384,11 @@ enum ModelsCommand {
         node: Option<String>,
         #[arg(long, default_value_t = 512)]
         max_tokens: u64,
+        /// Seconds the run may take, loading the model included (1-600).
+        /// The PC running it may set a lower limit.
+        #[arg(long, default_value_t = 300,
+            value_parser = clap::value_parser!(u64).range(1..=600))]
+        timeout: u64,
     },
 }
 
@@ -2496,6 +2501,7 @@ async fn model_run_cli(
     prompt: &str,
     node: Option<&str>,
     max_tokens: u64,
+    timeout: u64,
 ) -> Result<serde_json::Value> {
     use eef::job_graph::{GraphSpec, GraphsCommand, PartSpec};
     use serde_json::json;
@@ -2540,12 +2546,13 @@ async fn model_run_cli(
             capability: "llm.infer".into(),
             action: "run".into(),
             params: json!({"model_id":model,"model":model,"backend":backend,
-                "messages":[{"role":"user","content":prompt}],"max_tokens":max_tokens}),
+                "messages":[{"role":"user","content":prompt}],"max_tokens":max_tokens,
+                "timeout":timeout}),
             resource_id: None,
             model_id: Some(model.into()),
             backend: Some(backend.clone()),
             model_role: None,
-            max_execution_ms: eefn::grants::MAX_DURATION_MS,
+            max_execution_ms: timeout * 1000,
             max_result_bytes: 64 * 1024,
             depends_on: vec![],
             repeat_safe: false,
@@ -2573,7 +2580,7 @@ async fn model_run_cli(
     )
     .await?;
     let deadline = std::time::Instant::now()
-        + std::time::Duration::from_millis(eefn::grants::MAX_DURATION_MS + 15_000);
+        + std::time::Duration::from_millis(timeout * 1000 + 15_000);
     loop {
         let shown = graph_command(
             client,
@@ -2613,7 +2620,14 @@ async fn model_run_cli(
                 "{graph} is still {status}; read it later with eef graphs output --graph {graph} --part infer"
             )
         }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        // Ctrl+C stops the run on its PC, like eef graphs stop.
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
+            _ = tokio::signal::ctrl_c() => {
+                graph_command(client, base, GraphsCommand::Stop { graph: graph.clone() }).await?;
+                bail!("{graph} was asked to stop")
+            }
+        }
     }
 }
 
@@ -3624,10 +3638,19 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     prompt,
                     node,
                     max_tokens,
+                    timeout,
                 },
         } => {
-            return model_run_cli(&client, &base, model, prompt, node.as_deref(), *max_tokens)
-                .await;
+            return model_run_cli(
+                &client,
+                &base,
+                model,
+                prompt,
+                node.as_deref(),
+                *max_tokens,
+                *timeout,
+            )
+            .await;
         }
         Command::Models {
             command:

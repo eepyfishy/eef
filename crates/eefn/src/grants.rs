@@ -13,6 +13,21 @@ use std::{
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 pub const MAX_DURATION_MS: u64 = 30_000;
+/// Running a model can take minutes (loading it, then generating), so a
+/// model part may run for up to 10 minutes. Every other operation, and a
+/// model call made for the interpreter, keeps the 30-second limit.
+pub const MAX_MODEL_DURATION_MS: u64 = 600_000;
+/// The longest any grant for this operation may last.
+pub fn duration_ceiling(capability: &str, params: &Value) -> u64 {
+    if matches!(capability, "llm.infer" | "vlm.analyze") && params.get("interpreter_task").is_none() {
+        MAX_MODEL_DURATION_MS
+    } else {
+        MAX_DURATION_MS
+    }
+}
+fn default_model_duration_ms() -> u64 {
+    MAX_MODEL_DURATION_MS
+}
 const MAX_GRANT_FINALIZATIONS: usize = 128;
 const GRANT_FINALIZATION_WAIT: Duration = Duration::from_secs(3);
 #[path = "grant_execution_clock.rs"]
@@ -180,6 +195,11 @@ pub struct GrantPolicy {
     pub max_journal_bytes: usize,
     pub max_duration_ms: u64,
     pub max_result_bytes: usize,
+    /// This PC's limit for one model part, set by its owner. Not sent to the
+    /// coordinator (older coordinators refuse unknown limits); this node
+    /// enforces it when the part arrives.
+    #[serde(default = "default_model_duration_ms", skip_serializing)]
+    pub max_model_duration_ms: u64,
 }
 impl Default for GrantPolicy {
     fn default() -> Self {
@@ -188,14 +208,24 @@ impl Default for GrantPolicy {
             max_journal_bytes: 8 * 1024 * 1024,
             max_duration_ms: MAX_DURATION_MS,
             max_result_bytes: 64 * 1024,
+            max_model_duration_ms: MAX_MODEL_DURATION_MS,
         }
     }
 }
 impl GrantPolicy {
+    /// The longest this PC lets one grant for this operation run.
+    pub fn duration_limit(&self, capability: &str, params: &Value) -> u64 {
+        if duration_ceiling(capability, params) == MAX_MODEL_DURATION_MS {
+            self.max_model_duration_ms
+        } else {
+            self.max_duration_ms
+        }
+    }
     pub fn validate(&self) -> Result<()> {
         if !(1..=100_000).contains(&self.max_receipts)
             || !(64 * 1024..=64 * 1024 * 1024).contains(&self.max_journal_bytes)
             || !(1..=MAX_DURATION_MS).contains(&self.max_duration_ms)
+            || !(1..=MAX_MODEL_DURATION_MS).contains(&self.max_model_duration_ms)
             || !(1024..=1024 * 1024).contains(&self.max_result_bytes)
         {
             bail!("Invalid grant receipt/duration/result bounds")
@@ -270,11 +300,13 @@ impl ExecutionGrant {
             || serde_json::to_vec(&self.params)?.len() > 64 * 1024
             || !(-1000..=1000).contains(&self.priority)
             || self.reporting != "acceptance_and_completion"
-            || !(1..=MAX_DURATION_MS).contains(&self.limits.max_execution_ms)
+            || !(1..=duration_ceiling(&self.capability, &self.params))
+                .contains(&self.limits.max_execution_ms)
             || !(1024..=1024 * 1024).contains(&self.limits.max_result_bytes)
             || self.issued_at_ms == 0
             || self.expires_at_ms <= self.issued_at_ms
-            || self.expires_at_ms - self.issued_at_ms > MAX_DURATION_MS
+            || self.expires_at_ms - self.issued_at_ms
+                > duration_ceiling(&self.capability, &self.params)
         {
             bail!("Invalid execution grant scope or limits")
         }
@@ -751,7 +783,7 @@ impl GrantLedger {
     pub fn claim(&self, g: &ExecutionGrant) -> Result<()> {
         g.validate()?;
         if g.limits.max_result_bytes > self.policy.max_result_bytes
-            || g.limits.max_execution_ms > self.policy.max_duration_ms
+            || g.limits.max_execution_ms > self.policy.duration_limit(&g.capability, &g.params)
         {
             return Err(GrantDenied("grant_owner_limits_exceeded").into());
         }
@@ -988,7 +1020,7 @@ impl AcceptedGrant {
         if Instant::now() >= deadline {
             return Err(GrantDenied("grant_lease_changed_or_expired").into());
         }
-        if g.limits.max_execution_ms > ledger.policy.max_duration_ms
+        if g.limits.max_execution_ms > ledger.policy.duration_limit(&g.capability, &g.params)
             || g.limits.max_result_bytes > ledger.policy.max_result_bytes
         {
             return Err(GrantDenied("grant_owner_limits_exceeded").into());
@@ -1511,6 +1543,33 @@ pub(crate) mod tests {
         vision.validate().unwrap();
         vision.params["backend"] = json!("llamacpp");
         assert!(vision.validate().is_err());
+    }
+    #[test]
+    fn model_parts_may_run_longer_only_where_the_pc_allows() {
+        let plain = json!({});
+        assert_eq!(duration_ceiling("llm.infer", &plain), MAX_MODEL_DURATION_MS);
+        assert_eq!(duration_ceiling("vlm.analyze", &plain), MAX_MODEL_DURATION_MS);
+        let interpreter = json!({"interpreter_task": {}});
+        assert_eq!(duration_ceiling("llm.infer", &interpreter), MAX_DURATION_MS);
+        assert_eq!(duration_ceiling("system.ping", &plain), MAX_DURATION_MS);
+        let mut policy = GrantPolicy::default();
+        assert_eq!(policy.duration_limit("llm.infer", &plain), MAX_MODEL_DURATION_MS);
+        policy.max_model_duration_ms = 90_000;
+        policy.validate().unwrap();
+        assert_eq!(policy.duration_limit("llm.infer", &plain), 90_000);
+        assert_eq!(policy.duration_limit("system.ping", &plain), MAX_DURATION_MS);
+        // Never sent to a coordinator, which may be older and refuse it.
+        let sent = serde_json::to_value(&policy).unwrap();
+        assert!(sent.get("max_model_duration_ms").is_none());
+        let saved: GrantPolicy =
+            serde_json::from_value(json!({"max_model_duration_ms": 90_000})).unwrap();
+        assert_eq!(saved.max_model_duration_ms, 90_000);
+        policy.max_model_duration_ms = MAX_MODEL_DURATION_MS + 1;
+        assert!(policy.validate().is_err());
+        let mut long = grant();
+        long.limits.max_execution_ms = MAX_DURATION_MS + 1;
+        long.expires_at_ms = long.issued_at_ms + MAX_DURATION_MS + 1;
+        assert!(long.validate().is_err(), "a ping keeps the 30-second limit");
     }
     #[test]
     fn racing_receipts_replay_and_quota_fail_before_effects() {

@@ -925,7 +925,7 @@ impl NodeEngine {
                     config.get("grants").cloned().unwrap_or_else(|| json!({})),
                 )?;
                 limits.validate()?;
-                if granted_limits.max_execution_ms > limits.max_duration_ms
+                if granted_limits.max_execution_ms > limits.duration_limit(g.capability, g.params)
                     || granted_limits.max_result_bytes > limits.max_result_bytes
                 {
                     bail!("Saved node grant limits were reduced")

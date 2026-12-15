@@ -199,9 +199,15 @@ its own conversation and sends it each turn. `max_tokens` bounds the answer.
   "part":…}`) returns the part's latest saved report: what it returned, or its
   error code. `stop` stops it.
 
-Limits today: a part may run for at most 30 s (the grant limit), so a model
-that has to load first may not answer in time; and the answer arrives whole when
-the part ends, not streamed. Streaming part output to clients is planned.
+Time limits: a model part (`llm.infer`, `vlm.analyze`) may run for up to
+10 minutes, loading the model included; every other part keeps the 30-second
+grant limit, and so does a model call made for the interpreter. The PC that runs
+it sets its own lower limit with `grants.max_model_duration_ms` in its
+configuration; that value stays on the PC, which refuses a longer part when it
+arrives. `eef models run --timeout <seconds>` (default 300, at most 600) sets
+the part's limit, and Ctrl+C stops the run on its PC.
+
+The answer arrives whole when the part ends, not streamed yet.
 
 A chat or voice interface is not part of eef: that is eve's (or any other
 client's) job, built on this API.

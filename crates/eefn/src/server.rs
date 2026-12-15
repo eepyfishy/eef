@@ -2216,7 +2216,7 @@ impl NodeServer {
         let remaining_ms = deadline
             .saturating_duration_since(Instant::now())
             .as_millis()
-            .min(crate::grants::MAX_DURATION_MS as u128) as u64;
+            .min(crate::grants::MAX_MODEL_DURATION_MS as u128) as u64;
         let reply = crate::grant_time::LeaseReply::new(&query, remaining_ms);
         // One proof only, never renewal. Queue residence is included in the
         // node's complete measured round trip and cannot extend this deadline.

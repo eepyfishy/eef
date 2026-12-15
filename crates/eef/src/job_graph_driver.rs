@@ -435,7 +435,7 @@ impl GraphDriver {
         let session = self.server.grant_session(&part.node_id).await?;
         let policy: eefn::grants::GrantPolicy = serde_json::from_value(session["limits"].clone())?;
         policy.validate()?;
-        if part.max_execution_ms > policy.max_duration_ms
+        if part.max_execution_ms > policy.duration_limit(&part.capability, &part.params)
             || part.max_result_bytes > policy.max_result_bytes
         {
             bail!("Part's limits exceed what its eef node allows")

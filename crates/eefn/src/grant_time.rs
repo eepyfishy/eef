@@ -95,7 +95,7 @@ impl LeaseReply {
             && self.session_id == q.session_id
             && self.grant_id == q.grant_id
             && self.grant_sha256 == q.grant_sha256
-            && self.remaining_ms <= crate::grants::MAX_DURATION_MS
+            && self.remaining_ms <= crate::grants::MAX_MODEL_DURATION_MS
     }
 }
 
