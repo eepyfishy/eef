@@ -144,7 +144,10 @@ mod tests {
         let mut lossy = vec![Some(5.0); 18];
         lossy.extend([None, None]);
         let degraded = window(&lossy).summary().unwrap();
-        assert_eq!((degraded.grade, degraded.loss_percent), (Grade::Degraded, 10.0));
+        assert_eq!(
+            (degraded.grade, degraded.loss_percent),
+            (Grade::Degraded, 10.0)
+        );
         assert_eq!(degraded.last_rtt_ms, None);
 
         let slow = window(&[Some(400.0), Some(420.0), Some(410.0)]).summary();
@@ -163,9 +166,16 @@ mod tests {
             link.push(Some(3.0));
         }
         let summary = link.summary().unwrap();
-        assert_eq!((summary.grade, summary.samples, summary.lost), (Grade::Good, WINDOW, 0));
+        assert_eq!(
+            (summary.grade, summary.samples, summary.lost),
+            (Grade::Good, WINDOW, 0)
+        );
         link.push(Some(f64::NAN));
-        assert_eq!(link.summary().unwrap().lost, 1, "a nonsense time counts as lost");
+        assert_eq!(
+            link.summary().unwrap().lost,
+            1,
+            "a nonsense time counts as lost"
+        );
     }
 
     #[test]
@@ -173,7 +183,11 @@ mod tests {
         let graded = |samples: &[Option<f64>]| window(samples).summary();
         let good = graded(&[Some(5.0); 3]);
         let bad = graded(&[None; 3]);
-        assert_eq!(rank(None), rank(good.as_ref()), "a new link is not held back");
+        assert_eq!(
+            rank(None),
+            rank(good.as_ref()),
+            "a new link is not held back"
+        );
         assert!(rank(good.as_ref()) < rank(graded(&[Some(500.0); 3]).as_ref()));
         assert!(rank(graded(&[Some(500.0); 3]).as_ref()) < rank(bad.as_ref()));
     }

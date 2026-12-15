@@ -458,8 +458,14 @@ impl CapabilityRegistry {
         }
         let mut providers = self.providers.write().expect("registry lock");
         let candidates = self.eligible(&providers, capability, action, constraints);
-        let mut selected =
-            select_provider(candidates, capability, constraints, context, &self.policy, &self.trust)?;
+        let mut selected = select_provider(
+            candidates,
+            capability,
+            constraints,
+            context,
+            &self.policy,
+            &self.trust,
+        )?;
         let root_key = provider_key(&selected);
         let mut keys = std::collections::BTreeSet::from([root_key.clone()]);
         for (capability, action, constraints) in dependencies {
@@ -887,19 +893,21 @@ mod tests {
         // Work that names the eef node still goes there.
         assert_eq!(best(json!({"node_id":"far"})).as_deref(), Some("far"));
         registry.unregister_node("near");
-        assert_eq!(best(json!({})).as_deref(), Some("far"), "a bad link is not a refusal");
-        let report = crate::node_trust::report(
-            "runtime",
-            &trust,
-            &["far".to_string()].into(),
-            &[],
-            false,
+        assert_eq!(
+            best(json!({})).as_deref(),
+            Some("far"),
+            "a bad link is not a refusal"
         );
+        let report =
+            crate::node_trust::report("runtime", &trust, &["far".to_string()].into(), &[], false);
         let far = &report["nodes"].as_array().unwrap()[0];
         assert_eq!(far["link"]["grade"], "bad");
         assert_eq!(far["link"]["loss_percent"], 100.0);
         trust.clear_activity("far");
-        assert!(trust.link("far").is_none(), "a disconnect starts a fresh window");
+        assert!(
+            trust.link("far").is_none(),
+            "a disconnect starts a fresh window"
+        );
     }
 
     #[test]

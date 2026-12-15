@@ -886,10 +886,7 @@ impl Runtime {
             .lock()
             .await
             .push(self.automation_timers.start(self.clone())?);
-        self.background
-            .lock()
-            .await
-            .push(self.start_link_monitor());
+        self.background.lock().await.push(self.start_link_monitor());
         self.bus
             .publish(
                 "runtime.started",
@@ -934,7 +931,10 @@ impl Runtime {
                             )
                             .await;
                         let answered = answer.is_ok_and(|value| value["success"] == true);
-                        (node, answered.then(|| started.elapsed().as_secs_f64() * 1000.0))
+                        (
+                            node,
+                            answered.then(|| started.elapsed().as_secs_f64() * 1000.0),
+                        )
                     }
                 });
                 for (node, rtt_ms) in futures_util::future::join_all(pings).await {
