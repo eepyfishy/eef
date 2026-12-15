@@ -2468,9 +2468,7 @@ async fn notify_cli(
             .to_owned();
         let response = client
             .post(format!("{base}/api/commands/graphs"))
-            .json(
-                &json!({"schema_version":1,"expected_runtime_id":runtime_id,"command":command}),
-            )
+            .json(&json!({"schema_version":1,"expected_runtime_id":runtime_id,"command":command}))
             .send()
             .await?;
         result = command_response(response).await?;
@@ -2482,8 +2480,10 @@ async fn notify_cli(
             )
         }
     }
-    Ok(json!({"schema_version":1,"report_type":"coordinator_notice",
-        "graph":graph,"node_id":node,"graphs":result}))
+    Ok(
+        json!({"schema_version":1,"report_type":"coordinator_notice",
+        "graph":graph,"node_id":node,"graphs":result}),
+    )
 }
 
 async fn remote_workload_policy_cli(
