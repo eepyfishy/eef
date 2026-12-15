@@ -963,19 +963,39 @@ mod tests {
         };
         let mut state = State::default();
         // No pins and no hash: refused.
-        assert!(install(&config, &mut state, &manifests, &file, None, &Pins::default()).is_err());
+        assert!(
+            install(
+                &config,
+                &mut state,
+                &manifests,
+                &file,
+                None,
+                &Pins::default()
+            )
+            .is_err()
+        );
         // A pin naming another module or version for these bytes: refused.
         for wrong in [pin("eef.media", "3.11.9"), pin("eef.python", "3.12.0")] {
             assert!(install(&config, &mut state, &manifests, &file, None, &wrong).is_err());
         }
         assert!(state.modules.is_empty());
-        let installed =
-            install(&config, &mut state, &manifests, &file, None, &pin("eef.python", "3.11.9"))
-                .unwrap();
+        let installed = install(
+            &config,
+            &mut state,
+            &manifests,
+            &file,
+            None,
+            &pin("eef.python", "3.11.9"),
+        )
+        .unwrap();
         assert_eq!(installed, ("eef.python".into(), "3.11.9".into()));
         // Pins load from their file and refuse an unknown schema.
         let path = dir.path().join("module-pins.json");
-        std::fs::write(&path, serde_json::to_vec(&pin("eef.python", "3.11.9")).unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&pin("eef.python", "3.11.9")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(Pins::load(&path).unwrap(), pin("eef.python", "3.11.9"));
         std::fs::write(&path, r#"{"schema_version":2,"modules":{}}"#).unwrap();
         assert!(Pins::load(&path).is_err());
