@@ -2424,6 +2424,68 @@ async fn remote_python_policy_cli(
         "error_code":"python_policy_unconfirmed","note":"Inspect this exact node with python show; no automatic retry, permission change, restart or workload was sent."})))
 }
 
+/// `eef notify --node`: propose and approve a one-part notice graph.
+async fn notify_cli(
+    client: &reqwest::Client,
+    base: &str,
+    node: &str,
+    mut notice: eefn::notifications::RemoteNotice,
+) -> Result<serde_json::Value> {
+    use serde_json::json;
+    if let Some(path) = notice.body.as_deref().and_then(|b| b.strip_prefix('@')) {
+        notice.body = Some(
+            std::fs::read_to_string(path)
+                .with_context(|| format!("could not read the body from {path}"))?,
+        );
+    }
+    let graph = format!(
+        "notice-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+    );
+    let spec = eef::job_graph::notice_graph(node, notice)?;
+    let mut result = json!(null);
+    for command in [
+        eef::job_graph::GraphsCommand::Propose {
+            graph: graph.clone(),
+            spec: spec.clone(),
+        },
+        eef::job_graph::GraphsCommand::Approve {
+            graph: graph.clone(),
+        },
+    ] {
+        command.validate()?;
+        let response = client
+            .get(format!("{base}/api/commands/graphs"))
+            .send()
+            .await?;
+        let state = command_response(response).await?;
+        let runtime_id = state["runtime_id"]
+            .as_str()
+            .context("coordinator returned no runtime ID")?
+            .to_owned();
+        let response = client
+            .post(format!("{base}/api/commands/graphs"))
+            .json(
+                &json!({"schema_version":1,"expected_runtime_id":runtime_id,"command":command}),
+            )
+            .send()
+            .await?;
+        result = command_response(response).await?;
+        if result["report_type"] != "coordinator_job_graphs"
+            || result["runtime_id"] != runtime_id.as_str()
+        {
+            bail!(
+                "notice graph {graph} outcome unconfirmed; inspect eef graphs show --graph {graph}. No retry was attempted"
+            )
+        }
+    }
+    Ok(json!({"schema_version":1,"report_type":"coordinator_notice",
+        "graph":graph,"node_id":node,"graphs":result}))
+}
+
 async fn remote_workload_policy_cli(
     client: &reqwest::Client,
     base: &str,
@@ -3075,69 +3137,21 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             max_reminders,
             no_sound,
         } => {
-            let body = match body.as_deref().and_then(|b| b.strip_prefix('@')) {
-                Some(path) => Some(
-                    std::fs::read_to_string(path)
-                        .with_context(|| format!("could not read the body from {path}"))?,
-                ),
-                None => body.clone(),
-            };
-            let graph = format!(
-                "notice-{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis()
-            );
-            let spec = eef::job_graph::notice_graph(
+            // Boxed: the debug build's main future would overflow the stack.
+            return Box::pin(notify_cli(
+                &client,
+                &base,
                 node,
                 eefn::notifications::RemoteNotice {
                     title: title.clone(),
-                    body,
+                    body: body.clone(),
                     needs_response: *needs_response,
                     remind_every_s: *remind_every,
                     max_reminders: *max_reminders,
                     sound: no_sound.then_some(eefn::notifications::Sound::None),
                 },
-            )?;
-            let mut result = json!(null);
-            for command in [
-                eef::job_graph::GraphsCommand::Propose {
-                    graph: graph.clone(),
-                    spec: spec.clone(),
-                },
-                eef::job_graph::GraphsCommand::Approve {
-                    graph: graph.clone(),
-                },
-            ] {
-                command.validate()?;
-                let response = client
-                    .get(format!("{base}/api/commands/graphs"))
-                    .send()
-                    .await?;
-                let state = command_response(response).await?;
-                let runtime_id = state["runtime_id"]
-                    .as_str()
-                    .context("coordinator returned no runtime ID")?
-                    .to_owned();
-                let response = client
-                    .post(format!("{base}/api/commands/graphs"))
-                    .json(&json!({"schema_version":1,"expected_runtime_id":runtime_id,"command":command}))
-                    .send()
-                    .await?;
-                result = command_response(response).await?;
-                if result["report_type"] != "coordinator_job_graphs"
-                    || result["runtime_id"] != runtime_id.as_str()
-                {
-                    bail!(
-                        "notice graph {graph} outcome unconfirmed; inspect eef graphs show --graph {graph}. No retry was attempted"
-                    )
-                }
-            }
-            return Ok(
-                json!({"schema_version":1,"report_type":"coordinator_notice",
-                "graph":graph,"node_id":node,"graphs":result}),
-            );
+            ))
+            .await;
         }
         Command::Graphs { command } => {
             command.validate()?;
@@ -3467,13 +3481,19 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             command: NodeCommand::NotificationSettings { node, command },
         } => {
             eefn::network::validate_remote_node_id(node)?;
-            let response = client
-                .post(format!("{base}/api/commands/node/notification-settings"))
-                .timeout(std::time::Duration::from_secs(10))
-                .json(&json!({"schema_version":1,"node_id":node,"command":command}))
-                .send()
-                .await?;
-            return command_response(response).await;
+            let body = json!({"schema_version":1,"node_id":node,"command":command});
+            let url = format!("{base}/api/commands/node/notification-settings");
+            // Boxed: the debug build's main future would overflow the stack.
+            return Box::pin(async move {
+                let response = client
+                    .post(url)
+                    .timeout(std::time::Duration::from_secs(10))
+                    .json(&body)
+                    .send()
+                    .await?;
+                command_response(response).await
+            })
+            .await;
         }
         Command::Node {
             command: NodeCommand::WorkloadSources { node },
