@@ -15,18 +15,60 @@ const MAX_MODULES: usize = 64;
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
+/// The default dashboard ships inside eef itself, so it needs no install step
+/// and a folder of the same name under `data/ui-modules` cannot replace it.
+/// It is chosen when no choice was ever saved.
+pub const DEFAULT: &str = "eef.dashboard";
+const BUNDLED: [(&str, &str); 4] = [
+    (
+        "module.json",
+        include_str!("../../../modules/eef.dashboard/module.json"),
+    ),
+    (
+        "index.html",
+        include_str!("../../../modules/eef.dashboard/index.html"),
+    ),
+    (
+        "app.js",
+        include_str!("../../../modules/eef.dashboard/app.js"),
+    ),
+    (
+        "app.css",
+        include_str!("../../../modules/eef.dashboard/app.css"),
+    ),
+];
+
+fn bundled_manifest() -> Option<Manifest> {
+    let manifest: Manifest = serde_json::from_str(BUNDLED[0].1).ok()?;
+    (manifest.validate().is_ok() && manifest.kind == Kind::Dashboard && manifest.id == DEFAULT)
+        .then_some(manifest)
+}
+
+/// A file of the bundled default dashboard: its text and Content-Type.
+pub fn bundled_file(id: &str, path: &str) -> Option<(&'static str, &'static str)> {
+    if id != DEFAULT {
+        return None;
+    }
+    let name = if path.is_empty() { "index.html" } else { path };
+    BUNDLED
+        .iter()
+        .skip(1)
+        .find(|(file, _)| *file == name)
+        .map(|(file, text)| (*text, content_type(Path::new(file))))
+}
+
 /// The valid dashboard modules installed under `root`, sorted by id. Folders
 /// whose manifest is missing, invalid, of another kind, or named differently
 /// from their folder are skipped.
 pub fn installed(root: &Path) -> Vec<Manifest> {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return Vec::new();
-    };
-    let mut modules = entries
+    let mut modules = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|entry| manifest(&entry.path()))
-        .filter(|manifest| root.join(&manifest.id).is_dir())
+        .filter(|manifest| manifest.id != DEFAULT && root.join(&manifest.id).is_dir())
+        .chain(bundled_manifest())
         .collect::<Vec<_>>();
     modules.sort_by(|a, b| a.id.cmp(&b.id));
     modules.truncate(MAX_MODULES);
@@ -148,12 +190,19 @@ pub fn recovery_page(modules: &[Manifest]) -> String {
 }
 
 /// The chosen dashboard, if it is still installed and valid. Stored in
-/// `active.json` beside the modules; a missing or broken choice means none.
+/// `active.json` beside the modules. With no saved choice it is the bundled
+/// default; a choice of none, or a broken or removed one, means none.
 pub fn active(root: &Path) -> Option<String> {
-    let bytes = std::fs::read(root.join("active.json")).ok()?;
+    let bytes = match std::fs::read(root.join("active.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return bundled_manifest().map(|m| m.id);
+        }
+        Err(_) => return None,
+    };
     let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let id = value.get("active")?.as_str()?.to_owned();
-    manifest(&root.join(&id)).map(|_| id)
+    installed(root).into_iter().any(|m| m.id == id).then_some(id)
 }
 
 /// Choose the dashboard `/app/` opens, or none for the built-in page.
@@ -202,7 +251,9 @@ mod tests {
     fn lists_only_valid_dashboard_modules() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        assert!(installed(&root.join("missing")).is_empty());
+        let only_default = installed(&root.join("missing"));
+        assert_eq!(only_default.len(), 1);
+        assert_eq!(only_default[0].id, DEFAULT);
         install(root, "someone.dark", "someone.dark", "ui.dashboard");
         install(root, "someone.renamed", "someone.other", "ui.dashboard");
         install(root, "eef.media", "eef.media", "capabilities");
@@ -211,7 +262,7 @@ mod tests {
             .into_iter()
             .map(|m| m.id)
             .collect::<Vec<_>>();
-        assert_eq!(ids, ["someone.dark"]);
+        assert_eq!(ids, ["eef.dashboard", "someone.dark"]);
     }
 
     #[test]
@@ -267,29 +318,39 @@ mod tests {
     fn the_active_dashboard_must_be_installed() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        assert_eq!(active(root), None);
+        assert_eq!(active(root).as_deref(), Some(DEFAULT), "default before any choice");
         assert!(set_active(root, Some("someone.dark")).is_err());
         install(root, "someone.dark", "someone.dark", "ui.dashboard");
         set_active(root, Some("someone.dark")).unwrap();
         assert_eq!(active(root).as_deref(), Some("someone.dark"));
         assert_eq!(report(root, true)["active"], "someone.dark");
-        assert_eq!(report(root, false)["dashboards"][0]["id"], "someone.dark");
+        assert_eq!(report(root, false)["dashboards"][1]["id"], "someone.dark");
         // A removed module is no longer active.
         std::fs::remove_dir_all(root.join("someone.dark")).unwrap();
         assert_eq!(active(root), None);
         set_active(root, None).unwrap();
+        assert_eq!(active(root), None, "a saved choice of none is kept");
         assert_eq!(report(root, true)["active"], serde_json::Value::Null);
+        set_active(root, Some(DEFAULT)).unwrap();
+        assert_eq!(active(root).as_deref(), Some(DEFAULT));
     }
 
     #[test]
-    fn the_bundled_default_dashboard_is_a_valid_module() {
-        let modules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules");
-        let ids = installed(&modules)
-            .into_iter()
-            .map(|m| m.id)
-            .collect::<Vec<_>>();
-        assert_eq!(ids, ["eef.dashboard"]);
-        assert!(resolve(&modules, "eef.dashboard", "").is_some());
-        assert!(resolve(&modules, "eef.dashboard", "app.js").is_some());
+    fn the_bundled_default_dashboard_is_served_and_cannot_be_replaced() {
+        assert_eq!(bundled_manifest().unwrap().id, DEFAULT);
+        let (index, kind) = bundled_file(DEFAULT, "").unwrap();
+        assert!(index.contains("app.js") && kind.starts_with("text/html"));
+        assert!(bundled_file(DEFAULT, "app.js").unwrap().1.starts_with("text/javascript"));
+        for bad in ["module.json", "../app.js", "missing.html", "app.js/"] {
+            assert!(bundled_file(DEFAULT, bad).is_none(), "{bad}");
+        }
+        assert!(bundled_file("someone.dark", "app.js").is_none());
+        // A folder of the same name is ignored, so the listed default is the
+        // bundled one.
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), DEFAULT, DEFAULT, "ui.dashboard");
+        let listed = installed(dir.path());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].version, bundled_manifest().unwrap().version);
     }
 }
