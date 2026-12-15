@@ -7,11 +7,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 use windows_sys::Win32::{
-    Foundation::{
-        CompareObjectHandles, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
-    },
+    Foundation::{CompareObjectHandles, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
-        IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED, PostQueuedCompletionStatus},
+        IO::{
+            CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED,
+            PostQueuedCompletionStatus,
+        },
         JobObjects::{
             IsProcessInJob, JOBOBJECT_ASSOCIATE_COMPLETION_PORT,
             JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectAssociateCompletionPortInformation,
@@ -212,7 +213,8 @@ impl Watcher {
     /// Associate before any process is assigned to the job.
     pub(super) fn start(job: &OwnedHandle, tracker: Arc<Tracker>) -> Result<Self> {
         // SAFETY: a new port not bound to any file; checked and wrapped once.
-        let raw = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1) };
+        let raw =
+            unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1) };
         ensure!(!raw.is_null(), "Owned job event port unavailable");
         // SAFETY: CreateIoCompletionPort returned a new owned handle.
         let port =
@@ -233,7 +235,9 @@ impl Watcher {
             } != 0,
             "Owned job event port could not be associated"
         );
-        let watched_job = job.try_clone().context("Retain owned job for its event port")?;
+        let watched_job = job
+            .try_clone()
+            .context("Retain owned job for its event port")?;
         let watched_port = port.try_clone().context("Retain owned job event port")?;
         let thread = std::thread::Builder::new()
             .name("eefn-job-members".into())
