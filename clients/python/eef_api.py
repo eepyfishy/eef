@@ -229,6 +229,10 @@ class EefClient:
         """POST /api/commands/node/workload-policy (shape only)."""
         return self._call("POST", "/api/commands/node/workload-policy", query=None, body=body)
 
+    def node_notification_settings(self, body):
+        """POST /api/commands/node/notification-settings (shape only)."""
+        return self._call("POST", "/api/commands/node/notification-settings", query=None, body=body)
+
     def node_workload_sources(self, body):
         """POST /api/commands/node/workload-sources (shape only)."""
         return self._call("POST", "/api/commands/node/workload-sources", query=None, body=body)

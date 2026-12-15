@@ -244,6 +244,14 @@ enum NodeCommand {
         #[arg(long)]
         node: String,
     },
+    /// Show or change a node's notification settings. A change applies only
+    /// where that PC allows remote management.
+    NotificationSettings {
+        #[arg(long)]
+        node: String,
+        #[command(subcommand)]
+        command: eefn::notifications::SettingsAction,
+    },
     /// Inspect or set a node's workload policy; never start capture or work.
     WorkloadPolicy {
         #[arg(long)]
@@ -3455,6 +3463,18 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         Command::Node {
             command: NodeCommand::Camera { node, command },
         } => return remote_camera_cli(&client, &base, node, command).await,
+        Command::Node {
+            command: NodeCommand::NotificationSettings { node, command },
+        } => {
+            eefn::network::validate_remote_node_id(node)?;
+            let response = client
+                .post(format!("{base}/api/commands/node/notification-settings"))
+                .timeout(std::time::Duration::from_secs(10))
+                .json(&json!({"schema_version":1,"node_id":node,"command":command}))
+                .send()
+                .await?;
+            return command_response(response).await;
+        }
         Command::Node {
             command: NodeCommand::WorkloadSources { node },
         } => {

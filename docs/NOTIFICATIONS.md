@@ -209,7 +209,13 @@ the implementation; the real one belongs in the eef tray app.
   now) and they go out when quiet hours end.
 - **Remote settings**: settings changes from another PC follow the eef node's
   remote-settings mode (Disabled refuses, Prompt asks on that PC, Always
-  applies). Showing a notice is a separate right.
+  applies). Showing a notice is a separate right. From the coordinator,
+  `eef node notification-settings --node <id> show|set ...` (route
+  `POST /api/commands/node/notification-settings`) reads them, and a change
+  applies only where that PC allows remote management
+  (`management.allow_remote`, set only on that PC), which counts as Always
+  until the per-peer modes of REMOTE-SETTINGS.md exist; otherwise it is
+  refused. It can never change that switch.
 - **Another PC**: eef nodes advertise `notify.show`. It runs only under an
   exact reviewed execution grant, like every workload: the `show_notice`
   request template (title, body, needs_response, remind_every_s,

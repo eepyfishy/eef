@@ -298,6 +298,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             post(node_workload_sources).layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route(
+            "/api/commands/node/notification-settings",
+            post(node_notification_settings).layer(axum::extract::DefaultBodyLimit::max(8192)),
+        )
+        .route(
             "/api/commands/node/camera-workload-sources",
             post(node_camera_workload_sources).layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
@@ -678,6 +682,35 @@ async fn node_camera_check(
 struct NodeSourceRequest {
     schema_version: u32,
     node_id: String,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeNotificationSettingsRequest {
+    schema_version: u32,
+    node_id: String,
+    command: eefn::notifications::SettingsAction,
+}
+/// Show or change an eef node's notification settings. A change applies only
+/// where that PC allows remote management; it can never change that switch.
+async fn node_notification_settings(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<NodeNotificationSettingsRequest>,
+) -> ApiResult<Value> {
+    if request.schema_version != 1 {
+        return Err(anyhow::anyhow!("Unsupported notification settings schema").into());
+    }
+    eefn::network::validate_remote_node_id(&request.node_id)?;
+    let response = runtime
+        .node_server
+        .invoke_remote(
+            &request.node_id,
+            "node.configure",
+            "notification_settings",
+            serde_json::to_value(&request.command)?,
+            std::time::Duration::from_secs(5),
+        )
+        .await?;
+    Ok(Json(response))
 }
 async fn node_workload_sources(
     State(runtime): State<Arc<Runtime>>,

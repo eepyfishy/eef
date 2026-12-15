@@ -1221,6 +1221,24 @@ impl NodeService {
                 }
                 self.model_lifecycle_command(request, true).await
             }
+            // Reading is open to the coordinator; a change follows this PC's
+            // remote-settings switch (docs/REMOTE-SETTINGS.md): with remote
+            // management allowed it applies (Always), otherwise it is refused.
+            "notification_settings" => {
+                use crate::modules::{Origin, RemoteMode};
+                let command: crate::notifications::SettingsAction = serde_json::from_value(params)?;
+                let mode = if allowed {
+                    RemoteMode::Always
+                } else {
+                    RemoteMode::Disabled
+                };
+                crate::notifications::execute(
+                    &self.config_path,
+                    &crate::notifications::Action::Settings { command },
+                    "coordinator",
+                    Origin::Remote(mode),
+                )
+            }
             "diagnostics" => Ok(self.diagnostics()),
             "get" => {
                 config["psk"] = json!(SECRET_PLACEHOLDER);
@@ -2004,6 +2022,27 @@ mod tests {
                 .is_err()
         );
         assert_eq!(service.live.lock().unwrap()["download"]["state"], "idle");
+    }
+
+    #[tokio::test]
+    async fn remote_notification_settings_follow_the_remote_management_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        crate::setup::write_json(&path, &json!({"node_id":"stable","psk":"secret","endpoints":[]}))
+            .unwrap();
+        let service = NodeService::new(path.clone(), "stable".into());
+        let quiet = json!({"set":{"quiet":["mon-fri 23:00-07:30"]}});
+        let shown = service
+            .remote("notification_settings", json!({"show":{}}))
+            .await
+            .unwrap();
+        assert_eq!(shown["settings"]["quiet_hours"], json!([]));
+        assert!(service.remote("notification_settings", quiet.clone()).await.is_err());
+        let mut local = service.read_config().unwrap();
+        local["management"] = json!({"allow_remote":true});
+        service.save_config(local).unwrap();
+        let set = service.remote("notification_settings", quiet).await.unwrap();
+        assert_eq!(set["settings"]["quiet_hours"][0]["start"], "23:00");
     }
 
     #[tokio::test]

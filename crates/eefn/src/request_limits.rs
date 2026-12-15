@@ -96,6 +96,7 @@ impl RequestBudget {
                         | "camera_setup"
                         | "workload_policy_status"
                         | "workload_policy"
+                        | "notification_settings"
                 ));
         self.admit_class(control)
     }

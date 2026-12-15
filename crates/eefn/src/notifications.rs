@@ -108,16 +108,20 @@ pub enum SettingsAction {
         sound: Option<PathBuf>,
         /// Play no sound.
         #[arg(long)]
+        #[serde(default)]
         no_sound: bool,
         /// Play the built-in sound again (clears --sound and --no-sound).
         #[arg(long)]
+        #[serde(default)]
         default_sound: bool,
         /// A quiet-hours window such as "mon-fri 23:00-07:30"; repeat for more.
         /// Replaces the windows saved before.
         #[arg(long)]
+        #[serde(default)]
         quiet: Vec<String>,
         /// Remove all quiet hours.
         #[arg(long)]
+        #[serde(default)]
         no_quiet: bool,
         #[arg(long)]
         remind_every: Option<u64>,
