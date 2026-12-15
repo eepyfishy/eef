@@ -1821,6 +1821,7 @@ impl Runtime {
                 "priority": self.coordinator_priority,
                 "state": if connected_nodes > 0 { "active" } else { "waiting_for_node" },
                 "connected_nodes": connected_nodes,
+                "pc": eefn::setup::hostname(),
             },
         })
     }

@@ -77,7 +77,7 @@ function coordinatorCard(status, link, now) {
     .map(d => `${d.name || d.node_id} (${d.connected ? 'connected' : 'offline'})`);
   const uptime = status?.world?.uptime;
   const rows = [
-    ['PC', status?.name || 'not reported'],
+    ['PC', c.pc || 'not reported'],
     ['Coordinator ID', c.id || 'not reported'],
     ['Priority', Number.isFinite(c.priority) ? String(c.priority) : 'not reported'],
     ['eef nodes connected', String(c.connected_nodes ?? 0)],
@@ -89,7 +89,7 @@ function coordinatorCard(status, link, now) {
   if (!reachable && link.failures > 0) {
     rows.splice(6, 0, ['Unreachable', `${link.failures} tr${link.failures === 1 ? 'y' : 'ies'} since ${ago(link.since_ms, now) ?? 'just now'}`]);
   }
-  return {id: c.id || 'coordinator', name: status?.name || 'Coordinator', badges, rows: rows.map(([k, v]) => [k, v, null])};
+  return {id: c.id || 'coordinator', name: c.pc || status?.name || 'Coordinator', badges, rows: rows.map(([k, v]) => [k, v, null])};
 }
 
 function roleText(status) {
