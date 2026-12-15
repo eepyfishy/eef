@@ -280,4 +280,13 @@ mod tests {
         set_active(root, None).unwrap();
         assert_eq!(report(root, true)["active"], serde_json::Value::Null);
     }
+
+    #[test]
+    fn the_bundled_default_dashboard_is_a_valid_module() {
+        let modules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules");
+        let ids = installed(&modules).into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids, ["eef.dashboard"]);
+        assert!(resolve(&modules, "eef.dashboard", "").is_some());
+        assert!(resolve(&modules, "eef.dashboard", "app.js").is_some());
+    }
 }

@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "eef.dashboard",
+  "version": "0.5.0",
+  "kind": "ui.dashboard",
+  "description": "The default eef dashboard: this PC's role and a live card for each eef node",
+  "min_engine": "0.4.1"
+}

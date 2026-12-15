@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eef</title>
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <h1>eef</h1>
+  <p id="role" class="muted">Connecting…</p>
+  <p id="state" class="state" role="status" aria-live="polite"></p>
+</header>
+<main>
+  <section aria-labelledby="nodes-title">
+    <h2 id="nodes-title">eef nodes</h2>
+    <div id="nodes" class="cards"></div>
+  </section>
+  <section aria-labelledby="ui-title">
+    <h2 id="ui-title">Dashboards</h2>
+    <p id="dashboards" class="muted"></p>
+  </section>
+</main>
+<footer class="muted">
+  Everything here comes from the public API; the same is available with
+  <code>eef nodes show</code>. Built-in page: <a href="/app/recovery">/app/recovery</a>.
+</footer>
+</body>
+</html>
