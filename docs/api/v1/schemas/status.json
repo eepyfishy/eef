@@ -85,6 +85,10 @@
         "connected_nodes": {
           "type": "integer",
           "minimum": 0
+        },
+        "pc": {
+          "description": "The computer name of the PC running this coordinator (0.5 and later).",
+          "type": "string"
         }
       }
     }

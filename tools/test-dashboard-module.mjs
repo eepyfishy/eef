@@ -60,7 +60,7 @@ assert.deepEqual(cards[0].badges.map(b => b[0]), ['offline']);
 assert.equal(roleText(status), 'This PC runs the coordinator (eef-pc) · eef 0.5.0 · 1 eef node connected');
 assert.deepEqual(nodeCards({}, {}, now), []);
 // The coordinator card: which PC, state, reachability and any standby.
-const coordStatus = {name: 'Gigabyte', version: '0.5.0', coordinator: {id: 'eef-pc', priority: 100, state: 'active', connected_nodes: 2},
+const coordStatus = {name: 'eef', version: '0.5.0', coordinator: {id: 'eef-pc', priority: 100, state: 'active', connected_nodes: 2, pc: 'Gigabyte'},
   world: {uptime: 7200, devices: [{node_id: 'c', name: 'IdeaPad', connected: true, network: {coordinator: {coordinator_id: 'eef-b', state: 'standby'}}}]}};
 const up = coordinatorCard(coordStatus, {last_ok_ms: now - 3000, failures: 0, since_ms: null}, now);
 const upRows = Object.fromEntries(up.rows.map(([k, v]) => [k, v]));
