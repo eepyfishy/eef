@@ -1,8 +1,10 @@
 // Event log and stream on a real coordinator: two paired eef nodes, one
 // reviewed request, then GET /api/events (JSON and SSE), resume, a refused old
 // cursor, topic filters, eef events --follow and survival across a restart.
+// The executor runs with no optional modules (eef.python disabled in its
+// modules.json): it must still pair, report and answer system.info.
 import assert from 'node:assert/strict';
-import {readFile,writeFile,mkdtemp} from 'node:fs/promises';
+import {readFile,writeFile,mkdtemp,mkdir} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
@@ -31,13 +33,19 @@ try{
  launch('eef',ownerFile,['--database',database,'--no-brain','--no-ui'],{EEF_NODE_PSK:randomBytes(24).toString('hex')});await until(async()=>(await get(web,'/api/diagnostics')).initialized,'coordinator');
  const nodes=[];
  for(const label of ['origin','executor']){
-  const id=label+'-'+randomUUID(),file=join(scratch,label+'.json'),apiPort=await port(),value=JSON.parse(await readFile(join(root,'config/node.example.json'),'utf8'));
+  // Each eef node gets its own folder, since modules.json sits beside its config.
+  await mkdir(join(scratch,label));
+  if(label==='executor')await writeFile(join(scratch,label,'modules.json'),JSON.stringify({schema_version:1,modules:{'eef.python':{version:'0.4.1',kind:'runtime',enabled:false}}}));
+  const id=label+'-'+randomUUID(),file=join(scratch,label,label+'.json'),apiPort=await port(),value=JSON.parse(await readFile(join(root,'config/node.example.json'),'utf8'));
   Object.assign(value,{node_id:id,name:'Stored result '+label,auto_local:false,local_pairing:false,psk:'',endpoints:[],connection_enabled:true,heartbeat_seconds:0.5,
    input_workflow:{prepare_on_input:false,resolve_on_answer:false,network_interpreter:false},update:{policy:'off'},dashboard:{enabled:true,ui_enabled:false,host:'127.0.0.1',port:apiPort},
    models:{provider:'llamacpp',ollama:{base_url:'http://127.0.0.1:'+inventoryPort,selected:[]},llamacpp:{slots:[]}}});
   await writeFile(file,JSON.stringify(value));const child=launch('eefn',file,['--no-ui']);await until(async()=>(await get(apiPort,'/api/status')).node_id===id,'standalone node');
   const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address','127.0.0.1:'+gateway])),pairing=join(scratch,label+'-PRIVATE-pairing.json');await writeFile(pairing,JSON.stringify(invitation));nodes.push({id,file,port:apiPort,child,pairing});
  }
+ const noModules=(await get(nodes[1].port,'/api/status')).python_startup;
+ assert.equal(noModules.interpreter.state,'not_requested','no Python on the eef node without modules');
+ assert.equal(noModules.builtin_plugins.requested,0,'no media or input plugins without modules');
  const [origin,executor]=nodes,a=(args,success=true,plain=false)=>cli('eefn',origin.file,args,success,plain);
  await owner(['credentials','legacy','--allow','false']);await owner(['discovery','grant','--requester',origin.id,'--target',executor.id]);
  let runtime=(await owner(['diagnostics'])).runtime_id;await owner(['restart']);await until(async()=>(await owner(['diagnostics'])).runtime_id!==runtime,'credentials applied');
