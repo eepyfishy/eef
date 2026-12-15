@@ -60,6 +60,46 @@ impl RuntimeLayout {
     }
 
     /// Module archive pins shipped beside the selected executable.
+    /// Folders that may hold the Python runtime an earlier eef node bundled,
+    /// for a package that ships none (its bundle.json names no `python`):
+    /// this package's own folder (an installer upgrade leaves earlier files),
+    /// the installation folder, then earlier versions/ folders, newest first.
+    /// Empty for a package that bundles Python and for development builds.
+    pub fn earlier_python_folders(&self) -> Vec<PathBuf> {
+        if !self.managed {
+            return vec![];
+        }
+        let bundles_python = std::fs::read(self.bundle.join("bundle.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_none_or(|marker| marker.get("python").is_some());
+        if bundles_python {
+            return vec![];
+        }
+        let mut folders = vec![self.bundle.join("python"), self.installation.join("python")];
+        let mut versions = std::fs::read_dir(self.installation.join("versions"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path != &self.bundle)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        versions.sort_by_key(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| {
+                    name.split('.')
+                        .map(|part| part.parse::<u64>().unwrap_or(0))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        });
+        folders.extend(versions.into_iter().rev().map(|path| path.join("python")));
+        folders.dedup();
+        folders
+    }
     pub fn module_pins(&self) -> PathBuf {
         self.bundle.join("module-pins.json")
     }

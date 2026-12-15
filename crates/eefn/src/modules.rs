@@ -175,6 +175,10 @@ pub struct Installed {
     pub kind: Kind,
     /// Installed but disabled keeps its files and settings.
     pub enabled: bool,
+    /// Where the files are when they are not under `modules/<id>/<version>/`:
+    /// the Python runtime an earlier eef node bundled, kept in place on upgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<PathBuf>,
 }
 
 /// `modules.json`: what is installed here. A missing file means none.
@@ -455,16 +459,52 @@ pub fn files_dir(config: &Path) -> PathBuf {
 pub fn installed_python(config: &Path) -> Option<PathBuf> {
     let state = State::load(&State::path_for(config)).ok()?;
     let module = state.modules.get("eef.python").filter(|m| m.enabled)?;
-    let root = files_dir(config)
-        .join("eef.python")
-        .join(&module.version)
-        .join("python");
-    let executable = if cfg!(windows) {
+    let root = module.location.clone().unwrap_or_else(|| {
+        files_dir(config)
+            .join("eef.python")
+            .join(&module.version)
+            .join("python")
+    });
+    let executable = python_in(&root);
+    executable.is_file().then_some(executable)
+}
+
+fn python_in(root: &Path) -> PathBuf {
+    if cfg!(windows) {
         root.join("python.exe")
     } else {
         root.join("bin").join("python3")
+    }
+}
+
+/// An eef node upgraded from one that bundled Python keeps that runtime as
+/// its eef.python module: the first folder in `kept` that holds an interpreter
+/// is recorded, enabled, where it is. Nothing is moved, copied or deleted.
+/// Does nothing once eef.python is recorded (installed, kept or disabled).
+pub fn keep_earlier_python(config: &Path, kept: &[PathBuf]) -> Result<Option<PathBuf>> {
+    let path = State::path_for(config);
+    let mut state = State::load(&path)?;
+    if state.modules.contains_key("eef.python") {
+        return Ok(None);
+    }
+    let Some(root) = kept.iter().find(|root| python_in(root).is_file()) else {
+        return Ok(None);
     };
-    executable.is_file().then_some(executable)
+    let manifests = catalogue();
+    let manifest = manifests
+        .get("eef.python")
+        .context("eef.python is not a known module")?;
+    state.modules.insert(
+        "eef.python".into(),
+        Installed {
+            version: manifest.version.clone(),
+            kind: manifest.kind,
+            enabled: true,
+            location: Some(root.clone()),
+        },
+    );
+    state.save(&path)?;
+    Ok(Some(root.clone()))
 }
 
 /// Install a verified module archive and record it in `modules.json`.
@@ -560,6 +600,7 @@ fn install(
             version: manifest.version.clone(),
             kind: manifest.kind,
             enabled: ready,
+            location: None,
         },
     );
     Ok((manifest.id, manifest.version))
@@ -614,6 +655,7 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
                 version: manifest.version.clone(),
                 kind: manifest.kind,
                 enabled: false,
+                location: None,
             });
         }
         changed = state.set_enabled(id, enable, &manifests)?;
@@ -700,6 +742,7 @@ mod tests {
             version: "0.5.0".into(),
             kind: Kind::Capabilities,
             enabled,
+            location: None,
         };
         let mut state = State::default();
         state.modules.insert("eef.python".into(), installed(false));
@@ -728,6 +771,7 @@ mod tests {
                 version: "0.5.0".into(),
                 kind: Kind::Runtime,
                 enabled: true,
+                location: None,
             },
         );
         state.save(&path).unwrap();
@@ -801,6 +845,41 @@ mod tests {
             Origin::Remote(RemoteMode::Disabled),
         );
         assert_eq!(listed.unwrap()["applied"], false);
+    }
+
+    #[test]
+    fn an_upgrade_keeps_the_earlier_bundled_python_as_the_module() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let empty = dir.path().join("versions/0.5.0/python");
+        let kept = dir.path().join("python");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::create_dir_all(python_in(&kept).parent().unwrap()).unwrap();
+        std::fs::write(python_in(&kept), b"fixture interpreter").unwrap();
+        // Core-only fresh install: nothing to keep, nothing written.
+        assert_eq!(keep_earlier_python(&config, &[empty.clone()]).unwrap(), None);
+        assert!(!State::path_for(&config).exists());
+        assert_eq!(installed_python(&config), None);
+        // Upgrade: the earlier runtime is recorded where it is, enabled.
+        let roots = [empty, kept.clone()];
+        assert_eq!(keep_earlier_python(&config, &roots).unwrap(), Some(kept.clone()));
+        let state = State::load(&State::path_for(&config)).unwrap();
+        let module = &state.modules["eef.python"];
+        assert!(module.enabled);
+        assert_eq!(module.location.as_deref(), Some(kept.as_path()));
+        assert_eq!(installed_python(&config), Some(python_in(&kept)));
+        assert!(python_in(&kept).is_file(), "nothing moved or deleted");
+        // A later owner choice is kept: disabled stays disabled.
+        execute(
+            &config,
+            &Action::Disable {
+                id: "eef.python".into(),
+            },
+            Origin::Local,
+        )
+        .unwrap();
+        assert_eq!(keep_earlier_python(&config, &roots).unwrap(), None);
+        assert_eq!(installed_python(&config), None);
     }
 
     #[test]
