@@ -27,6 +27,21 @@ The coordinator's `python` folder is 20.7 MiB. These are the first candidates
 for making the default install lighter (for example, fetching them only when
 a feature that needs them is turned on).
 
+### 0.5: core-only eef node
+
+Since slice 3 the eef node installer carries no Python runtime: it ships as
+the `eef.python` module archive beside the installers (see docs/MODULES.md),
+and an upgrade keeps the Python an earlier version installed. Measured in CI
+run 49537861178 (validation/v0.5/slice3-python-module):
+
+| | 0.4.1 (test.1) | 0.5 core-only |
+| --- | ---: | ---: |
+| `eefn-installer.exe` (eef node) | 110.4 MiB | 29.6 MiB |
+| installed eef node | 277.1 MiB | 68.7 MiB |
+| `eef.python-3.11.9-module.zip` (optional) | - | 80.8 MiB |
+
+The eef node budget was lowered to match (34 MB installer, 80 MB installed).
+
 ## Running (Gigabyte, 0.4.1 test.1)
 
 Measured on 2026-12-10 on the Gigabyte (13th Gen Intel Core i5-13420H, 32 GB),
