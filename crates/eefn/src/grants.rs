@@ -335,6 +335,7 @@ impl OperationShape<'_> {
                 | ("http.request", "send")
                 | ("stt.transcribe", "transcribe")
                 | ("network.wol", "wake")
+                | ("notify.show", "show")
                 | ("llm.infer" | "vlm.analyze", "run" | "analyze")
                 | ("camera.capture" | "screen.capture", "capture")
                 | ("audio.capture", "record")

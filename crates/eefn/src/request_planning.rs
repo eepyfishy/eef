@@ -85,6 +85,18 @@ pub fn template_steps(
             &["url", "method", "headers", "body", "timeout_seconds"],
         )],
         "wake_computer" => vec![("network.wol", "wake", &["mac", "broadcast", "port"])],
+        "show_notice" => vec![(
+            "notify.show",
+            "show",
+            &[
+                "title",
+                "body",
+                "needs_response",
+                "remind_every_s",
+                "max_reminders",
+                "sound",
+            ],
+        )],
         "observe_room" => vec![
             ("camera.capture", "capture", &["device"]),
             ("vlm.analyze", "analyze", &["prompt"]),
@@ -114,6 +126,7 @@ pub const METHOD_TEMPLATES: &[&str] = &[
     "execute_process",
     "http_request",
     "wake_computer",
+    "show_notice",
 ];
 /// Deterministic capability union of immutable concrete input, not LM hints or
 /// execution authority. A finite graph can contain up to MAX_STEPS distinct ops.

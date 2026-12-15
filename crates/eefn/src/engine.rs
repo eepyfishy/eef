@@ -17,7 +17,7 @@ use crate::model_server::ModelServer;
 use crate::python::{PythonPlugin, PythonRuntime};
 use crate::updater;
 
-pub const CAPABILITIES: &[&str] = &["system.ping", "system.info", "node.update"];
+pub const CAPABILITIES: &[&str] = &["system.ping", "system.info", "node.update", "notify.show"];
 
 const MODEL_CAPABILITIES: &[&str] = &["llm.infer", "vlm.analyze"];
 #[path = "engine_vision.rs"]
@@ -896,6 +896,8 @@ impl NodeEngine {
         }
         let section = match g.capability {
             "system.info" | "system.ping" => None,
+            // Shown under this PC's own notification settings (and off switch).
+            "notify.show" => None,
             "filesystem" => Some("filesystem"),
             "process.exec" => Some("process"),
             "application.control" => Some("applications"),
@@ -1103,6 +1105,7 @@ impl NodeEngine {
                 "version": crate::VERSION,
             })),
             "system.info" => self.system_info(action).await,
+            "notify.show" => self.notify_show(action, params),
             "filesystem" => self.filesystem(action, params).await,
             "process.exec" => {
                 self.process_exec(action, params, execution_deadline, process_stop)
@@ -1290,6 +1293,49 @@ impl NodeEngine {
             .spawn()
             .with_context(|| format!("could not launch '{application}'"))?;
         Ok(json!({"launched": application, "pid": child.id()}))
+    }
+
+    /// A notice from another PC, under an execution grant for notify.show.
+    /// It is kept and shown like a local one, under this PC's settings; the
+    /// sender is the coordinator that granted it, never a request field.
+    fn notify_show(&self, action: &str, params: Value) -> Result<Value> {
+        if action != "show" {
+            bail!("notify.show supports only show")
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Show {
+            title: String,
+            #[serde(default)]
+            body: Option<String>,
+            #[serde(default)]
+            needs_response: bool,
+            #[serde(default)]
+            remind_every_s: Option<u64>,
+            #[serde(default)]
+            max_reminders: Option<u32>,
+            #[serde(default)]
+            sound: Option<crate::notifications::Sound>,
+        }
+        let show: Show = serde_json::from_value(params).context("invalid notice")?;
+        let service = self
+            .service
+            .as_ref()
+            .context("Notifications are unavailable")?;
+        let report = crate::notifications::execute(
+            &service.config_path,
+            &crate::notifications::Action::Send {
+                title: show.title,
+                body: show.body,
+                needs_response: show.needs_response,
+                remind_every: show.remind_every_s,
+                max_reminders: show.max_reminders,
+                sound: show.sound,
+            },
+            "coordinator",
+            crate::modules::Origin::Local,
+        )?;
+        Ok(json!({"notification_id":report["notice"]["id"],"state":report["notice"]["state"]}))
     }
 
     async fn system_info(&self, action: &str) -> Result<Value> {
