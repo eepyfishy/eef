@@ -4646,13 +4646,33 @@ async fn run_node(
             list.iter()
                 .any(|device| matches!(device["PNPClass"].as_str(), Some("Camera" | "Image")))
         });
+    // modules.json can switch off the bundled Python runtime, media and input
+    // plugins (eefn modules disable ...). Without a record they run as in 0.4.
+    // An unreadable record switches them off rather than guessing.
+    let (python_module, media_module, input_module) = {
+        let manifests = eefn::modules::catalogue();
+        match eefn::modules::State::load(&eefn::modules::State::path_for(&args.config)) {
+            Ok(state) => {
+                let permits = |id: &str| state.permits(id, &manifests);
+                (
+                    permits("eef.python"),
+                    permits("eef.media"),
+                    permits("eef.input"),
+                )
+            }
+            Err(error) => {
+                warn!(%error, "module state unreadable; optional modules stay off");
+                (false, false, false)
+            }
+        }
+    };
     let builtin_plugins = [
-        (media.microphone, "microphone.py"),
-        (media.audio_output, "audio_output.py"),
-        (media.tts, "tts.py"),
-        (media.camera && camera_detected, "camera.py"),
-        (media.screen_capture, "screen_capture.py"),
-        (media.input_control, "input_control.py"),
+        (media_module && media.microphone, "microphone.py"),
+        (media_module && media.audio_output, "audio_output.py"),
+        (media_module && media.tts, "tts.py"),
+        (media_module && media.camera && camera_detected, "camera.py"),
+        (media_module && media.screen_capture, "screen_capture.py"),
+        (input_module && media.input_control, "input_control.py"),
     ];
     use eefn::python::{
         InterpreterStartup, PluginStartupCounts, PluginStartupFailure, PythonStartup,
@@ -4661,12 +4681,13 @@ async fn run_node(
         .iter()
         .filter(|(enabled, _)| *enabled)
         .count();
-    let requested = python_runtime_requested(
-        requested_builtins,
-        &file.python_plugins,
-        media.camera,
-        &file.metadata,
-    );
+    let requested = python_module
+        && python_runtime_requested(
+            requested_builtins,
+            &file.python_plugins,
+            media_module && media.camera,
+            &file.metadata,
+        );
     let mut python_startup = PythonStartup {
         complete: !requested,
         interpreter: if requested {

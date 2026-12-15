@@ -236,6 +236,28 @@ impl State {
         Ok(())
     }
 
+    /// Whether this eef node may use a module's files at startup. A module
+    /// with no record is still part of the bundle and works as in 0.4; a
+    /// recorded one must be enabled, and so must everything it requires.
+    pub fn permits(&self, id: &str, manifests: &BTreeMap<String, Manifest>) -> bool {
+        fn check(
+            state: &State,
+            id: &str,
+            manifests: &BTreeMap<String, Manifest>,
+            depth: usize,
+        ) -> bool {
+            depth < 8
+                && state.modules.get(id).is_none_or(|m| m.enabled)
+                && manifests.get(id).is_none_or(|manifest| {
+                    manifest
+                        .requires
+                        .iter()
+                        .all(|need| check(state, need, manifests, depth + 1))
+                })
+        }
+        check(self, id, manifests, 0)
+    }
+
     /// Enable or disable an installed module. Enabling checks that what it
     /// requires is enabled; disabling refuses while an enabled module needs it.
     pub fn set_enabled(
@@ -361,7 +383,8 @@ pub enum Action {
     List {},
     /// Mark a module enabled. Turns on no permission; feature permissions stay as they are.
     Enable { id: String },
-    /// Mark a module disabled, keeping its files and settings.
+    /// Mark a module disabled, keeping its files and settings. From the next
+    /// start of this eef node its plugins are not started.
     Disable { id: String },
 }
 
@@ -586,6 +609,39 @@ mod tests {
             Origin::Remote(RemoteMode::Disabled),
         );
         assert_eq!(listed.unwrap()["applied"], false);
+    }
+
+    #[test]
+    fn startup_permits_follow_module_state_and_requirements() {
+        let manifests = catalogue();
+        // No modules.json: everything bundled works as in 0.4.
+        let none = State::default();
+        for id in ["eef.python", "eef.media", "eef.input"] {
+            assert!(none.permits(id, &manifests), "{id}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let run = |action| execute(&config, &action, Origin::Local).unwrap();
+        run(Action::Enable {
+            id: "eef.python".into(),
+        });
+        run(Action::Enable {
+            id: "eef.media".into(),
+        });
+        let state = State::load(&State::path_for(&config)).unwrap();
+        assert!(state.permits("eef.media", &manifests));
+        assert!(state.permits("eef.input", &manifests), "no record");
+        run(Action::Disable {
+            id: "eef.media".into(),
+        });
+        run(Action::Disable {
+            id: "eef.python".into(),
+        });
+        let state = State::load(&State::path_for(&config)).unwrap();
+        assert!(!state.permits("eef.python", &manifests));
+        assert!(!state.permits("eef.media", &manifests));
+        // Input has no record of its own but needs the disabled runtime.
+        assert!(!state.permits("eef.input", &manifests));
     }
 
     #[test]
