@@ -256,6 +256,12 @@ jobs:
         run: |
           node tools/test-event-stream.mjs
           exit $LASTEXITCODE
+      - name: Losing the coordinator (synthetic; killed mid-part and restarted, one paired eef node, no model)
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
+        shell: powershell
+        run: |
+          node tools/test-coordinator-loss.mjs
+          exit $LASTEXITCODE
       - name: Local API conformance (published schemas and Python client; no eef nodes or model)
         if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
         shell: powershell
