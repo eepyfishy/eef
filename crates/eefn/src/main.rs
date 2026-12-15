@@ -4706,7 +4706,15 @@ async fn run_node(
     };
     dashboard.record_python_startup(&python_startup);
     dashboard.live.lock().unwrap()["python_bridge"] = serde_json::Value::Null;
-    let executable = python_for_startup(&args.config, file.python.clone(), args.python.is_some());
+    // A configured interpreter wins, then EEF_PYTHON, then an installed
+    // eef.python module, then the Python bundled with this eef node.
+    let executable = python_for_startup(&args.config, file.python.clone(), args.python.is_some())
+        .or_else(|| {
+            std::env::var_os("EEF_PYTHON")
+                .is_none()
+                .then(|| eefn::modules::installed_python(&args.config))
+                .flatten()
+        });
     let configured = PythonRuntime::discover(executable)
         .map(|runtime| runtime.with_limits(file.python_bridge.clone()))
         .transpose();

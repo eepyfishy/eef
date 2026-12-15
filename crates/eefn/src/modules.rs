@@ -404,6 +404,24 @@ pub fn files_dir(config: &Path) -> PathBuf {
     config.with_file_name("modules")
 }
 
+/// The interpreter of an installed, enabled eef.python module, if its files
+/// are in place: `modules/eef.python/<version>/python/python.exe` (Windows)
+/// or `.../python/bin/python3`.
+pub fn installed_python(config: &Path) -> Option<PathBuf> {
+    let state = State::load(&State::path_for(config)).ok()?;
+    let module = state.modules.get("eef.python").filter(|m| m.enabled)?;
+    let root = files_dir(config)
+        .join("eef.python")
+        .join(&module.version)
+        .join("python");
+    let executable = if cfg!(windows) {
+        root.join("python.exe")
+    } else {
+        root.join("bin").join("python3")
+    };
+    executable.is_file().then_some(executable)
+}
+
 /// Install a verified module archive and record it in `modules.json`.
 /// Returns the module id and version.
 fn install(
@@ -799,6 +817,16 @@ mod tests {
         let state = State::load(&State::path_for(&config)).unwrap();
         assert!(state.modules["eef.python"].enabled);
         assert!(install(&sha, Origin::Local).is_err(), "already installed");
+        // Its interpreter is found once the file for this platform exists.
+        let interpreter = if cfg!(windows) {
+            placed.join("python/python.exe")
+        } else {
+            let path = placed.join("python/bin/python3");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "x").unwrap();
+            path
+        };
+        assert_eq!(installed_python(&config), Some(interpreter));
         // No staging folder is left behind.
         let hidden = std::fs::read_dir(files_dir(&config))
             .unwrap()
@@ -834,6 +862,7 @@ mod tests {
         install(&sha, Origin::Local).unwrap();
         let state = State::load(&State::path_for(&config)).unwrap();
         assert!(!state.modules["eef.media"].enabled);
+        assert_eq!(installed_python(&config), None, "disabled runtime is not used");
     }
 
     #[test]
