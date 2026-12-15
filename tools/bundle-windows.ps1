@@ -351,6 +351,10 @@ try {
     Copy-Item -LiteralPath (Join-Path $bundle "eef.exe") -Destination $eefPackage
     Copy-Item -LiteralPath (Join-Path $bundle "eef-tray.exe") -Destination $eefPackage
     Copy-Item -LiteralPath (Join-Path $workspace "tools\README-coordinator.txt") -Destination (Join-Path $eefPackage "README.txt")
+    # Shipped dashboard module templates. The coordinator copies each into its
+    # data\ui-modules folder on start, never over an owner-changed copy.
+    New-Item -ItemType Directory -Path (Join-Path $eefPackage "modules") | Out-Null
+    Copy-Item -LiteralPath (Join-Path $workspace "modules\eef.dashboard") -Destination (Join-Path $eefPackage "modules") -Recurse
     New-Item -ItemType Directory -Path (Join-Path $eefPackage "config") | Out-Null
     Copy-Item -LiteralPath (Join-Path $workspace "config\default_identity.yaml") -Destination (Join-Path $eefPackage "config")
     Write-Utf8NoBom -Path (Join-Path $eefPackage "bundle.json") -Content (([ordered]@{name="eef";version=$version;architecture="x86_64-windows";runtime="rust";python="$pythonVersion-embedded"}) | ConvertTo-Json)

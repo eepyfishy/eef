@@ -213,11 +213,21 @@ impl Runtime {
         };
         let firmware_repository =
             firmware_repository(&config, &eefn::runtime_layout::RuntimeLayout::current()?);
-        let ui_modules = eefn::runtime_layout::RuntimeLayout::current()?.default_data_directory(
+        let layout = eefn::runtime_layout::RuntimeLayout::current()?;
+        let ui_modules = layout.default_data_directory(
             config.source().unwrap_or_else(|| Path::new("")),
             Path::new("config/default_identity.yaml"),
             Path::new("data/ui-modules"),
         );
+        // Add shipped dashboards (eef.dashboard) as ordinary module folders.
+        // A failure leaves dashboards as they were; /app/recovery still works.
+        match crate::ui_modules::seed(&ui_modules, &layout.bundled_modules()) {
+            Ok(added) if !added.is_empty() => {
+                tracing::info!(modules = ?added, "Added shipped dashboard modules")
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "Shipped dashboard modules were not added"),
+        }
         let firmware =
             FirmwareService::open(firmware_repository, node_server.clone(), firmware_defaults)?;
         let assistant =

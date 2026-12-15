@@ -59,6 +59,11 @@ impl RuntimeLayout {
         }
     }
 
+    /// Read-only module templates shipped beside the selected executable.
+    pub fn bundled_modules(&self) -> PathBuf {
+        self.bundle.join("modules")
+    }
+
     pub fn model_binary(&self, config: &Path, value: &Path, bundled_default: &Path) -> PathBuf {
         if value.is_absolute() {
             return value.to_path_buf();

@@ -169,6 +169,124 @@ pub fn set_active(root: &Path, id: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The dashboard shipped with eef and selected on first start.
+pub const DEFAULT: &str = "eef.dashboard";
+const SEEDED: &str = "seeded.json";
+const MAX_SEED_FILES: usize = 256;
+
+type Hashes = std::collections::BTreeMap<String, String>;
+
+/// Every regular file under `folder` as (relative path, sha256), or None if
+/// anything is a link, too big or too many.
+fn hashes(folder: &Path) -> Option<Hashes> {
+    use sha2::Digest;
+    fn walk(base: &Path, dir: &Path, out: &mut Hashes) -> Option<()> {
+        for entry in std::fs::read_dir(dir).ok()? {
+            let entry = entry.ok()?;
+            let kind = entry.file_type().ok()?;
+            let path = entry.path();
+            if kind.is_dir() {
+                walk(base, &path, out)?;
+            } else if kind.is_file() {
+                let metadata = entry.metadata().ok()?;
+                if metadata.len() > MAX_FILE_BYTES || out.len() >= MAX_SEED_FILES {
+                    return None;
+                }
+                let relative = path.strip_prefix(base).ok()?.to_str()?.replace('\\', "/");
+                let digest = sha2::Sha256::digest(std::fs::read(&path).ok()?);
+                out.insert(relative, format!("{digest:x}"));
+            } else {
+                return None;
+            }
+        }
+        Some(())
+    }
+    let mut out = Hashes::new();
+    walk(folder, folder, &mut out)?;
+    Some(out)
+}
+
+fn copy_files(source: &Path, target: &Path, files: &Hashes) -> anyhow::Result<()> {
+    for relative in files.keys() {
+        let to = target.join(relative);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(source.join(relative), &to)?;
+    }
+    Ok(())
+}
+
+/// Add each valid dashboard shipped under `source` (the installed package's
+/// read-only `modules` folder) to `root` as an ordinary module folder:
+/// - missing and never added before: copied in;
+/// - removed by the owner after being added: left removed;
+/// - unchanged since it was added and a different version ships: replaced;
+/// - changed by the owner: never touched.
+///
+/// With no saved choice yet, the shipped default becomes the active one.
+/// Returns the ids added or replaced.
+pub fn seed(root: &Path, source: &Path) -> anyhow::Result<Vec<String>> {
+    let shipped = std::fs::read_dir(source)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| manifest(&entry.path()).map(|m| (m, entry.path())))
+        .collect::<Vec<_>>();
+    if shipped.is_empty() {
+        return Ok(Vec::new());
+    }
+    std::fs::create_dir_all(root)?;
+    let record_path = root.join(SEEDED);
+    let mut record: serde_json::Value = std::fs::read(&record_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .filter(|value: &serde_json::Value| value["modules"].is_object())
+        .unwrap_or_else(|| serde_json::json!({"schema_version":1,"modules":{}}));
+    let mut changed = Vec::new();
+    for (module, folder) in shipped {
+        let Some(files) = hashes(&folder) else {
+            continue;
+        };
+        let target = root.join(&module.id);
+        let previous = record["modules"].get(&module.id).cloned();
+        let replace = match (&previous, target.exists()) {
+            (None, false) => false,
+            (Some(_), false) | (None, true) => continue,
+            (Some(previous), true) => {
+                let unchanged = hashes(&target).is_some_and(|now| {
+                    serde_json::to_value(now).ok().as_ref() == Some(&previous["files"])
+                });
+                if !unchanged || previous["version"] == module.version.as_str() {
+                    continue;
+                }
+                true
+            }
+        };
+        let staging = root.join(format!(".adding-{}", module.id));
+        let _ = std::fs::remove_dir_all(&staging);
+        copy_files(&folder, &staging, &files)?;
+        if replace {
+            let old = root.join(format!(".replaced-{}", module.id));
+            let _ = std::fs::remove_dir_all(&old);
+            std::fs::rename(&target, &old)?;
+            std::fs::rename(&staging, &target)?;
+            let _ = std::fs::remove_dir_all(&old);
+        } else {
+            std::fs::rename(&staging, &target)?;
+        }
+        record["modules"][&module.id] =
+            serde_json::json!({"version":module.version,"files":files});
+        eefn::atomic_file::write(&record_path, &serde_json::to_vec_pretty(&record)?)?;
+        changed.push(module.id);
+    }
+    if !root.join("active.json").exists() && installed(root).iter().any(|m| m.id == DEFAULT) {
+        set_active(root, Some(DEFAULT))?;
+    }
+    Ok(changed)
+}
+
 /// The dashboards report shared by `eef ui` and `/api/commands/ui`.
 pub fn report(root: &Path, changed: bool) -> serde_json::Value {
     let dashboards = installed(root)
@@ -288,8 +406,71 @@ mod tests {
             .into_iter()
             .map(|m| m.id)
             .collect::<Vec<_>>();
-        assert_eq!(ids, ["eef.dashboard"]);
-        assert!(resolve(&modules, "eef.dashboard", "").is_some());
-        assert!(resolve(&modules, "eef.dashboard", "app.js").is_some());
+        assert_eq!(ids, [DEFAULT]);
+        assert!(resolve(&modules, DEFAULT, "").is_some());
+        assert!(resolve(&modules, DEFAULT, "app.js").is_some());
+    }
+
+    fn ship(source: &Path, version: &str, text: &str) {
+        let dir = source.join(DEFAULT);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("js")).unwrap();
+        std::fs::write(
+            dir.join("module.json"),
+            serde_json::json!({"schema_version":1,"id":DEFAULT,"version":version,
+                "kind":"ui.dashboard","min_engine":"0.4.0","description":"default"})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("index.html"), text).unwrap();
+        std::fs::write(dir.join("js").join("app.js"), "1").unwrap();
+    }
+
+    #[test]
+    fn shipped_dashboards_are_added_once_and_owner_changes_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, root) = (dir.path().join("bundle"), dir.path().join("data"));
+        assert!(seed(&root, &source).unwrap().is_empty(), "nothing shipped");
+        ship(&source, "1.0.0", "v1");
+        // First start: added as an ordinary folder and chosen by default.
+        assert_eq!(seed(&root, &source).unwrap(), [DEFAULT]);
+        assert_eq!(std::fs::read_to_string(root.join(DEFAULT).join("index.html")).unwrap(), "v1");
+        assert_eq!(active(&root).as_deref(), Some(DEFAULT));
+        assert!(seed(&root, &source).unwrap().is_empty(), "already there");
+        // Upgrade with an untouched copy: replaced by the new version.
+        ship(&source, "1.1.0", "v2");
+        assert_eq!(seed(&root, &source).unwrap(), [DEFAULT]);
+        assert_eq!(std::fs::read_to_string(root.join(DEFAULT).join("index.html")).unwrap(), "v2");
+        // The owner edits it: a later upgrade leaves it alone.
+        std::fs::write(root.join(DEFAULT).join("index.html"), "mine").unwrap();
+        ship(&source, "1.2.0", "v3");
+        assert!(seed(&root, &source).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(root.join(DEFAULT).join("index.html")).unwrap(), "mine");
+        // The owner chose none: a later start does not choose for them.
+        set_active(&root, None).unwrap();
+        // The owner removes it: it stays removed, also after an upgrade.
+        std::fs::remove_dir_all(root.join(DEFAULT)).unwrap();
+        ship(&source, "1.3.0", "v4");
+        assert!(seed(&root, &source).unwrap().is_empty());
+        assert!(!root.join(DEFAULT).exists());
+        assert_eq!(active(&root), None);
+        // No staging folders are left behind.
+        let leftovers = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with('.'))
+            .count();
+        assert_eq!(leftovers, 0);
+    }
+
+    #[test]
+    fn a_saved_choice_is_not_replaced_by_the_shipped_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, root) = (dir.path().join("bundle"), dir.path().join("data"));
+        install(&root, "someone.dark", "someone.dark", "ui.dashboard");
+        set_active(&root, Some("someone.dark")).unwrap();
+        ship(&source, "1.0.0", "v1");
+        assert_eq!(seed(&root, &source).unwrap(), [DEFAULT]);
+        assert_eq!(active(&root).as_deref(), Some("someone.dark"));
     }
 }
