@@ -706,7 +706,7 @@ async fn node_notification_settings(
             &request.node_id,
             "node.configure",
             "notification_settings",
-            serde_json::to_value(&request.command)?,
+            serde_json::to_value(&request.command).map_err(anyhow::Error::from)?,
             std::time::Duration::from_secs(5),
         )
         .await?;
