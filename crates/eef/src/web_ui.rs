@@ -22,14 +22,33 @@ pub(crate) fn router() -> Router<Arc<Runtime>> {
         .route("/app/{id}/{*path}", get(module_file))
 }
 /// `/app/` opens the chosen dashboard, or the built-in page when none is set.
+/// The default dashboard module, embedded with the browser assets.
+pub(crate) const BUNDLED: crate::ui_modules::Bundle = &[
+    (
+        "module.json",
+        include_str!("../../../modules/eef.dashboard/module.json"),
+    ),
+    (
+        "index.html",
+        include_str!("../../../modules/eef.dashboard/index.html"),
+    ),
+    (
+        "app.js",
+        include_str!("../../../modules/eef.dashboard/app.js"),
+    ),
+    (
+        "app.css",
+        include_str!("../../../modules/eef.dashboard/app.css"),
+    ),
+];
 async fn open_dashboard(State(runtime): State<Arc<Runtime>>) -> Response {
-    match crate::ui_modules::active(&runtime.ui_modules) {
+    match crate::ui_modules::active(&runtime.ui_modules, BUNDLED) {
         Some(id) => axum::response::Redirect::temporary(&format!("/app/{id}/")).into_response(),
         None => dashboards(State(runtime)).await.into_response(),
     }
 }
 async fn dashboards(State(runtime): State<Arc<Runtime>>) -> impl IntoResponse {
-    let page = crate::ui_modules::recovery_page(&crate::ui_modules::installed(&runtime.ui_modules));
+    let page = crate::ui_modules::recovery_page(&crate::ui_modules::installed(&runtime.ui_modules, BUNDLED));
     (
         [(
             header::CONTENT_SECURITY_POLICY,
@@ -59,7 +78,7 @@ async fn module_file(
     serve_module(&runtime, &id, &path).await
 }
 async fn serve_module(runtime: &Runtime, id: &str, path: &str) -> Response {
-    if let Some((text, kind)) = crate::ui_modules::bundled_file(id, path) {
+    if let Some((text, kind)) = crate::ui_modules::bundled_file(BUNDLED, id, path) {
         return (
             [
                 (header::CONTENT_TYPE, kind),
@@ -117,4 +136,19 @@ async fn ui_style() -> impl IntoResponse {
         [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
         include_str!("../../../dashboard/app.css"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_embedded_default_dashboard_is_a_valid_module() {
+        use crate::ui_modules::{DEFAULT, bundled_file, installed};
+        let empty = tempfile::tempdir().unwrap();
+        let listed = installed(empty.path(), super::BUNDLED);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, DEFAULT);
+        for file in ["", "index.html", "app.js", "app.css"] {
+            assert!(bundled_file(super::BUNDLED, DEFAULT, file).is_some(), "{file}");
+        }
+    }
 }
