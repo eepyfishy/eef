@@ -2028,8 +2028,11 @@ mod tests {
     async fn remote_notification_settings_follow_the_remote_management_switch() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        crate::setup::write_json(&path, &json!({"node_id":"stable","psk":"secret","endpoints":[]}))
-            .unwrap();
+        crate::setup::write_json(
+            &path,
+            &json!({"node_id":"stable","psk":"secret","endpoints":[]}),
+        )
+        .unwrap();
         let service = NodeService::new(path.clone(), "stable".into());
         let quiet = json!({"set":{"quiet":["mon-fri 23:00-07:30"]}});
         let shown = service
@@ -2037,11 +2040,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(shown["settings"]["quiet_hours"], json!([]));
-        assert!(service.remote("notification_settings", quiet.clone()).await.is_err());
+        assert!(
+            service
+                .remote("notification_settings", quiet.clone())
+                .await
+                .is_err()
+        );
         let mut local = service.read_config().unwrap();
         local["management"] = json!({"allow_remote":true});
         service.save_config(local).unwrap();
-        let set = service.remote("notification_settings", quiet).await.unwrap();
+        let set = service
+            .remote("notification_settings", quiet)
+            .await
+            .unwrap();
         assert_eq!(set["settings"]["quiet_hours"][0]["start"], "23:00");
     }
 
