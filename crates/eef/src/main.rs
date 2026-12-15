@@ -161,6 +161,30 @@ enum Command {
         #[arg(long)]
         address: String,
     },
+    /// Show a notice on another PC: proposes and approves (as the local
+    /// owner) a one-part job graph that runs notify.show on that eef node,
+    /// under its own notification settings and quiet hours.
+    Notify {
+        /// The eef node whose screen shows it.
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        title: String,
+        /// The text; `@path` reads it from a file.
+        #[arg(long)]
+        body: Option<String>,
+        /// Keep reminding on that PC until someone responds there.
+        #[arg(long)]
+        needs_response: bool,
+        /// Seconds between reminders (180-300).
+        #[arg(long)]
+        remind_every: Option<u64>,
+        #[arg(long)]
+        max_reminders: Option<u32>,
+        /// Play no sound for this notice.
+        #[arg(long)]
+        no_sound: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -3033,6 +3057,77 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 bail!("dashboard choice unconfirmed; inspect eef ui list")
             }
             return Ok(result);
+        }
+        Command::Notify {
+            node,
+            title,
+            body,
+            needs_response,
+            remind_every,
+            max_reminders,
+            no_sound,
+        } => {
+            let body = match body.as_deref().and_then(|b| b.strip_prefix('@')) {
+                Some(path) => Some(
+                    std::fs::read_to_string(path)
+                        .with_context(|| format!("could not read the body from {path}"))?,
+                ),
+                None => body.clone(),
+            };
+            let graph = format!(
+                "notice-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis()
+            );
+            let spec = eef::job_graph::notice_graph(
+                node,
+                eefn::notifications::RemoteNotice {
+                    title: title.clone(),
+                    body,
+                    needs_response: *needs_response,
+                    remind_every_s: *remind_every,
+                    max_reminders: *max_reminders,
+                    sound: no_sound.then_some(eefn::notifications::Sound::None),
+                },
+            )?;
+            let mut result = json!(null);
+            for command in [
+                eef::job_graph::GraphsCommand::Propose {
+                    graph: graph.clone(),
+                    spec: spec.clone(),
+                },
+                eef::job_graph::GraphsCommand::Approve {
+                    graph: graph.clone(),
+                },
+            ] {
+                command.validate()?;
+                let response = client
+                    .get(format!("{base}/api/commands/graphs"))
+                    .send()
+                    .await?;
+                let state = command_response(response).await?;
+                let runtime_id = state["runtime_id"]
+                    .as_str()
+                    .context("coordinator returned no runtime ID")?
+                    .to_owned();
+                let response = client
+                    .post(format!("{base}/api/commands/graphs"))
+                    .json(&json!({"schema_version":1,"expected_runtime_id":runtime_id,"command":command}))
+                    .send()
+                    .await?;
+                result = command_response(response).await?;
+                if result["report_type"] != "coordinator_job_graphs"
+                    || result["runtime_id"] != runtime_id.as_str()
+                {
+                    bail!(
+                        "notice graph {graph} outcome unconfirmed; inspect eef graphs show --graph {graph}. No retry was attempted"
+                    )
+                }
+            }
+            return Ok(json!({"schema_version":1,"report_type":"coordinator_notice",
+                "graph":graph,"node_id":node,"graphs":result}));
         }
         Command::Graphs { command } => {
             command.validate()?;

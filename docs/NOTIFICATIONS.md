@@ -214,9 +214,12 @@ the implementation; the real one belongs in the eef tray app.
   exact reviewed execution grant, like every workload: the `show_notice`
   request template (title, body, needs_response, remind_every_s,
   max_reminders, sound), or a standing grant for the Other class. The sender
-  recorded is the coordinator; request fields cannot set it. An
-  `eef notify send --node` shortcut on top of the request flow is not there
-  yet.
+  recorded is the coordinator; request fields cannot set it, and a notice
+  from another PC cannot name a file. On the coordinator,
+  `eef notify --node <id> --title ... [--body ...] [--needs-response]
+  [--no-sound]` proposes and, as the local owner, approves a one-part job
+  graph for it: it runs once and waits while the person at that PC is busy,
+  like any part. `eef graphs show --graph notice-...` follows it.
 - **Media**: `eefn notify send --media <file>` (or `media` in the local
   API) attaches a PNG, JPEG, GIF or BMP image of at most 32 MiB on this PC.
   It is used in place, never copied, and only the owner on this PC can
@@ -236,5 +239,6 @@ the implementation; the real one belongs in the eef tray app.
   off or when every notice asks for none).
 
 Not yet: video, other renderers registering for
-delivery, choosing the active renderer, a busy-PC hold, the coordinator-side
-`eef notify` shortcut, and placement chosen by a granted client.
+delivery, choosing the active renderer, a busy-PC hold for local notices,
+responses travelling back to the coordinator, and placement chosen by a
+granted client.

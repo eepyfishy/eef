@@ -131,6 +131,35 @@ pub fn validate_graph_id(graph_id: &str) -> Result<()> {
     valid_id("graph ID", graph_id)
 }
 
+/// A one-part graph that shows `notice` on `node_id` with notify.show. It
+/// runs once (a notice shown twice is not harmless) and waits while the
+/// person at that PC is busy, like any part.
+pub fn notice_graph(node_id: &str, notice: eefn::notifications::RemoteNotice) -> Result<GraphSpec> {
+    let spec = GraphSpec {
+        parts: vec![PartSpec {
+            part_id: "notice".into(),
+            node_id: node_id.into(),
+            capability: "notify.show".into(),
+            action: "show".into(),
+            params: serde_json::to_value(notice)?,
+            resource_id: None,
+            model_id: None,
+            backend: None,
+            model_role: None,
+            max_execution_ms: 10_000,
+            max_result_bytes: 4 * 1024,
+            depends_on: vec![],
+            repeat_safe: false,
+            max_attempts: 1,
+            continuous: None,
+            yield_to_user: true,
+            alternates: vec![],
+        }],
+    };
+    spec.validate()?;
+    Ok(spec)
+}
+
 impl GraphSpec {
     pub fn part(&self, part_id: &str) -> Option<&PartSpec> {
         self.parts.iter().find(|part| part.part_id == part_id)
@@ -691,6 +720,28 @@ pub(crate) mod tests {
         GraphSpec {
             parts: vec![part("split", A, &[]), watch, part("merge", B, &["watch"])],
         }
+    }
+
+    #[test]
+    fn a_notice_is_one_part_that_runs_once_and_names_no_sender() {
+        let notice = eefn::notifications::RemoteNotice {
+            title: "Render finished".into(),
+            body: Some("The video is saved.".into()),
+            needs_response: false,
+            remind_every_s: None,
+            max_reminders: None,
+            sound: None,
+        };
+        let spec = notice_graph(A, notice).unwrap();
+        assert_eq!(spec.parts.len(), 1);
+        let part = &spec.parts[0];
+        assert_eq!((part.capability.as_str(), part.action.as_str()), ("notify.show", "show"));
+        assert!(!part.repeat_safe && part.max_attempts == 1 && part.yield_to_user);
+        assert!(part.params.get("sender").is_none() && part.params.get("media").is_none());
+        let forged = json!({"title":"x","sender":"someone"});
+        assert!(serde_json::from_value::<eefn::notifications::RemoteNotice>(forged).is_err());
+        let file = json!({"title":"x","media":"C:/Users/owner/secret.png"});
+        assert!(serde_json::from_value::<eefn::notifications::RemoteNotice>(file).is_err());
     }
 
     #[test]

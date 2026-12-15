@@ -1302,37 +1302,15 @@ impl NodeEngine {
         if action != "show" {
             bail!("notify.show supports only show")
         }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Show {
-            title: String,
-            #[serde(default)]
-            body: Option<String>,
-            #[serde(default)]
-            needs_response: bool,
-            #[serde(default)]
-            remind_every_s: Option<u64>,
-            #[serde(default)]
-            max_reminders: Option<u32>,
-            #[serde(default)]
-            sound: Option<crate::notifications::Sound>,
-        }
-        let show: Show = serde_json::from_value(params).context("invalid notice")?;
+        let show: crate::notifications::RemoteNotice =
+            serde_json::from_value(params).context("invalid notice")?;
         let service = self
             .service
             .as_ref()
             .context("Notifications are unavailable")?;
         let report = crate::notifications::execute(
             &service.config_path,
-            &crate::notifications::Action::Send {
-                title: show.title,
-                body: show.body,
-                needs_response: show.needs_response,
-                remind_every: show.remind_every_s,
-                max_reminders: show.max_reminders,
-                sound: show.sound,
-                media: None,
-            },
+            &show.action(),
             "coordinator",
             crate::modules::Origin::Local,
         )?;

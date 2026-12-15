@@ -296,6 +296,37 @@ fn check_reminders(every: u64, count: u32) -> Result<()> {
     Ok(())
 }
 
+/// A notice sent from another PC: the `notify.show` parameters. It cannot
+/// name a file or a sender.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteNotice {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub needs_response: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind_every_s: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_reminders: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<Sound>,
+}
+impl RemoteNotice {
+    pub fn action(self) -> Action {
+        Action::Send {
+            title: self.title,
+            body: self.body,
+            needs_response: self.needs_response,
+            remind_every: self.remind_every_s,
+            max_reminders: self.max_reminders,
+            sound: self.sound,
+            media: None,
+        }
+    }
+}
+
 const MAX_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
 
 /// An image file on this PC the renderer can draw: PNG, JPEG, GIF or BMP.
