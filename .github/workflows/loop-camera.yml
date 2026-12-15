@@ -1,0 +1,102 @@
+name: Camera release loop (comparison only)
+
+# Runs the camera/microphone release tests repeatedly on Windows against two
+# exact commits, to compare failure rates. Never merged; branch-only.
+on:
+  push:
+    branches: ['validation/v0.5/loop-camera']
+
+permissions:
+  contents: read
+
+env:
+  EEF_CI_RUST: '1.98.1'
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  RUST_TEST_THREADS: '1'
+  ITERATIONS: '20'
+
+jobs:
+  loop:
+    name: ${{ matrix.label }}
+    runs-on: windows-2025
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: with-port-watcher-19d157f
+            ref: 19d157f3503af35fe844854d1e6a344b4d019f67
+          - label: before-watcher-b937855
+            ref: b937855d9e16b25b51e443a99b886dabf5cde7d8
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11.9'
+      - name: Select the pinned compiler
+        run: |
+          rustup toolchain install $env:EEF_CI_RUST --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default $env:EEF_CI_RUST
+          exit $LASTEXITCODE
+      - name: Fetch only the locked dependency graph
+        run: |
+          cargo fetch --locked
+          exit $LASTEXITCODE
+      - name: Prepare locked camera dependencies
+        run: |
+          & ./tools/prepare-camera-check-python.ps1
+      - name: Build the tests once
+        run: |
+          $env:EEF_TEST_PYTHON = (Get-Command python.exe -ErrorAction Stop).Source
+          cargo test -p eef -p eefn --lib --no-default-features --features 'eefn/native-test-fixtures,eef/native-test-fixtures' --locked --offline --no-run -j2
+          exit $LASTEXITCODE
+      - name: Loop the camera and microphone release tests
+        run: |
+          $env:EEF_TEST_PYTHON = (Get-Command python.exe -ErrorAction Stop).Source
+          $features = @('--no-default-features', '--features', 'eefn/native-test-fixtures,eef/native-test-fixtures', '--locked', '--offline', '-j2')
+          $suites = @(
+            @{ name = 'eef full native real camera/workload'; package = 'eef'; filter = 'workload_full_native_acceptance::real_' },
+            @{ name = 'eefn camera ownership'; package = 'eefn'; filter = 'camera_ownership_tests' },
+            @{ name = 'eefn capture ownership'; package = 'eefn'; filter = 'capture_ownership' }
+          )
+          $results = @()
+          New-Item -ItemType Directory -Force loop-logs | Out-Null
+          for ($i = 1; $i -le [int]$env:ITERATIONS; $i++) {
+            foreach ($suite in $suites) {
+              $log = "loop-logs/$($suite.package)-$i.txt"
+              $start = Get-Date
+              cargo test -p $suite.package --lib @features $suite.filter -- --test-threads=1 *> $log
+              $code = $LASTEXITCODE
+              $failed = @(Select-String -Path $log -Pattern '^(.+) --- FAILED$' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+              $results += [pscustomobject]@{ iteration = $i; suite = $suite.name; passed = ($code -eq 0); failed_tests = $failed; seconds = [int]((Get-Date) - $start).TotalSeconds }
+              Write-Host ("{0,2} {1,-40} {2} {3}" -f $i, $suite.name, $(if ($code -eq 0) { 'pass' } else { 'FAIL' }), ($failed -join ', '))
+            }
+          }
+          $results | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 loop-results.json
+          $summary = $results | Group-Object suite | ForEach-Object { "{0}: {1}/{2} failed" -f $_.Name, @($_.Group | Where-Object { -not $_.passed }).Count, $_.Count }
+          $summary | ForEach-Object { Write-Host $_ }
+          "## ${{ matrix.label }}`n" + (($summary | ForEach-Object { "- $_" }) -join "`n") | Add-Content $env:GITHUB_STEP_SUMMARY
+          exit 0
+      - name: Keep the results and failed logs
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: loop-${{ matrix.label }}
+          path: |
+            loop-results.json
+            loop-logs/
+          retention-days: 30
