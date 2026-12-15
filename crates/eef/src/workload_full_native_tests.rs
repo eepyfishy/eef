@@ -839,7 +839,11 @@ async fn full_source_cases(kind: FullSourceKind) {
                     data["grants"][0]["scope"],
                     json!(w.definition.scope().unwrap())
                 );
-                assert_eq!(data["grants"][0]["availability"], "owned_process_tree_empty");
+                assert_eq!(
+                    data["grants"][0]["availability"], "owned_process_tree_empty",
+                    "stop status: {}",
+                    data["grants"][0]
+                );
                 assert_eq!(
                     data["grants"][0]["observation"]["external_effects_stopped"],
                     false

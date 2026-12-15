@@ -11,13 +11,23 @@ async fn retained(f: &Fixture, stage: &str) -> (Task, Record, Recover) {
     f.model.method.store(stage == "concrete", Ordering::SeqCst);
     let task = f.task(stage).await;
     let participants = f.participants().await;
-    let Exchange::Completed(mut completed) = f
+    let mut completed = match f
         .runtime()
         .exchange_interpreter(task.clone(), f.pin.clone(), &participants)
         .await
         .unwrap()
-    else {
-        panic!("Missing completed semantic result");
+    {
+        Exchange::Completed(completed) => completed,
+        // Say what came back instead, so a rare failure on a slow runner can
+        // be diagnosed from the CI log.
+        Exchange::Failed(record) => panic!(
+            "Missing completed semantic result; failed: {}",
+            serde_json::to_string(&*record).unwrap_or_default()
+        ),
+        Exchange::Historical(record) => panic!(
+            "Missing completed semantic result; historical: {}",
+            serde_json::to_string(&*record).unwrap_or_default()
+        ),
     };
     let original = completed.record().clone();
     // An expired live continuation must not become recovery authority. Recovery
