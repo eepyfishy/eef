@@ -78,7 +78,7 @@ async fn serve_module(runtime: &Runtime, id: &str, path: &str) -> Response {
                     crate::ui_modules::CONTENT_SECURITY_POLICY,
                 ),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                (header::CACHE_CONTROL, "no-cache"),
+                (header::CACHE_CONTROL, "no-store"),
             ],
             bytes,
         )

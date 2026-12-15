@@ -281,7 +281,7 @@ function modelsByNode(status) {
 }
 // Routes: #<page>, plus /node/<id> or /job/<id> when a panel is open, so
 // Back closes the panel and a link opens straight to it.
-const PAGE_IDS = ['overview', 'nodes', 'network', 'jobs', 'models', 'notifications', 'modules', 'settings'];
+const PAGE_IDS = ['overview', 'nodes', 'network', 'jobs', 'models', 'eve', 'avatar', 'modules', 'notifications', 'settings'];
 function parseRoute(hash) {
   const [page, kind, ...rest] = String(hash ?? '').replace(/^#\/?/, '').split('/');
   const id = rest.length ? decodeURIComponent(rest.join('/')) : '';
@@ -384,6 +384,21 @@ function rememberLinks(history, trust, now) {
     if (entry.rtt.length > HISTORY_POINTS) entry.rtt.splice(0, entry.rtt.length - HISTORY_POINTS);
   }
   return history;
+}
+// Where an eve module is present: a dashboard module, a python module on
+// the coordinator, or capabilities an eef node advertises.
+function moduleFound(status, ui, pattern) {
+  const found = [];
+  for (const d of ui?.dashboards ?? []) if (pattern.test(d.id)) found.push(`dashboard ${d.id} ${d.version ?? ''}`.trim());
+  for (const p of status?.python_plugins ?? []) {
+    const name = typeof p === 'string' ? p : p?.name ?? p?.id ?? '';
+    if (pattern.test(name)) found.push(`module ${name} on the coordinator`);
+  }
+  for (const d of status?.world?.devices ?? []) {
+    const caps = (d.capabilities ?? []).filter(c => pattern.test(c));
+    if (caps.length) found.push(`${caps.join(', ')} on ${d.name || d.node_id}`);
+  }
+  return found;
 }
 // view:end
 
@@ -1268,8 +1283,40 @@ function settingsPage() {
   return page;
 }
 
+// eve and its avatar: modules that run on eef. Shown when present;
+// otherwise what they will use that this network already has.
+function evePage() {
+  const page = element('div', 'page cols');
+  const found = moduleFound(state.status, state.ui, /^eve(\.|$)(?!avatar)/);
+  const models = modelsByNode(state.status).flatMap(g => g.models.map(m => `${m.id} on ${g.name}`));
+  const devices = state.status?.world?.devices ?? [];
+  const has = cap => devices.filter(d => (d.capabilities ?? []).includes(cap)).map(d => d.name);
+  page.append(box('eve', 'The assistant, built on eef: it asks your PCs for what it needs, and every request is one you can see and stop.',
+    found.length ? found.map(f => line('found', f)) : [empty('eve is not installed on this network yet. When its module is added it shows here, with its conversations and what it is doing.')]),
+    box('what eve can use here', 'Read from this network now; eve asks for each through grants like any job.', [
+      line('models', models.length ? models.join(' · ') : missing('no model advertised')),
+      line('speak', has('tts.speak').join(', ') || missing('no PC offers speech')),
+      line('listen', has('audio.capture').join(', ') || missing('no PC offers a microphone')),
+      line('see', [...new Set([...has('camera.capture'), ...has('screen.capture')])].join(', ') || missing('no PC offers a camera or screen')),
+      line('notices', has('notify.show').join(', ') || missing('no PC shows notices')),
+    ]));
+  return page;
+}
+function avatarPage() {
+  const page = element('div', 'page cols');
+  const found = moduleFound(state.status, state.ui, /^(eve\.)?avatar|^eve\.avatar/);
+  const screens = (state.status?.world?.devices ?? []).filter(d => d.connected && (d.telemetry?.displays ?? []).length);
+  page.append(box('eve avatar', 'How eve appears on a screen.',
+    found.length ? found.map(f => line('found', f)) : [empty('The eve avatar module is not installed yet. When it is, it shows here with where it is showing.')]),
+    box('screens it could appear on', 'PCs online that report a display.', screens.length
+      ? screens.map(d => line(d.name, displayText(d.telemetry.displays))) : [empty('No PC online reports a display.')]));
+  return page;
+}
+
 // Each page: label, group, icon (monoline paths in a 24-unit box), builder.
 const ICONS = {
+  eve: ['M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z', 'M18 16l.8 2.2L21 19l-2.2.8L18 22l-.8-2.2L15 19l2.2-.8z'],
+  avatar: ['M12 9m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0', 'M4 21a8 8 0 0 1 16 0'],
   overview: ['M3 12h4l3-7 4 14 3-7h4'],
   network: ['M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0', 'M5 5m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M19 19m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M19 5m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M6.5 6.5L9.8 9.8M14.2 14.2L17.5 17.5M14.2 9.8L17.5 6.5'],
   nodes: ['M3 5h18v11H3z', 'M8 20h8M12 16v4'],
@@ -1283,8 +1330,8 @@ const PAGES = {
   overview: ['overview', 'your network', overviewPage], nodes: ['nodes', 'your network', nodesPage],
   network: ['network', 'your network', networkPage],
   jobs: ['jobs', 'work', jobsPage], models: ['models', 'work', modelsPage],
-  notifications: ['notices', 'setup', notificationsPage], modules: ['modules', 'setup', modulesPage],
-  settings: ['settings', 'setup', settingsPage],
+  eve: ['eve', 'modules', evePage], avatar: ['eve avatar', 'modules', avatarPage], modules: ['modules', 'modules', modulesPage],
+  notifications: ['notices', 'setup', notificationsPage], settings: ['settings', 'setup', settingsPage],
 };
 function icon(name) {
   const box = svg('svg', {viewBox: '0 0 24 24', class: 'icon', 'aria-hidden': 'true'});
@@ -1357,17 +1404,23 @@ async function readEvents() {
   } catch { /* the feed waits for the next read */ }
 }
 
-// Reload everything: fetch the module's files past the cache, then load the
-// page again. Chart history stays (it is kept in this browser); the intro
-// does not replay in the same window.
+// Force reload, like Ctrl+F5: drop any service worker and Cache Storage,
+// download every file of this module again past the browser cache, then
+// open the page at a fresh address so nothing in memory survives. Only the
+// 10-minute chart history (kept in this browser) stays; the intro does not
+// replay in the same window.
 async function fullReload() {
   const button = $('reload');
   button.disabled = true;
   button.textContent = 'reloading…';
   document.body.classList.add('reloading');
-  await Promise.allSettled(['app.js', 'app.css', './'].map(file => fetch(file, {cache: 'reload'})));
   saveHistory();
-  location.reload();
+  try {
+    for (const worker of await navigator.serviceWorker?.getRegistrations?.() ?? []) await worker.unregister();
+    if (globalThis.caches) for (const key of await caches.keys()) await caches.delete(key);
+  } catch { /* nothing cached that way */ }
+  await Promise.allSettled(['app.js', 'app.css', './'].map(file => fetch(file, {cache: 'reload'})));
+  location.replace(`${location.pathname}?r=${Date.now()}${location.hash}`);
 }
 function statusBar() {
   const c = state.status?.coordinator ?? {};
@@ -1450,6 +1503,8 @@ function start() {
     const page = Object.keys(PAGES)[Number(e.key) - 1];
     if (page) location.hash = `#${page}`;
   });
+  // Tidy the address after a force reload.
+  if (location.search.startsWith('?r=')) history.replaceState(null, '', `${location.pathname}${location.hash}`);
   state.history = loadHistory();
   state.page = null;
   route();
