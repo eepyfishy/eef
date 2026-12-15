@@ -1,6 +1,7 @@
 // The default eef dashboard module. It uses only the public API, with the
 // same sign-in and grants as any other client. It refreshes every 2 s while
-// the tab is visible and not at all while it is hidden.
+// the tab is visible and not at all while it is hidden. Home is the network:
+// each PC drawn in the monoline style of the o-v-o mark.
 
 // view:begin (pure functions, tested by tools/test-dashboard-module.mjs)
 const percent = value =>
@@ -199,16 +200,56 @@ function noticeLog(graphs, names) {
 }
 
 // Positions for the network map: the coordinator's PC in the middle, the
-// other PCs on a circle around it.
+// other PCs on a wide ellipse around it, the first to the right.
 function mapLayout(devices, coordinatorPc, width, height) {
-  const cx = width / 2, cy = height / 2, radius = Math.min(width, height) * 0.36;
+  const cx = width / 2, cy = height / 2, rx = width * 0.3, ry = height * 0.34;
   const centre = devices.find(d => d.specs?.hostname === coordinatorPc || d.name === coordinatorPc);
   const others = devices.filter(d => d !== centre);
+  // Two PCs sit side by side, centred.
+  if (others.length === 1) {
+    return {hub: {device: centre ?? null, x: cx - rx / 2, y: cy}, spots: [{device: others[0], x: cx + rx / 2, y: cy}]};
+  }
   const spots = others.map((d, i) => {
-    const angle = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(1, others.length);
-    return {device: d, x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle)};
+    const angle = (2 * Math.PI * i) / Math.max(1, others.length);
+    return {device: d, x: cx + rx * Math.cos(angle), y: cy + ry * Math.sin(angle)};
   });
   return {hub: {device: centre ?? null, x: cx, y: cy}, spots};
+}
+
+// The coordinator's rolling history for one node ([ms, cpu, ram, gpu] points)
+// as [[ms, value]] samples for one figure; key is 1 (CPU), 2 (RAM) or 3 (GPU).
+function historySeries(points, key) {
+  return (points ?? []).filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[key]))
+    .map(p => [p[0], p[key]]);
+}
+
+// The person's own use against the eef node's busy limits, from heartbeat
+// local_usage: [label, value text, fraction 0..1 or null, limit fraction or null].
+function usageRows(usage) {
+  if (!usage) return [];
+  const l = usage.limits ?? {};
+  const pct = (v, limit, label) => [label, Number.isFinite(v) ? `${Math.round(v)}%` : '—',
+    Number.isFinite(v) ? v / 100 : null, limit > 0 ? limit / 100 : null];
+  const vramMax = Math.max(l.vram_mb || 0, usage.vram_mb || 0) * 1.25 || 1;
+  return [
+    pct(usage.cpu_percent, l.cpu_percent, 'cpu'),
+    pct(usage.ram_percent, l.ram_percent, 'ram'),
+    pct(usage.gpu_percent, l.gpu_percent, 'gpu'),
+    ['vram', Number.isFinite(usage.vram_mb) ? `${Math.round(usage.vram_mb)} MiB` : '—',
+      Number.isFinite(usage.vram_mb) ? usage.vram_mb / vramMax : null, l.vram_mb > 0 ? l.vram_mb / vramMax : null],
+  ];
+}
+
+// Models per eef node from /api/status: [{node_id, name, models: [...]}].
+function modelsByNode(status) {
+  const names = Object.fromEntries((status?.world?.devices ?? []).map(d => [d.node_id, d.name || d.node_id]));
+  const groups = new Map();
+  for (const m of status?.models ?? []) {
+    if (!groups.has(m.node_id)) groups.set(m.node_id, {node_id: m.node_id, name: names[m.node_id] ?? m.node_id, models: []});
+    groups.get(m.node_id).models.push({id: m.model_id, backend: m.backend, status: m.status || 'unknown',
+      inputs: m.model_metadata?.input_modalities ?? [], capabilities: m.model_metadata?.capabilities ?? []});
+  }
+  return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 // view:end
 
@@ -226,27 +267,33 @@ const svg = (tag, attributes = {}) => {
   for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
   return node;
 };
+const svgText = (attributes, text) => {
+  const node = svg('text', attributes);
+  node.textContent = text;
+  return node;
+};
 
-// The o-v-o mark, drawn in place (geometry of tools/gen_logo.py, 256 units).
-function logo(size) {
-  const mark = svg('svg', {viewBox: '0 30 256 190', width: size, height: size * 190 / 256, class: 'logo', 'aria-hidden': 'true'});
-  for (const d of ['M106 122.5 L128 157.2 L150 122.5', 'M83.4 122.5 H106', 'M150 122.5 H172.6',
-    'M14 122.5 a34.7 34.7 0 1 0 69.4 0 a34.7 34.7 0 1 0 -69.4 0',
-    'M172.6 122.5 a34.7 34.7 0 1 0 69.4 0 a34.7 34.7 0 1 0 -69.4 0']) {
-    mark.append(svg('path', {d, pathLength: '1'}));
-  }
+// The o-v-o mark (geometry of tools/gen_logo.py, 256 units).
+const MARK = ['M106 122.5 L128 157.2 L150 122.5', 'M83.4 122.5 H106', 'M150 122.5 H172.6',
+  'M14 122.5 a34.7 34.7 0 1 0 69.4 0 a34.7 34.7 0 1 0 -69.4 0',
+  'M172.6 122.5 a34.7 34.7 0 1 0 69.4 0 a34.7 34.7 0 1 0 -69.4 0'];
+function logo(width) {
+  const mark = svg('svg', {viewBox: '0 80 256 90', width, height: width * 90 / 256, class: 'mark', 'aria-hidden': 'true'});
+  for (const d of MARK) mark.append(svg('path', {d, pathLength: '1'}));
   return mark;
 }
 
 const state = {
-  status: null, trust: null, graphs: [], ui: null, history: {}, selectedGraph: null,
-  link: {last_ok_ms: null, failures: 0, since_ms: null}, page: 'overview', readOnly: false,
+  status: null, trust: null, graphs: [], ui: null, history: {},
+  link: {last_ok_ms: null, failures: 0, since_ms: null}, page: 'network', panel: null, selectedGraph: null,
 };
-const PALETTE = ['#7aa2ff', '#5fd1b0', '#f0b45a', '#e07ad0', '#9ad35f', '#ff8a7a'];
 const names = () => Object.fromEntries((state.status?.world?.devices ?? []).map(d => [d.node_id, d.name || d.node_id]));
-const colorOf = id => {
-  const ids = (state.status?.world?.devices ?? []).map(d => d.node_id).sort();
-  return PALETTE[Math.max(0, ids.indexOf(id)) % PALETTE.length];
+const trustOf = id => (state.trust?.nodes ?? []).find(n => n.node_id === id) ?? {};
+const deviceOf = id => (state.status?.world?.devices ?? []).find(d => d.node_id === id);
+// Coordinator history first; the page's own samples when the coordinator keeps none.
+const series = (id, key) => {
+  const kept = historySeries(trustOf(id).history, key === 'cpu' ? 1 : key === 'ram' ? 2 : 3);
+  return kept.length ? kept : state.history[id]?.[key] ?? [];
 };
 
 async function get(path) {
@@ -255,7 +302,6 @@ async function get(path) {
   return response.json();
 }
 async function post(path, body) {
-  if (state.readOnly) throw new Error('this is a read-only preview; nothing was sent');
   const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify(body)});
   const value = await response.json().catch(() => ({}));
   if (!response.ok || value.success === false) throw new Error(value.error || value.message || `${path} answered ${response.status}`);
@@ -265,227 +311,252 @@ async function graphCommand(command) {
   const {runtime_id} = await get('/api/commands/graphs');
   return post('/api/commands/graphs', {schema_version: 1, expected_runtime_id: runtime_id, command});
 }
-
 function toast(text, kind = '') {
   const box = element('div', `toast ${kind}`, text);
   $('toasts').append(box);
   setTimeout(() => box.classList.add('gone'), 3800);
   setTimeout(() => box.remove(), 4400);
 }
-
-// ---- pieces ------------------------------------------------------------
-function chart(title, key, height = 150) {
-  const box = element('section', 'panel chart');
-  const head = element('div', 'panel-head');
-  head.append(element('h3', '', title));
-  const legend = element('div', 'legend');
-  const width = 600, now = Date.now(), span = 6 * 60 * 1000;
-  const plot = svg('svg', {viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', class: 'plot'});
-  for (const y of [0.25, 0.5, 0.75]) plot.append(svg('line', {x1: 0, x2: width, y1: height * y, y2: height * y, class: 'grid'}));
-  for (const device of state.status?.world?.devices ?? []) {
-    const samples = state.history[device.node_id]?.[key];
-    if (!samples?.length) continue;
-    const d = linePath(samples, width, height, now, span);
-    const color = colorOf(device.node_id);
-    plot.append(svg('path', {d: `${d} L${width} ${height} L${d.split(' ')[0].slice(1)} ${height} Z`, class: 'area', fill: color}));
-    plot.append(svg('path', {d, class: 'line', stroke: color}));
-    const item = element('span', 'key');
-    const dot = element('i');
-    dot.style.background = color;
-    item.append(dot, `${device.name}  ${samples.at(-1)[1]}%`);
-    legend.append(item);
-  }
-  if (!legend.childElementCount) legend.append(element('span', 'muted', 'Collecting samples…'));
-  head.append(legend);
-  box.append(head, plot, element('p', 'axis muted', 'last 6 minutes, since this page opened'));
-  return box;
-}
-
-function sparkline(samples, color) {
-  const plot = svg('svg', {viewBox: '0 0 120 28', preserveAspectRatio: 'none', class: 'spark'});
-  const d = linePath(samples, 120, 28, Date.now(), 3 * 60 * 1000);
-  if (d) plot.append(svg('path', {d, stroke: color, class: 'line'}));
-  return plot;
-}
-
-function badgeRow(badges) {
-  const row = element('div', 'badges');
-  for (const [text, kind] of badges) row.append(element('span', `badge ${kind}`, text));
+const num = (text, className = '') => element('span', `num ${className}`.trim(), text);
+function line(label, value) {
+  const row = element('div', 'kv');
+  row.append(element('span', 'k', label), typeof value === 'string' ? element('span', 'v', value) : value);
   return row;
 }
 
-function rows(list) {
-  const dl = element('dl');
-  for (const [label, value] of list) dl.append(element('dt', '', label), element('dd', '', value));
-  return dl;
+// A monoline chart: one stroke per figure, newest at the right.
+function chartSvg(lines, {width = 560, height = 120, span = 10 * 60 * 1000} = {}) {
+  const plot = svg('svg', {viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', class: 'chart'});
+  plot.append(svg('line', {x1: 0, x2: width, y1: height - 0.5, y2: height - 0.5, class: 'base'}));
+  const now = Date.now();
+  for (const [samples, className] of lines) {
+    const d = linePath(samples, width, height - 2, now, span);
+    if (d) plot.append(svg('path', {d, class: `stroke ${className}`}));
+  }
+  return plot;
 }
 
-function statusPill(status) {
-  return element('span', `pill ${status}`, String(status ?? 'unknown').replaceAll('_', ' '));
+// ---- side panel --------------------------------------------------------
+function openPanel(kind, id) {
+  state.panel = {kind, id};
+  renderPanel();
+}
+function renderPanel() {
+  const panel = $('panel');
+  if (!state.panel) { panel.classList.remove('open'); panel.replaceChildren(); return; }
+  const close = element('button', 'close', '×');
+  close.setAttribute('aria-label', 'Close');
+  close.addEventListener('click', () => { state.panel = null; renderPanel(); });
+  const body = state.panel.kind === 'node' ? nodePanel(state.panel.id) : jobPanel(state.panel.id);
+  panel.replaceChildren(close, ...body);
+  panel.classList.add('open');
+}
+
+function nodePanel(id) {
+  const device = deviceOf(id);
+  if (!device) return [element('p', 'dim', 'This eef node is no longer listed.')];
+  const trust = trustOf(id);
+  const card = nodeCards(state.status, state.trust, Date.now()).find(c => c.id === id);
+  const t = device.telemetry ?? {};
+  const out = [element('h2', '', device.name || id)];
+  const state_ = [device.connected ? 'connected' : 'offline', trust.trust === 'borrowed' ? 'borrowed' : 'yours',
+    trust.busy ? `busy · ${(trust.busy_reasons ?? []).join(', ').replaceAll('_', ' ')}` : 'not busy'];
+  out.push(element('p', 'sub', state_.join('  ·  ')));
+  const specs = device.specs ?? {};
+  out.push(element('p', 'dim small', [specs.cpu_name?.trim(), specs.cpu_cores ? `${specs.cpu_cores} threads` : null,
+    specs.ram_mb ? `${Math.round(specs.ram_mb / 1024)} GB` : null, specs.platform].filter(Boolean).join(' · ')));
+  out.push(element('h3', '', 'last 10 minutes'));
+  out.push(chartSvg([[series(id, 'cpu'), 'a'], [series(id, 'ram'), 'b'], [series(id, 'gpu'), 'c']]));
+  const legend = element('p', 'legend');
+  for (const [k, c] of [['cpu', 'a'], ['ram', 'b'], ['gpu', 'c']]) legend.append(element('span', `key ${c}`, k));
+  out.push(legend);
+  const usage = usageRows(t.local_usage);
+  if (usage.length) {
+    out.push(element('h3', '', 'own use against busy limits'));
+    for (const [label, text, value, limit] of usage) {
+      const bar = element('div', 'limit');
+      const fill = element('i');
+      fill.style.width = `${Math.min(100, (value ?? 0) * 100)}%`;
+      if (value !== null && limit !== null && value >= limit) bar.classList.add('over');
+      bar.append(fill);
+      if (limit !== null) { const tick = element('b'); tick.style.left = `${limit * 100}%`; bar.append(tick); }
+      const row = element('div', 'meter');
+      row.append(element('span', 'k', label), bar, num(text));
+      out.push(row);
+    }
+    const o = t.local_usage.override;
+    out.push(element('p', 'dim small', o
+      ? `Override: ${o.mode}, set by ${o.set_by.replace('_', ' ')}${o.reason ? ` (${o.reason})` : ''}${o.expires_ms ? `, until ${new Date(o.expires_ms).toLocaleTimeString()}` : ''}.`
+      : 'No override; the built-in detector decides.'));
+  } else {
+    out.push(element('p', 'dim small', 'This eef node does not report its use against busy limits (needs 0.5 test.4 or later).'));
+  }
+  out.push(element('h3', '', 'details'));
+  for (const [label, value] of card?.rows ?? []) if (!['CPU', 'RAM'].includes(label)) out.push(line(label.toLowerCase(), value));
+  const running = state.graphs.filter(g => g.status === 'running').flatMap(g => (g.parts ?? [])
+    .filter(p => p.status === 'running' && (p.placed_on || p.node_id) === id).map(p => `${g.graph_id} / ${p.part_id}`));
+  out.push(line('running', running.length ? running.join(', ') : 'nothing'));
+  const models = modelsByNode(state.status).find(g => g.node_id === id)?.models ?? [];
+  out.push(line('models', models.length ? models.map(m => m.id).join(', ') : 'none advertised'));
+  return out;
+}
+
+function jobPanel(id) {
+  const graph = state.graphs.find(g => g.graph_id === id);
+  if (!graph) return [element('p', 'dim', 'This job graph is no longer listed.')];
+  const out = [element('h2', '', graph.graph_id), element('p', 'sub', String(graph.status).replaceAll('_', ' '))];
+  if (graph.status === 'running') {
+    const stop = element('button', 'stop', 'Stop');
+    stop.addEventListener('click', async () => {
+      stop.disabled = true;
+      try { await graphCommand({operation: 'stop', graph: graph.graph_id}); toast('Stop sent; running parts are asked to end.'); }
+      catch (error) { toast(error.message, 'bad'); stop.disabled = false; }
+    });
+    out.push(stop);
+  }
+  const layout = graphLanes(graph, names());
+  const lanes = element('div', 'lanes');
+  for (const lane of layout.lanes) {
+    const row = element('div', 'lane');
+    row.append(element('span', 'lane-name', lane.name));
+    const track = element('div', 'track');
+    track.style.setProperty('--columns', Math.max(1, layout.columns));
+    for (const part of lane.parts) {
+      const box = element('div', `part ${part.status}`);
+      box.style.gridColumn = String(part.column + 1);
+      box.append(element('span', 'pid', part.part_id), element('span', 'dim small', `${part.capability} · ${String(part.status).replaceAll('_', ' ')}`));
+      track.append(box);
+    }
+    row.append(track);
+    lanes.append(row);
+  }
+  out.push(element('h3', '', 'parts by PC'), lanes);
+  out.push(line('created', new Date(graph.created_ms).toLocaleString()),
+    line('approved', graph.approved_ms ? new Date(graph.approved_ms).toLocaleString() : 'not yet'),
+    line('updated', ago(graph.updated_ms, Date.now()) ?? '—'));
+  return out;
 }
 
 // ---- pages -------------------------------------------------------------
-function overviewPage() {
-  const page = element('div', 'page');
-  const tiles = element('div', 'tiles');
-  for (const [label, value, note] of overviewTiles(state.status, state.graphs)) {
-    const tile = element('div', 'tile');
-    tile.append(element('span', 'tile-label', label), element('strong', '', value), element('span', 'muted', note));
-    tiles.append(tile);
+// Home: the network itself. Each PC is a lens with its CPU (outer) and
+// memory (inner) as arcs; running parts travel along the links.
+function networkPage() {
+  const page = element('section', 'map-page');
+  const width = 1000, height = 600;
+  const devices = state.status?.world?.devices ?? [];
+  const {hub, spots} = mapLayout(devices, state.status?.coordinator?.pc, width, height);
+  const plot = svg('svg', {viewBox: `0 0 ${width} ${height}`, class: 'map'});
+  const links = Object.fromEntries((state.trust?.nodes ?? []).map(n => [n.node_id, n.link]));
+  const running = state.graphs.filter(g => g.status === 'running').flatMap(g => (g.parts ?? []).filter(p => p.status === 'running'));
+  for (const spot of spots) {
+    const d = spot.device, link = links[d.node_id];
+    const grade = d.connected ? (link?.grade ?? 'unmeasured') : 'down';
+    const path = `M${hub.x} ${hub.y} L${spot.x.toFixed(1)} ${spot.y.toFixed(1)}`;
+    plot.append(svg('path', {d: path, class: `wire ${grade}`}));
+    const mx = (hub.x + spot.x) / 2, my = (hub.y + spot.y) / 2;
+    plot.append(svgText({x: mx, y: my - 12, class: 'wire-label'},
+      !d.connected ? 'offline' : link ? `${link.rtt_ms?.toFixed?.(0) ?? '?'} ms  ±${link.jitter_ms?.toFixed?.(0) ?? '?'}  ${link.loss_percent ?? 0}% lost` : 'link not measured'));
+    for (const [index] of running.filter(p => (p.placed_on || p.node_id) === d.node_id).entries()) {
+      const dot = svg('circle', {r: 4, class: 'work'});
+      dot.append(svg('animateMotion', {dur: '1.6s', repeatCount: 'indefinite', path, begin: `${index * 0.4}s`}));
+      plot.append(dot);
+    }
   }
-  const charts = element('div', 'two');
-  charts.append(chart('CPU', 'cpu'), chart('Memory', 'ram'));
-  const lower = element('div', 'two');
-  const coordinator = coordinatorCard(state.status ?? {}, state.link, Date.now());
-  const coord = element('section', 'panel');
-  coord.append(element('h3', '', 'Coordinator'), badgeRow(coordinator.badges), rows(coordinator.rows));
-  const work = element('section', 'panel');
-  work.append(element('h3', '', 'Work'));
-  const recent = state.graphs.filter(g => !g.graph_id.startsWith('notice-')).slice(-6).reverse();
-  if (!recent.length) work.append(element('p', 'muted', 'No job graphs yet. Propose one with eef graphs propose.'));
-  for (const graph of recent) {
-    const line = element('button', 'listrow');
-    line.append(element('span', '', graph.graph_id), element('span', 'muted', `${graph.parts?.length ?? 0} parts`), statusPill(graph.status));
-    line.addEventListener('click', () => { state.selectedGraph = graph.graph_id; go('jobs'); });
-    work.append(line);
-  }
-  lower.append(coord, work);
-  page.append(tiles, charts, lower);
+  const pc = (spot, isHub) => {
+    const d = spot.device;
+    const g = svg('g', {class: `pc${d?.connected === false ? ' down' : ''}${trustOf(d?.node_id).busy ? ' busy' : ''}${isHub ? ' hub' : ''}`,
+      transform: `translate(${spot.x.toFixed(1)} ${spot.y.toFixed(1)})`, tabindex: '0', role: 'button'});
+    const cpu = percent(d?.telemetry?.cpu);
+    const t = d?.telemetry ?? {};
+    const ram = t.ram_total_bytes ? Math.round((t.ram_used_bytes / t.ram_total_bytes) * 100) : null;
+    g.append(svg('circle', {r: 58, class: 'hit'}));
+    for (const [r, value, cls] of [[46, cpu, 'arc-cpu'], [40, ram, 'arc-ram']]) {
+      g.append(svg('circle', {r, class: 'track'}));
+      if (value !== null) g.append(svg('circle', {r, class: cls, pathLength: 100, 'stroke-dasharray': `${value} 100`, transform: 'rotate(-90)'}));
+    }
+    g.append(svg('circle', {r: 30, class: 'lens'}));
+    if (isHub) g.append(svg('circle', {r: 24, class: 'lens inner'}));
+    g.append(svgText({y: 6, class: 'big'}, cpu === null ? '–' : `${cpu}`));
+    g.append(svgText({y: 82, class: 'name'}, d?.name ?? state.status?.coordinator?.pc ?? 'coordinator'));
+    g.append(svgText({y: 100, class: 'detail'}, [isHub ? 'coordinator' : null, d?.connected === false ? 'offline' : `cpu ${cpu ?? '–'}  ram ${ram ?? '–'}`].filter(Boolean).join(' · ')));
+    if (d) {
+      const open = () => openPanel('node', d.node_id);
+      g.addEventListener('click', open);
+      g.addEventListener('keydown', e => { if (e.key === 'Enter') open(); });
+    }
+    return g;
+  };
+  plot.append(pc(hub, true));
+  for (const spot of spots) plot.append(pc(spot, false));
+  const foot = element('p', 'map-foot');
+  const online = devices.filter(d => d.connected).length;
+  foot.append(num(`${online}/${devices.length}`), ' PCs online   ', num(`${running.length}`), ' parts running   ',
+    element('span', 'dim', 'outer arc cpu · inner arc memory · click a PC'));
+  page.append(plot, foot);
+  if (!devices.length) page.append(element('p', 'dim', 'No eef node has connected yet. Pair one with eef invite.'));
   return page;
 }
 
 function nodesPage() {
-  const page = element('div', 'page cards');
-  const cards = nodeCards(state.status, state.trust, Date.now());
-  if (!cards.length) page.append(element('p', 'muted', 'No eef node has connected yet. Pair one with eef invite.'));
-  const devices = Object.fromEntries((state.status?.world?.devices ?? []).map(d => [d.node_id, d]));
-  for (const card of cards) {
-    const device = devices[card.id] ?? {};
-    const box = element('article', 'panel node');
-    box.style.setProperty('--accent', colorOf(card.id));
-    const head = element('div', 'node-head');
-    head.append(element('h3', '', card.name), badgeRow(card.badges));
-    const specs = device.specs ?? {};
-    const sub = [specs.cpu_name?.trim(), specs.cpu_cores ? `${specs.cpu_cores} threads` : null, specs.ram_mb ? `${Math.round(specs.ram_mb / 1024)} GB RAM` : null].filter(Boolean).join(' · ');
-    const meters = element('div', 'meters');
-    const history = state.history[card.id] ?? {};
-    for (const [label, key] of [['CPU', 'cpu'], ['Memory', 'ram']]) {
-      const meter = element('div', 'meter-row');
-      const last = history[key]?.at(-1)?.[1];
-      meter.append(element('span', 'muted', label), sparkline(history[key], colorOf(card.id)), element('strong', '', last === undefined ? '—' : `${last}%`));
-      meters.append(meter);
-    }
-    const gpu = specs.gpu_model || specs.gpu_family;
-    const extra = [
-      ['GPU', gpu ? `${gpu}${specs.gpu_vram_mb ? `, ${Math.round(specs.gpu_vram_mb / 1024)} GB` : ''}` : 'not reported by this eef node'],
-      ['Temperatures', 'not reported by this eef node'],
-    ];
-    box.append(head, element('p', 'muted small', sub || ' '), meters,
-      rows([...card.rows.filter(([label]) => !['CPU', 'RAM'].includes(label)).map(([l, v]) => [l, v]), ...extra]));
-    page.append(box);
+  const page = element('section', 'list');
+  for (const card of nodeCards(state.status, state.trust, Date.now())) {
+    const device = deviceOf(card.id) ?? {};
+    const row = element('button', 'row node-row');
+    const head = element('div', 'row-head');
+    head.append(element('span', 'title', card.name), element('span', 'dim', card.badges.map(b => b[0]).join(' · ')));
+    const figures = element('div', 'figures');
+    const t = device.telemetry ?? {};
+    const cpu = percent(t.cpu);
+    const ram = t.ram_total_bytes ? Math.round((t.ram_used_bytes / t.ram_total_bytes) * 100) : null;
+    figures.append(num(cpu === null ? '–' : `${cpu}%`, 'a'), element('span', 'dim', 'cpu'),
+      num(ram === null ? '–' : `${ram}%`, 'b'), element('span', 'dim', 'ram'),
+      num(Number.isFinite(t.disk_free_gb) ? `${t.disk_free_gb} GB` : '–'), element('span', 'dim', 'free'));
+    row.append(head, figures, chartSvg([[series(card.id, 'cpu'), 'a'], [series(card.id, 'ram'), 'b']], {height: 54}));
+    row.addEventListener('click', () => openPanel('node', card.id));
+    page.append(row);
   }
+  if (!page.childElementCount) page.append(element('p', 'dim', 'No eef node has connected yet.'));
   return page;
 }
 
 function jobsPage() {
-  const page = element('div', 'page jobs');
-  const list = element('section', 'panel joblist');
-  list.append(element('h3', '', 'Job graphs'));
+  const page = element('section', 'list');
   const graphs = [...state.graphs].reverse();
-  if (!graphs.length) list.append(element('p', 'muted', 'No job graphs yet.'));
-  state.selectedGraph ??= graphs.find(g => g.status === 'running')?.graph_id ?? graphs[0]?.graph_id;
+  if (!graphs.length) page.append(element('p', 'dim', 'No job graphs yet. Propose one with eef graphs propose.'));
   for (const graph of graphs) {
-    const line = element('button', `listrow${graph.graph_id === state.selectedGraph ? ' on' : ''}`);
-    line.append(element('span', '', graph.graph_id), statusPill(graph.status));
-    line.addEventListener('click', () => { state.selectedGraph = graph.graph_id; render(); });
-    list.append(line);
+    const row = element('button', `row job-row ${graph.status}`);
+    const parts = graph.parts ?? [];
+    const pcs = [...new Set(parts.map(p => names()[p.placed_on || p.node_id] ?? p.node_id))];
+    row.append(element('span', 'title', graph.graph_id), element('span', `status ${graph.status}`, String(graph.status).replaceAll('_', ' ')),
+      element('span', 'dim', `${parts.length} part${parts.length === 1 ? '' : 's'} on ${pcs.join(', ')}`),
+      num(ago(graph.updated_ms, Date.now()) ?? ''));
+    row.addEventListener('click', () => openPanel('job', graph.graph_id));
+    page.append(row);
   }
-  const view = element('section', 'panel graph');
-  const graph = state.graphs.find(g => g.graph_id === state.selectedGraph);
-  if (graph) {
-    const head = element('div', 'panel-head');
-    head.append(element('h3', '', graph.graph_id), statusPill(graph.status));
-    if (graph.status === 'running') {
-      const stop = element('button', 'danger', 'Stop');
-      stop.addEventListener('click', async () => {
-        stop.disabled = true;
-        try { await graphCommand({operation: 'stop', graph: graph.graph_id}); toast('Stop sent. Running parts are asked to end.', 'ok'); }
-        catch (error) { toast(error.message, 'bad'); stop.disabled = false; }
-      });
-      head.append(stop);
-    }
-    view.append(head);
-    const layout = graphLanes(graph, names());
-    const lanes = element('div', 'lanes');
-    lanes.style.setProperty('--columns', Math.max(1, layout.columns));
-    for (const lane of layout.lanes) {
-      const row = element('div', 'lane');
-      const label = element('div', 'lane-name', lane.name);
-      label.style.setProperty('--accent', colorOf(lane.node_id));
-      const track = element('div', 'track');
-      for (const part of lane.parts) {
-        const box = element('div', `part ${part.status}`);
-        box.style.gridColumn = String(part.column + 1);
-        box.append(element('strong', '', part.part_id), element('span', 'muted', `${part.capability} · ${part.action}`),
-          element('span', 'small', [String(part.status).replaceAll('_', ' '),
-            part.attempts ? `${part.attempts} attempt${part.attempts === 1 ? '' : 's'}` : null,
-            part.windows ? `${part.windows} windows` : null,
-            part.depends_on?.length ? `after ${part.depends_on.join(', ')}` : null].filter(Boolean).join(' · ')));
-        track.append(box);
-      }
-      row.append(label, track);
-      lanes.append(row);
-    }
-    view.append(lanes, rows([
-      ['Created', new Date(graph.created_ms).toLocaleString()],
-      ['Updated', ago(graph.updated_ms, Date.now()) ?? '—'],
-      ['Approved', graph.approved_ms ? new Date(graph.approved_ms).toLocaleString() : 'not yet'],
-    ]));
-  } else view.append(element('p', 'muted', 'Pick a job graph.'));
-  page.append(list, view);
   return page;
 }
 
-function networkPage() {
-  const page = element('div', 'page');
-  const panel = element('section', 'panel map');
-  panel.append(element('h3', '', 'Network'));
-  const width = 900, height = 460;
-  const devices = state.status?.world?.devices ?? [];
-  const links = Object.fromEntries((state.trust?.nodes ?? []).map(n => [n.node_id, n.link]));
-  const {hub, spots} = mapLayout(devices, state.status?.coordinator?.pc, width, height);
-  const plot = svg('svg', {viewBox: `0 0 ${width} ${height}`, class: 'netmap'});
-  const place = (spot, label, sub, ok, color) => {
-    const g = svg('g', {class: `pc ${ok ? 'up' : 'down'}`, transform: `translate(${spot.x.toFixed(1)} ${spot.y.toFixed(1)})`});
-    g.append(svg('circle', {r: 30, class: 'halo'}), svg('circle', {r: 22, class: 'disc', stroke: color}));
-    const name = svg('text', {y: 50, class: 'name'}); name.textContent = label;
-    const detail = svg('text', {y: 68, class: 'detail'}); detail.textContent = sub;
-    g.append(name, detail);
-    return g;
-  };
-  for (const spot of spots) {
-    const link = links[spot.device.node_id];
-    const grade = spot.device.connected ? (link?.grade ?? 'unknown') : 'down';
-    plot.append(svg('line', {x1: hub.x, y1: hub.y, x2: spot.x, y2: spot.y, class: `wire ${grade}`}));
-    const mid = svg('text', {x: ((hub.x + spot.x) / 2 + 14).toFixed(1), y: ((hub.y + spot.y) / 2 + 4).toFixed(1), class: 'wire-label'});
-    mid.textContent = !spot.device.connected ? 'offline' : link ? linkText(link) : 'link not measured';
-    plot.append(mid);
+function modelsPage() {
+  const page = element('section', 'list');
+  const groups = modelsByNode(state.status);
+  if (!groups.length) page.append(element('p', 'dim', 'No eef node advertises a model. Models are chosen on each PC (eefn models).'));
+  for (const group of groups) {
+    page.append(element('h3', '', group.name));
+    for (const m of group.models) {
+      const row = element('div', 'row model-row');
+      row.append(element('span', 'title mono', m.id), element('span', `status ${m.status}`, m.status),
+        element('span', 'dim', `${m.backend} · ${m.inputs.join(' + ') || 'text'} in`), element('code', 'try', `eef models run ${m.id} "hello"`));
+      page.append(row);
+    }
   }
-  plot.append(place(hub, hub.device?.name ?? state.status?.coordinator?.pc ?? 'coordinator', 'coordinator', true, '#ffffff'));
-  for (const spot of spots) {
-    const d = spot.device;
-    plot.append(place(spot, d.name || d.node_id, d.connected ? `${percent(d.telemetry?.cpu) ?? '—'}% CPU` : 'offline', d.connected, colorOf(d.node_id)));
-  }
-  panel.append(plot, element('p', 'muted small', 'Lines show the coordinator\'s pings to each eef node: green good, amber degraded, red bad, grey not measured. Positions are arranged automatically.'));
-  page.append(panel);
+  page.append(element('p', 'dim small note', 'Running a model is an ordinary job graph: eef models run sends one prompt and prints the answer. Ollama loads a model on first use. Chat lives in eve.'));
   return page;
 }
 
 function notificationsPage() {
-  const page = element('div', 'page two');
-  const send = element('section', 'panel');
-  send.append(element('h3', '', 'Send a test notice'));
+  const page = element('section', 'split');
   const form = element('form', 'form');
+  form.append(element('h3', '', 'send a test notice'));
   const node = element('select');
   for (const d of (state.status?.world?.devices ?? []).filter(d => d.connected)) {
     const option = element('option', '', d.name || d.node_id);
@@ -497,14 +568,14 @@ function notificationsPage() {
   title.maxLength = 120;
   const body = element('textarea');
   body.rows = 3;
-  body.placeholder = 'Optional text';
-  const button = element('button', 'primary', 'Send');
-  button.type = 'submit';
-  for (const [label, input] of [['PC', node], ['Title', title], ['Text', body]]) {
+  body.placeholder = 'optional text';
+  for (const [label, input] of [['pc', node], ['title', title], ['text', body]]) {
     const field = element('label', '', label);
     field.append(input);
     form.append(field);
   }
+  const button = element('button', 'go', 'Send');
+  button.type = 'submit';
   form.append(button);
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -517,156 +588,141 @@ function notificationsPage() {
         depends_on: [], repeat_safe: false, max_attempts: 1, continuous: null, yield_to_user: true, alternates: []}]};
       await graphCommand({operation: 'propose', graph, spec});
       await graphCommand({operation: 'approve', graph});
-      toast('Sent. It shows on that PC\'s screen.', 'ok');
+      toast('Sent. It shows on that PC.');
       refresh();
     } catch (error) { toast(error.message, 'bad'); }
     button.disabled = false;
   });
-  send.append(form);
-  const log = element('section', 'panel');
-  log.append(element('h3', '', 'Sent from this coordinator'));
+  const log = element('div', 'list');
+  log.append(element('h3', '', 'sent from this coordinator'));
   const items = noticeLog(state.graphs, names());
-  if (!items.length) log.append(element('p', 'muted', 'Nothing sent yet.'));
+  if (!items.length) log.append(element('p', 'dim', 'Nothing sent yet.'));
   for (const item of items.slice(0, 30)) {
-    const line = element('div', 'listrow');
-    line.append(element('span', '', item.title), element('span', 'muted', `${item.node} · ${ago(item.ms, Date.now()) ?? ''}`), statusPill(item.status));
-    log.append(line);
+    const row = element('div', 'row');
+    row.append(element('span', 'title', item.title), element('span', `status ${item.status}`, item.status),
+      element('span', 'dim', item.node), num(ago(item.ms, Date.now()) ?? ''));
+    log.append(row);
   }
-  page.append(send, log);
+  page.append(form, log);
   return page;
 }
 
 function modulesPage() {
-  const page = element('div', 'page two');
-  const ui = element('section', 'panel');
-  ui.append(element('h3', '', 'Dashboards'));
+  const page = element('section', 'list');
+  page.append(element('h3', '', 'dashboards on this coordinator'));
   for (const d of state.ui?.dashboards ?? []) {
-    const line = element('div', 'listrow');
-    line.append(element('span', '', `${d.id} ${d.version}`), element('span', 'muted', d.description ?? ''));
-    if (d.id === state.ui.active) line.append(element('span', 'pill succeeded', 'open'));
-    else {
-      const use = element('button', '', 'Use');
-      use.addEventListener('click', () => toast(`Switch with: eef ui use ${d.id}`));
-      line.append(use);
-    }
-    ui.append(line);
+    const row = element('div', 'row');
+    row.append(element('span', 'title mono', `${d.id} ${d.version}`), element('span', 'dim', d.description ?? ''),
+      element('span', 'status', d.id === state.ui.active ? 'open' : `eef ui use ${d.id}`));
+    page.append(row);
   }
-  ui.append(element('p', 'muted small', 'Switch or remove dashboards with eef ui use|remove. The built-in page is always at /app/recovery.'));
-  const node = element('section', 'panel');
-  node.append(element('h3', '', 'On each eef node'));
-  node.append(element('p', 'muted', 'Python, media and input are modules on each eef node. They are installed and switched on that PC (eefn modules list|install|enable), never from here.'));
+  page.append(element('p', 'dim small note', 'Remove one with eef ui remove. The built-in page is always at /app/recovery.'));
+  page.append(element('h3', '', 'on each eef node'));
   for (const d of state.status?.world?.devices ?? []) {
-    const caps = d.capabilities ?? [];
-    const line = element('div', 'listrow');
-    line.append(element('span', '', d.name), element('span', 'muted', caps.filter(c => !c.startsWith('pipeline.')).join(', ')));
-    node.append(line);
+    const row = element('div', 'row');
+    row.append(element('span', 'title', d.name), element('span', 'dim', (d.capabilities ?? []).filter(c => !c.startsWith('pipeline.')).join(' · ')));
+    page.append(row);
   }
-  page.append(ui, node);
+  page.append(element('p', 'dim small note', 'Python, media and input modules are installed and switched on each PC (eefn modules), never from here.'));
   return page;
 }
 
 function settingsPage() {
-  const page = element('div', 'page two');
-  const panel = element('section', 'panel');
-  panel.append(element('h3', '', 'Notifications on an eef node'));
+  const page = element('section', 'split');
+  const left = element('div', 'form');
+  left.append(element('h3', '', 'notices on an eef node'));
   const node = element('select');
   for (const d of (state.status?.world?.devices ?? []).filter(d => d.connected)) {
     const option = element('option', '', d.name || d.node_id);
     option.value = d.node_id;
     node.append(option);
   }
-  const form = element('form', 'form');
-  const out = element('div');
+  const pick = element('label', '', 'pc');
+  pick.append(node);
+  const out = element('div', 'form');
+  left.append(pick, out);
   const load = async () => {
-    out.replaceChildren(element('p', 'muted', 'Reading…'));
+    out.replaceChildren(element('p', 'dim', 'reading…'));
     try {
       const reply = await post('/api/commands/node/notification-settings', {schema_version: 1, node_id: node.value, command: {show: {}}});
-      const s = reply.data?.settings ?? {};
+      const s = reply.data?.settings ?? reply.settings ?? {};
       const sound = element('input'); sound.type = 'checkbox'; sound.checked = s.sound_enabled !== false;
       const volume = element('input'); volume.type = 'range'; volume.min = 0; volume.max = 200; volume.step = 5; volume.value = s.sound_volume_percent ?? 100;
-      const shown = element('span', 'muted', `${volume.value}%`);
+      const shown = num(`${volume.value}%`);
       volume.addEventListener('input', () => { shown.textContent = `${volume.value}%`; });
       const opacity = element('input'); opacity.type = 'range'; opacity.min = 0; opacity.max = 1; opacity.step = 0.02; opacity.value = s.box_opacity ?? 0.28;
       const anchor = element('select');
       for (const value of ['bottom-centre', 'centre', 'top-centre']) {
         const option = element('option', '', value.replace('-', ' ')); option.value = value; option.selected = s.anchor === value; anchor.append(option);
       }
-      const save = element('button', 'primary', 'Save on that PC');
+      const save = element('button', 'go', 'Save on that PC');
       save.type = 'button';
       save.addEventListener('click', async () => {
         try {
           await post('/api/commands/node/notification-settings', {schema_version: 1, node_id: node.value, command: {set: {
             anchor: anchor.value, box_opacity: String(opacity.value), sound_volume: Number(volume.value),
             no_sound: !sound.checked, default_sound: sound.checked && s.sound_enabled === false}}});
-          toast('Saved on that PC.', 'ok');
+          toast('Saved on that PC.');
         } catch (error) { toast(error.message, 'bad'); }
       });
-      const fields = [['Sound', sound], ['Volume', volume, shown], ['Box opacity', opacity], ['Position', anchor]];
+      const fields = [['sound', sound], ['volume', volume, shown], ['box opacity', opacity], ['position', anchor]];
       out.replaceChildren(...fields.map(([label, input, extra]) => { const f = element('label', 'inline', label); f.append(input); if (extra) f.append(extra); return f; }), save,
-        element('p', 'muted small', 'A change applies only where that PC allows remote settings. The person at that PC can always change them there.'));
-    } catch (error) { out.replaceChildren(element('p', 'muted', error.message)); }
+        element('p', 'dim small', 'Applies only where that PC allows remote settings. The person at that PC can always change them there.'));
+    } catch (error) { out.replaceChildren(element('p', 'dim', error.message)); }
   };
   node.addEventListener('change', load);
-  const pick = element('label', 'inline', 'PC');
-  pick.append(node);
-  form.append(pick);
-  panel.append(form, out);
-  const about = element('section', 'panel');
-  about.append(element('h3', '', 'This coordinator'));
+  const right = element('div', 'list');
+  right.append(element('h3', '', 'this coordinator'));
   const c = state.status?.coordinator ?? {};
-  about.append(rows([['PC', c.pc ?? '—'], ['ID', c.id ?? '—'], ['Version', state.status?.version ?? '—'], ['Runtime', state.status?.runtime_id ?? '—']]),
-    element('p', 'muted small', 'Everything on these pages comes from the public API, the same one eef and scripts use.'));
-  page.append(panel, about);
+  const coord = coordinatorCard(state.status ?? {}, state.link, Date.now());
+  for (const [label, value] of coord.rows) right.append(line(label.toLowerCase(), value));
+  right.append(line('runtime', state.status?.runtime_id ?? '—'), line('pc', c.pc ?? '—'));
+  page.append(left, right);
   setTimeout(load, 0);
   return page;
 }
 
-const PAGES = {overview: ['Overview', overviewPage], nodes: ['eef nodes', nodesPage], jobs: ['Jobs', jobsPage],
-  network: ['Network', networkPage], notifications: ['Notifications', notificationsPage],
-  modules: ['Modules', modulesPage], settings: ['Settings', settingsPage]};
+const PAGES = {network: ['network', networkPage], nodes: ['eef nodes', nodesPage], jobs: ['jobs', jobsPage],
+  models: ['models', modelsPage], notifications: ['notices', notificationsPage],
+  modules: ['modules', modulesPage], settings: ['settings', settingsPage]};
 
-function go(page) {
-  location.hash = page;
-}
-
-// Pages with forms are not rebuilt on every refresh, so typing is never lost.
-const LIVE = new Set(['overview', 'nodes', 'jobs', 'network']);
+// Pages with forms are built once (again when the first data arrives), so
+// typing is never lost; the others follow every refresh.
+const LIVE = new Set(['network', 'nodes', 'jobs', 'models', 'modules']);
 let builtPage = null, builtWithData = false;
 function render(force = true) {
-  const page = PAGES[state.page] ? state.page : 'overview';
+  const page = PAGES[state.page] ? state.page : 'network';
   for (const link of document.querySelectorAll('nav a')) link.classList.toggle('on', link.dataset.page === page);
-  $('title').textContent = PAGES[page][0];
-  $('role').textContent = state.status ? roleText(state.status) : 'Connecting…';
-  // Pages with forms are built once, but again when the first data arrives.
-  if (!force && builtPage === page && !LIVE.has(page) && builtWithData) return;
+  $('role').textContent = state.status ? roleText(state.status) : 'connecting…';
+  if (!force && builtPage === page && !LIVE.has(page) && builtWithData) { if (state.panel) renderPanel(); return; }
   builtWithData = Boolean(state.status);
   const view = PAGES[page][1]();
   if (builtPage !== page) view.classList.add('enter');
   builtPage = page;
   $('view').replaceChildren(view);
+  if (state.panel) renderPanel();
 }
 
 // ---- refresh -----------------------------------------------------------
-const REFRESH_LIVE_MS = 2000;
+const REFRESH_MS = 2000;
 let timer = null, tick = 0;
 async function refresh() {
   try {
-    const wantSlow = tick % 3 === 0;
+    const slow = tick % 3 === 0;
     tick += 1;
     const [status, trust, graphs, ui] = await Promise.all([
       get('/api/status'), get('/api/commands/nodes'),
-      wantSlow ? get('/api/commands/graphs') : null, wantSlow ? get('/api/commands/ui') : null,
+      slow ? get('/api/commands/graphs') : null, slow ? get('/api/commands/ui') : null,
     ]);
     state.status = status;
     state.trust = trust;
     if (graphs) state.graphs = graphs.graphs ?? [];
     if (ui) state.ui = ui;
     remember(state.history, status, Date.now());
-    try { sessionStorage.setItem('eef.history', JSON.stringify(state.history)); } catch {}
     state.link = {last_ok_ms: Date.now(), failures: 0, since_ms: null};
     $('conn').className = 'conn ok';
     $('conn').textContent = 'live';
-  } catch (error) {
+  } catch {
     state.link.failures += 1;
     state.link.since_ms ??= Date.now();
     $('conn').className = 'conn bad';
@@ -676,11 +732,11 @@ async function refresh() {
 }
 function schedule() {
   clearTimeout(timer);
-  if (document.visibilityState === 'visible') refresh().finally(() => { timer = setTimeout(schedule, REFRESH_LIVE_MS); });
+  if (document.visibilityState === 'visible') refresh().finally(() => { timer = setTimeout(schedule, REFRESH_MS); });
 }
 
 function start() {
-  $('brand').prepend(logo(46));
+  $('brand').prepend(logo(54));
   const nav = $('nav');
   for (const [id, [label]] of Object.entries(PAGES)) {
     const a = element('a', '', label);
@@ -688,10 +744,9 @@ function start() {
     a.dataset.page = id;
     nav.append(a);
   }
-  state.readOnly = document.documentElement.dataset.preview === 'read-only';
-  try { state.history = JSON.parse(sessionStorage.getItem('eef.history')) ?? {}; } catch { state.history = {}; }
-  const route = () => { state.page = location.hash.slice(1) || 'overview'; render(true); };
+  const route = () => { state.page = location.hash.slice(1) || 'network'; render(true); };
   addEventListener('hashchange', route);
+  addEventListener('keydown', e => { if (e.key === 'Escape' && state.panel) { state.panel = null; renderPanel(); } });
   route();
   document.addEventListener('visibilitychange', schedule);
   schedule();

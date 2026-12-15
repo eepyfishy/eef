@@ -8,18 +8,15 @@
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<aside>
-  <div id="brand" class="brand"><span>eef</span></div>
+<header>
+  <a id="brand" class="brand" href="#network"><span>eef</span></a>
   <nav id="nav" aria-label="Pages"></nav>
-  <p class="side-foot"><span id="conn" class="conn">connecting</span><a href="/app/recovery">built-in page</a></p>
-</aside>
-<main>
-  <header>
-    <h1 id="title">Overview</h1>
-    <p id="role" class="muted">Connecting…</p>
-  </header>
-  <div id="view"></div>
-</main>
+  <span id="conn" class="conn">connecting</span>
+</header>
+<p id="role" class="role">connecting…</p>
+<main id="view"></main>
+<aside id="panel" class="panel" aria-live="polite"></aside>
+<footer><a href="/app/recovery">built-in page</a></footer>
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 </body>
 </html>

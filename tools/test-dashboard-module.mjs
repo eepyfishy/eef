@@ -33,8 +33,8 @@ for (const [, path] of js.matchAll(/get\('([^']+)'\)/g)) {
 // View functions.
 const block = js.slice(js.indexOf('// view:begin'), js.indexOf('// view:end'));
 assert(block.length > 200, 'view markers are missing');
-const {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout} = new Function(
-  `${block};return {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout};`)();
+const {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode} = new Function(
+  `${block};return {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode};`)();
 const now = 1_000_000;
 const status = {version: '0.5.0', coordinator: {id: 'eef-pc', connected_nodes: 1}, world: {devices: [
   {node_id: 'b', name: 'Laptop', connected: true, last_seen_ms: now - 2000,
@@ -100,5 +100,22 @@ assert.deepEqual(lanes.lanes.map(l => [l.name, l.parts.map(p => `${p.part_id}@${
 assert.deepEqual(noticeLog(graphs, {b: 'Laptop'}), [{id: 'notice-5', node: 'Laptop', title: 'Hi', status: 'succeeded', ms: 5}]);
 const map = mapLayout([{node_id: 'h', name: 'Hub'}, {node_id: 'x', name: 'X'}], 'Hub', 200, 100);
 assert.equal(map.hub.device.node_id, 'h');
-assert.deepEqual(map.spots.map(s => [s.device.node_id, Math.round(s.x), Math.round(s.y)]), [['x', 100, 14]]);
+assert.deepEqual([Math.round(map.hub.x), ...map.spots.map(s => [s.device.node_id, Math.round(s.x), Math.round(s.y)])], [70, ['x', 130, 50]]);
+const three = mapLayout([{node_id: 'h', name: 'Hub'}, {node_id: 'x'}, {node_id: 'y'}], 'Hub', 200, 100);
+assert.deepEqual(three.spots.map(s => [Math.round(s.x), Math.round(s.y)]), [[160, 50], [40, 50]]);
+// Coordinator history, busy limits and models.
+assert.deepEqual(historySeries([[1, 10, 20, null], [2, 11, null, 5], 'x'], 1), [[1, 10], [2, 11]]);
+assert.deepEqual(historySeries([[1, 10, 20, null]], 3), []);
+assert.deepEqual(historySeries(undefined, 1), []);
+const usage = usageRows({cpu_percent: 85.4, ram_percent: null, gpu_percent: 3, vram_mb: 512,
+  limits: {cpu_percent: 80, ram_percent: 90, gpu_percent: 0, vram_mb: 4096}});
+assert.deepEqual(usage.map(r => r[1]), ['85%', '—', '3%', '512 MiB']);
+assert.equal(usage[0][2] >= usage[0][3], true, 'cpu is over its limit');
+assert.equal(usage[2][3], null, 'a limit of 0 is off');
+assert.deepEqual(usageRows(undefined), []);
+const models = modelsByNode({world: {devices: [{node_id: 'g', name: 'Gigabyte'}]},
+  models: [{node_id: 'g', model_id: 'gemma4:latest', backend: 'ollama', status: 'unloaded',
+    model_metadata: {input_modalities: ['text', 'image'], capabilities: ['llm.infer']}}]});
+assert.deepEqual(models, [{node_id: 'g', name: 'Gigabyte', models: [{id: 'gemma4:latest', backend: 'ollama', status: 'unloaded',
+  inputs: ['text', 'image'], capabilities: ['llm.infer']}]}]);
 console.log(`Default dashboard module passed: ${total} bytes, CSP-safe, public routes only, view functions`);
