@@ -8,28 +8,18 @@
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<header>
-  <h1>eef</h1>
-  <p id="role" class="muted">Connecting…</p>
-  <p id="state" class="state" role="status" aria-live="polite"></p>
-</header>
+<aside>
+  <div id="brand" class="brand"><span>eef</span></div>
+  <nav id="nav" aria-label="Pages"></nav>
+  <p class="side-foot"><span id="conn" class="conn">connecting</span><a href="/app/recovery">built-in page</a></p>
+</aside>
 <main>
-  <section aria-labelledby="coordinator-title">
-    <h2 id="coordinator-title">Coordinator</h2>
-    <div id="coordinator" class="cards"></div>
-  </section>
-  <section aria-labelledby="nodes-title">
-    <h2 id="nodes-title">eef nodes</h2>
-    <div id="nodes" class="cards"></div>
-  </section>
-  <section aria-labelledby="ui-title">
-    <h2 id="ui-title">Dashboards</h2>
-    <p id="dashboards" class="muted"></p>
-  </section>
+  <header>
+    <h1 id="title">Overview</h1>
+    <p id="role" class="muted">Connecting…</p>
+  </header>
+  <div id="view"></div>
 </main>
-<footer class="muted">
-  Everything here comes from the public API; the same is available with
-  <code>eef nodes show</code>. Built-in page: <a href="/app/recovery">/app/recovery</a>.
-</footer>
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 </body>
 </html>

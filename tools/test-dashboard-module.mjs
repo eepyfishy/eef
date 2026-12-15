@@ -18,7 +18,8 @@ const text = name => readFileSync(new URL(name, dir), 'utf8');
 const html = text('index.html'), js = text('app.js'), css = text('app.css');
 // The CSP allows only its own files and this coordinator.
 for (const [name, body] of [['index.html', html], ['app.js', js], ['app.css', css]]) {
-  assert(!/https?:\/\//.test(body), `${name} must not reach another host`);
+  // The SVG namespace is a name, not an address; nothing else may look like one.
+  assert(!/https?:\/\//.test(body.replaceAll("'http://www.w3.org/2000/svg'", '')), `${name} must not reach another host`);
 }
 assert(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), 'no inline scripts');
 assert(!/\son[a-z]+=/i.test(html), 'no inline event handlers');
@@ -32,7 +33,8 @@ for (const [, path] of js.matchAll(/get\('([^']+)'\)/g)) {
 // View functions.
 const block = js.slice(js.indexOf('// view:begin'), js.indexOf('// view:end'));
 assert(block.length > 200, 'view markers are missing');
-const {nodeCards, roleText, coordinatorCard} = new Function(`${block};return {nodeCards, roleText, coordinatorCard};`)();
+const {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout} = new Function(
+  `${block};return {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout};`)();
 const now = 1_000_000;
 const status = {version: '0.5.0', coordinator: {id: 'eef-pc', connected_nodes: 1}, world: {devices: [
   {node_id: 'b', name: 'Laptop', connected: true, last_seen_ms: now - 2000,
@@ -76,4 +78,27 @@ assert.equal(downRows.Unreachable, '3 tries since 15s ago');
 assert.equal(downRows['Last answer'], '30s ago');
 const none = coordinatorCard({}, {last_ok_ms: null, failures: 1, since_ms: now}, now);
 assert.equal(Object.fromEntries(none.rows.map(([k, v]) => [k, v]))['Standby coordinator'], 'none');
+// History, charts, tiles, graph lanes, notices and the map layout.
+const history = remember({}, status, now);
+assert.deepEqual(history, {b: {cpu: [[now, 37]], ram: [[now, 75]]}}, 'offline PCs add no samples');
+remember(history, status, now + 2000);
+assert.equal(history.b.cpu.length, 2);
+assert.equal(linePath(history.b.cpu, 100, 50, now + 2000, 4000), 'M50.0 31.5 L100.0 31.5');
+assert.equal(linePath([], 100, 50, now, 1000), '');
+const graphs = [
+  {graph_id: 'two-pc', status: 'running', parts: [
+    {part_id: 'a', node_id: 'b', placed_on: 'b', status: 'succeeded', depends_on: []},
+    {part_id: 'c', node_id: 'b', placed_on: 'a', status: 'running', depends_on: ['a']},
+    {part_id: 'd', node_id: 'b', status: 'waiting', depends_on: ['a', 'c']}]},
+  {graph_id: 'notice-5', status: 'succeeded', created_ms: 5, parts: [{part_id: 'notice', node_id: 'b', params: {title: 'Hi'}}]},
+];
+assert.deepEqual(overviewTiles(status, graphs).map(t => t[1]), ['1', '37%', '6.0 GB', '1']);
+const lanes = graphLanes(graphs[0], {a: 'Desktop', b: 'Laptop'});
+assert.equal(lanes.columns, 3);
+assert.deepEqual(lanes.lanes.map(l => [l.name, l.parts.map(p => `${p.part_id}@${p.column}`)]),
+  [['Desktop', ['c@1']], ['Laptop', ['a@0', 'd@2']]]);
+assert.deepEqual(noticeLog(graphs, {b: 'Laptop'}), [{id: 'notice-5', node: 'Laptop', title: 'Hi', status: 'succeeded', ms: 5}]);
+const map = mapLayout([{node_id: 'h', name: 'Hub'}, {node_id: 'x', name: 'X'}], 'Hub', 200, 100);
+assert.equal(map.hub.device.node_id, 'h');
+assert.deepEqual(map.spots.map(s => [s.device.node_id, Math.round(s.x), Math.round(s.y)]), [['x', 100, 14]]);
 console.log(`Default dashboard module passed: ${total} bytes, CSP-safe, public routes only, view functions`);
