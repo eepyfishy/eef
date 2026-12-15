@@ -74,6 +74,7 @@ pub mod model_setup;
 pub mod model_state;
 pub mod model_verification;
 pub mod modules;
+pub mod notifications;
 pub mod network;
 mod network_interpretation;
 pub mod package_health;

@@ -1,0 +1,945 @@
+//! Notifications on this PC (docs/NOTIFICATIONS.md). eefn keeps the notices
+//! meant for this PC's screen and hands them to a renderer, by default the eef
+//! tray's overlay, which asks for them over the local API. Nothing here draws,
+//! plays a sound or looks at the screen. Notices and settings stay in two files
+//! beside the eef node's config; every change goes through `execute`.
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+const SCHEMA: u32 = 1;
+const MAX_KEPT: usize = 200;
+const MAX_TITLE: usize = 200;
+const MAX_BODY: usize = 4000;
+const MAX_REPLY: usize = 2000;
+/// A notice handed to a renderer that never said it was shown is offered
+/// again after this long (the renderer stopped or was replaced).
+const SHOWING_LEASE_MS: u64 = 10 * 60 * 1000;
+/// At most this many notices go to a renderer at once.
+const MAX_DELIVERED: usize = 10;
+
+/// One process changes the files at a time; another process (the command
+/// line while eefn is stopped) holds the eef node's instance lock instead.
+static LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Debug, PartialEq, Eq, clap::Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    /// Show a notice on this PC's screen.
+    Send {
+        #[arg(long)]
+        title: String,
+        /// Longer text, shown in pages like subtitles. `@file` reads a UTF-8 file.
+        #[arg(long)]
+        body: Option<String>,
+        /// Keep reminding until the owner responds (`eefn notify respond`).
+        #[arg(long)]
+        needs_response: bool,
+        /// Seconds between reminders, 180 to 300 (default from the settings).
+        #[arg(long)]
+        remind_every: Option<u64>,
+        /// Reminders before the notice expires, 0 to 10 (default from the settings).
+        #[arg(long)]
+        max_reminders: Option<u32>,
+        /// `default` plays this PC's sound setting, `none` plays nothing.
+        #[arg(long, value_enum)]
+        sound: Option<Sound>,
+    },
+    /// List the notices kept on this PC, newest first.
+    List {},
+    /// Show one notice.
+    Show { id: String },
+    /// Answer or acknowledge a notice; stops its reminders.
+    Respond {
+        id: String,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        choice: Option<String>,
+    },
+    /// Show or change how notices are shown on this PC.
+    Settings {
+        #[command(subcommand)]
+        command: SettingsAction,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, clap::Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SettingsAction {
+    Show {},
+    Set {
+        /// Turn notices off (kept and listed, never shown) or back on.
+        #[arg(long)]
+        enabled: Option<bool>,
+        #[arg(long, value_enum)]
+        anchor: Option<Anchor>,
+        /// Opacity of the box behind the text, 0 to 1.
+        #[arg(long)]
+        box_opacity: Option<String>,
+        /// Reading speed for paging long text, 100 to 600 words a minute.
+        #[arg(long)]
+        hold_wpm: Option<u32>,
+        /// Widest text, 20 to 90 percent of the screen width.
+        #[arg(long)]
+        max_width_percent: Option<u32>,
+        /// A .wav file on this PC, played in place (never copied or changed).
+        #[arg(long)]
+        sound: Option<PathBuf>,
+        /// Play no sound.
+        #[arg(long)]
+        no_sound: bool,
+        /// Play the built-in sound again (clears --sound and --no-sound).
+        #[arg(long)]
+        default_sound: bool,
+        /// A quiet-hours window such as "mon-fri 23:00-07:30"; repeat for more.
+        /// Replaces the windows saved before.
+        #[arg(long)]
+        quiet: Vec<String>,
+        /// Remove all quiet hours.
+        #[arg(long)]
+        no_quiet: bool,
+        #[arg(long)]
+        remind_every: Option<u64>,
+        #[arg(long)]
+        max_reminders: Option<u32>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Sound {
+    #[default]
+    Default,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum Anchor {
+    #[default]
+    BottomCentre,
+    Centre,
+    TopCentre,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Waiting for a renderer.
+    Queued,
+    /// Handed to a renderer.
+    Showing,
+    /// Shown; nothing more to do.
+    Shown,
+    /// Shown, needs a response; a reminder follows.
+    Waiting,
+    Answered,
+    /// No response after every reminder.
+    Expired,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+    pub at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Notice {
+    pub id: String,
+    pub created_ms: u64,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    /// Who sent it, set by eef from the caller, never from the request.
+    pub sender: String,
+    pub needs_response: bool,
+    pub remind_every_s: u64,
+    pub max_reminders: u32,
+    pub sound: Sound,
+    pub state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_ms: Option<u64>,
+    #[serde(default)]
+    pub reminders_sent: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_reminder_ms: Option<u64>,
+    /// Held because quiet hours were on when it was due.
+    #[serde(default)]
+    pub held: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<Reply>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Store {
+    schema_version: u32,
+    notices: Vec<Notice>,
+}
+
+/// A quiet-hours window on some weekdays, local time. An end before the start
+/// runs past midnight into the next day.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Quiet {
+    /// 0 = Monday ... 6 = Sunday.
+    pub days: Vec<u8>,
+    pub start: String,
+    pub end: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub schema_version: u32,
+    pub enabled: bool,
+    pub anchor: Anchor,
+    pub box_opacity: f64,
+    pub hold_wpm: u32,
+    pub max_width_percent: u32,
+    pub sound_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_path: Option<PathBuf>,
+    /// Off by default: eef sets no quiet hours on the owner's behalf.
+    #[serde(default)]
+    pub quiet_hours: Vec<Quiet>,
+    pub remind_every_s: u64,
+    pub max_reminders: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA,
+            enabled: true,
+            anchor: Anchor::BottomCentre,
+            box_opacity: 0.28,
+            hold_wpm: 250,
+            max_width_percent: 45,
+            sound_enabled: true,
+            sound_path: None,
+            quiet_hours: vec![],
+            remind_every_s: 240,
+            max_reminders: 3,
+        }
+    }
+}
+
+impl Settings {
+    fn validate(&self) -> Result<()> {
+        if self.schema_version != SCHEMA {
+            bail!("notification settings version is not supported")
+        }
+        if !(0.0..=1.0).contains(&self.box_opacity) {
+            bail!("box_opacity must be between 0 and 1")
+        }
+        if !(100..=600).contains(&self.hold_wpm) {
+            bail!("hold_wpm must be between 100 and 600")
+        }
+        if !(20..=90).contains(&self.max_width_percent) {
+            bail!("max_width_percent must be between 20 and 90")
+        }
+        check_reminders(self.remind_every_s, self.max_reminders)?;
+        if self.quiet_hours.len() > 14 {
+            bail!("at most 14 quiet-hours windows")
+        }
+        for window in &self.quiet_hours {
+            if window.days.is_empty() || window.days.iter().any(|day| *day > 6) {
+                bail!("quiet hours need weekdays 0 (Monday) to 6 (Sunday)")
+            }
+            if minutes(&window.start).is_none() || minutes(&window.end).is_none() {
+                bail!("quiet hours are written HH:MM")
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether quiet hours are on at this local weekday (0 = Monday) and minute.
+    pub fn quiet_at(&self, weekday: u8, minute: u32) -> bool {
+        self.quiet_hours.iter().any(|window| {
+            let (Some(start), Some(end)) = (minutes(&window.start), minutes(&window.end)) else {
+                return false;
+            };
+            let on = |day: u8| window.days.contains(&day);
+            if start <= end {
+                on(weekday) && (start..end).contains(&minute)
+            } else {
+                (on(weekday) && minute >= start) || (on((weekday + 6) % 7) && minute < end)
+            }
+        })
+    }
+}
+
+fn check_reminders(every: u64, count: u32) -> Result<()> {
+    if !(180..=300).contains(&every) {
+        bail!("reminders are 180 to 300 seconds apart")
+    }
+    if count > 10 {
+        bail!("at most 10 reminders")
+    }
+    Ok(())
+}
+
+fn minutes(text: &str) -> Option<u32> {
+    let (hours, mins) = text.split_once(':')?;
+    let (hours, mins) = (hours.parse::<u32>().ok()?, mins.parse::<u32>().ok()?);
+    (hours < 24 && mins < 60 && text.len() == 5).then_some(hours * 60 + mins)
+}
+
+/// "mon-fri 23:00-07:30", "sat,sun 01:00-10:00" or "wed 12:00-13:00".
+pub fn parse_quiet(text: &str) -> Result<Quiet> {
+    const NAMES: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    let day = |name: &str| {
+        NAMES
+            .iter()
+            .position(|known| known.eq_ignore_ascii_case(name.trim()))
+            .map(|index| index as u8)
+    };
+    let (days, times) = text
+        .trim()
+        .split_once(' ')
+        .context("write quiet hours like \"mon-fri 23:00-07:30\"")?;
+    let mut list = vec![];
+    for part in days.split(',') {
+        match part.split_once('-') {
+            Some((from, to)) => {
+                let (from, to) = (day(from), day(to));
+                let (Some(from), Some(to)) = (from, to) else {
+                    bail!("unknown weekday in {part}")
+                };
+                let mut current = from;
+                loop {
+                    list.push(current);
+                    if current == to {
+                        break;
+                    }
+                    current = (current + 1) % 7;
+                }
+            }
+            None => list.push(day(part).with_context(|| format!("unknown weekday {part}"))?),
+        }
+    }
+    let (start, end) = times
+        .trim()
+        .split_once('-')
+        .context("quiet hours need a start and an end")?;
+    list.sort_unstable();
+    list.dedup();
+    let window = Quiet {
+        days: list,
+        start: start.trim().into(),
+        end: end.trim().into(),
+    };
+    if minutes(&window.start).is_none() || minutes(&window.end).is_none() {
+        bail!("quiet hours are written HH:MM")
+    }
+    Ok(window)
+}
+
+/// Local weekday (0 = Monday) and minute of the day on this PC.
+pub fn local_now() -> (u8, u32) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::SYSTEMTIME;
+        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+        // SAFETY: SYSTEMTIME is plain data that GetLocalTime fills in.
+        let mut time: SYSTEMTIME = unsafe { std::mem::zeroed() };
+        unsafe { GetLocalTime(&mut time) };
+        (
+            ((time.wDayOfWeek + 6) % 7) as u8,
+            u32::from(time.wHour) * 60 + u32::from(time.wMinute),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        // Without a local-time source here, other systems use UTC.
+        let now = time::OffsetDateTime::now_utc();
+        (
+            now.weekday().number_days_from_monday(),
+            u32::from(now.hour()) * 60 + u32::from(now.minute()),
+        )
+    }
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+fn store_path(config: &Path) -> PathBuf {
+    config.with_file_name("notifications.json")
+}
+fn settings_path(config: &Path) -> PathBuf {
+    config.with_file_name("notification-settings.json")
+}
+
+fn load_store(config: &Path) -> Result<Store> {
+    let bytes = match std::fs::read(store_path(config)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Store {
+                schema_version: SCHEMA,
+                notices: vec![],
+            });
+        }
+        Err(error) => return Err(error).context("notices could not be read"),
+    };
+    let store: Store = serde_json::from_slice(&bytes).context("notices are not in a known shape")?;
+    if store.schema_version != SCHEMA {
+        bail!("notices were saved by a newer eef node; kept unchanged")
+    }
+    Ok(store)
+}
+
+fn save_store(config: &Path, store: &mut Store) -> Result<()> {
+    // Keep the newest; drop the oldest finished notices first.
+    while store.notices.len() > MAX_KEPT {
+        let finished = store
+            .notices
+            .iter()
+            .position(|n| matches!(n.state, State::Shown | State::Answered | State::Expired));
+        store.notices.remove(finished.unwrap_or(0));
+    }
+    crate::setup::write_json(&store_path(config), &serde_json::to_value(&*store)?)
+}
+
+pub fn load_settings(config: &Path) -> Result<Settings> {
+    match std::fs::read(settings_path(config)) {
+        Ok(bytes) => {
+            let settings: Settings = serde_json::from_slice(&bytes)
+                .context("notification settings are not in a known shape")?;
+            settings.validate()?;
+            Ok(settings)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(error) => Err(error).context("notification settings could not be read"),
+    }
+}
+
+fn report(kind: &str, changed: bool, extra: serde_json::Value) -> serde_json::Value {
+    let mut value = serde_json::json!({"schema_version":1,"report_type":kind,"success":true,"applied":changed});
+    if let (Some(target), serde_json::Value::Object(extra)) = (value.as_object_mut(), extra) {
+        target.extend(extra);
+    }
+    value
+}
+
+fn text(value: &str, limit: usize, what: &str) -> Result<String> {
+    let value = value.trim();
+    if value.chars().count() > limit {
+        bail!("{what} is longer than {limit} characters")
+    }
+    if value.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+        bail!("{what} holds control characters")
+    }
+    Ok(value.to_owned())
+}
+
+/// Carry out one action. `sender` names the caller (`local` for this PC);
+/// settings changes from another PC follow its remote-settings mode.
+pub fn execute(
+    config: &Path,
+    action: &Action,
+    sender: &str,
+    origin: crate::modules::Origin,
+) -> Result<serde_json::Value> {
+    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let now = now_ms();
+    match action {
+        Action::Send {
+            title,
+            body,
+            needs_response,
+            remind_every,
+            max_reminders,
+            sound,
+        } => {
+            let settings = load_settings(config)?;
+            let title = text(title, MAX_TITLE, "the title")?;
+            if title.is_empty() {
+                bail!("a notice needs a title")
+            }
+            let body = text(body.as_deref().unwrap_or_default(), MAX_BODY, "the body")?;
+            let remind_every_s = remind_every.unwrap_or(settings.remind_every_s);
+            let max_reminders = max_reminders.unwrap_or(settings.max_reminders);
+            check_reminders(remind_every_s, max_reminders)?;
+            let mut store = load_store(config)?;
+            let notice = Notice {
+                id: uuid::Uuid::new_v4().to_string(),
+                created_ms: now,
+                title,
+                body,
+                sender: sender.into(),
+                needs_response: *needs_response,
+                remind_every_s,
+                max_reminders,
+                sound: sound.unwrap_or_default(),
+                state: State::Queued,
+                shown_ms: None,
+                reminders_sent: 0,
+                next_reminder_ms: None,
+                held: false,
+                reply: None,
+            };
+            store.notices.push(notice.clone());
+            save_store(config, &mut store)?;
+            Ok(report("notification", true, serde_json::json!({"notice":notice,
+                "shown_when":if settings.enabled {"a renderer on this PC asks for it"} else {"notices are turned off on this PC"}})))
+        }
+        Action::List {} => {
+            let store = load_store(config)?;
+            let notices = store.notices.iter().rev().collect::<Vec<_>>();
+            Ok(report(
+                "notifications",
+                false,
+                serde_json::json!({ "notices": notices }),
+            ))
+        }
+        Action::Show { id } => {
+            let store = load_store(config)?;
+            let notice = store
+                .notices
+                .iter()
+                .find(|n| &n.id == id)
+                .with_context(|| format!("no notice {id}"))?;
+            Ok(report(
+                "notification",
+                false,
+                serde_json::json!({ "notice": notice }),
+            ))
+        }
+        Action::Respond { id, text: reply, choice } => {
+            let mut store = load_store(config)?;
+            let notice = store
+                .notices
+                .iter_mut()
+                .find(|n| &n.id == id)
+                .with_context(|| format!("no notice {id}"))?;
+            if matches!(notice.state, State::Answered | State::Expired) {
+                bail!("notice {id} is already closed")
+            }
+            notice.reply = Some(Reply {
+                text: reply
+                    .as_deref()
+                    .map(|value| text(value, MAX_REPLY, "the reply"))
+                    .transpose()?,
+                choice: choice
+                    .as_deref()
+                    .map(|value| text(value, MAX_TITLE, "the choice"))
+                    .transpose()?,
+                at_ms: now,
+            });
+            notice.state = State::Answered;
+            notice.next_reminder_ms = None;
+            let notice = notice.clone();
+            save_store(config, &mut store)?;
+            Ok(report(
+                "notification",
+                true,
+                serde_json::json!({ "notice": notice }),
+            ))
+        }
+        Action::Settings { command } => settings(config, command, origin),
+    }
+}
+
+fn settings(
+    config: &Path,
+    command: &SettingsAction,
+    origin: crate::modules::Origin,
+) -> Result<serde_json::Value> {
+    use crate::modules::{Origin, RemoteMode};
+    let mut settings = load_settings(config)?;
+    let SettingsAction::Set {
+        enabled,
+        anchor,
+        box_opacity,
+        hold_wpm,
+        max_width_percent,
+        sound,
+        no_sound,
+        default_sound,
+        quiet,
+        no_quiet,
+        remind_every,
+        max_reminders,
+    } = command
+    else {
+        return Ok(report(
+            "notification_settings",
+            false,
+            serde_json::json!({ "settings": settings }),
+        ));
+    };
+    match origin {
+        Origin::Local | Origin::Remote(RemoteMode::Always) => {}
+        Origin::Remote(RemoteMode::Prompt) => {
+            return Ok(serde_json::json!({"schema_version":1,"report_type":"notification_settings",
+                "success":false,"applied":false,"prompt_required":true,
+                "note":"The person at this PC must accept this change on its screen."}));
+        }
+        Origin::Remote(RemoteMode::Disabled) => bail!(
+            "remote settings changes are disabled on this eef node; the owner can allow them locally"
+        ),
+    }
+    let before = settings.clone();
+    if let Some(value) = enabled {
+        settings.enabled = *value;
+    }
+    if let Some(value) = anchor {
+        settings.anchor = *value;
+    }
+    if let Some(value) = box_opacity {
+        settings.box_opacity = value
+            .parse()
+            .context("box_opacity must be a number between 0 and 1")?;
+    }
+    if let Some(value) = hold_wpm {
+        settings.hold_wpm = *value;
+    }
+    if let Some(value) = max_width_percent {
+        settings.max_width_percent = *value;
+    }
+    if [sound.is_some(), *no_sound, *default_sound]
+        .iter()
+        .filter(|set| **set)
+        .count()
+        > 1
+    {
+        bail!("choose one of --sound, --no-sound and --default-sound")
+    }
+    if let Some(path) = sound {
+        let path = std::path::absolute(path)?;
+        if !path.is_file() {
+            bail!("{} is not a file on this PC", path.display())
+        }
+        settings.sound_enabled = true;
+        settings.sound_path = Some(path);
+    }
+    if *no_sound {
+        settings.sound_enabled = false;
+    }
+    if *default_sound {
+        settings.sound_enabled = true;
+        settings.sound_path = None;
+    }
+    if *no_quiet && !quiet.is_empty() {
+        bail!("choose --quiet or --no-quiet")
+    }
+    if *no_quiet {
+        settings.quiet_hours.clear();
+    }
+    if !quiet.is_empty() {
+        settings.quiet_hours = quiet
+            .iter()
+            .map(|window| parse_quiet(window))
+            .collect::<Result<_>>()?;
+    }
+    if let Some(value) = remind_every {
+        settings.remind_every_s = *value;
+    }
+    if let Some(value) = max_reminders {
+        settings.max_reminders = *value;
+    }
+    settings.validate()?;
+    let changed = settings != before;
+    if changed {
+        crate::setup::write_json(&settings_path(config), &serde_json::to_value(&settings)?)?;
+    }
+    Ok(report(
+        "notification_settings",
+        changed,
+        serde_json::json!({ "settings": settings }),
+    ))
+}
+
+/// For the renderer on this PC: the notices to show now, marked as showing,
+/// with the settings to show them by. Quiet hours hold them (and reminders)
+/// until they end; turned-off notices are kept and never handed out.
+pub fn deliver(config: &Path, now: u64, local: (u8, u32)) -> Result<serde_json::Value> {
+    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let settings = load_settings(config)?;
+    let mut store = load_store(config)?;
+    let mut changed = false;
+    // Reminders run out into expiry whatever the settings say.
+    for notice in &mut store.notices {
+        if notice.state == State::Waiting
+            && notice.next_reminder_ms.is_some_and(|due| due <= now)
+            && notice.reminders_sent >= notice.max_reminders
+        {
+            notice.state = State::Expired;
+            notice.next_reminder_ms = None;
+            changed = true;
+        }
+    }
+    let quiet = settings.quiet_at(local.0, local.1);
+    let mut delivered = vec![];
+    if settings.enabled {
+        for notice in &mut store.notices {
+            let due = match notice.state {
+                State::Queued => true,
+                State::Waiting => notice.next_reminder_ms.is_some_and(|due| due <= now),
+                State::Showing => notice
+                    .shown_ms
+                    .is_some_and(|shown| now.saturating_sub(shown) >= SHOWING_LEASE_MS),
+                _ => false,
+            };
+            if !due || delivered.len() >= MAX_DELIVERED {
+                continue;
+            }
+            if quiet {
+                if !notice.held {
+                    notice.held = true;
+                    changed = true;
+                }
+                continue;
+            }
+            if notice.state == State::Waiting {
+                notice.reminders_sent += 1;
+            }
+            notice.state = State::Showing;
+            notice.shown_ms = Some(now);
+            notice.next_reminder_ms = None;
+            notice.held = false;
+            changed = true;
+            delivered.push(notice.clone());
+        }
+    }
+    if changed {
+        save_store(config, &mut store)?;
+    }
+    Ok(report(
+        "notification_delivery",
+        changed,
+        serde_json::json!({"notices":delivered,"settings":settings,"quiet_hours_now":quiet}),
+    ))
+}
+
+/// The renderer finished showing a notice (or the owner dismissed it).
+pub fn shown(config: &Path, id: &str, now: u64) -> Result<serde_json::Value> {
+    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut store = load_store(config)?;
+    let notice = store
+        .notices
+        .iter_mut()
+        .find(|n| n.id == id)
+        .with_context(|| format!("no notice {id}"))?;
+    let changed = notice.state == State::Showing;
+    if changed {
+        if notice.needs_response {
+            notice.state = State::Waiting;
+            notice.next_reminder_ms = Some(now + notice.remind_every_s * 1000);
+        } else {
+            notice.state = State::Shown;
+        }
+    }
+    let notice = notice.clone();
+    if changed {
+        save_store(config, &mut store)?;
+    }
+    Ok(report(
+        "notification",
+        changed,
+        serde_json::json!({ "notice": notice }),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::{Origin, RemoteMode};
+
+    fn send(config: &Path, title: &str, needs_response: bool) -> String {
+        let value = execute(
+            config,
+            &Action::Send {
+                title: title.into(),
+                body: Some("A longer body.".into()),
+                needs_response,
+                remind_every: None,
+                max_reminders: Some(1),
+                sound: None,
+            },
+            "local",
+            Origin::Local,
+        )
+        .unwrap();
+        value["notice"]["id"].as_str().unwrap().to_owned()
+    }
+
+    fn ids(value: &serde_json::Value) -> Vec<String> {
+        value["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn notices_are_delivered_once_and_reminded_until_answered_or_expired() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let plain = send(&config, "Job finished", false);
+        let ask = send(&config, "Can I restart the IdeaPad?", true);
+        let first = deliver(&config, 1_000, (0, 600)).unwrap();
+        assert_eq!(ids(&first), [plain.clone(), ask.clone()]);
+        assert!(ids(&deliver(&config, 2_000, (0, 600)).unwrap()).is_empty());
+        shown(&config, &plain, 3_000).unwrap();
+        shown(&config, &ask, 3_000).unwrap();
+        // The question comes back after remind_every (240 s by default).
+        assert!(ids(&deliver(&config, 200_000, (0, 600)).unwrap()).is_empty());
+        assert_eq!(ids(&deliver(&config, 243_000, (0, 600)).unwrap()), [ask.clone()]);
+        shown(&config, &ask, 244_000).unwrap();
+        // max_reminders is 1: the next due time expires it.
+        assert!(ids(&deliver(&config, 500_000, (0, 600)).unwrap()).is_empty());
+        let show = |id: &str| {
+            execute(&config, &Action::Show { id: id.into() }, "local", Origin::Local).unwrap()
+        };
+        assert_eq!(show(&ask)["notice"]["state"], "expired");
+        assert_eq!(show(&plain)["notice"]["state"], "shown");
+        assert_eq!(show(&ask)["notice"]["reminders_sent"], 1);
+
+        // A response stops the reminders.
+        let other = send(&config, "Another question", true);
+        deliver(&config, 600_000, (0, 600)).unwrap();
+        shown(&config, &other, 601_000).unwrap();
+        let answered = execute(
+            &config,
+            &Action::Respond {
+                id: other.clone(),
+                text: Some("yes".into()),
+                choice: None,
+            },
+            "local",
+            Origin::Local,
+        )
+        .unwrap();
+        assert_eq!(answered["notice"]["state"], "answered");
+        assert_eq!(answered["notice"]["reply"]["text"], "yes");
+        assert!(ids(&deliver(&config, 2_000_000, (0, 600)).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn quiet_hours_hold_notices_until_they_end_and_are_off_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        assert!(load_settings(&config).unwrap().quiet_hours.is_empty());
+        let set = |quiet: Vec<String>| {
+            execute(
+                &config,
+                &Action::Settings {
+                    command: SettingsAction::Set {
+                        enabled: None,
+                        anchor: None,
+                        box_opacity: None,
+                        hold_wpm: None,
+                        max_width_percent: None,
+                        sound: None,
+                        no_sound: false,
+                        default_sound: false,
+                        quiet,
+                        no_quiet: false,
+                        remind_every: None,
+                        max_reminders: None,
+                    },
+                },
+                "local",
+                Origin::Local,
+            )
+        };
+        set(vec!["mon-fri 23:00-07:30".into()]).unwrap();
+        let id = send(&config, "Late notice", false);
+        // Tuesday 23:30 and Wednesday 07:00 are quiet; Wednesday 07:30 is not.
+        assert!(ids(&deliver(&config, 1_000, (1, 23 * 60 + 30)).unwrap()).is_empty());
+        assert!(ids(&deliver(&config, 2_000, (2, 7 * 60)).unwrap()).is_empty());
+        let held = execute(&config, &Action::Show { id: id.clone() }, "local", Origin::Local)
+            .unwrap();
+        assert_eq!(held["notice"]["held"], true);
+        assert_eq!(ids(&deliver(&config, 3_000, (2, 7 * 60 + 30)).unwrap()), [id]);
+        // Saturday 23:30 is outside a Monday-to-Friday window, and so is
+        // Saturday 01:00 (the Friday night window ends at 07:30 Saturday).
+        let settings = load_settings(&config).unwrap();
+        assert!(!settings.quiet_at(5, 23 * 60 + 30));
+        assert!(settings.quiet_at(5, 60));
+        assert!(!settings.quiet_at(0, 60), "Sunday night is not in the window");
+        assert!(set(vec!["someday 23:00-07:30".into()]).is_err());
+    }
+
+    #[test]
+    fn settings_from_another_pc_follow_its_remote_settings_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let off = Action::Settings {
+            command: SettingsAction::Set {
+                enabled: Some(false),
+                anchor: None,
+                box_opacity: None,
+                hold_wpm: None,
+                max_width_percent: None,
+                sound: None,
+                no_sound: false,
+                default_sound: false,
+                quiet: vec![],
+                no_quiet: false,
+                remind_every: None,
+                max_reminders: None,
+            },
+        };
+        assert!(execute(&config, &off, "peer", Origin::Remote(RemoteMode::Disabled)).is_err());
+        let prompt =
+            execute(&config, &off, "peer", Origin::Remote(RemoteMode::Prompt)).unwrap();
+        assert_eq!(prompt["prompt_required"], true);
+        assert!(load_settings(&config).unwrap().enabled);
+        execute(&config, &off, "local", Origin::Local).unwrap();
+        assert!(!load_settings(&config).unwrap().enabled);
+        // Turned off: kept and listed, never handed to a renderer.
+        let id = send(&config, "Kept", false);
+        assert!(ids(&deliver(&config, 1_000, (0, 0)).unwrap()).is_empty());
+        let listed = execute(&config, &Action::List {}, "local", Origin::Local).unwrap();
+        assert_eq!(ids(&listed), [id]);
+    }
+
+    #[test]
+    fn senders_cannot_be_set_and_sizes_are_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let id = send(&config, "From here", false);
+        let shown = execute(&config, &Action::Show { id }, "local", Origin::Local).unwrap();
+        assert_eq!(shown["notice"]["sender"], "local");
+        let long = Action::Send {
+            title: "x".repeat(MAX_TITLE + 1),
+            body: None,
+            needs_response: false,
+            remind_every: None,
+            max_reminders: None,
+            sound: None,
+        };
+        assert!(execute(&config, &long, "local", Origin::Local).is_err());
+        let early = Action::Send {
+            title: "Too soon".into(),
+            body: None,
+            needs_response: true,
+            remind_every: Some(30),
+            max_reminders: None,
+            sound: None,
+        };
+        assert!(execute(&config, &early, "local", Origin::Local).is_err());
+        for _ in 0..MAX_KEPT + 5 {
+            send(&config, "many", false);
+        }
+        let listed = execute(&config, &Action::List {}, "local", Origin::Local).unwrap();
+        assert_eq!(listed["notices"].as_array().unwrap().len(), MAX_KEPT);
+    }
+}

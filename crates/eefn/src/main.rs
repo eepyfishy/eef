@@ -161,6 +161,11 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::assistant_slot::Action,
     },
+    /// Show notices on this PC's screen, answer them, and change how they show.
+    Notify {
+        #[command(subcommand)]
+        command: eefn::notifications::Action,
+    },
     /// List, enable or disable optional modules on this PC; turns on no permission.
     Modules {
         #[command(subcommand)]
@@ -450,6 +455,56 @@ async fn execute_model_lifecycle(
         Ok(json!({"schema_version":1,"report_type":"local_model_lifecycle","success":true,"outcome_unknown":false,"automatically_retried":false,"model_inference_requested":false,"result":data}))
     }.await;
     Ok(result.unwrap_or_else(|_| failure()))
+}
+
+/// `eefn notify`: through the running eef node, or on its files while it is
+/// stopped (holding its instance lock, so the two never write at once).
+async fn execute_notify(
+    args: &Args,
+    action: &eefn::notifications::Action,
+) -> Result<serde_json::Value> {
+    let mut action = action.clone();
+    if let eefn::notifications::Action::Send { body: Some(body), .. } = &mut action {
+        if let Some(path) = body.strip_prefix('@') {
+            *body = std::fs::read_to_string(path)
+                .with_context(|| format!("could not read the body from {path}"))?;
+        }
+    }
+    if let Some(_offline_lock) = eefn::setup::instance_lock(&args.config)? {
+        return eefn::notifications::execute(
+            &args.config,
+            &action,
+            "local",
+            eefn::modules::Origin::Local,
+        );
+    }
+    let file = load_file(&args.config)?;
+    let local = file.dashboard.unwrap_or_default();
+    let address = eefn::local_commands::endpoint(
+        &args.config,
+        &file.node_id,
+        &local.host,
+        local.port,
+        local.enabled,
+    )?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .post(format!("http://{address}/api/commands/notifications"))
+        .timeout(Duration::from_secs(10))
+        .json(&action)
+        .send()
+        .await?;
+    let ok = response.status().is_success();
+    let value = eefn::model_manager::bounded_json(response).await?;
+    if !ok {
+        bail!(
+            "{}",
+            value["error"].as_str().unwrap_or("the notification command failed")
+        )
+    }
+    Ok(value)
 }
 
 async fn execute_model_lifecycle_policy(
@@ -2944,6 +2999,9 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     }
     if let Commands::Profile { command } = command {
         return eefn::profile_presets::execute(command).await;
+    }
+    if let Commands::Notify { command } = command {
+        return execute_notify(args, command).await;
     }
     if let Commands::Modules { command } = command {
         // Show (and record) an earlier bundled Python kept by an upgrade.

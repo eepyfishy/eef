@@ -87,6 +87,28 @@ impl NodeService {
         let app = app
             .route("/api/ui", get(|| async { Json(json!({"role":"device"})) }))
             .route("/api/status", get(status))
+            .route(
+                "/api/v1/notifications",
+                get(notifications_list).post(notifications_send),
+            )
+            .route(
+                "/api/v1/notifications/deliver",
+                post(notifications_deliver),
+            )
+            .route("/api/v1/notifications/{id}", get(notifications_show))
+            .route(
+                "/api/v1/notifications/{id}/respond",
+                post(notifications_respond),
+            )
+            .route(
+                "/api/v1/notifications/{id}/shown",
+                post(notifications_shown),
+            )
+            .route(
+                "/api/v1/settings/notifications",
+                get(notification_settings).put(notification_settings_set),
+            )
+            .route("/api/commands/notifications", post(notifications_command))
             .route("/api/diagnostics", get(diagnostics))
             .route("/api/commands/network", post(network_command))
             .route("/api/commands/connection", post(connection_command))
@@ -288,6 +310,119 @@ impl NodeService {
             }),
         })
     }
+}
+
+// Notifications for this PC's screen (docs/NOTIFICATIONS.md). The local API
+// is loopback only, so every caller here is the owner on this PC.
+fn notify(state: &NodeService, action: crate::notifications::Action) -> Result<Json<Value>, ApiError> {
+    Ok(Json(crate::notifications::execute(
+        &state.config_path,
+        &action,
+        "local",
+        crate::modules::Origin::Local,
+    )?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoticeRequest {
+    title: String,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    needs_response: bool,
+    #[serde(default)]
+    remind_every_s: Option<u64>,
+    #[serde(default)]
+    max_reminders: Option<u32>,
+    #[serde(default)]
+    sound: Option<crate::notifications::Sound>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoticeReply {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    choice: Option<String>,
+}
+async fn notifications_list(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
+    notify(&state, crate::notifications::Action::List {})
+}
+async fn notifications_send(
+    State(state): State<Arc<NodeService>>,
+    Json(request): Json<NoticeRequest>,
+) -> Result<Json<Value>, ApiError> {
+    notify(
+        &state,
+        crate::notifications::Action::Send {
+            title: request.title,
+            body: request.body,
+            needs_response: request.needs_response,
+            remind_every: request.remind_every_s,
+            max_reminders: request.max_reminders,
+            sound: request.sound,
+        },
+    )
+}
+async fn notifications_show(
+    State(state): State<Arc<NodeService>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    notify(&state, crate::notifications::Action::Show { id })
+}
+async fn notifications_respond(
+    State(state): State<Arc<NodeService>>,
+    Path(id): Path<String>,
+    Json(reply): Json<NoticeReply>,
+) -> Result<Json<Value>, ApiError> {
+    notify(
+        &state,
+        crate::notifications::Action::Respond {
+            id,
+            text: reply.text,
+            choice: reply.choice,
+        },
+    )
+}
+/// The renderer on this PC asks for the notices to show now.
+async fn notifications_deliver(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(crate::notifications::deliver(
+        &state.config_path,
+        crate::notifications::now_ms(),
+        crate::notifications::local_now(),
+    )?))
+}
+/// The renderer finished showing a notice.
+async fn notifications_shown(
+    State(state): State<Arc<NodeService>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(crate::notifications::shown(
+        &state.config_path,
+        &id,
+        crate::notifications::now_ms(),
+    )?))
+}
+async fn notification_settings(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
+    notify(
+        &state,
+        crate::notifications::Action::Settings {
+            command: crate::notifications::SettingsAction::Show {},
+        },
+    )
+}
+async fn notification_settings_set(
+    State(state): State<Arc<NodeService>>,
+    Json(command): Json<crate::notifications::SettingsAction>,
+) -> Result<Json<Value>, ApiError> {
+    notify(&state, crate::notifications::Action::Settings { command })
+}
+/// `eefn notify` while this eef node runs.
+async fn notifications_command(
+    State(state): State<Arc<NodeService>>,
+    Json(action): Json<crate::notifications::Action>,
+) -> Result<Json<Value>, ApiError> {
+    notify(&state, action)
 }
 
 async fn status(State(state): State<Arc<NodeService>>) -> Json<Value> {
