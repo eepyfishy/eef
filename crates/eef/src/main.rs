@@ -3875,7 +3875,15 @@ fn main() -> Result<()> {
     } else {
         None
     };
-    run_application(executable, install_root, parsed)
+    // The command future is large in debug builds; Windows gives the main
+    // thread 1 MiB of stack (Linux 8 MiB), so run on a thread sized like
+    // Linux's main thread. The package-use guard above stays on this thread.
+    std::thread::Builder::new()
+        .name("eef-main".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || run_application(executable, install_root, parsed))?
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 #[tokio::main]
