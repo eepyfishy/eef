@@ -175,7 +175,11 @@ struct Sprite {
 }
 impl Sprite {
     fn height(&self) -> usize {
-        if self.width == 0 { 0 } else { self.pixels.len() / 4 / self.width }
+        if self.width == 0 {
+            0
+        } else {
+            self.pixels.len() / 4 / self.width
+        }
     }
 }
 
@@ -249,8 +253,7 @@ fn primary_display() -> (RECT, f32) {
 }
 
 fn play_sound(settings: &Value, notices: &[Value]) {
-    if settings["sound_enabled"] == false
-        || notices.iter().all(|notice| notice["sound"] == "none")
+    if settings["sound_enabled"] == false || notices.iter().all(|notice| notice["sound"] == "none")
     {
         return;
     }
@@ -260,11 +263,19 @@ fn play_sound(settings: &Value, notices: &[Value]) {
         match settings["sound_path"].as_str() {
             Some(path) => {
                 let path = wide(path);
-                PlaySoundW(path.as_ptr(), std::ptr::null_mut(), SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+                PlaySoundW(
+                    path.as_ptr(),
+                    std::ptr::null_mut(),
+                    SND_FILENAME | SND_ASYNC | SND_NODEFAULT,
+                );
             }
             None => {
                 let alias = wide("SystemNotification");
-                PlaySoundW(alias.as_ptr(), std::ptr::null_mut(), SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+                PlaySoundW(
+                    alias.as_ptr(),
+                    std::ptr::null_mut(),
+                    SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
+                );
             }
         }
     }
@@ -282,7 +293,9 @@ impl Overlay {
         let x = work.left + ((work.right - work.left) - width) / 2;
         let y = match settings["anchor"].as_str() {
             Some("top-centre") => work.top + margin - (height as f32 * 0.55) as i32,
-            Some("centre") => work.top + ((work.bottom - work.top) - height) / 2 + (height as f32 * 0.2) as i32,
+            Some("centre") => {
+                work.top + ((work.bottom - work.top) - height) / 2 + (height as f32 * 0.2) as i32
+            }
             _ => work.bottom - height - margin,
         };
         let class = wide(CLASS);
@@ -298,7 +311,11 @@ impl Overlay {
             };
             RegisterClassW(&description);
             let window = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TOPMOST,
                 class.as_ptr(),
                 class.as_ptr(),
                 WS_POPUP,
@@ -329,7 +346,14 @@ impl Overlay {
                 ..Default::default()
             };
             let mut bits = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            let bitmap = CreateDIBSection(
+                memory,
+                &info,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
             if bitmap.is_null() || bits.is_null() {
                 DeleteDC(memory);
                 ReleaseDC(std::ptr::null_mut(), screen);
@@ -418,7 +442,13 @@ impl Overlay {
         let air = (4.0 * self.scale) as i32;
         let sizes: Vec<(i32, i32)> = blocks
             .iter()
-            .map(|(font, text, _)| if text.is_empty() { (0, 0) } else { self.measure(*font, text) })
+            .map(|(font, text, _)| {
+                if text.is_empty() {
+                    (0, 0)
+                } else {
+                    self.measure(*font, text)
+                }
+            })
             .collect();
         let width = sizes.iter().map(|size| size.0).max().unwrap_or(0) + 8;
         let height = sizes.iter().map(|size| size.1 + air).sum::<i32>() + air;
@@ -440,10 +470,20 @@ impl Overlay {
             };
             let mut bits = std::ptr::null_mut();
             let dc = CreateCompatibleDC(self.screen);
-            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            let bitmap = CreateDIBSection(
+                dc,
+                &info,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
             if bitmap.is_null() || bits.is_null() {
                 DeleteDC(dc);
-                return Sprite { width: 0, pixels: vec![] };
+                return Sprite {
+                    width: 0,
+                    pixels: vec![],
+                };
             }
             let previous_bitmap = SelectObject(dc, bitmap);
             SetBkMode(dc, TRANSPARENT as i32);
@@ -457,9 +497,20 @@ impl Overlay {
                     continue;
                 }
                 let units: Vec<u16> = text.encode_utf16().collect();
-                let mut rect = RECT { left: 0, top, right: width, bottom: top + block_height };
+                let mut rect = RECT {
+                    left: 0,
+                    top,
+                    right: width,
+                    bottom: top + block_height,
+                };
                 let previous = SelectObject(dc, *font);
-                DrawTextW(dc, units.as_ptr(), units.len() as i32, &mut rect, DT_WORDBREAK | DT_CENTER | DT_NOPREFIX);
+                DrawTextW(
+                    dc,
+                    units.as_ptr(),
+                    units.len() as i32,
+                    &mut rect,
+                    DT_WORDBREAK | DT_CENTER | DT_NOPREFIX,
+                );
                 SelectObject(dc, previous);
                 tints.push((top, top + block_height, *rgb));
                 top += block_height + air;
@@ -481,7 +532,10 @@ impl Overlay {
             DeleteObject(bitmap);
             DeleteDC(dc);
         }
-        Sprite { width: width as usize, pixels }
+        Sprite {
+            width: width as usize,
+            pixels,
+        }
     }
 
     fn logo(&mut self, progress: f32, size: f32) -> &Sprite {
@@ -518,10 +572,21 @@ impl Overlay {
             .map(|sprite| (sprite.width as f32, sprite.height() as f32))
             .collect();
         let content = |index: usize| sizes.get(index).copied().unwrap_or((0.0, 0.0));
-        let holds: Vec<f32> = self.pages.iter().map(|page| overlay::hold(page, self.wpm)).collect();
+        let holds: Vec<f32> = self
+            .pages
+            .iter()
+            .map(|page| overlay::hold(page, self.wpm))
+            .collect();
         let hold = |index: usize| holds.get(index).copied().unwrap_or(2.5);
         let mut finished = vec![];
-        let frame = self.timeline.step(now, &layout, self.pages.len(), &content, &hold, &mut finished);
+        let frame = self.timeline.step(
+            now,
+            &layout,
+            self.pages.len(),
+            &content,
+            &hold,
+            &mut finished,
+        );
         for index in finished {
             if self.pages[index].last {
                 report_shown(&self.pages[index].notice);
@@ -539,9 +604,16 @@ impl Overlay {
             let size = frame.logo_size;
             let top = frame.logo_cy - size * 0.17;
             let half = size / 2.0 + (size.max(frame.box_width) / 2.0 - size / 2.0) * frame.presence;
-            let bottom = frame.logo_cy + size * 0.17 + (layout.bottom - frame.logo_cy - size * 0.17) * frame.presence;
+            let bottom = frame.logo_cy
+                + size * 0.17
+                + (layout.bottom - frame.logo_cy - size * 0.17) * frame.presence;
             self.canvas.rounded_box(
-                [centre - half - pad * 1.4, top - pad, centre + half + pad * 1.4, bottom + pad],
+                [
+                    centre - half - pad * 1.4,
+                    top - pad,
+                    centre + half + pad * 1.4,
+                    bottom + pad,
+                ],
                 24.0 * scale,
                 self.box_opacity * fade_in,
             );
@@ -563,7 +635,8 @@ impl Overlay {
             }
             let top = layout.bottom - sprite.height() as f32 + (1.0 - fade) * 10.0 * scale;
             let x = (centre - sprite.width as f32 / 2.0).round() as i32;
-            self.canvas.blit(&sprite.pixels, sprite.width, x, top.round() as i32, *fade);
+            self.canvas
+                .blit(&sprite.pixels, sprite.width, x, top.round() as i32, *fade);
         }
         self.present();
         true
@@ -583,7 +656,11 @@ impl Overlay {
         };
         // SAFETY: the DIB holds exactly width x height BGRA pixels.
         unsafe {
-            std::ptr::copy_nonoverlapping(self.canvas.pixels.as_ptr(), self.bits, self.canvas.pixels.len());
+            std::ptr::copy_nonoverlapping(
+                self.canvas.pixels.as_ptr(),
+                self.bits,
+                self.canvas.pixels.len(),
+            );
             GdiFlush();
             UpdateLayeredWindow(
                 self.window,

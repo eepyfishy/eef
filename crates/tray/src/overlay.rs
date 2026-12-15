@@ -253,7 +253,14 @@ impl Timeline {
                 texts = vec![(i, 1.0)];
                 if elapsed >= holds(i) {
                     finished.push(i);
-                    self.go(if i + 1 < count { Phase::Swap } else { Phase::Exit }, now);
+                    self.go(
+                        if i + 1 < count {
+                            Phase::Swap
+                        } else {
+                            Phase::Exit
+                        },
+                        now,
+                    );
                 }
             }
             Phase::Swap => {
@@ -266,7 +273,10 @@ impl Timeline {
                 texts = if elapsed < TEXT_OUT {
                     vec![(i, 1.0 - smooth(clamp01(elapsed / TEXT_OUT))), (i + 1, 0.0)]
                 } else {
-                    vec![(i, 0.0), (i + 1, smooth(clamp01((elapsed - text_in) / TEXT_IN)))]
+                    vec![
+                        (i, 0.0),
+                        (i + 1, smooth(clamp01((elapsed - text_in) / TEXT_IN))),
+                    ]
                 };
                 if elapsed >= text_in + TEXT_IN {
                     self.index += 1;
@@ -408,7 +418,10 @@ mod tests {
     #[test]
     fn long_bodies_page_at_sentences_then_clauses_then_words() {
         let fits = words_fit(6);
-        assert_eq!(pages("Short one. Another short.", &fits), ["Short one. Another short."]);
+        assert_eq!(
+            pages("Short one. Another short.", &fits),
+            ["Short one. Another short."]
+        );
         assert_eq!(
             pages("One two three four. Five six seven eight.", &fits),
             ["One two three four.", "Five six seven eight."]
@@ -418,7 +431,12 @@ mod tests {
             ["a b c d,", "e f g h i j", "k l"]
         );
         assert_eq!(pages("", &fits), [""]);
-        let paged = notice_pages("n", "Title", "One two three four. Five six seven eight.", &fits);
+        let paged = notice_pages(
+            "n",
+            "Title",
+            "One two three four. Five six seven eight.",
+            &fits,
+        );
         assert_eq!(paged.len(), 2);
         assert_eq!((paged[0].marker.as_str(), paged[0].last), ("1/2", false));
         assert_eq!((paged[1].marker.as_str(), paged[1].last), ("2/2", true));
@@ -483,8 +501,15 @@ mod tests {
         assert_eq!(alpha(&canvas, 0, 0), 0, "the corner is cut");
         let white = [255u8, 255, 255, 255];
         canvas.blit(&white, 1, 20, 10, 1.0);
-        assert_eq!(&canvas.pixels[(10 * 40 + 20) * 4..][..4], &[255, 255, 255, 255]);
+        assert_eq!(
+            &canvas.pixels[(10 * 40 + 20) * 4..][..4],
+            &[255, 255, 255, 255]
+        );
         canvas.blit(&white, 1, 25, 10, 0.0);
-        assert_eq!(alpha(&canvas, 25, 10), 128, "a faded-out sprite leaves the box");
+        assert_eq!(
+            alpha(&canvas, 25, 10),
+            128,
+            "a faded-out sprite leaves the box"
+        );
     }
 }
