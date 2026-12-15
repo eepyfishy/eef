@@ -48,10 +48,7 @@ async fn open_dashboard(State(runtime): State<Arc<Runtime>>) -> Response {
     }
 }
 async fn dashboards(State(runtime): State<Arc<Runtime>>) -> impl IntoResponse {
-    let page = crate::ui_modules::recovery_page(&crate::ui_modules::installed(
-        &runtime.ui_modules,
-        BUNDLED,
-    ));
+    let page = crate::ui_modules::recovery_page(&crate::ui_modules::installed(&runtime.ui_modules, BUNDLED));
     (
         [(
             header::CONTENT_SECURITY_POLICY,
@@ -151,10 +148,7 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, DEFAULT);
         for file in ["", "index.html", "app.js", "app.css"] {
-            assert!(
-                bundled_file(super::BUNDLED, DEFAULT, file).is_some(),
-                "{file}"
-            );
+            assert!(bundled_file(super::BUNDLED, DEFAULT, file).is_some(), "{file}");
         }
     }
 }
