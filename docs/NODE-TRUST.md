@@ -92,12 +92,16 @@ one node or that a model runs on one node.
 People don't always wait for a job to finish before starting a game. Each eef node
 (v0.5) checks every heartbeat whether the person at that PC is busy:
 
-- `fullscreen_app`: a full-screen app, game or presentation is in front.
 - `gpu_in_use`: other programs use at least `gpu_busy_percent` of one GPU
   engine. eef's own processes, and programs in `gpu_ignored_apps` (by default
   eef's model servers: `ollama.exe`, `ollama app.exe`, `llama-server.exe`), don't
   count.
 - `owner_listed_app`: a program in `apps` is running.
+- `fullscreen_app`: a full-screen app, game or presentation is in front. Off
+  by default: a full-screen window alone (a video, a maximised browser) does
+  not mean the person needs the PC. Turn it on with `"fullscreen": true`.
+
+By default only `gpu_in_use` and `owner_listed_app` count as busy.
 
 The heartbeat carries only `local_activity`:
 `{"schema_version":1,"busy":true,"reasons":["fullscreen_app"]}`. App names
@@ -118,7 +122,7 @@ the eef node to apply):
 ```json
 "local_activity": {
   "enabled": true,
-  "fullscreen": true,
+  "fullscreen": false,
   "gpu_busy_percent": 60,
   "apps": ["game.exe"],
   "gpu_ignored_apps": ["ollama.exe", "ollama app.exe", "llama-server.exe"]

@@ -157,9 +157,10 @@ older mechanism and are not used by job graphs yet.
 
 ## Increment 2c: yielding to the person at the PC
 
-eef nodes report when the person at their PC is busy: a full-screen app or
-game, heavy GPU use by other programs, or a program the owner listed under
-`local_activity.apps` in the eef node's settings. Job graph parts yield to
+eef nodes report when the person at their PC is busy: heavy GPU use by other
+programs, a program the owner listed under `local_activity.apps` in the eef
+node's settings, or, when the owner turns on `local_activity.fullscreen`, a
+full-screen app. Job graph parts yield to
 them by default.
 
 - Before each attempt, and before each window of a continuous part, the

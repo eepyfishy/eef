@@ -1,5 +1,5 @@
-//! Whether the person at this PC is busy: a full-screen app or game, heavy GPU
-//! use by other programs, or an app the owner listed. Observed on this PC only;
+//! Whether the person at this PC is busy: heavy GPU use by other programs, an
+//! app the owner listed, or (when the owner turns it on) a full-screen app. Observed on this PC only;
 //! heartbeats carry just the busy flag and the reason names, never app names.
 //! The coordinator gives a busy node no new work unless the work names it.
 use anyhow::{Result, bail};
@@ -15,7 +15,8 @@ pub const MAX_APPS: usize = 64;
 pub struct Policy {
     /// False reports this node as never busy.
     pub enabled: bool,
-    /// A full-screen app, game or presentation is in front.
+    /// A full-screen app, game or presentation is in front. Off by default:
+    /// a full-screen window alone does not mean the person needs the PC.
     pub fullscreen: bool,
     /// Busy when other programs use at least this much of one GPU engine.
     /// 0 turns the GPU signal off.
@@ -29,7 +30,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             enabled: true,
-            fullscreen: true,
+            fullscreen: false,
             gpu_busy_percent: 60,
             apps: Vec::new(),
             gpu_ignored_apps: ["ollama.exe", "ollama app.exe", "llama-server.exe"]
@@ -421,7 +422,14 @@ mod tests {
 
     #[test]
     fn each_signal_can_make_the_node_busy_and_each_can_be_turned_off() {
+        // By default a full-screen window alone is not busy.
+        assert!(!Policy::default().fullscreen);
+        assert_eq!(
+            decide(&Policy::default(), &seen(true, &[10.0], &[])),
+            LocalActivity::idle()
+        );
         let policy = Policy {
+            fullscreen: true,
             apps: vec!["Game.exe".into()],
             ..Policy::default()
         };

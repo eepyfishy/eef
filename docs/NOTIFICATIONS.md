@@ -57,8 +57,8 @@ On the coordinator, and on each eef node for its own screen:
 
 Showing a notice on another PC is a capability like any other: the target eef
 node needs a grant for `notify.show` from the sender, checked like every other
-capability, and the owner can turn it off per eef node. A busy PC (full-screen
-app or game) holds non-urgent notices until the user there is no longer busy,
+capability, and the owner can turn it off per eef node. A busy PC (a game using
+the GPU, a listed app, or full-screen when the owner turned that on) holds non-urgent notices until the user there is no longer busy,
 using the same busy signal job graphs use.
 
 ## Command line
