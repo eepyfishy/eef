@@ -886,6 +886,7 @@ impl Runtime {
             .lock()
             .await
             .push(self.automation_timers.start(self.clone())?);
+        self.background.lock().await.push(self.start_link_monitor());
         self.bus
             .publish(
                 "runtime.started",
@@ -894,6 +895,53 @@ impl Runtime {
             .await;
         info!(capabilities = ?self.registry.all_capabilities(), "eef runtime initialized");
         Ok(())
+    }
+
+    /// Ping each registered eef node every link_quality::INTERVAL and keep the
+    /// results for the node report, the dashboard and placement.
+    fn start_link_monitor(self: &Arc<Self>) -> JoinHandle<()> {
+        let runtime = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(crate::link_quality::INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                let Some(runtime) = runtime.upgrade() else {
+                    break;
+                };
+                let nodes = runtime
+                    .node_server
+                    .registered_nodes()
+                    .await
+                    .into_keys()
+                    .collect::<std::collections::BTreeSet<_>>();
+                let trust = runtime.registry.node_trust().clone();
+                trust.retain_links(&nodes);
+                let pings = nodes.iter().map(|node| {
+                    let server = &runtime.node_server;
+                    async move {
+                        let started = std::time::Instant::now();
+                        let answer = server
+                            .invoke_remote(
+                                node,
+                                "system.ping",
+                                "run",
+                                json!({}),
+                                crate::link_quality::TIMEOUT,
+                            )
+                            .await;
+                        let answered = answer.is_ok_and(|value| value["success"] == true);
+                        (
+                            node,
+                            answered.then(|| started.elapsed().as_secs_f64() * 1000.0),
+                        )
+                    }
+                });
+                for (node, rtt_ms) in futures_util::future::join_all(pings).await {
+                    trust.record_ping(node, rtt_ms);
+                }
+            }
+        })
     }
 
     fn start_node_event_listener(self: &Arc<Self>) -> JoinHandle<()> {

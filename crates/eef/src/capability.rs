@@ -425,6 +425,7 @@ impl CapabilityRegistry {
             constraints,
             context,
             &self.policy,
+            &self.trust,
         )
     }
 
@@ -457,8 +458,14 @@ impl CapabilityRegistry {
         }
         let mut providers = self.providers.write().expect("registry lock");
         let candidates = self.eligible(&providers, capability, action, constraints);
-        let mut selected =
-            select_provider(candidates, capability, constraints, context, &self.policy)?;
+        let mut selected = select_provider(
+            candidates,
+            capability,
+            constraints,
+            context,
+            &self.policy,
+            &self.trust,
+        )?;
         let root_key = provider_key(&selected);
         let mut keys = std::collections::BTreeSet::from([root_key.clone()]);
         for (capability, action, constraints) in dependencies {
@@ -472,6 +479,7 @@ impl CapabilityRegistry {
                 constraints,
                 context,
                 &self.policy,
+                &self.trust,
             )?;
             if candidate.node_id != selected.node_id
                 || candidate.properties["selected_resource_id"].as_str()
@@ -573,6 +581,7 @@ fn select_provider(
     constraints: &Value,
     context: Option<&eefn::context::RequestContext>,
     policy: &crate::scheduling::SchedulingPolicy,
+    trust: &crate::node_trust::NodeTrust,
 ) -> Option<CapabilityProvider> {
     let now_ms = eefn::protocol::now_ms();
     let mut candidates = candidates
@@ -612,6 +621,18 @@ fn select_provider(
                 && satisfies(provider, constraints)
         })
         .collect::<Vec<_>>();
+    // After locality, prefer eef nodes whose link to the coordinator is healthy.
+    let links = candidates
+        .iter()
+        .map(|provider| {
+            let rank = if provider.node_id == "local" {
+                0
+            } else {
+                crate::link_quality::rank(trust.link(&provider.node_id).as_ref())
+            };
+            (provider.node_id.clone(), rank)
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
     candidates.sort_by(|left, right| {
         let proximity = |provider: &CapabilityProvider| {
             context.map(|context| {
@@ -622,6 +643,7 @@ fn select_provider(
         };
         proximity(left)
             .cmp(&proximity(right))
+            .then_with(|| links[&left.node_id].cmp(&links[&right.node_id]))
             .then_with(|| {
                 score(right)
                     .total_cmp(&score(left))
@@ -844,6 +866,48 @@ mod tests {
         // The owner marks a node: it becomes schedulable without a restart.
         trust.record("paired-later", crate::node_trust::Trust::OwnerControlled);
         assert_eq!(best(json!({})).as_deref(), Some("paired-later"));
+    }
+
+    #[test]
+    fn placement_moves_work_away_from_bad_links_but_never_refuses_it() {
+        let trust = crate::node_trust::NodeTrust::default();
+        let registry = CapabilityRegistry::default().with_trust(trust.clone());
+        for (node, priority) in [("far", 100), ("near", 0)] {
+            let mut provider = CapabilityProvider::local("system.info", "run", json!({}));
+            provider.node_id = node.into();
+            provider.priority = priority;
+            registry.register(provider);
+        }
+        let best = |constraints: Value| {
+            registry
+                .find_best("system.info", "run", &constraints)
+                .map(|p| p.node_id)
+        };
+        // Not graded yet: the usual ranking.
+        assert_eq!(best(json!({})).as_deref(), Some("far"));
+        for _ in 0..3 {
+            trust.record_ping("far", None);
+            trust.record_ping("near", Some(4.0));
+        }
+        assert_eq!(best(json!({})).as_deref(), Some("near"));
+        // Work that names the eef node still goes there.
+        assert_eq!(best(json!({"node_id":"far"})).as_deref(), Some("far"));
+        registry.unregister_node("near");
+        assert_eq!(
+            best(json!({})).as_deref(),
+            Some("far"),
+            "a bad link is not a refusal"
+        );
+        let report =
+            crate::node_trust::report("runtime", &trust, &["far".to_string()].into(), &[], false);
+        let far = &report["nodes"].as_array().unwrap()[0];
+        assert_eq!(far["link"]["grade"], "bad");
+        assert_eq!(far["link"]["loss_percent"], 100.0);
+        trust.clear_activity("far");
+        assert!(
+            trust.link("far").is_none(),
+            "a disconnect starts a fresh window"
+        );
     }
 
     #[test]

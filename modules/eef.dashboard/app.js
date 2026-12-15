@@ -33,6 +33,17 @@ const displayText = displays => {
     .join('; ');
 };
 
+// The coordinator's recent pings to an eef node (eef nodes show `link`).
+const linkText = link => {
+  if (!link) return null;
+  const parts = [];
+  if (Number.isFinite(link.rtt_ms)) parts.push(`${link.rtt_ms} ms`);
+  if (Number.isFinite(link.jitter_ms)) parts.push(`±${link.jitter_ms} ms`);
+  parts.push(`${link.loss_percent}% lost`);
+  return parts.join(', ');
+};
+const linkBadge = {good: ['link good', 'ok'], degraded: ['link degraded', 'warn'], bad: ['link bad', 'off']};
+
 // One card per eef node, joining /api/status devices with eef nodes show.
 function nodeCards(status, trust, now) {
   const byId = new Map((trust?.nodes ?? []).map(n => [n.node_id, n]));
@@ -45,6 +56,7 @@ function nodeCards(status, trust, now) {
       badges.push(device.connected ? ['connected', 'ok'] : ['offline', 'off']);
       if (record.busy) badges.push([`busy: ${(record.busy_reasons ?? []).join(', ').replaceAll('_', ' ') || 'yes'}`, 'warn']);
       if (record.trust) badges.push([record.trust === 'owner_controlled' ? 'yours' : 'borrowed', '']);
+      if (device.connected && linkBadge[record.link?.grade]) badges.push(linkBadge[record.link.grade]);
       const cpu = percent(t.cpu);
       const used = Number.isFinite(t.ram_used_bytes) ? t.ram_used_bytes : null;
       const total = Number.isFinite(t.ram_total_bytes) ? t.ram_total_bytes : null;
@@ -54,6 +66,7 @@ function nodeCards(status, trust, now) {
           used !== null && total ? Math.round((used / total) * 100) : null],
         ['Disk free', Number.isFinite(t.disk_free_gb) ? `${t.disk_free_gb} GB` : 'not reported', null],
         ['Displays', displayText(record.displays ?? t.displays) ?? 'not reported', null],
+        ['Link', (device.connected && linkText(record.link)) || 'not measured yet', null],
         ['Last heard', ago(device.last_seen_ms, now) ?? 'not reported', null],
       ];
       return {id: device.node_id, name: device.name || device.node_id, badges, rows};
