@@ -480,7 +480,7 @@ impl Runtime {
         let freshness = self.registry.scheduling_policy().freshness_seconds;
         let mut stop_deliveries = Vec::new();
         let changed = match &request.command {
-            C::Show { .. } => false,
+            C::Show { .. } | C::Output { .. } => false,
             C::Propose { graph, spec } => {
                 store.graph_propose(graph, spec, now)?;
                 true
@@ -564,6 +564,7 @@ impl Runtime {
             C::Show { graph: Some(graph) }
             | C::Propose { graph, .. }
             | C::Approve { graph }
+            | C::Output { graph, .. }
             | C::Stop { graph } => {
                 vec![store.graph_read(graph)?.context("Unknown job graph")?]
             }
@@ -593,6 +594,22 @@ impl Runtime {
         let mut report = crate::job_graph::report(&self.instance_id, &graphs, &placement, changed);
         if matches!(request.command, C::Stop { .. }) {
             report["stop_deliveries"] = json!(stop_deliveries);
+        }
+        if let C::Output { graph, part } = &request.command {
+            let attempts = graphs
+                .first()
+                .and_then(|g| g.parts.get(part))
+                .context("Unknown graph part")?
+                .attempts;
+            let saved = if attempts == 0 {
+                None
+            } else {
+                store.graph_part_report(graph, part, attempts)?
+            };
+            report["output"] = json!({"part_id":part,"attempt":attempts,
+                "success":saved.as_ref().map(|r| r["success"].clone()),
+                "data":saved.as_ref().map(|r| r["data"].clone()),
+                "error_code":saved.as_ref().map(|r| r["error_code"].clone())});
         }
         Ok(report)
     }

@@ -466,7 +466,6 @@ impl JobStore {
     }
 
     /// The saved report of one attempt, if it finished with one.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn graph_part_report(
         &self,
         graph_id: &str,

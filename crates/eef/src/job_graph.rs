@@ -594,6 +594,14 @@ pub enum GraphsCommand {
         #[arg(long)]
         graph: String,
     },
+    /// The saved report of a part's latest attempt: what it returned (for
+    /// llm.infer, the model's output) or why it failed.
+    Output {
+        #[arg(long)]
+        graph: String,
+        #[arg(long)]
+        part: String,
+    },
     /// Withdraw a proposed graph that was not approved.
     Withdraw {
         #[arg(long)]
@@ -616,6 +624,13 @@ impl GraphsCommand {
             }
             Self::Approve { graph } | Self::Withdraw { graph } | Self::Stop { graph } => {
                 validate_graph_id(graph)
+            }
+            Self::Output { graph, part } => {
+                validate_graph_id(graph)?;
+                if part.is_empty() || part.len() > 64 || part.chars().any(char::is_control) {
+                    bail!("invalid part ID")
+                }
+                Ok(())
             }
         }
     }
