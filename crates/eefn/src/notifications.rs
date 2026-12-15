@@ -395,7 +395,8 @@ fn load_store(config: &Path) -> Result<Store> {
         }
         Err(error) => return Err(error).context("notices could not be read"),
     };
-    let store: Store = serde_json::from_slice(&bytes).context("notices are not in a known shape")?;
+    let store: Store =
+        serde_json::from_slice(&bytes).context("notices are not in a known shape")?;
     if store.schema_version != SCHEMA {
         bail!("notices were saved by a newer eef node; kept unchanged")
     }
@@ -428,7 +429,8 @@ pub fn load_settings(config: &Path) -> Result<Settings> {
 }
 
 fn report(kind: &str, changed: bool, extra: serde_json::Value) -> serde_json::Value {
-    let mut value = serde_json::json!({"schema_version":1,"report_type":kind,"success":true,"applied":changed});
+    let mut value =
+        serde_json::json!({"schema_version":1,"report_type":kind,"success":true,"applied":changed});
     if let (Some(target), serde_json::Value::Object(extra)) = (value.as_object_mut(), extra) {
         target.extend(extra);
     }
@@ -440,7 +442,10 @@ fn text(value: &str, limit: usize, what: &str) -> Result<String> {
     if value.chars().count() > limit {
         bail!("{what} is longer than {limit} characters")
     }
-    if value.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+    if value
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\t')
+    {
         bail!("{what} holds control characters")
     }
     Ok(value.to_owned())
@@ -494,8 +499,12 @@ pub fn execute(
             };
             store.notices.push(notice.clone());
             save_store(config, &mut store)?;
-            Ok(report("notification", true, serde_json::json!({"notice":notice,
-                "shown_when":if settings.enabled {"a renderer on this PC asks for it"} else {"notices are turned off on this PC"}})))
+            Ok(report(
+                "notification",
+                true,
+                serde_json::json!({"notice":notice,
+                "shown_when":if settings.enabled {"a renderer on this PC asks for it"} else {"notices are turned off on this PC"}}),
+            ))
         }
         Action::List {} => {
             let store = load_store(config)?;
@@ -519,7 +528,11 @@ pub fn execute(
                 serde_json::json!({ "notice": notice }),
             ))
         }
-        Action::Respond { id, text: reply, choice } => {
+        Action::Respond {
+            id,
+            text: reply,
+            choice,
+        } => {
             let mut store = load_store(config)?;
             let notice = store
                 .notices
@@ -585,9 +598,11 @@ fn settings(
     match origin {
         Origin::Local | Origin::Remote(RemoteMode::Always) => {}
         Origin::Remote(RemoteMode::Prompt) => {
-            return Ok(serde_json::json!({"schema_version":1,"report_type":"notification_settings",
+            return Ok(
+                serde_json::json!({"schema_version":1,"report_type":"notification_settings",
                 "success":false,"applied":false,"prompt_required":true,
-                "note":"The person at this PC must accept this change on its screen."}));
+                "note":"The person at this PC must accept this change on its screen."}),
+            );
         }
         Origin::Remote(RemoteMode::Disabled) => bail!(
             "remote settings changes are disabled on this eef node; the owner can allow them locally"
@@ -800,12 +815,21 @@ mod tests {
         shown(&config, &ask, 3_000).unwrap();
         // The question comes back after remind_every (240 s by default).
         assert!(ids(&deliver(&config, 200_000, (0, 600)).unwrap()).is_empty());
-        assert_eq!(ids(&deliver(&config, 243_000, (0, 600)).unwrap()), [ask.clone()]);
+        assert_eq!(
+            ids(&deliver(&config, 243_000, (0, 600)).unwrap()),
+            [ask.clone()]
+        );
         shown(&config, &ask, 244_000).unwrap();
         // max_reminders is 1: the next due time expires it.
         assert!(ids(&deliver(&config, 500_000, (0, 600)).unwrap()).is_empty());
         let show = |id: &str| {
-            execute(&config, &Action::Show { id: id.into() }, "local", Origin::Local).unwrap()
+            execute(
+                &config,
+                &Action::Show { id: id.into() },
+                "local",
+                Origin::Local,
+            )
+            .unwrap()
         };
         assert_eq!(show(&ask)["notice"]["state"], "expired");
         assert_eq!(show(&plain)["notice"]["state"], "shown");
@@ -864,16 +888,27 @@ mod tests {
         // Tuesday 23:30 and Wednesday 07:00 are quiet; Wednesday 07:30 is not.
         assert!(ids(&deliver(&config, 1_000, (1, 23 * 60 + 30)).unwrap()).is_empty());
         assert!(ids(&deliver(&config, 2_000, (2, 7 * 60)).unwrap()).is_empty());
-        let held = execute(&config, &Action::Show { id: id.clone() }, "local", Origin::Local)
-            .unwrap();
+        let held = execute(
+            &config,
+            &Action::Show { id: id.clone() },
+            "local",
+            Origin::Local,
+        )
+        .unwrap();
         assert_eq!(held["notice"]["held"], true);
-        assert_eq!(ids(&deliver(&config, 3_000, (2, 7 * 60 + 30)).unwrap()), [id]);
+        assert_eq!(
+            ids(&deliver(&config, 3_000, (2, 7 * 60 + 30)).unwrap()),
+            [id]
+        );
         // Saturday 23:30 is outside a Monday-to-Friday window, and so is
         // Saturday 01:00 (the Friday night window ends at 07:30 Saturday).
         let settings = load_settings(&config).unwrap();
         assert!(!settings.quiet_at(5, 23 * 60 + 30));
         assert!(settings.quiet_at(5, 60));
-        assert!(!settings.quiet_at(0, 60), "Sunday night is not in the window");
+        assert!(
+            !settings.quiet_at(0, 60),
+            "Sunday night is not in the window"
+        );
         assert!(set(vec!["someday 23:00-07:30".into()]).is_err());
     }
 
@@ -898,8 +933,7 @@ mod tests {
             },
         };
         assert!(execute(&config, &off, "peer", Origin::Remote(RemoteMode::Disabled)).is_err());
-        let prompt =
-            execute(&config, &off, "peer", Origin::Remote(RemoteMode::Prompt)).unwrap();
+        let prompt = execute(&config, &off, "peer", Origin::Remote(RemoteMode::Prompt)).unwrap();
         assert_eq!(prompt["prompt_required"], true);
         assert!(load_settings(&config).unwrap().enabled);
         execute(&config, &off, "local", Origin::Local).unwrap();

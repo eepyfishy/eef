@@ -464,7 +464,10 @@ async fn execute_notify(
     action: &eefn::notifications::Action,
 ) -> Result<serde_json::Value> {
     let mut action = action.clone();
-    if let eefn::notifications::Action::Send { body: Some(body), .. } = &mut action {
+    if let eefn::notifications::Action::Send {
+        body: Some(body), ..
+    } = &mut action
+    {
         if let Some(path) = body.strip_prefix('@') {
             *body = std::fs::read_to_string(path)
                 .with_context(|| format!("could not read the body from {path}"))?;
@@ -501,7 +504,9 @@ async fn execute_notify(
     if !ok {
         bail!(
             "{}",
-            value["error"].as_str().unwrap_or("the notification command failed")
+            value["error"]
+                .as_str()
+                .unwrap_or("the notification command failed")
         )
     }
     Ok(value)

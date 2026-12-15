@@ -91,10 +91,7 @@ impl NodeService {
                 "/api/v1/notifications",
                 get(notifications_list).post(notifications_send),
             )
-            .route(
-                "/api/v1/notifications/deliver",
-                post(notifications_deliver),
-            )
+            .route("/api/v1/notifications/deliver", post(notifications_deliver))
             .route("/api/v1/notifications/{id}", get(notifications_show))
             .route(
                 "/api/v1/notifications/{id}/respond",
@@ -314,7 +311,10 @@ impl NodeService {
 
 // Notifications for this PC's screen (docs/NOTIFICATIONS.md). The local API
 // is loopback only, so every caller here is the owner on this PC.
-fn notify(state: &NodeService, action: crate::notifications::Action) -> Result<Json<Value>, ApiError> {
+fn notify(
+    state: &NodeService,
+    action: crate::notifications::Action,
+) -> Result<Json<Value>, ApiError> {
     Ok(Json(crate::notifications::execute(
         &state.config_path,
         &action,
@@ -345,7 +345,9 @@ struct NoticeReply {
     #[serde(default)]
     choice: Option<String>,
 }
-async fn notifications_list(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
+async fn notifications_list(
+    State(state): State<Arc<NodeService>>,
+) -> Result<Json<Value>, ApiError> {
     notify(&state, crate::notifications::Action::List {})
 }
 async fn notifications_send(
@@ -385,7 +387,9 @@ async fn notifications_respond(
     )
 }
 /// The renderer on this PC asks for the notices to show now.
-async fn notifications_deliver(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
+async fn notifications_deliver(
+    State(state): State<Arc<NodeService>>,
+) -> Result<Json<Value>, ApiError> {
     Ok(Json(crate::notifications::deliver(
         &state.config_path,
         crate::notifications::now_ms(),
@@ -403,7 +407,9 @@ async fn notifications_shown(
         crate::notifications::now_ms(),
     )?))
 }
-async fn notification_settings(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
+async fn notification_settings(
+    State(state): State<Arc<NodeService>>,
+) -> Result<Json<Value>, ApiError> {
     notify(
         &state,
         crate::notifications::Action::Settings {
