@@ -1032,7 +1032,7 @@ mod tests {
                         sound: None,
                         no_sound: false,
                         default_sound: false,
-                sound_volume: None,
+                        sound_volume: None,
                         quiet,
                         no_quiet: false,
                         remind_every: None,

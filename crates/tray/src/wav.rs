@@ -38,7 +38,8 @@ pub fn scaled(bytes: &[u8], percent: u32) -> Option<Vec<u8>> {
             for sample in out[start..end - (end - start) % 2].chunks_exact_mut(2) {
                 let value = i16::from_le_bytes([sample[0], sample[1]]) as i64;
                 let louder = (value * i64::from(percent) / 100)
-                    .clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+                    .clamp(i64::from(i16::MIN), i64::from(i16::MAX))
+                    as i16;
                 sample.copy_from_slice(&louder.to_le_bytes());
             }
             scaled_data = true;
@@ -81,8 +82,14 @@ mod tests {
     #[test]
     fn samples_are_scaled_and_clipped() {
         let file = wav(16, &[1000, -1000, 30000, -30000]);
-        assert_eq!(samples(&scaled(&file, 100).unwrap()), [1000, -1000, 30000, -30000]);
-        assert_eq!(samples(&scaled(&file, 50).unwrap()), [500, -500, 15000, -15000]);
+        assert_eq!(
+            samples(&scaled(&file, 100).unwrap()),
+            [1000, -1000, 30000, -30000]
+        );
+        assert_eq!(
+            samples(&scaled(&file, 50).unwrap()),
+            [500, -500, 15000, -15000]
+        );
         assert_eq!(
             samples(&scaled(&file, 200).unwrap()),
             [2000, -2000, i16::MAX, i16::MIN]
