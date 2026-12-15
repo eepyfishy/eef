@@ -2001,6 +2001,14 @@ impl NodeServer {
                             .expect("heartbeat object")
                             .remove("local_activity");
                     }
+                    if let Some(raw) = message.get("displays")
+                        && crate::displays::from_value(raw).is_none()
+                    {
+                        message
+                            .as_object_mut()
+                            .expect("heartbeat object")
+                            .remove("displays");
+                    }
                     if let Some(connection) = self
                         .inner
                         .connections
@@ -2020,6 +2028,9 @@ impl NodeServer {
                                     "specs",
                                     "memory_availability",
                                     "local_activity",
+                                    // Kept so the coordinator's reads of the stored
+                                    // heartbeat see the monitors too.
+                                    "displays",
                                 ],
                                 received_at_ms,
                             ));
@@ -4492,11 +4503,14 @@ mod tests {
         assert!(server.node_state("owner").await.is_none());
         let memory = json!({"schema_version":1,"total_bytes":8192,"available_bytes":4096});
         let activity = json!({"schema_version":1,"busy":true,"reasons":["fullscreen_app"]});
+        let displays = json!([{"bounds":{"x":0,"y":0,"width":1920,"height":1080},
+            "work_area":{"x":0,"y":0,"width":1920,"height":1032},
+            "scale_percent":125,"refresh_hz":144,"primary":true}]);
         let mut wire = Vec::new();
         for value in [
             json!({"type":"register","node_id":"owner","capabilities":["system.info"],"name":"First","psk":"PRIVATE-PSK","gateway_received_ms":1,
                 "metadata":{"resources":[{"id":"info","capability":"system.info","parameters":{"password":"PRIVATE-BINDING"}}]}}),
-            json!({"type":"heartbeat","node_id":"owner","load":{"cpu":0.2},"latency_ms":8,"command":"PRIVATE-COMMAND","gateway_received_ms":u64::MAX,"memory_availability":memory,"local_activity":activity}),
+            json!({"type":"heartbeat","node_id":"owner","load":{"cpu":0.2},"latency_ms":8,"command":"PRIVATE-COMMAND","gateway_received_ms":u64::MAX,"memory_availability":memory,"local_activity":activity,"displays":displays}),
         ] {
             write_message(server.inner.crypto.as_ref().unwrap(), &mut wire, &value)
                 .await
@@ -4518,6 +4532,7 @@ mod tests {
         assert!(received_at <= Instant::now());
         assert_eq!(observed["memory_availability"], memory);
         assert_eq!(observed["local_activity"], activity);
+        assert_eq!(observed["displays"], displays, "the coordinator reads monitors from here");
         let registration_time = old.registration["gateway_received_ms"].as_u64().unwrap();
         let heartbeat_time = old.heartbeat.as_ref().unwrap()["gateway_received_ms"]
             .as_u64()
@@ -4529,7 +4544,8 @@ mod tests {
         for value in [
             json!({"type":"register","node_id":"owner","capabilities":[],"name":"Second"}),
             json!({"type":"heartbeat","node_id":"owner","load":{"cpu":0.8},"latency_ms":3,"memory_availability":{"schema_version":1,"total_bytes":8192,"available_bytes":8193},
-                "local_activity":{"schema_version":1,"busy":true,"reasons":[],"app":"game.exe"}}),
+                "local_activity":{"schema_version":1,"busy":true,"reasons":[],"app":"game.exe"},
+                "displays":[{"bounds":{"x":0,"y":0,"width":0,"height":0}}]}),
         ] {
             write_message(server.inner.crypto.as_ref().unwrap(), &mut wire, &value)
                 .await
@@ -4559,6 +4575,7 @@ mod tests {
             latest_heartbeat.get("local_activity").is_none(),
             "an invalid activity report is dropped, never stored"
         );
+        assert!(latest_heartbeat.get("displays").is_none());
         assert_eq!(
             old.registration["name"], "First",
             "previous snapshots never mutate"
