@@ -525,13 +525,19 @@ async fn execute_with(ctx: &Context, args: &Args, runner: &impl Runner) -> Resul
     let ctx = &target;
     let (identity, marker) = snapshot(ctx)?;
     let mut probes = vec![];
-    let mut ids = vec![(
-        "python_core",
-        "python/python.exe",
-        &identity.python,
-        CORE,
-        marker.python.as_deref(),
-    )];
+    // A core-only package (no `python` in bundle.json) ships no Python; the
+    // eef.python module is checked separately, so there is nothing to probe.
+    let packaged_python = marker.python.is_some();
+    let mut ids = vec![];
+    if packaged_python {
+        ids.push((
+            "python_core",
+            "python/python.exe",
+            &identity.python,
+            CORE,
+            marker.python.as_deref(),
+        ));
+    }
     if let Some(llama) = &identity.llama {
         ids.push((
             "llama_version",
@@ -541,7 +547,7 @@ async fn execute_with(ctx: &Context, args: &Args, runner: &impl Runner) -> Resul
             marker.llamacpp.as_deref(),
         ));
     }
-    if args.media {
+    if args.media && packaged_python {
         ids.push((
             "python_media",
             "python/python.exe",

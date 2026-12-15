@@ -481,3 +481,29 @@ async fn doctor_loader_error_mode_is_restored_before_wait() {
         .await
         .unwrap();
 }
+#[tokio::test]
+async fn doctor_core_only_package_has_no_python_to_probe() {
+    let (root, ctx) = fixture("eefn");
+    std::fs::remove_dir_all(root.path().join("python")).unwrap();
+    let marker = json!({"name":"eefn","version":crate::VERSION,"architecture":"x86_64-windows","llamacpp":"b10621"});
+    std::fs::write(
+        root.path().join("bundle.json"),
+        serde_json::to_vec(&marker).unwrap(),
+    )
+    .unwrap();
+    let fake = Fake::new(0);
+    let args = Args {
+        media: true,
+        ..probing()
+    };
+    let report = execute_with(&ctx, &args, &fake).await.unwrap();
+    assert_eq!(report["all_requested_probes_passed"], true);
+    let ids = report["probes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["llama_version"]);
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+}
