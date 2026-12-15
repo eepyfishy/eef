@@ -100,7 +100,9 @@ jobs:
           $staging = Join-Path $env:RUNNER_TEMP 'eef-installer-staging'
           New-Item -ItemType Directory -Path $staging | Out-Null
           & ./tools/bundle-windows.ps1 -ApplicationBuildDir (Resolve-Path '.validation/windows-applications').Path -SkipTests -AllowPrerelease -StagingBase $staging -ReleaseDir 'release/hosted-installers'
-          $rows = foreach ($name in 'eef-installer.exe', 'eefn-installer.exe') {
+          $modules = @(Get-ChildItem -LiteralPath 'release/hosted-installers' -File -Filter 'eef.*-module.zip' | ForEach-Object Name)
+          if ($modules.Count -lt 1) { throw 'The eef.python module archive was not built' }
+          $rows = foreach ($name in @('eef-installer.exe', 'eefn-installer.exe') + $modules) {
               $file = Get-Item -LiteralPath (Join-Path 'release/hosted-installers' $name)
               [ordered]@{ name = $name; size_bytes = $file.Length; sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
           }
@@ -131,6 +133,7 @@ jobs:
           path: |
             release/hosted-installers/eef-installer.exe
             release/hosted-installers/eefn-installer.exe
+            release/hosted-installers/eef.*-module.zip
             release/hosted-installers/installers.json
           if-no-files-found: error
           retention-days: 7
