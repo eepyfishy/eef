@@ -3626,7 +3626,8 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     max_tokens,
                 },
         } => {
-            return model_run_cli(&client, &base, model, prompt, node.as_deref(), *max_tokens).await;
+            return model_run_cli(&client, &base, model, prompt, node.as_deref(), *max_tokens)
+                .await;
         }
         Command::Models {
             command:

@@ -273,13 +273,47 @@ const svgText = (attributes, text) => {
   return node;
 };
 
-// The o-v-o mark (geometry of tools/gen_logo.py, 256 units).
-const MARK = ['M106 122.5 L128 157.2 L150 122.5', 'M83.4 122.5 H106', 'M150 122.5 H172.6',
-  'M14 122.5 a34.7 34.7 0 1 0 69.4 0 a34.7 34.7 0 1 0 -69.4 0',
-  'M172.6 122.5 a34.7 34.7 0 1 0 69.4 0 a34.7 34.7 0 1 0 -69.4 0'];
+// The o-v-o mark, drawn as tray intro 2A (tools/gen_logo.py): each piece
+// and its mirror together; the v from its tip, then the bridges outward,
+// then the lenses around from their inner edge. 1.2 s, once, no pupils.
+const MARK = [
+  ['M128 157.2 L150 122.5', 'M128 157.2 L106 122.5'],
+  ['M150 122.5 L172.6 122.5', 'M106 122.5 L83.4 122.5'],
+  ['M172.6 122.5 A34.7 34.7 0 0 1 241.9 122.5 A34.7 34.7 0 0 1 172.6 122.5',
+    'M83.4 122.5 A34.7 34.7 0 0 0 14 122.5 A34.7 34.7 0 0 0 83.4 122.5'],
+];
+// gen_logo.py's timeline: v 0-0.28, bridges 0.28-0.60, lenses 0.60-1, smoothstep.
+const MARK_PHASES = [[0, 0.28], [0.28, 0.32], [0.60, 0.40]];
+const MARK_MS = 1200;
+function markProgress(t) {
+  return MARK_PHASES.map(([start, span]) => {
+    const x = Math.max(0, Math.min(1, (t - start) / span));
+    return x * x * (3 - 2 * x);
+  });
+}
 function logo(width) {
   const mark = svg('svg', {viewBox: '0 80 256 90', width, height: width * 90 / 256, class: 'mark', 'aria-hidden': 'true'});
-  for (const d of MARK) mark.append(svg('path', {d, pathLength: '1'}));
+  const pieces = MARK.map(pair => pair.map(d => {
+    const path = svg('path', {d, pathLength: '1', 'stroke-dasharray': '1 2'});
+    mark.append(path);
+    return path;
+  }));
+  const paint = t => markProgress(t).forEach((f, i) => {
+    for (const path of pieces[i]) {
+      path.setAttribute('stroke-dashoffset', String(1 - f));
+      path.style.visibility = f > 0 ? 'visible' : 'hidden';
+    }
+  });
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { paint(1); return mark; }
+  paint(0);
+  let began = null;
+  const step = now => {
+    began ??= now;
+    const t = Math.min(1, (now - began) / MARK_MS);
+    paint(t);
+    if (t < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
   return mark;
 }
 
