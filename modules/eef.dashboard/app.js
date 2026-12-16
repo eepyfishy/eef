@@ -633,7 +633,7 @@ async function get(path) {
 async function post(path, body) {
   const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify(body)});
   const value = await response.json().catch(() => ({}));
-  if (!response.ok || value.success === false) throw new Error(value.error || value.message || `${path} answered ${response.status}`);
+  if (!response.ok || (value.success === false && value.prompt_required !== true)) throw new Error(value.error || value.message || `${path} answered ${response.status}`);
   return value;
 }
 async function send(method, path, body) {
@@ -1534,15 +1534,16 @@ function jobsPage() {
   return page;
 }
 
-// Load a model ahead of its first use, or unload it now: the eef node
-// prepares the one Ollama model installed under that name (it reads the
-// digest itself), or asks Ollama to drop it. Only where that PC allows
-// remote management.
+// Load a model ahead of its first use, or unload it now. llama.cpp: the
+// eef node starts or stops that model's own llama-server (an unload waits
+// for running requests and never forces). Ollama: it prepares the one model
+// installed under that name (reading the digest itself), or asks Ollama to
+// drop it. Under that PC's remote settings mode.
 const loading = new Map();
 function loadButton(nodeId, m) {
   const key = `${nodeId}/${m.id}`;
   const phase = loading.get(key);
-  if (m.backend !== 'ollama') return element('span', 'dim', m.status === 'loaded' ? 'loaded' : 'on first use');
+  if (m.backend !== 'ollama' && m.backend !== 'llamacpp') return element('span', 'dim', m.status === 'loaded' ? 'loaded' : 'on first use');
   if (phase) return element('span', `status ${phase === 'failed' ? 'failed' : ''}`, phase.replaceAll('_', ' '));
   const unload = m.status === 'loaded';
   const b = element('button', 'chip', unload ? 'unload' : 'load');
@@ -1553,15 +1554,30 @@ function loadButton(nodeId, m) {
     try {
       const ask = command => post('/api/commands/node/model-lifecycle', {schema_version: 1, expected_node_id: nodeId, ...command});
       const shown = await ask({expected_runtime_id: null, command: {operation: 'show', operation_id: null}});
-      const runtime = (shown.data ?? shown).runtime_id;
+      const report = shown.result ?? shown.data ?? shown;
+      const runtime = report.runtime_id;
       if (!runtime) throw new Error('That PC has no model runtime to load into.');
       const id = crypto.randomUUID();
-      await ask({expected_runtime_id: runtime, command: {operation: unload ? 'release_ollama' : 'prepare_ollama', model: m.id, operation_id: id}});
+      let command;
+      if (m.backend === 'llamacpp') {
+        const slot = (report.models ?? []).find(x => x.model_id === m.id);
+        if (!slot) throw new Error(`${m.id} is not a selected llama.cpp model on that PC.`);
+        command = {operation: unload ? 'unload' : 'load', model: m.id, generation: slot.generation, operation_id: id};
+      } else {
+        command = {operation: unload ? 'release_ollama' : 'prepare_ollama', model: m.id, operation_id: id};
+      }
+      const sent = await ask({expected_runtime_id: runtime, command});
+      if (sent.prompt_required) {
+        loading.set(key, 'asking the person there');
+        toast(`${deviceOf(nodeId)?.name ?? 'That PC'} asks the person there first.`);
+        setTimeout(() => { loading.delete(key); if (builtPage === 'models') render(true); }, 8000);
+        return;
+      }
       loading.set(key, 'queued');
       for (let i = 0; i < 240; i += 1) {
         await new Promise(r => setTimeout(r, 1000));
         const r = await ask({expected_runtime_id: null, command: {operation: 'show', operation_id: id}});
-        const now = (r.data ?? r).receipt?.phase ?? 'running';
+        const now = (r.result ?? r.data ?? r).receipt?.phase ?? 'running';
         loading.set(key, now);
         if (builtPage === 'models') render(true);
         if (['completed', 'failed', 'cancelled', 'interrupted'].includes(now)) break;

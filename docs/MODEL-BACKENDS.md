@@ -60,6 +60,14 @@ after the listed slots, and `models.llamacpp.folder_gpu_layers` layers on the
 graphics card (0 by default). `eefn models scan-folder <folder>` shows what
 it would find, reading headers only.
 
+## Load and unload
+
+The dashboard's load and unload buttons work for both backends: for a
+llama.cpp model they load or unload that model's own llama-server (an unload
+waits for running requests and never forces), for Ollama they prepare or
+release it. They follow that PC's remote settings mode; under Prompt the
+button says the person there is asked first.
+
 ## Graphics-card builds
 
 The bundled llama-server is the CPU build. Graphics-card builds are optional
@@ -84,6 +92,4 @@ decision.
 
 ## Not yet
 
-- One backend interface for load/unload: today the load and unload buttons
-  prepare and release Ollama models, and llama.cpp slots load on first use.
 - Rechecking on request and placing parts only where a backend is available.
