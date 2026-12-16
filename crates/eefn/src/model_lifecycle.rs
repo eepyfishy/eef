@@ -1145,17 +1145,21 @@ mod tests {
         request.command = prepare_command();
         request.expected_runtime_id = None;
         assert!(request.validate().is_err());
-        assert!(
-            Cli::try_parse_from([
-                "policy",
-                "prepare-ollama",
-                "--model",
-                "selected",
-                "--operation-id",
-                &id
-            ])
-            .is_err()
-        );
+        // Without --digest the eef node resolves the one installed model by
+        // name itself.
+        let by_name = Cli::try_parse_from([
+            "policy",
+            "prepare-ollama",
+            "--model",
+            "selected",
+            "--operation-id",
+            &id,
+        ])
+        .unwrap();
+        assert!(matches!(
+            by_name.args.command,
+            LifecycleCommand::PrepareOllama { digest: None, .. }
+        ));
     }
     #[tokio::test]
     async fn shared_preparation_admission_cancel_and_historical_reuse_never_claim_owned_unload() {
