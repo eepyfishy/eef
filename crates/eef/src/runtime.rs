@@ -982,7 +982,10 @@ impl Runtime {
             .push(self.automation_timers.start(self.clone())?);
         self.background.lock().await.push(self.start_link_monitor());
         if self.config.bool("coordinator.auto_takeover.enabled", false) {
-            self.background.lock().await.push(self.start_auto_takeover());
+            self.background
+                .lock()
+                .await
+                .push(self.start_auto_takeover());
         }
         self.bus
             .publish(
@@ -1034,7 +1037,10 @@ impl Runtime {
                             .node_server
                             .set_coordinator_epoch(&runtime.coordinator_id, record.epoch);
                         let told = runtime.node_server.announce_coordinator_epoch().await;
-                        warn!(epoch = record.epoch, told, "took over as the active coordinator");
+                        warn!(
+                            epoch = record.epoch,
+                            told, "took over as the active coordinator"
+                        );
                         runtime
                             .bus
                             .publish(

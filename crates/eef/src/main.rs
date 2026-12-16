@@ -208,7 +208,9 @@ enum CoordinatorCommand {
         out: std::path::PathBuf,
     },
     /// Keep a snapshot from the main coordinator here, read-only.
-    KeepCopy { file: std::path::PathBuf },
+    KeepCopy {
+        file: std::path::PathBuf,
+    },
     /// Show the read-only copy kept here.
     Copy,
     /// Become the active coordinator. eef nodes that connect here from now

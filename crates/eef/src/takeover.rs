@@ -156,7 +156,13 @@ impl Snapshot {
             bail!("a coordinator snapshot cannot hold {part}")
         }
         let text = serde_json::to_string(&self.parts)?.to_ascii_lowercase();
-        for secret in ["\"psk\"", "private_key", "\"secret\"", "\"password\"", "\"token\""] {
+        for secret in [
+            "\"psk\"",
+            "private_key",
+            "\"secret\"",
+            "\"password\"",
+            "\"token\"",
+        ] {
             if text.contains(secret) {
                 bail!("a coordinator snapshot never holds credentials")
             }
@@ -219,12 +225,24 @@ mod tests {
         let shown = status("gigabyte", &epoch.load().unwrap(), 6);
         let witnesses = vec!["gigabyte".to_owned(), "ideapad".to_owned()];
         let mut since = std::collections::HashMap::from([("ideapad".to_owned(), 0)]);
-        assert!(!should_take_over(&witnesses, &since, 0, 0, 60_000, 120_000), "1 of 2");
+        assert!(
+            !should_take_over(&witnesses, &since, 0, 0, 60_000, 120_000),
+            "1 of 2"
+        );
         since.insert("gigabyte".into(), 100_000);
-        assert!(!should_take_over(&witnesses, &since, 0, 0, 60_000, 120_000), "too recent");
+        assert!(
+            !should_take_over(&witnesses, &since, 0, 0, 60_000, 120_000),
+            "too recent"
+        );
         assert!(should_take_over(&witnesses, &since, 0, 0, 60_000, 160_000));
-        assert!(!should_take_over(&witnesses, &since, 1, 0, 60_000, 160_000), "once");
-        assert!(should_take_over(&witnesses, &since, 1, 2, 60_000, 160_000), "next outage");
+        assert!(
+            !should_take_over(&witnesses, &since, 1, 0, 60_000, 160_000),
+            "once"
+        );
+        assert!(
+            should_take_over(&witnesses, &since, 1, 2, 60_000, 160_000),
+            "next outage"
+        );
         assert!(!should_take_over(&[], &since, 0, 0, 0, 160_000));
         let path = snapshot_path(&default_path(dir.path()));
         let mut parts = serde_json::Map::new();
@@ -240,10 +258,14 @@ mod tests {
         copy.store(&path, "eef-ideapad").unwrap();
         assert_eq!(Snapshot::load(&path).unwrap(), Some(copy.clone()));
         let mut secret = copy.clone();
-        secret.parts.insert("nodes".into(), serde_json::json!({"psk":"x"}));
+        secret
+            .parts
+            .insert("nodes".into(), serde_json::json!({"psk":"x"}));
         assert!(secret.store(&path, "eef-ideapad").is_err());
         let mut other = copy;
-        other.parts.insert("credentials".into(), serde_json::json!({}));
+        other
+            .parts
+            .insert("credentials".into(), serde_json::json!({}));
         assert!(other.validate().is_err());
         assert_eq!(shown["superseded"], true);
     }
