@@ -349,7 +349,7 @@ mod tests {
                 "{field}"
             );
         }
-        for remaining in [0, 2, crate::grants::MAX_DURATION_MS + 1] {
+        for remaining in [0, 2, crate::grants::MAX_MODEL_DURATION_MS + 1] {
             assert!(
                 GrantLease::from_reply(q.clone(), LeaseReply::new(&q, remaining), Instant::now())
                     .is_err()
