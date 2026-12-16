@@ -1126,9 +1126,9 @@ impl NodeService {
         if crate::disruptive::is_disruptive(action) {
             crate::disruptive::validate(action, &params)?;
             return match crate::disruptive::mode(&config) {
-                Mode::Disabled => bail!(
-                    "restarting this PC or ending programs from other PCs is turned off here"
-                ),
+                Mode::Disabled => {
+                    bail!("restarting this PC or ending programs from other PCs is turned off here")
+                }
                 Mode::Prompt => self.ask_here(action, params),
                 Mode::Always => {
                     let result = crate::disruptive::run(action, &params);

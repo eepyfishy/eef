@@ -120,7 +120,10 @@ impl EndProgram {
             bail!("name the program by its file name, like game.exe")
         }
         if PROTECTED.contains(&name.as_str()) {
-            bail!("{} is part of Windows or eef and is not ended remotely", self.name)
+            bail!(
+                "{} is part of Windows or eef and is not ended remotely",
+                self.name
+            )
         }
         if self.pid == 0 || self.pid == std::process::id() {
             bail!("that process cannot be ended")
