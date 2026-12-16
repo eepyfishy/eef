@@ -254,7 +254,10 @@ mod tiny_model {
         ) else {
             return;
         };
-        let (binary, model) = (std::path::PathBuf::from(binary), std::path::PathBuf::from(model));
+        let (binary, model) = (
+            std::path::PathBuf::from(binary),
+            std::path::PathBuf::from(model),
+        );
         let info = crate::gguf::read(&model).unwrap();
         assert_eq!(info.architecture.as_deref(), Some("llama"));
         assert!(info.context_length.is_some_and(|c| c > 0));
@@ -284,7 +287,10 @@ mod tiny_model {
         let server = crate::model_server::ModelServer::new(binary, vec![slot]);
         server.start(Duration::from_secs(120)).await.unwrap();
         let reply: serde_json::Value = reqwest::Client::new()
-            .post(format!("{}/completion", server.base_url(Some("tiny")).unwrap()))
+            .post(format!(
+                "{}/completion",
+                server.base_url(Some("tiny")).unwrap()
+            ))
             .json(&serde_json::json!({"prompt": "Once upon a time", "n_predict": 8}))
             .timeout(Duration::from_secs(60))
             .send()
@@ -295,7 +301,9 @@ mod tiny_model {
             .unwrap();
         server.stop().await.unwrap();
         assert!(
-            reply["content"].as_str().is_some_and(|text| !text.is_empty()),
+            reply["content"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
             "{reply}"
         );
     }

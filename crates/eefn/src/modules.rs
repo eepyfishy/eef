@@ -488,11 +488,10 @@ pub fn installed_python(config: &Path) -> Option<PathBuf> {
 pub fn installed_llama_server(config: &Path) -> Option<PathBuf> {
     let state = State::load(&State::path_for(config)).ok()?;
     let module = state.modules.get("eef.llamacpp").filter(|m| m.enabled)?;
-    let root = module.location.clone().unwrap_or_else(|| {
-        files_dir(config)
-            .join("eef.llamacpp")
-            .join(&module.version)
-    });
+    let root = module
+        .location
+        .clone()
+        .unwrap_or_else(|| files_dir(config).join("eef.llamacpp").join(&module.version));
     let executable = root.join(if cfg!(windows) {
         "llama-server.exe"
     } else {
