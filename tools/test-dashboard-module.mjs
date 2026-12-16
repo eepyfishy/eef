@@ -33,8 +33,8 @@ for (const [, path] of js.matchAll(/get\('([^']+)'\)/g)) {
 // View functions.
 const block = js.slice(js.indexOf('// view:begin'), js.indexOf('// view:end'));
 assert(block.length > 200, 'view markers are missing');
-const {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems, totalsText, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE} = new Function(
-  `${block};return {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems, totalsText, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE};`)();
+const {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems, totalsText, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText} = new Function(
+  `${block};return {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems, totalsText, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText};`)();
 const now = 1_000_000;
 const status = {version: '0.5.0', coordinator: {id: 'eef-pc', connected_nodes: 1}, world: {devices: [
   {node_id: 'b', name: 'Laptop', connected: true, last_seen_ms: now - 2000,
@@ -104,6 +104,24 @@ assert.equal(totalsText({world: {devices: [
   [{status: 'running'}, {status: 'succeeded'}]), '2/3 PCs online · 30% CPU · 3.0/16.0 GB memory · 1 job running · 1 model');
 assert.deepEqual(eventLine({topic: 'node.local_activity', timestamp_ms: 5, data: {node_id: 'n', busy: true, reasons: ['gpu_in_use']}}, {n: 'Gigabyte'}), [5, 'Gigabyte is busy (gpu in use)']);
 assert.deepEqual(eventLine({topic: 'node.disconnected', timestamp_ms: 6, data: {node_id: 'n'}}, {n: 'Gigabyte'}), [6, 'Gigabyte left']);
+// Charts: nearest reading, zoom window, legend cycle; NVIDIA text.
+assert.deepEqual(nearestSample([[0, 1], [10000, 2], [20000, 3]], 12000), [10000, 2]);
+assert.equal(nearestSample([[0, 1]], 60000), null, 'too far away');
+assert.deepEqual(chartRange({from: 5, to: 9}, 100, 50), [5, 9]);
+assert.deepEqual(chartRange({from: null, to: null}, 100, 50), [50, 100]);
+let lv = {focus: null, only: false};
+lv = legendStep(lv, 'cpu'); assert.deepEqual(lv, {focus: 'cpu', only: false});
+lv = legendStep(lv, 'cpu'); assert.deepEqual(lv, {focus: 'cpu', only: true});
+lv = legendStep(lv, 'cpu'); assert.deepEqual(lv, {focus: null, only: false});
+assert.deepEqual(legendStep({focus: 'cpu', only: true}, 'ram'), {focus: 'ram', only: false});
+const nv = {schema_version: 1, cuda_driver: '13.3', cuda_toolkit: '13.3', driver_version: '610.47',
+  gpus: [{name: 'NVIDIA GeForce RTX 4050 Laptop GPU', util_percent: 8, vram_used_mb: 1638, vram_total_mb: 6141, temp_c: 73, power_w: 15.7, compute_capability: '8.9'}]};
+assert.equal(gpuText(nv), 'NVIDIA GeForce RTX 4050 Laptop GPU (compute 8.9) · driver 610.47');
+assert.equal(cudaText(nv), 'driver supports CUDA 13.3 · toolkit 13.3 installed');
+assert.equal(gpuText({gpus: []}), null);
+const gh = remember({}, {world: {devices: [{node_id: 'g', connected: true, telemetry: {cpu: 0.1, gpus: nv}}]}}, 5);
+assert.deepEqual(gh.g.gpu, [[5, 8]]);
+assert.deepEqual(gh.g.temp, [[5, 73]]);
 // Modules: what runs where, and a plan from a queue.
 const on = modulesOn([{node_id: 'a', capabilities: ['tts.speak']}, {node_id: 'b', capabilities: ['system.info']}]);
 assert.deepEqual(on, {'eef.python': ['a'], 'eef.media': ['a'], 'eef.input': []});

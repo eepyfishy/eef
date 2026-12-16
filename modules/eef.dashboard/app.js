@@ -123,10 +123,13 @@ function remember(history, status, now) {
     const cpu = percent(t.cpu);
     const ram = Number.isFinite(t.ram_used_bytes) && t.ram_total_bytes > 0
       ? Math.round((t.ram_used_bytes / t.ram_total_bytes) * 100) : null;
+    const card = t.gpus?.gpus?.[0];
+    const gpu = Number.isFinite(card?.util_percent) ? card.util_percent : null;
+    const temp = Number.isFinite(card?.temp_c) ? card.temp_c : null;
     const entry = history[device.node_id] ??= {cpu: [], ram: []};
-    for (const [key, value] of [['cpu', cpu], ['ram', ram]]) {
+    for (const [key, value] of [['cpu', cpu], ['ram', ram], ['gpu', gpu], ['temp', temp]]) {
       if (value === null) continue;
-      entry[key].push([now, value]);
+      (entry[key] ??= []).push([now, value]);
       if (entry[key].length > HISTORY_POINTS) entry[key].splice(0, entry[key].length - HISTORY_POINTS);
     }
   }
@@ -437,6 +440,35 @@ function modulePlan(queue, on, catalogue = CATALOGUE) {
   const permissions = [...new Set(list.filter(s => s.action === 'enable').flatMap(s => byId[s.id].permissions))];
   return {steps: list, permissions, notes};
 }
+// The sample nearest to time `t` (samples are [[ms, value]] in time order),
+// or null when none lies within `within` ms.
+function nearestSample(samples, t, within = 20000) {
+  let best = null;
+  for (const p of samples ?? []) if (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
+  return best && Math.abs(best[0] - t) <= within ? best : null;
+}
+// The time window a chart shows: its zoom, or the last `span` ms.
+function chartRange(view, now, span) {
+  return view?.from && view?.to && view.to > view.from ? [view.from, view.to] : [now - span, now];
+}
+// A legend click cycles a series: highlighted, then the only one shown, then back.
+function legendStep(view, key) {
+  if (view.focus !== key) return {...view, focus: key, only: false};
+  if (!view.only) return {...view, only: true};
+  return {...view, focus: null, only: false};
+}
+// An NVIDIA card in words, and what CUDA it offers.
+function gpuText(gpus) {
+  const cards = gpus?.gpus ?? [];
+  if (!cards.length) return null;
+  return cards.map(c => `${c.name}${c.compute_capability ? ` (compute ${c.compute_capability})` : ''}`).join(' · ')
+    + (gpus.driver_version ? ` · driver ${gpus.driver_version}` : '');
+}
+function cudaText(gpus) {
+  if (!gpus?.gpus?.length) return null;
+  return [gpus.cuda_driver ? `driver supports CUDA ${gpus.cuda_driver}` : 'CUDA version not reported',
+    gpus.cuda_toolkit ? `toolkit ${gpus.cuda_toolkit} installed` : 'no toolkit'].join(' · ');
+}
 // view:end
 
 // ---- page --------------------------------------------------------------
@@ -604,6 +636,107 @@ function chartSvg(lines, {width = 560, height = 120, span = 10 * 60 * 1000} = {}
   return plot;
 }
 
+// Charts you can read: hover for the time and each value, click to pin a
+// point, drag to zoom into a stretch (reset to go back), and click a legend
+// entry to highlight a series, again to show only it, again to undo.
+// A chart's zoom, pin and highlight survive the page's refreshes.
+const chartViews = new Map();
+const SERIES = {cpu: ['cpu', 'a', '%'], ram: ['ram', 'b', '%'], gpu: ['gpu', 'c', '%'], temp: ['gpu temp', 'd', '°C']};
+function pcChart(key, id, {height = 110} = {}) {
+  const keys = Object.keys(SERIES).filter(k => k !== 'temp' || series(id, 'temp').length);
+  return interactiveChart(key, keys.map(k => [k, series(id, k)]), {height});
+}
+function interactiveChart(key, lines, {height = 110, span = HISTORY_SPAN_MS} = {}) {
+  const view = chartViews.get(key) ?? {from: null, to: null, pin: null, focus: null, only: false, hover: null};
+  chartViews.set(key, view);
+  const width = 600;
+  const box = element('div', 'ichart');
+  const legend = element('div', 'legend');
+  for (const [k] of lines) {
+    const [label, cls] = SERIES[k];
+    const b = element('button', `key ${cls}${view.focus === k ? ' on' : ''}${view.focus && view.focus !== k ? ' dim' : ''}`, label);
+    b.type = 'button';
+    b.title = 'click: highlight · again: only this · again: all';
+    b.addEventListener('click', () => { Object.assign(view, legendStep(view, k)); draw(); legendButtons(); });
+    legend.append(b);
+  }
+  const legendButtons = () => [...legend.children].slice(0, lines.length).forEach((b, i) => {
+    const k = lines[i][0];
+    b.classList.toggle('on', view.focus === k);
+    b.classList.toggle('dim', Boolean(view.focus) && view.focus !== k);
+  });
+  const reset = element('button', 'chip reset', 'reset zoom');
+  reset.type = 'button';
+  reset.addEventListener('click', () => { view.from = view.to = null; draw(); });
+  legend.append(reset);
+  const plot = svg('svg', {viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', class: 'chart'});
+  const tip = element('div', 'tip');
+  tip.hidden = true;
+  const stage = element('div', 'ichart-stage');
+  stage.append(plot, tip);
+  box.append(stage, legend);
+  const draw = () => {
+    const now = Date.now();
+    const [from, to] = chartRange(view, now, span);
+    reset.hidden = !view.from;
+    const x = t => ((t - from) / (to - from)) * width;
+    const y = v => height - 2 - (Math.max(0, Math.min(100, v)) / 100) * (height - 4);
+    const parts = [svg('line', {x1: 0, x2: width, y1: height - 0.5, y2: height - 0.5, class: 'base'})];
+    for (const [k, samples] of lines) {
+      if (view.only && view.focus !== k) continue;
+      const shown = samples.filter(([t]) => t >= from && t <= to);
+      const d = linePath(shown, width, height - 2, to, to - from);
+      if (d) parts.push(svg('path', {d, class: `stroke ${SERIES[k][1]}${view.focus && view.focus !== k ? ' faint' : ''}${view.focus === k ? ' strong' : ''}`}));
+    }
+    const at = view.hover ?? view.pin;
+    if (view.drag) parts.push(svg('rect', {x: Math.min(view.drag[0], view.drag[1]), y: 0, width: Math.abs(view.drag[1] - view.drag[0]), height, class: 'brush'}));
+    if (at !== null && at >= from && at <= to) {
+      parts.push(svg('line', {x1: x(at), x2: x(at), y1: 0, y2: height, class: `cross${view.pin === at && view.hover === null ? ' pinned' : ''}`}));
+      const rows = [];
+      for (const [k, samples] of lines) {
+        if (view.only && view.focus !== k) continue;
+        const p = nearestSample(samples, at, Math.max(20000, (to - from) / 12));
+        if (!p) continue;
+        parts.push(svg('circle', {cx: x(p[0]), cy: y(p[1]), r: 3, class: `pt ${SERIES[k][1]}`}));
+        rows.push([k, p[1]]);
+      }
+      tip.replaceChildren(element('b', '', new Date(at).toLocaleTimeString([], {hour12: false})),
+        ...rows.map(([k, v]) => { const r = element('span', `key ${SERIES[k][1]}`); r.textContent = `${SERIES[k][0]} ${Math.round(v)}${SERIES[k][2]}`; return r; }),
+        ...(rows.length ? [] : [element('span', 'dim', 'no reading here')]),
+        ...(view.pin === at ? [element('span', 'dim', 'pinned · click to unpin')] : []));
+      tip.hidden = false;
+      const left = (x(at) / width) * 100;
+      tip.style.left = left > 60 ? '' : `calc(${left}% + 10px)`;
+      tip.style.right = left > 60 ? `calc(${100 - left}% + 10px)` : '';
+    } else tip.hidden = true;
+    plot.replaceChildren(...parts);
+  };
+  const timeAt = e => {
+    const r = plot.getBoundingClientRect();
+    const [from, to] = chartRange(view, Date.now(), span);
+    const f = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    return {t: from + f * (to - from), px: f * width};
+  };
+  plot.addEventListener('pointermove', e => {
+    const {t, px} = timeAt(e);
+    if (view.drag) view.drag[1] = px;
+    view.hover = t;
+    draw();
+  });
+  plot.addEventListener('pointerleave', () => { view.hover = null; if (view.drag) view.drag = null; draw(); });
+  plot.addEventListener('pointerdown', e => { const {t, px} = timeAt(e); view.drag = [px, px]; view.dragFrom = t; plot.setPointerCapture?.(e.pointerId); });
+  plot.addEventListener('pointerup', e => {
+    const {t, px} = timeAt(e);
+    const moved = view.drag ? Math.abs(px - view.drag[0]) : 0;
+    view.drag = null;
+    if (moved > 8) { view.from = Math.min(view.dragFrom, t); view.to = Math.max(view.dragFrom, t); view.pin = null; }
+    else view.pin = view.pin !== null && Math.abs(view.pin - t) < (chartRange(view, Date.now(), span)[1] - chartRange(view, Date.now(), span)[0]) / 60 ? null : t;
+    draw();
+  });
+  draw();
+  return box;
+}
+
 // ---- side panel --------------------------------------------------------
 // Opening or closing a panel changes the address, so Back closes it.
 function openPanel(kind, id) {
@@ -644,10 +777,7 @@ function nodePanel(id) {
   out.push(element('p', 'dim small', [specs.cpu_name?.trim(), specs.cpu_cores ? `${specs.cpu_cores} threads` : null,
     specs.ram_mb ? `${Math.round(specs.ram_mb / 1024)} GB` : null, specs.platform].filter(Boolean).join(' · ')));
   out.push(element('h3', '', 'last 10 minutes'));
-  out.push(chartSvg([[series(id, 'cpu'), 'a'], [series(id, 'ram'), 'b'], [series(id, 'gpu'), 'c']]));
-  const legend = element('p', 'legend');
-  for (const [k, c] of [['cpu', 'a'], ['ram', 'b'], ['gpu', 'c']]) legend.append(element('span', `key ${c}`, k));
-  out.push(legend);
+  out.push(pcChart(`panel:${id}`, id));
   const usage = usageRows(t.local_usage);
   if (usage.length) {
     out.push(element('h3', '', 'own use against busy limits'));
@@ -726,7 +856,7 @@ function jobPanel(id) {
 // hover, focus and moving dots are never reset.
 let mapView = null;
 const HINT_KEY = 'eef.map-hint-seen';
-const BARS = [['cpu', 'cpu'], ['ram', 'ram'], ['gpu', 'gpu'], ['vram', 'vram']];
+const BARS = [['cpu', 'cpu'], ['ram', 'ram'], ['gpu', 'gpu'], ['vram', 'vram'], ['temp', 'temp']];
 function mapShape() {
   const devices = state.status?.world?.devices ?? [];
   return `${state.status?.coordinator?.pc ?? ''}|${devices.map(d => d.node_id).join(',')}`;
@@ -738,11 +868,13 @@ function useOf(d) {
   const rows = Object.fromEntries(usageRows(t.local_usage).map(([label, text, value]) => [label.toLowerCase(), [value, text]]));
   const cpu = percent(t.cpu);
   const ram = t.ram_total_bytes ? t.ram_used_bytes / t.ram_total_bytes : null;
+  const card = t.gpus?.gpus?.[0];
   return {
     cpu: [cpu === null ? null : cpu / 100, cpu === null ? '–' : `${cpu}%`],
     ram: [ram, ram === null ? '–' : `${Math.round(ram * 100)}%`],
-    gpu: rows.gpu ?? [null, '–'],
-    vram: rows.vram ?? [null, '–'],
+    gpu: Number.isFinite(card?.util_percent) ? [card.util_percent / 100, `${Math.round(card.util_percent)}%`] : rows.gpu ?? [null, '–'],
+    vram: card?.vram_total_mb ? [card.vram_used_mb / card.vram_total_mb, `${(card.vram_used_mb / 1024).toFixed(1)}/${(card.vram_total_mb / 1024).toFixed(0)}G`] : rows.vram ?? [null, '–'],
+    temp: Number.isFinite(card?.temp_c) ? [card.temp_c / 100, `${Math.round(card.temp_c)}°C`] : [null, '–'],
   };
 }
 function overviewPage() {
@@ -771,29 +903,22 @@ function overviewPage() {
   const pc = (spot, isHub) => {
     const d = spot.device;
     const g = svg('g', {class: 'pc', transform: `translate(${spot.x.toFixed(1)} ${spot.y.toFixed(1)})`, tabindex: '0', role: 'button'});
-    g.append(svg('rect', {x: -80, y: -62, width: 160, height: 240, class: 'hit'}), svg('circle', {r: 52, class: 'halo'}));
-    const arcs = {};
-    for (const [r, cls] of [[46, 'arc-cpu'], [40, 'arc-ram']]) {
-      g.append(svg('circle', {r, class: 'track'}));
-      arcs[cls] = svg('circle', {r, class: cls, pathLength: 100, 'stroke-dasharray': '0 100', transform: 'rotate(-90)'});
-      g.append(arcs[cls]);
-    }
-    g.append(svg('circle', {r: 30, class: 'lens'}));
-    if (isHub) g.append(svg('circle', {r: 24, class: 'lens inner'}));
-    const big = svgText({y: 6, class: 'big'}, '–');
-    const name = svgText({y: 78, class: 'name'}, d?.name ?? state.status?.coordinator?.pc ?? 'coordinator');
-    const role = svgText({y: 94, class: 'detail'}, '');
-    g.append(big, name, role);
+    g.append(svg('rect', {x: -80, y: -62, width: 160, height: 260, class: 'hit'}), svg('circle', {r: 46, class: 'halo'}));
+    // The o-v-o lens: one clean ring, like the logo.
+    g.append(svg('circle', {r: 34, class: 'lens'}));
+    const name = svgText({y: 66, class: 'name'}, d?.name ?? state.status?.coordinator?.pc ?? 'coordinator');
+    const role = svgText({y: 82, class: 'detail'}, '');
+    g.append(name, role);
     const bars = {};
     BARS.forEach(([key, label], i) => {
-      const y = 112 + i * 14;
+      const y = 100 + i * 14;
       g.append(svgText({x: -64, y: y + 3.5, class: 'bar-label'}, label), svg('line', {x1: -30, x2: 38, y1: y, y2: y, class: 'bar-track'}));
       const fill = svg('line', {x1: -30, x2: -30, y1: y, y2: y, class: `bar-fill ${key}`});
       const value = svgText({x: 66, y: y + 3.5, class: 'bar-value'}, '–');
       g.append(fill, value);
       bars[key] = {fill, value};
     });
-    const doing = svgText({y: 176, class: 'doing'}, '');
+    const doing = svgText({y: 100 + BARS.length * 14 + 6, class: 'doing'}, '');
     g.append(doing);
     if (d) {
       g.setAttribute('aria-label', `${d.name || d.node_id}: open details`);
@@ -801,7 +926,7 @@ function overviewPage() {
       g.addEventListener('keydown', e => { if (e.key === 'Enter') openPanel('node', d.node_id); });
     }
     pcs.append(g);
-    view.pcs.set(d?.node_id ?? '', {g, arcs, big, role, bars, doing, isHub, id: d?.node_id});
+    view.pcs.set(d?.node_id ?? '', {g, role, bars, doing, isHub, id: d?.node_id});
   };
   pc(hub, true);
   for (const spot of spots) pc(spot, false);
@@ -852,9 +977,6 @@ function updateMap() {
   for (const item of view.pcs.values()) {
     const d = item.id ? deviceOf(item.id) : null;
     const use = useOf(d);
-    item.arcs['arc-cpu'].setAttribute('stroke-dasharray', `${(use.cpu[0] ?? 0) * 100} 100`);
-    item.arcs['arc-ram'].setAttribute('stroke-dasharray', `${(use.ram[0] ?? 0) * 100} 100`);
-    item.big.textContent = use.cpu[0] === null ? '–' : `${Math.round(use.cpu[0] * 100)}`;
     const trust = trustOf(item.id);
     item.role.textContent = [item.isHub ? 'coordinator' : null, d?.connected === false ? 'offline' : trust.busy ? 'busy' : 'free',
       trust.trust === 'borrowed' ? 'borrowed' : null].filter(Boolean).join(' · ');
@@ -897,13 +1019,13 @@ function updateMap() {
     if (!row) {
       row = {box: element('div', 'history'), chart: element('div', 'history-chart')};
       const head = element('p', 'history-head');
-      head.append(element('span', '', d.name || d.node_id), element('span', 'legend-inline', ''));
-      for (const [k, c] of [['cpu', 'a'], ['ram', 'b'], ['gpu', 'c']]) head.lastChild.append(element('span', `key ${c}`, k));
+      head.append(element('span', '', d.name || d.node_id));
       row.box.append(head, row.chart);
       view.history.append(row.box);
       view.charts.set(d.node_id, row);
     }
-    row.chart.replaceChildren(chartSvg([[series(d.node_id, 'cpu'), 'a'], [series(d.node_id, 'ram'), 'b'], [series(d.node_id, 'gpu'), 'c']], {height: 70}));
+    // Redrawn only while the pointer is not on it, so hover and drag stay smooth.
+    if (!row.chart.matches(':hover')) row.chart.replaceChildren(pcChart(`overview:${d.node_id}`, d.node_id, {height: 80}));
   }
 }
 
@@ -986,7 +1108,7 @@ function nodesPage() {
     const summary = element('summary', 'node-summary');
     const use = useOf(d);
     const figures = element('span', 'node-figures');
-    for (const key of ['cpu', 'ram', 'gpu', 'vram']) {
+    for (const key of ['cpu', 'ram', 'gpu', 'vram', 'temp']) {
       const cell = element('span', 'fig');
       const bar = element('i', 'mini');
       const fill = element('b');
@@ -1004,8 +1126,11 @@ function nodesPage() {
     const facts = [
       ['system', sp.platform ? `${sp.platform}${sp.hostname ? ` · ${sp.hostname}` : ''}` : null],
       ['processor', sp.cpu_name?.trim() ? `${sp.cpu_name.trim()} · ${sp.cpu_cores ?? '?'} threads${sp.cpu_freq_mhz ? ` · ${(sp.cpu_freq_mhz / 1000).toFixed(1)} GHz` : ''}` : null],
-      ['graphics', sp.gpu_model || null],
-      ['video memory', sp.gpu_vram_mb ? `${(sp.gpu_vram_mb / 1024).toFixed(1)} GB` : null],
+      ['graphics', gpuText(t.gpus) ?? (sp.gpu_model || null)],
+      ['video memory', t.gpus?.gpus?.[0]?.vram_total_mb ? `${(t.gpus.gpus[0].vram_used_mb / 1024).toFixed(1)} GB used of ${(t.gpus.gpus[0].vram_total_mb / 1024).toFixed(1)} GB`
+        : sp.gpu_vram_mb ? `${(sp.gpu_vram_mb / 1024).toFixed(1)} GB` : null],
+      ['gpu temperature', Number.isFinite(t.gpus?.gpus?.[0]?.temp_c) ? `${Math.round(t.gpus.gpus[0].temp_c)} °C${Number.isFinite(t.gpus.gpus[0].power_w) ? ` · ${t.gpus.gpus[0].power_w.toFixed(0)} W` : ''}` : null],
+      ['cuda', cudaText(t.gpus)],
       ['memory', t.ram_total_bytes ? `${gb(t.ram_used_bytes)} used of ${gb(t.ram_total_bytes)}` : sp.ram_mb ? `${Math.round(sp.ram_mb / 1024)} GB` : null],
       ['disk', Number.isFinite(t.disk_free_gb) ? `${t.disk_free_gb} GB free${sp.storage_gb ? ` of ${sp.storage_gb} GB` : ''}` : null],
       ['displays', displayText(t.displays ?? trust.displays) || null],
@@ -1041,15 +1166,13 @@ function nodesPage() {
     lists.append(line('can do', caps.length ? caps.join(' · ') : missing('nothing advertised')),
       line('models', models.length ? models.map(m => `${m.id} (${m.status})`).join(' · ') : missing('none')),
       line('running', running.length ? running.join(' · ') : 'nothing'));
-    const chart = chartSvg([[series(d.node_id, 'cpu'), 'a'], [series(d.node_id, 'ram'), 'b'], [series(d.node_id, 'gpu'), 'c']], {height: 90});
-    const legend = element('p', 'legend');
-    for (const [k, c] of [['cpu', 'a'], ['ram', 'b'], ['gpu', 'c']]) legend.append(element('span', `key ${c}`, k));
+    const chart = pcChart(`nodes:${d.node_id}`, d.node_id, {height: 100});
     const open = element('a', 'jump', 'open details panel');
     open.href = routeHash('nodes', {kind: 'node', id: d.node_id});
     const body = element('div', 'node-body');
     const left = element('div'), right = element('div');
     left.append(grid);
-    right.append(element('h3', '', 'last 10 minutes'), chart, legend, element('h3', '', 'own use against busy limits'), limits, lists, open);
+    right.append(element('h3', '', 'last 10 minutes'), chart, element('h3', '', 'own use against busy limits'), limits, lists, open);
     body.append(left, right);
     item.append(summary, body);
     list.append(item);
@@ -1255,6 +1378,9 @@ function modulesPage() {
   table.append(head);
   const text = moduleState.text.toLowerCase();
   const shown = rows.filter(tabs[moduleState.tab]).filter(m => !text || `${m.id} ${m.name} ${m.description}`.toLowerCase().includes(text));
+  // What the queue pulls in or takes away with it, shown on its own row.
+  const plan = modulePlan(moduleState.queue, on);
+  const along = Object.fromEntries(plan.steps.filter(s => s.why && s.node === moduleState.node).map(s => [s.id, s]));
   for (const m of shown) {
     const row = element('div', `trow${moduleState.pick === m.id ? ' picked' : ''}`);
     const tick = element('input');
@@ -1276,6 +1402,21 @@ function modulesPage() {
       pcs.length ? element('span', '', pcs.join(', ')) : element('span', 'v missing', 'none'),
       element('span', 'dim', m.dashboard ? 'dashboard module' : 'bundled with eef'));
     if (queued) row.classList.add(`queued-${queued.action}`);
+    const comes = along[m.id];
+    if (comes) {
+      row.classList.add(`queued-${comes.action}`, 'along');
+      tick.checked = comes.action === 'enable';
+      tick.indeterminate = true;
+      tick.disabled = true;
+      const cause = comes.why.split(' ').pop();
+      const note = element('span', `along-note ${comes.action}`);
+      const link = element('a', '', cause);
+      link.href = '#modules';
+      link.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); moduleState.pick = cause; render(true); });
+      note.append(element('i', '', comes.action === 'enable' ? '+' : '−'),
+        `will be ${comes.action === 'enable' ? 'enabled' : 'disabled'} with `, link);
+      row.children[1].append(note);
+    }
     row.addEventListener('click', () => { moduleState.pick = moduleState.pick === m.id ? null : m.id; render(true); });
     table.append(row);
   }
@@ -1295,7 +1436,6 @@ function modulesPage() {
     ], {className: 'detail'}));
   }
   // Review: the plan for the queue.
-  const plan = modulePlan(moduleState.queue, on);
   const steps = element('ol', 'plan');
   for (const step of plan.steps) {
     const li = element('li', `plan-${step.action}`);
@@ -1413,6 +1553,9 @@ function icon(name) {
 const LIVE = new Set(['overview', 'network', 'nodes', 'jobs', 'models', 'modules']);
 let builtPage = null, builtWithData = false;
 function render(force = true) {
+  // A chart being read or dragged is not rebuilt under the pointer; the next
+  // refresh after the pointer leaves catches up.
+  if (!force && document.querySelector('.ichart:hover')) { statusBar(); return; }
   const page = state.page;
   for (const link of document.querySelectorAll('#nav a')) {
     const on = link.dataset.page === page;

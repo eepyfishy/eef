@@ -261,6 +261,13 @@ pub fn heartbeat_telemetry(heartbeat: &Value, received_ms: u64) -> Value {
     {
         telemetry.insert("displays".into(), json!(displays));
     }
+    // NVIDIA cards: use, memory, temperature and CUDA, where the driver gives them.
+    if let Some(gpus) = heartbeat
+        .get("gpus")
+        .and_then(eefn::gpu_sensors::from_value)
+    {
+        telemetry.insert("gpus".into(), json!(gpus));
+    }
     // The person's own use against the eef node's busy limits, and any override.
     if let Some(usage) = heartbeat
         .get("local_usage")

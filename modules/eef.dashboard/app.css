@@ -81,7 +81,7 @@ h3{margin:30px 0 10px;font-size:12px;font-weight:500;color:var(--dim)}
 .pc .track{fill:none;stroke:var(--hair);stroke-width:2}
 .pc .arc-cpu{fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;transition:stroke-dasharray 1.2s var(--ease)}
 .pc .arc-ram{fill:none;stroke:var(--ink);stroke-opacity:.7;stroke-width:1.2;stroke-linecap:round;transition:stroke-dasharray 1.2s var(--ease)}
-.pc .lens{fill:var(--bg);stroke:var(--ink);stroke-width:1.6;transition:stroke .3s}
+.pc .lens{fill:var(--bg);stroke:var(--ink);stroke-width:5;transition:stroke .3s}
 .pc .lens.inner{stroke-opacity:.35}
 .pc:hover .lens,.pc:focus .lens,.pc.selected .lens{stroke:var(--accent)}
 .pc:hover .name,.pc:focus .name{fill:var(--accent)}
@@ -263,3 +263,28 @@ code.try{font:12px var(--mono);color:var(--dim);user-select:all;overflow:hidden;
 .plan-enable::marker{color:var(--accent)}.plan-disable::marker{color:var(--alarm)}
 .mods .detail,.mods .review{grid-column:auto}
 #nav-modules a{opacity:.85}
+/* interactive charts */
+.ichart{display:grid;gap:6px}
+.ichart-stage{position:relative}
+.ichart .chart{cursor:crosshair;touch-action:none}
+.chart .d{stroke:#e8a35a}
+.key.d{color:#e8a35a}
+.chart .stroke.faint{stroke-opacity:.18}
+.chart .stroke.strong{stroke-width:2.2}
+.chart .cross{stroke:var(--dim);stroke-width:1;vector-effect:non-scaling-stroke;stroke-dasharray:2 3}
+.chart .cross.pinned{stroke:var(--ink);stroke-dasharray:none}
+.chart .pt{stroke:none}.chart .pt.a{fill:var(--accent)}.chart .pt.b{fill:var(--ink)}.chart .pt.c{fill:var(--dim)}.chart .pt.d{fill:#e8a35a}
+.chart .brush{fill:var(--accent);fill-opacity:.1;stroke:var(--accent);stroke-opacity:.5;vector-effect:non-scaling-stroke}
+.tip{position:absolute;top:6px;display:grid;gap:2px;padding:6px 9px;background:#151518;border:1px solid var(--edge);border-radius:6px;font:11.5px var(--mono);pointer-events:none;white-space:nowrap;z-index:2}
+.ichart .legend{display:flex;gap:6px;align-items:center;margin:0}
+.ichart .legend button.key{font:11px var(--mono);background:none;border:1px solid transparent;border-radius:5px;padding:2px 7px;cursor:pointer}
+.ichart .legend button.key.on{border-color:currentColor}
+.ichart .legend button.key.dim{opacity:.4}
+.ichart .reset{margin-left:auto;padding:2px 8px;font-size:11px}
+.history .chart{height:80px}
+/* modules: what comes along */
+.along-note{display:block;font-size:11.5px;color:var(--dim);margin-top:2px}
+.along-note i{font-style:normal;font-weight:600;margin-right:4px}
+.along-note.enable i{color:var(--accent)}.along-note.disable i{color:var(--alarm)}
+.along-note a{color:var(--ink)}
+.pc .bar-fill.temp{stroke:#e8a35a}

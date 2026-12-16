@@ -2081,6 +2081,14 @@ impl NodeServer {
                             .expect("heartbeat object")
                             .remove("displays");
                     }
+                    if let Some(raw) = message.get("gpus")
+                        && crate::gpu_sensors::from_value(raw).is_none()
+                    {
+                        message
+                            .as_object_mut()
+                            .expect("heartbeat object")
+                            .remove("gpus");
+                    }
                     if let Some(connection) = self
                         .inner
                         .connections
@@ -2104,6 +2112,7 @@ impl NodeServer {
                                     // heartbeat see the monitors too.
                                     "displays",
                                     "local_usage",
+                                    "gpus",
                                 ],
                                 received_at_ms,
                             ));

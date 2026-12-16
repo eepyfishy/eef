@@ -714,6 +714,9 @@ impl NodeClient {
         let local_activity = Arc::new(std::sync::Mutex::new(crate::local_activity::Sampler::new(
             self.config.local_activity.clone(),
         )));
+        let gpu_sensors = Arc::new(std::sync::Mutex::new(
+            crate::gpu_sensors::Sampler::default(),
+        ));
         let mut heartbeat = AbortTask(tokio::spawn(async move {
             loop {
                 let started = Instant::now();
@@ -745,6 +748,14 @@ impl NodeClient {
                 }
                 if let Ok(displays) = tokio::task::spawn_blocking(crate::displays::current).await {
                     message["displays"] = json!(displays);
+                }
+                let sensors = gpu_sensors.clone();
+                if let Ok(Some(gpus)) = tokio::task::spawn_blocking(move || {
+                    sensors.lock().expect("gpu sensors").sample()
+                })
+                .await
+                {
+                    message["gpus"] = json!(gpus);
                 }
                 if write_session_frame(
                     &heartbeat_crypto,

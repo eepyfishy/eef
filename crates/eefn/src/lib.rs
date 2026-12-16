@@ -30,6 +30,7 @@ pub mod credential_pairing;
 pub mod crypto;
 pub mod dashboard;
 pub mod displays;
+pub mod gpu_sensors;
 mod download_receipts;
 pub mod engine;
 pub mod enrollment;

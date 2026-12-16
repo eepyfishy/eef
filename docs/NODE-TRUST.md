@@ -155,6 +155,15 @@ effect and any override. App names stay on that PC. `/api/status` shows
 `local_usage` in each device's telemetry, and the dashboard draws it on the
 eef node card.
 
+Where an NVIDIA driver is installed, the heartbeat also carries `gpus`: each
+card's use, VRAM used and total, temperature, power and CUDA compute
+capability, the driver version, the highest CUDA version the driver supports
+and an installed CUDA toolkit's version (from `CUDA_PATH`). eefn reads them
+with the driver's own `nvidia-smi` at most every 4 seconds; a PC without it
+sends nothing and is asked again only every 5 minutes. eef installs nothing
+for this. AMD and Intel cards are not read yet. `/api/status` shows `gpus` in
+each device's telemetry.
+
 The coordinator then gives the node no new work unless the work names it,
 exactly as for a borrowed node. When the node reports idle again, or
 disconnects, it is schedulable again. Each change publishes the event

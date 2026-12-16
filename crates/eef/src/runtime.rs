@@ -1283,7 +1283,11 @@ impl Runtime {
                 now,
                 percent(telemetry["cpu"].as_f64().map(|c| c * 100.0)),
                 percent(ram),
-                percent(telemetry["local_usage"]["gpu_percent"].as_f64()),
+                percent(
+                    telemetry["gpus"]["gpus"][0]["util_percent"]
+                        .as_f64()
+                        .or_else(|| telemetry["local_usage"]["gpu_percent"].as_f64()),
+                ),
             ),
         );
         self.publish_or_observe_node(
