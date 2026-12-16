@@ -306,11 +306,27 @@ pub fn history(config: &Path) -> Result<Vec<Logged>> {
     Ok(file.changes)
 }
 
-/// Whether a remote result changed something worth logging.
-pub fn changed(value: &Value) -> bool {
-    ["changed", "applied", "saved", "started", "requested"]
+/// Whether a remote result changed something worth logging: it says so,
+/// or the request was not a read (`{"show":{}}`, `{"list":{}}`, none).
+pub fn changed(params: &Value, value: &Value) -> bool {
+    if value["success"] == false || value["changed"] == false {
+        return false;
+    }
+    let says = ["changed", "applied", "saved", "started", "requested"]
         .iter()
-        .any(|key| value[*key] == true)
+        .any(|key| value[*key] == true);
+    let read = match params.as_object() {
+        None => true,
+        Some(object) => {
+            object.is_empty()
+                || (object.len() == 1
+                    && object.keys().all(|k| {
+                        ["show", "list", "status", "available", "apis", "history"]
+                            .contains(&k.as_str())
+                    }))
+        }
+    };
+    says || !read
 }
 
 /// Changes no prompt may carry: they would widen what other PCs may do.

@@ -1142,7 +1142,7 @@ impl NodeService {
         match mode {
             Mode::Always => {
                 if let Ok(value) = &result {
-                    if requests::changed(value) {
+                    if requests::changed(&params, value) {
                         self.log_remote(action, &params, "always", &result);
                     }
                 }
