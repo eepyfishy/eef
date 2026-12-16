@@ -1666,9 +1666,6 @@ async function readEvents() {
 // 10-minute chart history (kept in this browser) stays. The logo intro
 // plays again, as in a new window; moving between pages never replays it.
 async function fullReload() {
-  const button = $('reload');
-  button.disabled = true;
-  button.textContent = 'reloading…';
   document.body.classList.add('reloading');
   saveHistory();
   try { sessionStorage.removeItem(INTRO_KEY); } catch { /* the intro plays anyway */ }
@@ -1755,7 +1752,6 @@ function start() {
     if (id === 'modules') { const extra = element('div'); extra.id = 'nav-modules'; nav.append(extra); }
   }
   searchBox();
-  $('reload').addEventListener('click', fullReload);
   setInterval(statusBar, 1000);
   const route = () => {
     const {page, panel} = parseRoute(location.hash);
