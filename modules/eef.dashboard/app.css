@@ -299,3 +299,15 @@ code.try{font:12px var(--mono);color:var(--dim);user-select:all;overflow:hidden;
 .chat-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .chat-form{display:grid;grid-template-columns:160px 1fr auto;gap:8px;align-items:end;margin-top:10px}
 .chat-form textarea{background:var(--bg-2,#1b1d22);color:inherit;border:1px solid var(--line,#33363d);border-radius:6px;padding:6px 8px;font:inherit;resize:vertical}
+/* this PC's eef node */
+.save-bar{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);display:flex;gap:10px;align-items:center;padding:10px 14px;
+ background:var(--surface2);border:1px solid var(--accent);border-radius:10px;z-index:5;box-shadow:0 8px 30px #0008}
+.save-bar[hidden]{display:none}
+.switch{display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:start;padding:6px 0;color:var(--ink);font-size:13px}
+.switch b{display:block;font-weight:500}
+.switch small{display:block}
+.risk{color:#e3b26b}
+.note-box{border-color:var(--accent)}
+.box progress{width:100%;accent-color:var(--accent)}
+.box-body>.chip{margin:4px 6px 4px 0}
+.box textarea{width:100%;font:12.5px var(--mono)}

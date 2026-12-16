@@ -292,7 +292,7 @@ const PAGE_IDS = ['overview', 'nodes', 'network', 'jobs', 'models', 'chat', 'mod
 function parseRoute(hash) {
   const [page, kind, ...rest] = String(hash ?? '').replace(/^#\/?/, '').split('/');
   const id = rest.length ? decodeURIComponent(rest.join('/')) : '';
-  return {page: PAGE_IDS.includes(page) ? page : 'overview',
+  return {page: PAGE_IDS.includes(page) ? page : PAGE_IDS[0],
     panel: ['node', 'job'].includes(kind) && id ? {kind, id} : null};
 }
 function routeHash(page, panel) {
@@ -2085,7 +2085,7 @@ function render(force = true) {
     link.classList.toggle('on', on);
     if (on) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
   }
-  $('role').textContent = state.status ? roleText(state.status) : 'connecting…';
+  $('role').textContent = NODE.on ? nodeRole() : state.status ? roleText(state.status) : 'connecting…';
   statusBar();
   $('page-title').textContent = PAGES[page][0];
   if (!force && builtPage === page && !LIVE.has(page) && builtWithData) { renderPanel(); return; }
@@ -2162,6 +2162,12 @@ async function fullReload() {
   location.replace(`${location.pathname}?r=${Date.now()}${location.hash}`);
 }
 function statusBar() {
+  if (NODE.on) {
+    $('sb-coordinator').textContent = NODE.status ? `${NODE.status.name || 'this PC'} · ${connectionWords(NODE.status)[0]}` : 'connecting…';
+    $('sb-version').textContent = NODE.status?.version ? `eefn ${NODE.status.version}` : '';
+    $('sb-clock').textContent = new Date().toLocaleTimeString();
+    return;
+  }
   const c = state.status?.coordinator ?? {};
   $('sb-coordinator').textContent = state.status ? `${c.pc ?? 'coordinator'} · ${c.state ?? '?'}` : 'connecting…';
   $('sb-version').textContent = state.status?.version ? `eef ${state.status.version}` : '';
@@ -2203,7 +2209,7 @@ async function refresh() {
 }
 function schedule() {
   clearTimeout(timer);
-  if (document.visibilityState === 'visible') refresh().finally(() => { timer = setTimeout(schedule, REFRESH_MS); });
+  if (document.visibilityState === 'visible') (NODE.on ? nodeRefresh() : refresh()).finally(() => { timer = setTimeout(schedule, REFRESH_MS); });
 }
 
 // Other installed dashboard modules add themselves to the sidebar, under
@@ -2220,7 +2226,769 @@ function moduleLinks() {
     return a;
   }));
 }
-function start() {
+// ---- this PC's eef node ------------------------------------------------
+// The same dashboard, served by the eef node on this PC (eefn, port 51336),
+// shows this PC's own pages: its connection, models, permissions, requests
+// from other PCs, jobs and settings. It talks only to that eef node's local
+// API. Settings are edited in a working copy and saved together.
+const NODE = {on: false, status: null, config: null, saved: null, models: null, modules: null, offers: null,
+  llama: null, remote: null, chat: null, jobs: null, job: null, jobId: null, startup: null, reply: '',
+  asking: null, update: '', found: null, modelSearch: '', pending: false};
+async function local(path, method = 'GET', body) {
+  const response = await fetch(path, {method, headers: {'Content-Type': 'application/json', Accept: 'application/json'},
+    body: body === undefined ? undefined : JSON.stringify(body)});
+  let reply;
+  try { reply = await response.json(); } catch { throw new Error('The eef node is restarting or not reachable; this page reconnects by itself.'); }
+  if (!response.ok) throw new Error(reply.error || `${path} answered ${response.status}`);
+  return reply;
+}
+async function isNodeApp() {
+  try { return (await local('/api/ui')).role === 'device'; } catch { return false; }
+}
+const pathGet = (object, path) => path.split('.').reduce((v, k) => v?.[k], object);
+function pathSet(object, path, v) {
+  const keys = path.split('.');
+  let item = object;
+  for (const key of keys.slice(0, -1)) item = item[key] ??= {};
+  item[keys.at(-1)] = v;
+}
+const nodeDirty = () => NODE.config !== null && JSON.stringify(NODE.config) !== JSON.stringify(NODE.saved);
+function nodeEdit(path, v) { pathSet(NODE.config, path, v); saveBar(); }
+// Rebuild the page from the working copy (after load, discard or a list edit).
+function rebuild() { builtPage = null; render(); }
+const attempt = fn => async event => {
+  event?.preventDefault?.();
+  try { await fn(event); } catch (error) { toast(error.message, 'bad'); }
+};
+function button(text, action, className = 'chip') {
+  const b = element('button', className, text);
+  b.type = 'button';
+  b.addEventListener('click', attempt(async () => { b.disabled = true; try { await action(); } finally { b.disabled = false; } }));
+  return b;
+}
+function saveBar() {
+  let bar = $('node-save');
+  if (!bar) {
+    bar = element('div', 'save-bar');
+    bar.id = 'node-save';
+    bar.append(element('span', '', 'unsaved changes on this PC'),
+      button('discard', async () => { NODE.config = structuredClone(NODE.saved); saveBar(); rebuild(); }),
+      button('save', () => nodeSave(false), 'chip on'), button('save and restart', () => nodeSave(true), 'chip on'));
+    document.body.append(bar);
+  }
+  bar.hidden = !nodeDirty();
+}
+async function nodeLoadConfig() {
+  const reply = await local('/api/config');
+  NODE.config = reply.config;
+  NODE.saved = structuredClone(reply.config);
+  saveBar();
+}
+async function nodeSave(restart) {
+  await local('/api/config', 'PUT', {config: NODE.config});
+  NODE.saved = structuredClone(NODE.config);
+  NODE.pending = true;
+  saveBar();
+  toast('Saved. A restart applies it.');
+  if (restart) await nodeRestart();
+  render();
+}
+async function nodeRestart() {
+  if (nodeDirty()) throw new Error('Save or discard your changes before restarting.');
+  await local('/api/restart', 'POST', {});
+  NODE.pending = false;
+  toast('Restarting this eef node; it reconnects by itself.');
+}
+function field(label, control, help) {
+  const box = element('label', 'field');
+  box.append(element('span', 'k', label), control);
+  if (help) box.append(element('small', 'dim', help));
+  return box;
+}
+function cfgText(label, path, {placeholder = '', area = false, max = 200, help = '', type = 'text'} = {}) {
+  const input = element('input');
+  input.type = type;
+  input.placeholder = placeholder;
+  input.maxLength = max;
+  const v = pathGet(NODE.config, path);
+  input.value = area ? (Array.isArray(v) ? v.join(' / ') : '') : (v ?? '');
+  input.addEventListener('input', () => nodeEdit(path, area ? input.value.split('/').map(s => s.trim()).filter(Boolean) : input.value));
+  return field(label, input, help);
+}
+function cfgSelect(label, path, options, help) {
+  const select = element('select');
+  for (const [v, text] of options) { const o = element('option', '', text); o.value = v; select.append(o); }
+  select.value = pathGet(NODE.config, path) ?? options[0][0];
+  select.addEventListener('change', () => nodeEdit(path, select.value));
+  return field(label, select, help);
+}
+// A permission switch; some also hold a full grant of their feature.
+const FEATURE_GRANTS = {'filesystem.read': 'filesystem.read', 'filesystem.write': 'filesystem.write', 'process.enabled': 'process.exec',
+  'applications.enabled': 'application.control', 'http.enabled': 'http.request', 'wake_on_lan.enabled': 'network.wol'};
+function cfgSwitch(label, path, help, risk = false) {
+  const row = element('label', 'switch');
+  const tick = element('input');
+  tick.type = 'checkbox';
+  tick.checked = pathGet(NODE.config, path) === true;
+  const grant = FEATURE_GRANTS[path.replace(/^permissions\./, '')];
+  tick.addEventListener('change', () => {
+    nodeEdit(path, tick.checked);
+    if (grant) {
+      const grants = new Set(pathGet(NODE.config, 'permissions.full_access') ?? []);
+      if (tick.checked) grants.add(grant); else grants.delete(grant);
+      nodeEdit('permissions.full_access', [...grants]);
+    }
+  });
+  const words = element('span');
+  words.append(element('b', '', label), element('small', risk ? 'risk' : 'dim', help));
+  row.append(tick, words);
+  return row;
+}
+const CONNECTION = {
+  paused: ['connection stopped', 'This eef node is not connecting. Resume when you are ready; models and settings are kept.'],
+  checking: ['checking', 'Checking that the coordinator is reachable before connecting.'],
+  connected: ['connected', 'Connected to the coordinator; this PC offers what you allowed.'],
+  connecting: ['connecting', 'Signing in to the coordinator.'],
+  retrying: ['reconnecting', 'The coordinator is not reachable; retrying in the background.'],
+  disconnected: ['disconnected', 'The connection was lost. Retry, or choose another coordinator on the network page.'],
+  waiting: ['waiting for a coordinator', 'Start eef on this PC, or add a connection code from another PC on the network page.'],
+  starting: ['starting', 'Preparing this eef node.'],
+  error: ['needs attention', 'Something could not start. The details are on the network page.'],
+};
+const connectionWords = s => CONNECTION[s?.connection?.state] ?? ['not reachable', 'This eef node is not answering. It may be restarting.'];
+function nodeRole() {
+  const s = NODE.status;
+  return s ? `This PC's eef node${s.name ? ` (${s.name})` : ''} · ${connectionWords(s)[0]} · eefn ${s.version ?? '?'}` : 'connecting…';
+}
+function capabilityName(id) {
+  return ({'llm.infer': 'text AI', 'vlm.analyze': 'image understanding', 'system.info': 'PC information', 'filesystem': 'files',
+    'process.exec': 'programs', 'application.control': 'apps', 'http.request': 'web access', 'stt.transcribe': 'speech recognition',
+    'network.wol': 'waking PCs', 'audio.capture': 'microphone', 'audio.play': 'speakers', 'tts.speak': 'voice',
+    'camera.capture': 'camera', 'screen.capture': 'screen', 'input.control': 'mouse and keyboard'})[id] ?? id;
+}
+function banners() {
+  const out = [];
+  if (NODE.pending || NODE.status?.pending_restart) {
+    out.push(box('restart needed', 'Saved changes apply after a restart of this eef node.', [], {className: 'wide note-box',
+      actions: [button('restart now', nodeRestart, 'chip on')]}));
+  }
+  if (NODE.status?.proposal_pending) {
+    out.push(box('the coordinator asks to change settings here', 'Review them before anything changes.', [], {className: 'wide note-box',
+      actions: [button('review', async () => {
+        if (nodeDirty() && !confirm('Replace your unsaved changes with the proposed settings?')) return;
+        NODE.config = (await local('/api/proposal')).config;
+        saveBar();
+        location.hash = '#permissions';
+        rebuild();
+        toast('Review the proposed settings; save only if you agree.');
+      }, 'chip on'), button('reject', async () => { await local('/api/proposal', 'DELETE'); toast('Rejected.'); })]}));
+  }
+  const job = NODE.status?.download ?? NODE.models?.download;
+  if (job && job.state && job.state !== 'idle') {
+    const known = Number.isFinite(job.completed) && Number.isFinite(job.total) && job.total > 0;
+    const text = job.state === 'downloading'
+      ? `${job.phase ?? 'downloading'}${known ? ` · ${gb(job.completed)} of ${gb(job.total)}` : ''}`
+      : job.error ?? job.message ?? job.state;
+    const bar = element('progress');
+    bar.max = 100;
+    if (known) bar.value = Math.min(100, Math.round(100 * job.completed / job.total));
+    out.push(box(`model download: ${job.name ?? job.model_id ?? 'model'}`, text, job.state === 'downloading' ? [bar] : [],
+      {className: 'wide', actions: job.state === 'downloading' && !job.cancel_requested
+        ? [button('cancel', () => local('/api/models/cancel', 'POST', {id: job.id}))] : []}));
+  }
+  return out;
+}
+
+function pcPage() {
+  const s = NODE.status ?? {};
+  const page = element('div', 'page cols');
+  page.append(...banners());
+  const [title, help] = connectionWords(s);
+  const hw = s.hardware ?? {};
+  const on = Object.values(s.permissions ?? {}).flatMap(v => Object.values(v ?? {})).filter(v => v === true).length;
+  const paused = s.connection?.state === 'paused';
+  page.append(box(title, help, [
+    line('name', s.name || 'not named'),
+    line('coordinator', s.coordinator_name || pathGet(NODE.config, 'coordinator_name') || 'not chosen'),
+    line('processor', hw.cpu_name || missing()),
+    line('memory', hw.ram_mb ? gb(hw.ram_mb * 1048576) : missing()),
+    line('graphics', hw.gpu_model || missing()),
+    line('permissions on', String(on)),
+    line('models offered', String(s.models?.length ?? 0)),
+    line('last request', s.last_activity ? capabilityName(s.last_activity) : 'none yet'),
+  ], {actions: [button(paused ? 'resume connection' : 'stop connection', async () => {
+    await local('/api/network/pause', 'POST', {paused: !paused});
+    await nodeLoadConfig();
+  }), button('restart', nodeRestart)]}));
+  // Ask the network through this eef node.
+  const form = element('form', 'form chat-form');
+  const text = element('textarea');
+  text.rows = 2;
+  text.placeholder = 'ask your network';
+  text.addEventListener('input', () => form.classList.toggle('editing', text.value !== ''));
+  const ask = element('button', 'chip on', NODE.asking ? 'waiting…' : 'send');
+  ask.type = 'submit';
+  ask.disabled = Boolean(NODE.asking);
+  const stop = button('stop waiting', async () => NODE.asking?.abort());
+  stop.hidden = !NODE.asking;
+  form.append(text, ask, stop);
+  form.addEventListener('submit', attempt(async () => {
+    if (!text.value.trim() || NODE.asking) return;
+    if (NODE.status?.connection?.state !== 'connected') throw new Error('Connect this eef node first.');
+    const controller = new AbortController();
+    NODE.asking = controller;
+    NODE.reply = 'waiting for your network…';
+    render();
+    try {
+      const response = await fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({message: text.value}), signal: controller.signal});
+      const reply = await response.json();
+      if (!response.ok) throw new Error(reply.error || 'The request failed.');
+      NODE.reply = reply.reply || 'Done.';
+      text.value = '';
+      form.classList.remove('editing');
+    } catch (error) {
+      NODE.reply = controller.signal.aborted ? 'Stopped waiting. Work may still run on the network; nothing was sent again.' : error.message;
+    } finally { NODE.asking = null; render(); }
+  }));
+  const reply = element('p', 'note', NODE.reply);
+  page.append(box('ask your network', 'This eef node sends it to the coordinator and shows the answer here.', [form, reply]));
+  return page;
+}
+
+function nodeChatPage() {
+  const c = NODE.chat;
+  const page = element('div', 'page');
+  const log = element('div', 'chat-log');
+  log.id = 'chat-log';
+  for (const m of (c?.messages ?? []).slice(-200)) {
+    const row = element('div', `chat-row${m.to ? ' direct' : ''}`);
+    row.dataset.key = `${m.at_ms}:${m.from ?? m.from_name}`;
+    const to = m.to ? ` → ${m.to === c.node_id ? 'you' : m.to}` : '';
+    row.append(element('span', 'dim', new Date(m.at_ms).toLocaleTimeString()), element('span', 'title', `${m.from_name}${to}`),
+      element('span', 'chat-text', m.text));
+    log.append(row);
+  }
+  if (!log.hasChildNodes()) log.append(empty(c ? 'No messages yet.' : 'reading…'));
+  const form = element('form', 'form chat-form');
+  const text = element('textarea');
+  text.rows = 2;
+  text.maxLength = 4096;
+  text.placeholder = 'message';
+  const to = element('input');
+  to.placeholder = 'to one eef node (optional)';
+  to.maxLength = 128;
+  text.addEventListener('input', () => form.classList.toggle('editing', text.value !== ''));
+  const sendIt = element('button', 'chip on', 'send');
+  sendIt.type = 'submit';
+  sendIt.disabled = c ? !c.enabled : true;
+  form.append(text, to, sendIt);
+  form.addEventListener('submit', attempt(async () => {
+    if (!text.value.trim()) return;
+    const target = to.value.trim();
+    await local('/api/v1/chat', 'POST', target ? {text: text.value, to: target} : {text: text.value});
+    text.value = '';
+    form.classList.remove('editing');
+    NODE.chat = await local('/api/v1/chat');
+    render();
+  }));
+  text.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); } });
+  page.append(box('chat', c && !c.enabled ? 'Chat is off on this PC. Turn it on with: eefn modules enable eef.chat'
+    : 'With the people at the other PCs of your network. New messages also show as notices.', [log, form]));
+  queueMicrotask(() => { const shown = live(log); if (!chatSeen.has(shown) || shown.scrollHeight - shown.scrollTop - shown.clientHeight < 60) shown.scrollTop = shown.scrollHeight; chatSeen.add(shown); });
+  return page;
+}
+
+function nodeModelsPage() {
+  const m = NODE.models;
+  const page = element('div', 'page cols');
+  page.append(...banners());
+  if (!m || !NODE.config) { page.append(box('models', 'reading…')); return page; }
+  const ollama = m.backend === 'ollama';
+  const path = ollama ? 'models.ollama.selected' : 'models.llamacpp.slots';
+  const selected = pathGet(NODE.config, path) ?? [];
+  const installed = ollama ? (m.ollama_models ?? []).map(x => ({id: x.name, name: x.name, size: x.size, source: 'Ollama'}))
+    : [...(m.installed ?? []), ...selected.filter(s => !(m.installed ?? []).some(x => x.id === s.model_id))
+      .map(s => ({id: s.model_id, name: s.model_id, path: s.model_path, source: 'your model file'}))];
+  const list = element('div', 'table');
+  for (const model of installed) {
+    const chosen = selected.some(s => s.model_id === model.id);
+    const row = element('div', 'trow');
+    row.dataset.key = model.id;
+    row.append(element('span', 'title', model.name ?? model.id),
+      element('span', 'dim', `${model.source ?? 'local file'}${model.size || model.bytes ? ` · ${gb(model.size || model.bytes)}` : ''}`),
+      element('span', `status${chosen ? ' ok' : ''}`, model.available === false ? 'file missing' : chosen ? 'offered' : 'not offered'),
+      chosen ? button('stop offering', async () => { nodeEdit(path, selected.filter(s => s.model_id !== model.id)); render(); })
+        : button('offer it', async () => {
+          if (ollama) {
+            const details = await local('/api/models/inspect', 'POST', {id: model.id});
+            if (details.capabilities_known && !details.modality) throw new Error('This model reports no text or image generation.');
+            nodeEdit(path, [...selected, {model_id: model.id, modality: details.modality ?? 'text'}]);
+          } else selectFile(model.id, model.path);
+          toast('Chosen. Save and restart to offer it.');
+          render();
+        }));
+    list.append(row);
+  }
+  page.append(box('models on this PC', ollama ? 'From the Ollama service on this PC.' : 'Run by the bundled llama.cpp.',
+    [installed.length ? list : empty('No models yet. Install one below or add your own file.'),
+      element('p', 'dim', m.storage ? `${m.storage.free_bytes != null ? `${gb(m.storage.free_bytes)} free. ` : ''}${m.storage.message ?? ''}` : '')],
+    {actions: [button('check again', nodeLoadModels)]}));
+  // Catalogue: nothing downloads until Install.
+  const search = element('input');
+  search.type = 'search';
+  search.placeholder = 'find a model';
+  search.value = NODE.modelSearch;
+  search.addEventListener('input', () => { NODE.modelSearch = search.value; render(); });
+  const catalogue = element('div', 'table');
+  const ram = Number(NODE.status?.hardware?.ram_mb ?? 0) / 1024;
+  for (const c of (m.catalog ?? []).filter(c => `${c.name} ${c.description}`.toLowerCase().includes(NODE.modelSearch.toLowerCase()))) {
+    const row = element('div', 'trow');
+    row.dataset.key = c.id;
+    row.append(element('span', 'title', c.name), element('span', 'dim', `${c.description} · ${gb(c.bytes)} · about ${c.recommended_ram_gb ?? '?'} GB RAM${ram && ram < c.recommended_ram_gb ? ' (more than this PC has)' : ''}`),
+      button('install', async () => { await local('/api/models/install', 'POST', {id: c.id}); toast('Downloading. It is not offered until you choose it.'); await nodeLoadModels(); }));
+    catalogue.append(row);
+  }
+  page.append(box('get a model', 'Downloads start only when you choose Install.', [search, catalogue]));
+  // Your own models.
+  const own = element('div', 'form');
+  const inputs = {};
+  for (const [key, label, placeholder] of [['ggufId', 'name', 'my-model'], ['ggufUrl', 'https address of the .gguf', 'https:…/model.gguf'],
+    ['ggufSha', 'SHA-256', '64 hex characters'], ['ggufBytes', 'size in bytes', '']]) {
+    inputs[key] = element('input');
+    inputs[key].placeholder = placeholder;
+    own.append(field(label, inputs[key]));
+  }
+  own.append(button('add to the list', async () => {
+    await local('/api/models/custom', 'POST', {id: inputs.ggufId.value.trim(), name: inputs.ggufId.value.trim(), url: inputs.ggufUrl.value.trim(),
+      sha256: inputs.ggufSha.value.trim().toLowerCase(), bytes: Number(inputs.ggufBytes.value)});
+    toast('Added. Install it from the list when you want it.');
+    await nodeLoadModels();
+  }));
+  const file = element('input');
+  file.placeholder = 'a .gguf file on this PC';
+  const fileName = element('input');
+  fileName.placeholder = 'name for it';
+  own.append(element('h3', '', 'a model file on this PC'), field('file', file), button('choose file…', async () => { file.value = (await local('/api/pick', 'POST', {kind: 'model'})).path ?? ''; }),
+    field('name', fileName), button('use this file', async () => { selectFile(fileName.value, file.value); toast('Chosen. Save and restart to offer it.'); render(); }));
+  const ollamaName = element('input');
+  ollamaName.placeholder = 'name from the Ollama library';
+  own.append(element('h3', '', 'from Ollama'), field('model', ollamaName),
+    button('download', async () => { await local('/api/models/install', 'POST', {id: ollamaName.value.trim()}); await nodeLoadModels(); }));
+  page.append(box('your own models', 'eef checks the size and SHA-256 you give before using a download.', [
+    cfgSelect('model runtime', 'models.provider', [['auto', 'automatic: llama.cpp, or Ollama when it is running'], ['llamacpp', 'llama.cpp (GGUF files)'], ['ollama', 'Ollama on this PC']]),
+    own]));
+  // Runtime builds and modules.
+  const mods = element('div', 'table');
+  const offered = new Map((NODE.offers ?? []).filter(o => o.get).map(o => [o.entry.id, o.entry]));
+  for (const mod of NODE.modules ?? []) {
+    const row = element('div', 'trow');
+    row.dataset.key = mod.id;
+    const tick = element('input');
+    tick.type = 'checkbox';
+    tick.checked = mod.enabled;
+    tick.addEventListener('change', attempt(async () => {
+      await local('/api/commands/modules', 'POST', tick.checked ? {enable: {id: mod.id}} : {disable: {id: mod.id}});
+      toast('Saved. Modules change from the next restart.');
+      await nodeLoadModules();
+    }));
+    row.append(tick, element('span', 'title', mod.id), element('span', 'dim', `${mod.description ?? ''}${mod.installed ? '' : ' · not installed'}`),
+      !mod.installed && offered.has(mod.id) ? button(`get (${gb(offered.get(mod.id).size_bytes)})`, () => getModule(mod.id)) : element('span'));
+    mods.append(row);
+  }
+  const l = NODE.llama;
+  const suggestion = l ? `In use: ${l.in_use || 'the bundled CPU build'}. Suggested here: ${l.suggested?.length ? l.suggested.join(' + ') : 'the bundled CPU build'}${l.why ? ` (${l.why})` : ''}.` : 'checking this PC’s graphics card…';
+  const gets = (l?.suggested ?? []).filter(id => !(NODE.modules ?? []).some(x => x.id === id && x.installed))
+    .map(id => offered.has(id) ? button(`get ${id} (${gb(offered.get(id).size_bytes)})`, () => getModule(id), 'chip on') : element('span', 'dim', `${id} is not in your module indexes`));
+  page.append(box('model runtime on this PC', 'Graphics-card builds are optional modules; nothing downloads until you choose Get. Used from the next restart.',
+    [element('p', '', suggestion), ...gets, element('h3', '', 'modules'), mods]));
+  return page;
+}
+async function getModule(id) {
+  toast(`Downloading ${id}…`);
+  await local('/api/commands/modules', 'POST', {get: {id}});
+  toast('Installed. It is used from the next restart.');
+  await nodeLoadModules();
+}
+function selectFile(name, file) {
+  if (!String(name ?? '').trim() || !String(file ?? '').trim()) throw new Error('Choose a model file and give it a name.');
+  const slots = pathGet(NODE.config, 'models.llamacpp.slots') ?? [];
+  if (slots.some(s => s.model_id === name)) throw new Error('That model is already chosen.');
+  let port = 8082;
+  while (slots.some(s => s.port === port)) port += 1;
+  nodeEdit('models.provider', 'llamacpp');
+  nodeEdit('models.llamacpp.slots', [...slots, {model_id: name, model_path: file, port, context: 2048, gpu_layers: 0}]);
+}
+async function nodeLoadModels() { NODE.models = await local('/api/models'); render(); }
+async function nodeLoadModules() {
+  const [mods, offers, llama] = await Promise.all([local('/api/commands/modules', 'POST', {list: {}}),
+    local('/api/commands/modules', 'POST', {available: {}}).catch(() => ({modules: []})),
+    local('/api/commands/modules', 'POST', {suggest_llama: {}}).catch(() => null)]);
+  NODE.modules = mods.modules ?? [];
+  NODE.offers = offers.modules ?? [];
+  NODE.llama = llama;
+  render();
+}
+
+const PERMISSION_GROUPS = [
+  ['files and apps', [['filesystem.read', 'read files', 'Any file this Windows account can read.'],
+    ['filesystem.write', 'change files', 'Create or change files this account can write.', true],
+    ['process.enabled', 'run programs', 'Programs and commands with this account’s access.', true],
+    ['applications.enabled', 'control apps', 'List, start and close apps.', true]]],
+  ['network', [['http.enabled', 'websites and APIs', 'HTTP requests to internet and local services.', true],
+    ['wake_on_lan.enabled', 'wake other PCs', 'Send Wake-on-LAN signals.']]],
+  ['sound', [['media.microphone', 'microphone', 'Record audio when asked.', true], ['media.audio_output', 'speakers', 'Play audio here.'],
+    ['media.tts', 'voice', 'Read text aloud with the system voice.'], ['stt.enabled', 'speech recognition', 'Send audio to the speech service you choose.', true]]],
+  ['camera and screen', [['media.camera', 'camera', 'Take pictures with this PC’s camera.', true], ['media.screen_capture', 'screen', 'Capture what is on screen.', true]]],
+  ['mouse and keyboard', [['media.input_control', 'mouse and keyboard', 'Click and type on this PC. Other PCs also need the person here to accept a session, unless set to Always on the requests page.', true]]],
+  ['updates', [['remote_updates', 'remote updates', 'Let eef install updates from your update feed.', true]]],
+];
+function permissionsPage() {
+  const page = element('div', 'page cols');
+  page.append(...banners());
+  if (!NODE.config) { page.append(box('permissions', 'reading…')); return page; }
+  const hw = NODE.status?.hardware ?? {};
+  page.append(box('what this PC may do for eef', 'Each switch allows its feature with your Windows account’s access, never administrator rights. Changes apply after saving and a restart.', [
+    element('p', 'dim', hw.inventory_available ? `Found here: ${(hw.devices ?? []).map(d => d.Name).join(' · ') || 'no camera, microphone or screen reported'}.` : 'This PC did not report its cameras and microphones.')], {className: 'wide'}));
+  for (const [name, switches] of PERMISSION_GROUPS) {
+    page.append(box(name, '', switches.map(([key, label, help, risk]) => cfgSwitch(label, `permissions.${key}`, help, risk))));
+  }
+  page.append(box('speech service', 'Used by speech recognition.', [
+    cfgText('address', 'permissions.stt.endpoint', {placeholder: 'from your speech service'}), cfgText('model', 'permissions.stt.model')]));
+  return page;
+}
+
+function nodeNetworkPage() {
+  const s = NODE.status ?? {};
+  const page = element('div', 'page cols');
+  page.append(...banners());
+  const [title, help] = connectionWords(s);
+  const paused = s.connection?.state === 'paused';
+  const details = element('details');
+  details.append(element('summary', '', 'connection details'), element('pre', 'dim', JSON.stringify(s.connection ?? {}, null, 2)));
+  page.append(box(title, help, [details], {actions: [
+    button(paused ? 'resume' : 'stop connection', async () => {
+      if (nodeDirty()) throw new Error('Save or discard your changes first.');
+      await local('/api/network/pause', 'POST', {paused: !paused});
+      await nodeLoadConfig();
+    }),
+    button('connect to eef on this PC', async () => {
+      if (nodeDirty() && !confirm('Discard unsaved changes?')) return;
+      await local('/api/network/local', 'POST', {});
+      await nodeLoadConfig();
+      toast('Looking for eef on this PC.');
+    })]}));
+  const code = element('textarea');
+  code.rows = 3;
+  code.spellcheck = false;
+  code.placeholder = 'connection code from the other PC';
+  page.append(box('connect to another PC', 'On the coordinator’s PC run eef invite and paste the code here. Keep it private.', [code,
+    button('save connection', async () => {
+      let v;
+      try { v = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(code.value.trim()), c => c.charCodeAt(0)))); } catch { throw new Error('This connection code is not valid. Copy it again.'); }
+      if (typeof v.address !== 'string' || typeof v.psk !== 'string' || v.psk.length < 12) throw new Error('This connection code is incomplete.');
+      Object.assign(NODE.config, {endpoints: [{address: v.address, priority: 100}], psk: v.psk, coordinator_name: v.name || 'eef', auto_local: false, local_pairing: false});
+      code.value = '';
+      await nodeSave(true);
+    }, 'chip on')]));
+  if (!NODE.config) return page;
+  const endpoints = NODE.config.endpoints ?? [];
+  const rows = endpoints.map((e, i) => {
+    const row = element('div', 'trow');
+    const address = element('input');
+    address.value = typeof e === 'string' ? e : e.address;
+    const priority = element('input');
+    priority.type = 'number';
+    priority.value = e.priority ?? 0;
+    const change = () => {
+      NODE.config.endpoints[i] = {address: address.value, priority: Number(priority.value)};
+      NODE.config.auto_local = false;
+      NODE.config.local_pairing = false;
+      saveBar();
+    };
+    address.addEventListener('input', change);
+    priority.addEventListener('input', change);
+    row.append(field('address', address), field('priority', priority), button('remove', async () => { NODE.config.endpoints.splice(i, 1); saveBar(); rebuild(); }));
+    return row;
+  });
+  const found = element('div');
+  for (const f of NODE.found ?? []) {
+    const address = `${f.address.replace(/:\d+$/, '')}:${f.node_port}`;
+    found.append(line(f.name, address), button('add this address', async () => {
+      NODE.config.endpoints ??= [];
+      if (!NODE.config.endpoints.some(e => (typeof e === 'string' ? e : e.address) === address)) NODE.config.endpoints.push({address, priority: 0});
+      saveBar();
+      rebuild();
+    }));
+  }
+  if (NODE.found && !NODE.found.length) found.append(empty('No coordinator answered. Discovery is off unless its owner turned it on.'));
+  const key = element('input');
+  key.type = 'password';
+  key.autocomplete = 'off';
+  key.value = NODE.config.psk ?? '';
+  key.addEventListener('input', () => nodeEdit('psk', key.value));
+  page.append(box('saved coordinators', 'Higher priority is tried first when reconnecting.', [...rows,
+    button('add an address', async () => { NODE.config.endpoints ??= []; NODE.config.endpoints.push({address: '', priority: 0}); saveBar(); rebuild(); }),
+    element('h3', '', 'on this network'), element('p', 'dim', 'Only a coordinator whose owner turned discovery on answers; finding one grants nothing.'),
+    button('look on this network', async () => { NODE.found = (await local('/api/v1/discover')).found ?? []; rebuild(); }), found,
+    field('network key', key)]));
+  return page;
+}
+
+function requestsPage() {
+  const r = NODE.remote;
+  const page = element('div', 'page cols');
+  if (!r) { page.append(box('requests from other PCs', 'reading…')); return page; }
+  const mode = element('select');
+  for (const [v, text] of [['disabled', 'never: refuse them'], ['prompt', 'ask me here first'], ['always', 'always: apply them and list them here']]) {
+    const o = element('option', '', text); o.value = v; mode.append(o);
+  }
+  mode.value = r.mode;
+  mode.addEventListener('change', attempt(async () => { NODE.remote = await local('/api/v1/settings/remote', 'PUT', {mode: mode.value}); toast('Saved.'); render(); }));
+  const disruptive = element('select');
+  for (const [v, text] of [['prompt', 'ask me here first'], ['always', 'always: do it and list it here'], ['disabled', 'never']]) {
+    const o = element('option', '', text); o.value = v; disruptive.append(o);
+  }
+  disruptive.value = r.disruptive_mode || 'prompt';
+  disruptive.addEventListener('change', attempt(async () => { NODE.remote = await local('/api/v1/settings/remote', 'PUT', {disruptive: disruptive.value}); toast('Saved.'); render(); }));
+  const session = r.input_control_until_ms ? [line('mouse and keyboard', `allowed until ${new Date(r.input_control_until_ms).toLocaleTimeString()}`),
+    button('end it now', async () => { NODE.remote = await local('/api/commands/remote', 'POST', {end_input: {}}); render(); })] : [];
+  page.append(box('how this PC answers', 'Set only here. Use Always only on a network you trust.', [
+    field('settings changes from other PCs', mode), field('restarting this PC, ending a program, mouse and keyboard', disruptive), ...session]));
+  const waiting = element('div', 'table');
+  for (const p of r.waiting ?? []) {
+    const row = element('div', 'trow');
+    row.dataset.key = p.id;
+    const answer = accept => button(accept ? 'accept' : 'decline', async () => {
+      const reply = await local(`/api/v1/remote-requests/${encodeURIComponent(p.id)}/${accept ? 'accept' : 'decline'}`, 'POST', {});
+      toast(accept ? (reply.success === false ? `Accepted, but it did not apply: ${reply.note || reply.error || ''}` : 'Accepted.') : 'Declined.');
+      NODE.remote = await local('/api/v1/settings/remote');
+      render();
+    }, accept ? 'chip on' : 'chip');
+    row.append(element('span', 'title', p.summary), element('span', 'dim', `asked ${new Date(p.asked_ms).toLocaleTimeString()}, expires ${new Date(p.expires_ms).toLocaleTimeString()}`), answer(true), answer(false));
+    waiting.append(row);
+  }
+  page.append(box('waiting for your answer', '', [r.waiting?.length ? waiting : empty('Nothing waiting.')]));
+  const log = element('div', 'table');
+  for (const c of r.recent_changes ?? []) {
+    const row = element('div', 'trow');
+    row.append(element('span', 'dim', new Date(c.at_ms).toLocaleString()), element('span', 'title', c.summary),
+      element('span', `status${c.applied ? ' ok' : ' failed'}`, `${c.how === 'accepted' ? 'accepted by you' : 'applied (always)'}${c.error ? ` · ${c.error}` : ''}`));
+    log.append(row);
+  }
+  page.append(box('recent changes from other PCs', '', [r.recent_changes?.length ? log : empty('None yet.')], {className: 'wide'}));
+  return page;
+}
+
+const JOB_WORDS = {pending: 'queued', running: 'running', pausing: 'pausing', paused: 'paused', stopping: 'stopping', cancelled: 'stopped',
+  interrupted: 'interrupted, review needed', completed: 'completed', failed: 'failed', skipped: 'skipped'};
+function nodeJobsPage() {
+  const page = element('div', 'page');
+  const data = NODE.jobs;
+  const list = element('div', 'table');
+  for (const j of data?.jobs ?? []) {
+    const finished = ['completed', 'failed', 'cancelled'].includes(j.status);
+    const row = element('div', 'trow');
+    row.dataset.key = j.id;
+    const control = action => button(action, async () => {
+      const ask = {resume: 'Resume the unfinished safe steps?', stop: 'Stop later steps? Actions already sent may still finish.', remove: 'Remove this finished job’s history? It cannot be undone.'}[action];
+      if (ask && !confirm(ask)) return;
+      if (action === 'remove') await local(`/api/jobs/${encodeURIComponent(j.id)}`, 'DELETE');
+      else await local(`/api/jobs/${encodeURIComponent(j.id)}/${action}`, 'POST', {});
+      await nodeLoadJobs();
+    });
+    row.append(element('span', 'title', j.description || 'job'), element('span', `status ${j.status}`, JOB_WORDS[j.status] ?? j.status),
+      element('span', 'dim', `${j.completed_tasks} of ${j.task_count} steps · ${new Date(j.updated_at_ms).toLocaleString()}`),
+      button('steps', async () => { NODE.jobId = j.id; await nodeLoadJobs(); }),
+      ...(['pending', 'running'].includes(j.status) ? [control('pause')] : []), ...(j.can_resume ? [control('resume')] : []),
+      control(finished ? 'remove' : 'stop'));
+    list.append(row);
+  }
+  page.append(box('jobs sent through this PC', data?.storage ? `${data.storage.count} of ${data.storage.max_count} history slots used.` : '',
+    [data ? (data.jobs?.length ? list : empty('No saved jobs yet.')) : empty('reading…')]));
+  if (NODE.job) {
+    const steps = (NODE.job.tasks ?? []).map(t => line(`${capabilityName(t.capability)} · ${t.action}`,
+      `${JOB_WORDS[t.status] ?? t.status} · ${t.attempts} attempt(s)${t.assignment ? ` · on ${t.assignment.node_id}` : ''}${t.error ? ` · ${t.error}` : ''}`));
+    page.append(box(NODE.job.description ?? 'job', JOB_WORDS[NODE.job.status] ?? NODE.job.status, steps));
+  }
+  return page;
+}
+async function nodeLoadJobs() {
+  NODE.jobs = await local('/api/jobs');
+  NODE.job = NODE.jobId ? await local(`/api/jobs/${encodeURIComponent(NODE.jobId)}`).catch(() => null) : null;
+  render();
+}
+
+const RESOURCE_TYPES = [['camera.capture', 'camera'], ['audio.capture', 'microphone'], ['screen.capture', 'screen'], ['audio.play', 'speakers'], ['tts.speak', 'voice']];
+function nodeSettingsPage() {
+  const page = element('div', 'page cols');
+  page.append(...banners());
+  if (!NODE.config) { page.append(box('settings', 'reading…')); return page; }
+  page.append(box('this PC', 'Renaming keeps the same identity and permissions.', [
+    cfgText('name', 'name', {max: 100}),
+    cfgText('area', 'metadata.area', {area: true, placeholder: 'Home / Upstairs / Office', help: 'Building / floor / room. Nearby resources are preferred.'}),
+    cfgText('kind of PC', 'metadata.hardware_type', {placeholder: 'desktop, laptop or sensor'})]));
+  const resources = NODE.config.metadata?.resources ?? [];
+  const rows = resources.map(r => {
+    const row = element('div', 'trow');
+    row.dataset.key = r.id;
+    const name = element('input');
+    name.value = r.name ?? '';
+    name.addEventListener('input', () => { r.name = name.value; saveBar(); });
+    const area = element('input');
+    area.value = (r.area ?? []).join(' / ');
+    area.placeholder = 'the PC’s area';
+    area.addEventListener('input', () => { r.area = area.value.split('/').map(s => s.trim()).filter(Boolean); saveBar(); });
+    const offered = element('input');
+    offered.type = 'checkbox';
+    offered.checked = r.available !== false;
+    offered.addEventListener('change', () => { r.available = offered.checked; saveBar(); });
+    const offer = element('label', 'inline', 'offered');
+    offer.prepend(offered);
+    row.append(element('span', 'dim', capabilityName(r.capability)), field('name', name), field('area', area), offer,
+      button('remove', async () => { resources.splice(resources.indexOf(r), 1); saveBar(); rebuild(); }));
+    return row;
+  });
+  const kind = element('select');
+  for (const [v, text] of RESOURCE_TYPES) { const o = element('option', '', text); o.value = v; kind.append(o); }
+  page.append(box('named cameras, microphones and outputs', 'Names tell them apart on the network. Naming one does not turn its permission on.', [
+    ...(rows.length ? rows : [empty('None named yet; enabled features use their defaults.')]), kind,
+    button('add', async () => {
+      NODE.config.metadata ??= {};
+      NODE.config.metadata.resources ??= [];
+      NODE.config.metadata.resources.push({id: crypto.randomUUID(), name: capabilityName(kind.value), capability: kind.value, area: [], available: true});
+      saveBar();
+      rebuild();
+    })]));
+  const startup = element('input');
+  startup.type = 'checkbox';
+  startup.checked = NODE.startup?.enabled === true;
+  startup.disabled = NODE.startup?.supported === false;
+  startup.addEventListener('change', attempt(async () => {
+    try { NODE.startup = await local('/api/startup', 'PUT', {enabled: startup.checked}); toast('Saved.'); } catch (error) { startup.checked = !startup.checked; throw error; }
+  }));
+  const start = element('label', 'inline', 'start this eef node when I sign in');
+  start.prepend(startup);
+  page.append(box('startup and updates', `eefn ${NODE.status?.version ?? ''}`, [start,
+    cfgSelect('updates', 'update.policy', [['prompt', 'ask me before updating'], ['auto', 'install updates automatically'], ['off', 'do not check automatically']]),
+    button('check for updates', async () => {
+      NODE.update = 'checking…'; render();
+      const u = await local('/api/update/check', 'POST', {});
+      NODE.update = u.update_available ? `${u.latest_version} is available.` : 'Up to date.';
+      render();
+    }),
+    button('install update', async () => {
+      if (nodeDirty()) throw new Error('Save or discard your changes first.');
+      const u = await local('/api/update/check', 'POST', {});
+      if (!u.update_available) { NODE.update = 'Up to date.'; render(); return; }
+      if (!confirm(`Download and install ${u.latest_version}?`)) return;
+      NODE.update = 'downloading and checking…'; render();
+      await local('/api/update/apply', 'POST', {});
+      NODE.pending = true;
+      NODE.update = 'Installed. Restart to use it.';
+      render();
+    }),
+    element('p', 'dim', NODE.update)]));
+  return page;
+}
+
+function advancedPage() {
+  const page = element('div', 'page cols');
+  if (!NODE.config) { page.append(box('advanced', 'reading…')); return page; }
+  const raw = element('textarea');
+  raw.rows = 22;
+  raw.spellcheck = false;
+  raw.value = JSON.stringify(NODE.config, null, 2);
+  page.append(box('all settings (JSON)', 'Saving checks them and keeps a backup. The eef node id never changes.', [raw,
+    button('use these edits', async () => {
+      const v = JSON.parse(raw.value);
+      if (!v || Array.isArray(v) || typeof v !== 'object') throw new Error('Settings must be a JSON object.');
+      NODE.config = v;
+      saveBar();
+      toast('Loaded; save to check and apply them.');
+    }),
+    button('restore the previous settings', async () => {
+      if (!confirm('Restore the previous saved settings? Unsaved changes are dropped.')) return;
+      await local('/api/config/restore', 'POST', {});
+      await nodeLoadConfig();
+      NODE.pending = true;
+      rebuild();
+    }),
+    button('reset this eef node', async () => {
+      if (!confirm('Reset this eef node’s settings? Permissions turn off; the id and downloaded models stay.')) return;
+      await local('/api/config/reset', 'POST', {});
+      await nodeLoadConfig();
+      NODE.pending = true;
+      rebuild();
+    })], {className: 'wide'}));
+  page.append(box('diagnostics', 'For a bug report; nothing is sent anywhere.', [
+    button('download a diagnostic report', async () => {
+      const s = NODE.status ?? {};
+      const a = element('a');
+      a.href = URL.createObjectURL(new Blob([JSON.stringify({version: s.version, connection: s.connection, hardware: s.hardware, capabilities: s.capabilities}, null, 2)], {type: 'application/json'}));
+      a.download = 'eef-diagnostics.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    })]));
+  return page;
+}
+
+const NODE_PAGES = {
+  pc: ['this PC', 'this PC', pcPage], chat: ['chat', 'this PC', nodeChatPage],
+  models: ['models', 'this PC', nodeModelsPage], jobs: ['jobs', 'this PC', nodeJobsPage],
+  permissions: ['permissions', 'settings', permissionsPage], requests: ['requests', 'settings', requestsPage],
+  network: ['network', 'settings', nodeNetworkPage], settings: ['settings', 'settings', nodeSettingsPage],
+  advanced: ['advanced', 'settings', advancedPage],
+};
+const NODE_LIVE = ['pc', 'chat', 'models', 'jobs', 'requests', 'network', 'permissions', 'settings'];
+let nodeTick = 0;
+async function nodeRefresh() {
+  try {
+    const slow = nodeTick % 3 === 0;
+    nodeTick += 1;
+    NODE.status = await local('/api/status');
+    state.status = NODE.status;
+    if (NODE.config === null) await nodeLoadConfig();
+    if (NODE.startup === null) NODE.startup = await local('/api/startup').catch(() => ({supported: false}));
+    const page = state.page;
+    const loads = [];
+    if (page === 'chat') loads.push(local('/api/v1/chat').then(c => { NODE.chat = c; }));
+    if (page === 'requests' || (page === 'pc' && slow)) loads.push(local('/api/v1/settings/remote').then(r => { NODE.remote = r; }));
+    if (page === 'jobs' && slow) loads.push(nodeLoadJobs());
+    if (page === 'models' && (slow || !NODE.models)) loads.push(local('/api/models').then(m => { NODE.models = m; }));
+    if (page === 'models' && !NODE.modules) loads.push(nodeLoadModules());
+    await Promise.allSettled(loads);
+    $('conn').className = 'conn ok';
+    $('conn').textContent = 'live';
+  } catch {
+    $('conn').className = 'conn bad';
+    $('conn').textContent = 'eef node not answering';
+  }
+  render(false);
+}
+function startNodeApp() {
+  NODE.on = true;
+  for (const key of Object.keys(PAGES)) delete PAGES[key];
+  Object.assign(PAGES, NODE_PAGES);
+  PAGE_IDS.splice(0, PAGE_IDS.length, ...Object.keys(NODE_PAGES));
+  LIVE.clear();
+  for (const page of NODE_LIVE) LIVE.add(page);
+  Object.assign(ICONS, {
+    pc: ICONS.nodes, permissions: ['M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z', 'M9 12l2 2 4-4'],
+    requests: ['M4 4h16v12H8l-4 4z', 'M8 9h8M8 12h5'], advanced: ['M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0', 'M16 4v4M10 10v4M18 16v4'],
+  });
+  document.querySelector('.find').hidden = true;
+  document.querySelector('.side-foot a').hidden = true;
+  $('brand').href = '#pc';
+  document.title = 'eef node';
+  // The tray's Chat item opens /chat.
+  if (location.pathname === '/chat') history.replaceState(null, '', `/#chat`);
+  addEventListener('beforeunload', event => { if (nodeDirty()) { event.preventDefault(); event.returnValue = ''; } });
+}
+
+async function start() {
+  // Served by the eef node on this PC: show this PC's pages instead.
+  if (await isNodeApp()) startNodeApp();
   const mark = logo(150);
   $('brand').append(mark.mark);
   intro(mark);
@@ -2243,7 +3011,7 @@ function start() {
     const pageChanged = page !== state.page;
     state.page = page;
     state.panel = panel;
-    if (panel && mapView?.hint && !mapView.hint.hidden) { mapView.hint.hidden = true; localStorage.setItem(HINT_KEY, '1'); }
+    if (panel && !NODE.on && mapView?.hint && !mapView.hint.hidden) { mapView.hint.hidden = true; localStorage.setItem(HINT_KEY, '1'); }
     render(pageChanged);
   };
   addEventListener('hashchange', route);
@@ -2258,7 +3026,7 @@ function start() {
   });
   // Tidy the address after a force reload.
   if (location.search.startsWith('?r=')) history.replaceState(null, '', `${location.pathname}${location.hash}`);
-  state.history = loadHistory();
+  if (!NODE.on) state.history = loadHistory();
   state.page = null;
   route();
   document.addEventListener('visibilitychange', schedule);

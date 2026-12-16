@@ -598,18 +598,15 @@ unsafe fn show_menu(window: HWND) {
             }
         }
         append(menu, MF_SEPARATOR, 0, "");
+        // On the coordinator's PC the dashboard is the network's; this PC's
+        // own eef node pages (same design) come second.
         if let Some(line) = coordinator {
-            let label = if both {
-                "Open eef coordinator dashboard"
-            } else {
-                "Open dashboard"
-            };
             let usable = available(open && line.running);
-            append(menu, usable, ID_OPEN_COORDINATOR, label);
+            append(menu, usable, ID_OPEN_COORDINATOR, "Open dashboard");
         }
         if let Some(line) = node {
             let label = if both {
-                "Open eef node dashboard"
+                "Open this PC's eef node page"
             } else {
                 "Open dashboard"
             };

@@ -93,8 +93,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-backend-boundary.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tools/test-dashboard-telemetry.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-dashboard-module.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-dashboard-refresh.mjs

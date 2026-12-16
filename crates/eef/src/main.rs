@@ -4827,8 +4827,8 @@ mod command_response_tests {
 }
 
 /// What the tray and --open-dashboard open: the chosen dashboard module,
-/// which falls back to the built-in page when none is chosen. The 0.4 page
-/// stays at /.
+/// which falls back to the built-in page when none is chosen. / leads there
+/// too.
 const DASHBOARD_PAGE: &str = "/app/";
 
 fn main() -> Result<()> {

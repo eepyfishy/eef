@@ -6,7 +6,7 @@ for(const word of ['eef','eefn']){
  for(let mask=1;mask<(1<<word.length);mask++){
   const variant=[...word].map((letter,i)=>mask&(1<<i)?letter.toUpperCase():letter).join('');
   assert.equal(violations('README.md',`# ${variant}\n`).length,1);
-  assert.equal(violations('dashboard/app.js',`const message='Restart ${variant}.';`).length,1);
+  assert.equal(violations('modules/eef.dashboard/app.js',`const message='Restart ${variant}.';`).length,1);
   assert.equal(violations('crates/eef/src/lib.rs',`//! ${variant} coordinator.`).length,1);
  }
 }

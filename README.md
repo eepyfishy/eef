@@ -67,9 +67,9 @@ $env:EEF_NODE_PSK = '<a random secret of at least 12 characters>'
 .\eef.exe --config .\config\default_identity.yaml
 ```
 
-The accessible coordinator dashboard is at `http://127.0.0.1:51334/`; the node
-dashboard is at `http://127.0.0.1:51336/`. Both expose the full corresponding
-configuration and an optional startup toggle.
+The coordinator dashboard is at `http://127.0.0.1:51334/`; this PC's eef node
+pages, in the same design, are at `http://127.0.0.1:51336/`. Both update in
+place, so typing is never interrupted by a refresh.
 
 eef is not a node and remains `waiting_for_node` until at least one eefn is
 connected. eefn remains a node without eef, but network orchestration requires
