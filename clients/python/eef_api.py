@@ -217,6 +217,18 @@ class EefClient:
         """POST /api/coordinator/epoch (shape only)."""
         return self._call("POST", "/api/coordinator/epoch", query=None, body=body)
 
+    def coordinator_snapshot(self):
+        """GET /api/coordinator/snapshot (shape only)."""
+        return self._call("GET", "/api/coordinator/snapshot", query=None)
+
+    def standby_copy(self):
+        """GET /api/coordinator/standby-copy (shape only)."""
+        return self._call("GET", "/api/coordinator/standby-copy", query=None)
+
+    def standby_copy_store(self, body):
+        """POST /api/coordinator/standby-copy (shape only)."""
+        return self._call("POST", "/api/coordinator/standby-copy", query=None, body=body)
+
     def node_chat_list(self, query=None):
         """GET /api/node-chat (shape only)."""
         return self._call("GET", "/api/node-chat", query=query)

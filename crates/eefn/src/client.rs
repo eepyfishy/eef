@@ -995,6 +995,21 @@ impl NodeClient {
                 .await?;
                 continue;
             }
+            if message["type"] == "coordinator_epoch" {
+                // A takeover by the coordinator of this session: record it
+                // now, so a reconnect cannot go back to the one before.
+                if let Some(config) = &self.config.epoch_fence
+                    && let Some(epoch) = message["epoch"].as_u64()
+                    && let Err(error) = crate::coordinator_epoch::admit(
+                        config,
+                        message["coordinator_id"].as_str(),
+                        epoch,
+                    )
+                {
+                    warn!(%error, "coordinator epoch not recorded");
+                }
+                continue;
+            }
             if message["type"] == "chat" {
                 // Only kept and shown while the owner has eef.chat enabled.
                 if let Ok(chat) =

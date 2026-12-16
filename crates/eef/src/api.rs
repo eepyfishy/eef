@@ -356,6 +356,15 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             "/api/coordinator/epoch",
             get(coordinator_epoch).post(coordinator_takeover),
         )
+        .route("/api/coordinator/snapshot", get(coordinator_snapshot))
+        .route(
+            "/api/coordinator/standby-copy",
+            get(standby_copy)
+                .post(standby_copy_store)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::takeover::MAX_SNAPSHOT_BYTES,
+                )),
+        )
         .route(
             "/api/node-chat",
             get(node_chat_list)
@@ -1496,6 +1505,7 @@ async fn coordinator_takeover(
     runtime
         .node_server
         .set_coordinator_epoch(&runtime.coordinator_id, record.epoch);
+    runtime.node_server.announce_coordinator_epoch().await;
     runtime
         .bus
         .publish(
@@ -1508,6 +1518,47 @@ async fn coordinator_takeover(
         &record,
         seen,
     )))
+}
+
+/// This coordinator's setup, read-only, for the owner to keep on a standby
+/// coordinator. No credentials (crate::takeover::SNAPSHOT_PARTS).
+async fn coordinator_snapshot(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let mut parts = serde_json::Map::new();
+    let Json(nodes) = nodes_status(State(runtime.clone())).await?;
+    parts.insert("nodes".into(), nodes);
+    let Json(principals) = principals_status(State(runtime.clone())).await?;
+    parts.insert("principals".into(), principals);
+    let Json(grants) = standing_grants_status(State(runtime.clone())).await?;
+    parts.insert("standing_grants".into(), grants);
+    parts.insert("scheduling".into(), runtime.scheduling_status()?);
+    parts.insert("discovery".into(), runtime.discovery_status()?);
+    let snapshot = crate::takeover::Snapshot {
+        schema_version: 1,
+        coordinator_id: runtime.coordinator_id.clone(),
+        epoch: runtime.epoch.load()?.epoch,
+        taken_at_ms: eefn::notifications::now_ms(),
+        parts,
+    };
+    snapshot.validate()?;
+    Ok(Json(json!(snapshot)))
+}
+
+/// The read-only copy of another coordinator's setup kept here, if any.
+async fn standby_copy(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let path = crate::takeover::snapshot_path(runtime.epoch.path());
+    Ok(Json(json!({"schema_version":1,
+        "copy":crate::takeover::Snapshot::load(&path)?,
+        "note":"Read-only: nothing in it is applied here. It shows what the other coordinator had, for the owner to set up the same by hand after a takeover."})))
+}
+
+async fn standby_copy_store(
+    State(runtime): State<Arc<Runtime>>,
+    Json(snapshot): Json<crate::takeover::Snapshot>,
+) -> ApiResult<Value> {
+    let path = crate::takeover::snapshot_path(runtime.epoch.path());
+    snapshot.store(&path, &runtime.coordinator_id)?;
+    Ok(Json(json!({"schema_version":1,"stored":true,
+        "coordinator_id":snapshot.coordinator_id,"taken_at_ms":snapshot.taken_at_ms})))
 }
 
 /// Node chat: the coordinator's journal, newest last (docs/CHAT.md).

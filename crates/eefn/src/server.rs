@@ -257,6 +257,21 @@ impl NodeServer {
     pub fn set_coordinator_epoch(&self, coordinator_id: &str, epoch: u64) {
         *self.inner.epoch.lock().expect("epoch") = Some((coordinator_id.into(), epoch));
     }
+    /// Tell every connected eef node this coordinator's current epoch, so
+    /// each records it at once rather than at its next session.
+    pub async fn announce_coordinator_epoch(&self) -> usize {
+        let Some((id, epoch)) = self.coordinator_epoch() else {
+            return 0;
+        };
+        let frame = json!({"type":"coordinator_epoch","coordinator_id":id,"epoch":epoch});
+        self.inner
+            .connections
+            .read()
+            .await
+            .values()
+            .filter(|connection| connection.sender.try_send(frame.clone()).is_ok())
+            .count()
+    }
     pub fn coordinator_epoch(&self) -> Option<(String, u64)> {
         self.inner.epoch.lock().expect("epoch").clone()
     }

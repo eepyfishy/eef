@@ -374,6 +374,30 @@
       "contract": "shape_only"
     },
     {
+      "operation": "coordinator_snapshot",
+      "method": "GET",
+      "path": "/api/coordinator/snapshot",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "standby_copy",
+      "method": "GET",
+      "path": "/api/coordinator/standby-copy",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "standby_copy_store",
+      "method": "POST",
+      "path": "/api/coordinator/standby-copy",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "node_chat_list",
       "method": "GET",
       "path": "/api/node-chat",

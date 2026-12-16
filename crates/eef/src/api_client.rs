@@ -566,6 +566,39 @@ impl Client {
         .await
     }
 
+    /// GET /api/coordinator/snapshot
+    pub async fn coordinator_snapshot(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/coordinator/snapshot".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// GET /api/coordinator/standby-copy
+    pub async fn standby_copy(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/coordinator/standby-copy".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/coordinator/standby-copy
+    pub async fn standby_copy_store(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/coordinator/standby-copy".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
     /// GET /api/node-chat
     pub async fn node_chat_list(&self, query: &[(&str, String)]) -> Result<Value, Error> {
         self.call(

@@ -981,6 +981,9 @@ impl Runtime {
             .await
             .push(self.automation_timers.start(self.clone())?);
         self.background.lock().await.push(self.start_link_monitor());
+        if self.config.bool("coordinator.auto_takeover.enabled", false) {
+            self.background.lock().await.push(self.start_auto_takeover());
+        }
         self.bus
             .publish(
                 "runtime.started",
@@ -989,6 +992,62 @@ impl Runtime {
             .await;
         info!(capabilities = ?self.registry.all_capabilities(), "eef runtime initialized");
         Ok(())
+    }
+
+    /// Backup coordinator: take over by itself when a majority of the owner's
+    /// named witnesses agree (crate::takeover::should_take_over).
+    fn start_auto_takeover(self: &Arc<Self>) -> JoinHandle<()> {
+        let runtime = Arc::downgrade(self);
+        let witnesses = self.config.strings("coordinator.auto_takeover.witnesses");
+        let delay_ms = self
+            .config
+            .u64("coordinator.auto_takeover.delay_seconds", 60)
+            .clamp(10, 3600)
+            * 1000;
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(5));
+            loop {
+                ticker.tick().await;
+                let Some(runtime) = runtime.upgrade() else {
+                    break;
+                };
+                let since = runtime
+                    .node_server
+                    .connected_nodes()
+                    .await
+                    .into_iter()
+                    .map(|(id, info)| (id, info.connected_since_ms))
+                    .collect();
+                let Ok(own) = runtime.epoch.load() else {
+                    continue;
+                };
+                let seen = runtime.node_server.coordinator_epoch_seen();
+                let now = eefn::notifications::now_ms();
+                if !crate::takeover::should_take_over(
+                    &witnesses, &since, own.epoch, seen, delay_ms, now,
+                ) {
+                    continue;
+                }
+                match runtime.epoch.take_over(own.epoch, seen, now) {
+                    Ok(record) => {
+                        runtime
+                            .node_server
+                            .set_coordinator_epoch(&runtime.coordinator_id, record.epoch);
+                        let told = runtime.node_server.announce_coordinator_epoch().await;
+                        warn!(epoch = record.epoch, told, "took over as the active coordinator");
+                        runtime
+                            .bus
+                            .publish(
+                                "coordinator.takeover",
+                                json!({"coordinator_id":runtime.coordinator_id,
+                                    "epoch":record.epoch,"automatic":true}),
+                            )
+                            .await;
+                    }
+                    Err(error) => warn!(%error, "automatic takeover failed"),
+                }
+            }
+        })
     }
 
     /// Ping each registered eef node every link_quality::INTERVAL and keep the

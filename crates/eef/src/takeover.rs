@@ -26,6 +26,10 @@ impl Epoch {
         Self { path }
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn load(&self) -> Result<Record> {
         match std::fs::read(&self.path) {
             Ok(bytes) => {
@@ -85,6 +89,115 @@ pub fn status(coordinator_id: &str, own: &Record, seen: u64) -> serde_json::Valu
     }})
 }
 
+/// Automatic takeover on a standby (off unless the owner turns it on with
+/// `coordinator.auto_takeover`). The witnesses are eef nodes the owner names.
+/// An eef node connects to the highest-priority coordinator it can reach, so
+/// one that has stayed connected to this standby for the delay cannot reach
+/// the main. A strict majority of the named witnesses doing so is the
+/// agreement; with two PCs that means both, so a lost link alone never
+/// triggers it. It acts only while no eef node has reported an epoch below
+/// this coordinator's, so it takes over once per outage.
+pub fn should_take_over(
+    witnesses: &[String],
+    connected_since_ms: &std::collections::HashMap<String, u64>,
+    own_epoch: u64,
+    epoch_seen: u64,
+    delay_ms: u64,
+    now_ms: u64,
+) -> bool {
+    if witnesses.is_empty() || own_epoch > epoch_seen {
+        return false;
+    }
+    let agreeing = witnesses
+        .iter()
+        .filter(|id| {
+            connected_since_ms
+                .get(*id)
+                .is_some_and(|since| now_ms.saturating_sub(*since) >= delay_ms)
+        })
+        .count();
+    agreeing * 2 > witnesses.len()
+}
+
+/// Parts of an owner's setup a standby keeps a read-only copy of. Never
+/// credentials, keys or the network secret: each standby is paired itself.
+pub const SNAPSHOT_PARTS: &[&str] = &[
+    "nodes",
+    "principals",
+    "standing_grants",
+    "scheduling",
+    "discovery",
+];
+pub const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
+
+/// A read-only copy of another coordinator's setup, as the owner brought it
+/// to this standby (`eef coordinator snapshot export|import`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    pub schema_version: u32,
+    pub coordinator_id: String,
+    pub epoch: u64,
+    pub taken_at_ms: u64,
+    pub parts: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Snapshot {
+    pub fn validate(&self) -> Result<()> {
+        if self.schema_version != 1 {
+            bail!("unsupported coordinator snapshot")
+        }
+        eefn::network::validate_node_id(&self.coordinator_id)?;
+        if let Some(part) = self
+            .parts
+            .keys()
+            .find(|part| !SNAPSHOT_PARTS.contains(&part.as_str()))
+        {
+            bail!("a coordinator snapshot cannot hold {part}")
+        }
+        let text = serde_json::to_string(&self.parts)?.to_ascii_lowercase();
+        for secret in ["\"psk\"", "private_key", "\"secret\"", "\"password\"", "\"token\""] {
+            if text.contains(secret) {
+                bail!("a coordinator snapshot never holds credentials")
+            }
+        }
+        Ok(())
+    }
+
+    /// Keep it beside this coordinator's epoch; a newer copy replaces it.
+    pub fn store(&self, path: &Path, own_id: &str) -> Result<()> {
+        self.validate()?;
+        if self.coordinator_id == own_id {
+            bail!("this snapshot is this coordinator's own")
+        }
+        let bytes = serde_json::to_vec(self)?;
+        if bytes.len() > MAX_SNAPSHOT_BYTES {
+            bail!("coordinator snapshot is too large")
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        eefn::atomic_file::write(path, &bytes)?;
+        Ok(())
+    }
+
+    pub fn load(path: &Path) -> Result<Option<Self>> {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let snapshot: Self = serde_json::from_slice(&bytes)?;
+                snapshot.validate()?;
+                Ok(Some(snapshot))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+pub fn snapshot_path(epoch_file: &Path) -> PathBuf {
+    epoch_file.with_file_name("standby-snapshot.json")
+}
+
 pub fn default_path(data: &Path) -> PathBuf {
     data.join("coordinator-epoch.json")
 }
@@ -104,6 +217,34 @@ mod tests {
         assert_eq!(epoch.take_over(1, 4, 2).unwrap().epoch, 5);
         assert_eq!(epoch.load().unwrap().epoch, 5);
         let shown = status("gigabyte", &epoch.load().unwrap(), 6);
+        let witnesses = vec!["gigabyte".to_owned(), "ideapad".to_owned()];
+        let mut since = std::collections::HashMap::from([("ideapad".to_owned(), 0)]);
+        assert!(!should_take_over(&witnesses, &since, 0, 0, 60_000, 120_000), "1 of 2");
+        since.insert("gigabyte".into(), 100_000);
+        assert!(!should_take_over(&witnesses, &since, 0, 0, 60_000, 120_000), "too recent");
+        assert!(should_take_over(&witnesses, &since, 0, 0, 60_000, 160_000));
+        assert!(!should_take_over(&witnesses, &since, 1, 0, 60_000, 160_000), "once");
+        assert!(should_take_over(&witnesses, &since, 1, 2, 60_000, 160_000), "next outage");
+        assert!(!should_take_over(&[], &since, 0, 0, 0, 160_000));
+        let path = snapshot_path(&default_path(dir.path()));
+        let mut parts = serde_json::Map::new();
+        parts.insert("nodes".into(), serde_json::json!({"nodes":[]}));
+        let copy = Snapshot {
+            schema_version: 1,
+            coordinator_id: "eef-gigabyte".into(),
+            epoch: 0,
+            taken_at_ms: 1,
+            parts,
+        };
+        assert!(copy.store(&path, "eef-gigabyte").is_err(), "own copy");
+        copy.store(&path, "eef-ideapad").unwrap();
+        assert_eq!(Snapshot::load(&path).unwrap(), Some(copy.clone()));
+        let mut secret = copy.clone();
+        secret.parts.insert("nodes".into(), serde_json::json!({"psk":"x"}));
+        assert!(secret.store(&path, "eef-ideapad").is_err());
+        let mut other = copy;
+        other.parts.insert("credentials".into(), serde_json::json!({}));
+        assert!(other.validate().is_err());
         assert_eq!(shown["superseded"], true);
     }
 }

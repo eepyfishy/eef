@@ -201,6 +201,16 @@ enum Command {
 #[derive(Debug, Subcommand)]
 enum CoordinatorCommand {
     Status,
+    /// Write this coordinator's setup (trust, principals, standing grants,
+    /// scheduling, discovery; no credentials) to a file for a standby.
+    Snapshot {
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Keep a snapshot from the main coordinator here, read-only.
+    KeepCopy { file: std::path::PathBuf },
+    /// Show the read-only copy kept here.
+    Copy,
     /// Become the active coordinator. eef nodes that connect here from now
     /// on refuse the coordinator before it. Hand back by running this on the
     /// main and then restarting this coordinator.
@@ -3988,6 +3998,42 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             client
                 .post(format!("{base}/api/coordinator/epoch"))
                 .json(&json!({"schema_version":1,"expected_epoch":expected_epoch}))
+                .send()
+                .await?
+        }
+        Command::Coordinator {
+            command: CoordinatorCommand::Snapshot { out },
+        } => {
+            let response = client
+                .get(format!("{base}/api/coordinator/snapshot"))
+                .send()
+                .await?;
+            let snapshot = command_response(response).await?;
+            eefn::atomic_file::write(out, &serde_json::to_vec_pretty(&snapshot)?)?;
+            return Ok(json!({"schema_version":1,"written":out,
+                "coordinator_id":snapshot["coordinator_id"],
+                "note":"Holds no credentials. Keep it on the standby with: eef coordinator keep-copy <file>"}));
+        }
+        Command::Coordinator {
+            command: CoordinatorCommand::KeepCopy { file },
+        } => {
+            let bytes = std::fs::read(file)?;
+            if bytes.len() > eef::takeover::MAX_SNAPSHOT_BYTES {
+                bail!("coordinator snapshot is too large")
+            }
+            let snapshot: eef::takeover::Snapshot = serde_json::from_slice(&bytes)?;
+            snapshot.validate()?;
+            client
+                .post(format!("{base}/api/coordinator/standby-copy"))
+                .json(&snapshot)
+                .send()
+                .await?
+        }
+        Command::Coordinator {
+            command: CoordinatorCommand::Copy,
+        } => {
+            client
+                .get(format!("{base}/api/coordinator/standby-copy"))
                 .send()
                 .await?
         }
