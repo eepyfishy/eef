@@ -92,4 +92,7 @@ decision.
 
 ## Not yet
 
-- Rechecking on request and placing parts only where a backend is available.
+- Rechecking backends on request (today every 3 minutes). Parts already go
+  only where a backend is available: an eef node advertises `llm.infer` and
+  `vlm.analyze` only for models a backend serves, and a part runs only on an
+  eef node that advertises its capability.
