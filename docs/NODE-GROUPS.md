@@ -58,6 +58,8 @@ applies each eef node's resolved preset when it connects.
 ## Not yet
 
 - Applying when a preset changes.
-- Placing job parts by group. (The dashboard's Nodes page lists groups,
+- Choosing a part's eef node by group at run time. (`eef graphs propose
+  --alternates-group <id>` already lists a group's PCs as each part's
+  alternates, up to 4, in the proposal the owner approves. The dashboard's Nodes page lists groups,
   creates them, adds and removes PCs and applies presets.)
 - Capability groups formed by eef.

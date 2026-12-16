@@ -579,6 +579,21 @@ pub fn graph_status(states: &BTreeMap<String, PartState>) -> GraphStatus {
     }
 }
 
+/// Add `members` (a node group) to each part's alternates, skipping the
+/// part's own eef node and ones already listed, up to `MAX_ALTERNATES`.
+pub fn add_alternates(spec: &mut GraphSpec, members: &[String]) {
+    for part in &mut spec.parts {
+        for member in members {
+            if part.alternates.len() >= MAX_ALTERNATES {
+                break;
+            }
+            if *member != part.node_id && !part.alternates.contains(member) {
+                part.alternates.push(member.clone());
+            }
+        }
+    }
+}
+
 fn parse_spec(value: &str) -> std::result::Result<GraphSpec, String> {
     let text = match value.strip_prefix('@') {
         Some(path) => {
@@ -605,6 +620,12 @@ pub enum GraphsCommand {
         /// The graph as JSON, or @path to a JSON file.
         #[arg(long, value_parser = parse_spec)]
         spec: GraphSpec,
+        /// Add the members of this node group (eef groups) as each part's
+        /// alternates, up to the limit, before proposing. The proposal then
+        /// lists them, so approving it approves exactly those PCs.
+        #[arg(long)]
+        #[serde(skip)]
+        alternates_group: Option<String>,
     },
     /// Approve a proposed graph once, for all of its parts (local owner only).
     Approve {
@@ -635,7 +656,7 @@ impl GraphsCommand {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::Show { graph } => graph.as_deref().map_or(Ok(()), validate_graph_id),
-            Self::Propose { graph, spec } => {
+            Self::Propose { graph, spec, .. } => {
                 validate_graph_id(graph)?;
                 spec.validate().map(|_| ())
             }
@@ -929,6 +950,20 @@ pub(crate) mod tests {
                 .collect(),
         };
         assert!(many.validate().is_err());
+    }
+
+    #[test]
+    fn a_group_adds_alternates_up_to_the_limit_and_never_the_part_itself() {
+        let mut spec = GraphSpec {
+            parts: vec![part("one", A, &[])],
+        };
+        spec.parts[0].alternates = vec![B.into()];
+        let members: Vec<String> = [A, B, "pc-3", "pc-4", "pc-5", "pc-6"]
+            .iter()
+            .map(|m| m.to_string())
+            .collect();
+        add_alternates(&mut spec, &members);
+        assert_eq!(spec.parts[0].alternates, [B, "pc-3", "pc-4", "pc-5"]);
     }
 
     #[test]

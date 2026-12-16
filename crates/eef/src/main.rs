@@ -2867,6 +2867,7 @@ async fn model_run_cli(
         GraphsCommand::Propose {
             graph: graph.clone(),
             spec,
+            alternates_group: None,
         },
     )
     .await?;
@@ -2982,6 +2983,7 @@ async fn notify_cli(
         eef::job_graph::GraphsCommand::Propose {
             graph: graph.clone(),
             spec: spec.clone(),
+            alternates_group: None,
         },
         eef::job_graph::GraphsCommand::Approve {
             graph: graph.clone(),
@@ -3717,6 +3719,37 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         }
         Command::Graphs { command } => {
             command.validate()?;
+            let mut command = command.clone();
+            if let eef::job_graph::GraphsCommand::Propose {
+                spec,
+                alternates_group: group @ Some(_),
+                ..
+            } = &mut command
+            {
+                let id = group.take().unwrap_or_default();
+                let groups = command_response(
+                    client
+                        .get(format!("{base}/api/commands/node-groups"))
+                        .send()
+                        .await?,
+                )
+                .await?;
+                let members: Vec<String> = groups["groups"]["groups"]
+                    .as_array()
+                    .and_then(|all| all.iter().find(|g| g["id"] == id.as_str()))
+                    .with_context(|| format!("no group {id}"))?["members"]
+                    .as_array()
+                    .map(|members| {
+                        members
+                            .iter()
+                            .filter_map(|m| m.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                eef::job_graph::add_alternates(spec, &members);
+                command.validate()?;
+            }
+            let command = &command;
             let response = client
                 .get(format!("{base}/api/commands/graphs"))
                 .send()

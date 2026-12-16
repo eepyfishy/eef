@@ -740,7 +740,7 @@ impl Runtime {
         let mut stop_deliveries = Vec::new();
         let changed = match &request.command {
             C::Show { .. } | C::Output { .. } => false,
-            C::Propose { graph, spec } => {
+            C::Propose { graph, spec, .. } => {
                 store.graph_propose(graph, spec, now)?;
                 true
             }
