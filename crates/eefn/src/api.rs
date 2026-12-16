@@ -292,6 +292,8 @@ impl NodeService {
             .route("/api/network/pause", post(pause_connection))
             .route("/api/models", get(models))
             .route("/api/models/install", post(model_install))
+            .route("/api/models/custom", post(model_custom_add))
+            .route("/api/models/custom/forget", post(model_custom_forget))
             .route("/api/models/inspect", post(model_inspect))
             .route("/api/models/cancel", post(model_cancel))
             .route("/api/proposal", get(proposal).delete(proposal_discard))
@@ -1012,6 +1014,25 @@ async fn model_install(
 ) -> Result<Json<Value>, ApiError> {
     crate::model_manager::install(state, value).await?;
     Ok(Json(json!({"started":true})))
+}
+/// Add a GGUF by https URL with its pinned SHA-256 and size; downloads nothing.
+async fn model_custom_add(
+    State(state): State<Arc<NodeService>>,
+    Json(value): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let config = state.read_config()?;
+    Ok(Json(crate::custom_models::add(
+        &state.config_path,
+        &crate::model_manager::catalog(&config),
+        value,
+    )?))
+}
+async fn model_custom_forget(
+    State(state): State<Arc<NodeService>>,
+    Json(value): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let id = value["id"].as_str().unwrap_or_default();
+    Ok(Json(crate::custom_models::forget(&state.config_path, id)?))
 }
 async fn model_inspect(
     State(state): State<Arc<NodeService>>,
