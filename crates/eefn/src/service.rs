@@ -1013,7 +1013,11 @@ impl NodeService {
 
     /// Remote authority for a remote request; none needed for one the person
     /// at this PC accepted.
-    fn with_authority<T>(&self, remote: bool, operation: impl FnOnce(&Value) -> Result<T>) -> Result<T> {
+    fn with_authority<T>(
+        &self,
+        remote: bool,
+        operation: impl FnOnce(&Value) -> Result<T>,
+    ) -> Result<T> {
         if remote {
             return self.with_remote_authority(operation);
         }
@@ -1187,10 +1191,12 @@ impl NodeService {
                 Err(error) => tracing::warn!(%error, "could not show the remote request notice"),
             }
         }
-        Ok(json!({"schema_version":1,"success":false,"applied":false,"changed":false,
+        Ok(
+            json!({"schema_version":1,"success":false,"applied":false,"changed":false,
             "prompt_required":true,"error_code":"prompt_required","request_id":pending.id,
             "expires_ms":pending.expires_ms,"node_id":self.node_id,
-            "note":"This PC asks the person at it first. Nothing changed yet; it applies only if they accept it within 15 minutes."}))
+            "note":"This PC asks the person at it first. Nothing changed yet; it applies only if they accept it within 15 minutes."}),
+        )
     }
 
     /// The person at this PC answers a waiting remote request.
@@ -1216,7 +1222,8 @@ impl NodeService {
         if crate::remote_requests::never_by_prompt(&pending.action, &pending.params) {
             bail!("remote settings modes are changed only on this PC, not by accepting a request")
         }
-        let result = Box::pin(self.dispatch_remote(&pending.action, pending.params.clone(), false)).await;
+        let result =
+            Box::pin(self.dispatch_remote(&pending.action, pending.params.clone(), false)).await;
         self.log_remote(&pending.action, &pending.params, "accepted", &result);
         let mut value = result?;
         value["accepted"] = json!(pending.id);
@@ -1300,9 +1307,9 @@ impl NodeService {
         // An accepted request (remote false) was approved by the person here.
         let allowed = !remote
             || config
-            .pointer("/management/allow_remote")
-            .and_then(Value::as_bool)
-            == Some(true);
+                .pointer("/management/allow_remote")
+                .and_then(Value::as_bool)
+                == Some(true);
         match action {
             "workload_policy" => {
                 self.workload_policy_command(serde_json::from_value(params)?, remote)
@@ -1340,7 +1347,9 @@ impl NodeService {
                 }
                 self.relay_command(request, remote)
             }
-            "permission_command" => self.permission_command(serde_json::from_value(params)?, remote),
+            "permission_command" => {
+                self.permission_command(serde_json::from_value(params)?, remote)
+            }
             "permission_status" => {
                 let request: crate::permission_commands::PermissionRequest =
                     serde_json::from_value(params)?;
@@ -1456,8 +1465,9 @@ impl NodeService {
             "models" => crate::model_manager::list(self).await,
             "inspect" => crate::model_manager::inspect(self, params).await,
             "save" => self.save_remote_configuration(params.get("config").unwrap_or(&params)),
-            "restart_runtime" => self
-                .with_authority(remote, |_| self.request_restart(serde_json::from_value(params)?)),
+            "restart_runtime" => self.with_authority(remote, |_| {
+                self.request_restart(serde_json::from_value(params)?)
+            }),
             "restart" => self.with_authority(remote, |_| Ok(self.queue_restart())),
             "install" => {
                 if remote {
@@ -2334,9 +2344,10 @@ mod tests {
         assert_eq!(log[0].how, "accepted");
         assert!(log[0].applied);
         // A request can never widen remote access, even if accepted.
-        assert!(
-            crate::remote_requests::never_by_prompt("repair_setup_policy", &json!({}))
-        );
+        assert!(crate::remote_requests::never_by_prompt(
+            "repair_setup_policy",
+            &json!({})
+        ));
         // Always applies directly and logs; Disabled refuses.
         service.set_remote_mode(Mode::Always).unwrap();
         let loud = json!({"set":{"quiet":[]}});
@@ -2344,7 +2355,10 @@ mod tests {
             .remote("notification_settings", loud.clone())
             .await
             .unwrap();
-        assert_eq!(crate::remote_requests::history(&path).unwrap()[0].how, "always");
+        assert_eq!(
+            crate::remote_requests::history(&path).unwrap()[0].how,
+            "always"
+        );
         service.set_remote_mode(Mode::Disabled).unwrap();
         assert!(service.remote("notification_settings", loud).await.is_err());
         assert!(

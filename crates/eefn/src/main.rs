@@ -619,7 +619,9 @@ async fn execute_remote(
     if !ok {
         bail!(
             "{}",
-            value["error"].as_str().unwrap_or("the remote settings command failed")
+            value["error"]
+                .as_str()
+                .unwrap_or("the remote settings command failed")
         )
     }
     Ok(value)

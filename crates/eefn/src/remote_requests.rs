@@ -156,9 +156,7 @@ pub fn summary(action: &str, params: &Value) -> String {
 /// becomes a request for the person at this PC in Prompt mode.
 pub fn refused_for_permission(result: &Result<Value>) -> bool {
     match result {
-        Ok(value) => {
-            value["error_code"] == "approval_required" || value["prompt_required"] == true
-        }
+        Ok(value) => value["error_code"] == "approval_required" || value["prompt_required"] == true,
         Err(error) => {
             let text = error.to_string().to_ascii_lowercase();
             [
@@ -338,7 +336,11 @@ mod tests {
         assert_eq!(take(&config, "notice-1", 3_000).unwrap().id, first.id);
         assert!(take(&config, &first.id, 3_000).is_err());
         queue(&config, "relay_command", &json!({}), 1_000).unwrap();
-        assert!(waiting(&config, 1_000 + ANSWER_WITHIN_MS).unwrap().is_empty());
+        assert!(
+            waiting(&config, 1_000 + ANSWER_WITHIN_MS)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
