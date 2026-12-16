@@ -1527,6 +1527,20 @@ impl NodeService {
             "network_sound" => {
                 crate::network_sound::execute(&self.config_path, &serde_json::from_value(params)?)
             }
+            // Shows a fixed notice about another PC's question; it changes no
+            // setting, so it follows no remote mode.
+            "owner_alert" => {
+                let alert: crate::remote_requests::OwnerAlert = serde_json::from_value(params)?;
+                alert.validate()?;
+                let report = crate::notifications::execute(
+                    &self.config_path,
+                    &alert.notice(),
+                    "eef",
+                    crate::modules::Origin::Local,
+                )?;
+                Ok(json!({"schema_version":1,"shown":true,"changed":false,
+                    "notice_id":report.pointer("/notice/id")}))
+            }
             "diagnostics" => Ok(self.diagnostics()),
             "get" => {
                 config["psk"] = json!(SECRET_PLACEHOLDER);

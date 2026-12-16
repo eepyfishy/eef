@@ -141,8 +141,7 @@ pub fn input_session_until(config: &std::path::Path, now_ms: u64) -> Option<u64>
     let bytes = std::fs::read(session_path(config)).ok()?;
     let open: OpenSession = serde_json::from_slice(&bytes).ok()?;
     // A clock moved back never stretches a session past its longest length.
-    (open.until_ms > now_ms
-        && open.until_ms - now_ms <= u64::from(MAX_INPUT_MINUTES) * 60_000)
+    (open.until_ms > now_ms && open.until_ms - now_ms <= u64::from(MAX_INPUT_MINUTES) * 60_000)
         .then_some(open.until_ms)
 }
 
@@ -155,15 +154,21 @@ pub fn end_input_session(config: &std::path::Path) -> Result<bool> {
     }
 }
 
-fn open_input_session(config: &std::path::Path, session: &InputSession, now_ms: u64) -> Result<Value> {
+fn open_input_session(
+    config: &std::path::Path,
+    session: &InputSession,
+    now_ms: u64,
+) -> Result<Value> {
     session.validate()?;
     let until_ms = now_ms + u64::from(session.minutes) * 60_000;
     crate::atomic_file::write(
         &session_path(config),
         &serde_json::to_vec(&OpenSession { until_ms })?,
     )?;
-    Ok(json!({"schema_version":1,"success":true,"input_control_until_ms":until_ms,
-        "note":"Other PCs may control the mouse and keyboard here until then. End it early with: eefn remote end-input"}))
+    Ok(
+        json!({"schema_version":1,"success":true,"input_control_until_ms":until_ms,
+        "note":"Other PCs may control the mouse and keyboard here until then. End it early with: eefn remote end-input"}),
+    )
 }
 
 fn reason(text: &str) -> Result<()> {
@@ -344,7 +349,10 @@ mod tests {
         assert!(validate(INPUT_SESSION, &json!({"minutes":31})).is_err());
         assert!(question(INPUT_SESSION, &json!({"minutes":5})).contains("5 minutes"));
         assert_eq!(input_session_until(&config, 1_000), None);
-        let session = InputSession { minutes: 5, reason: String::new() };
+        let session = InputSession {
+            minutes: 5,
+            reason: String::new(),
+        };
         open_input_session(&config, &session, 1_000).unwrap();
         assert_eq!(input_session_until(&config, 2_000), Some(301_000));
         assert_eq!(input_session_until(&config, 301_000), None);

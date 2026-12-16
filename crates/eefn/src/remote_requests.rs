@@ -332,6 +332,47 @@ pub fn changed(params: &Value, value: &Value) -> bool {
     says || !read
 }
 
+/// The coordinator telling the owner's PC that another PC was asked
+/// something (`node.configure` `owner_alert`). The text is composed here
+/// from these fields; it names no file and asks nothing of this PC.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerAlert {
+    /// The eef node that was asked.
+    pub node_id: String,
+    pub request_id: String,
+    pub summary: String,
+}
+
+impl OwnerAlert {
+    pub fn validate(&self) -> Result<()> {
+        let line = |text: &str, max: usize| {
+            !text.is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control)
+        };
+        if !line(&self.node_id, 128) || !line(&self.request_id, 64) || !line(&self.summary, 400) {
+            bail!("invalid owner alert")
+        }
+        Ok(())
+    }
+
+    /// The notice shown on the owner's PC.
+    pub fn notice(&self) -> crate::notifications::Action {
+        let name: String = self.node_id.chars().take(24).collect();
+        crate::notifications::Action::Send {
+            title: format!("{name} was asked to allow something"),
+            body: Some(format!(
+                "{}\n\nIt happens only if the person at that PC accepts (request {}).",
+                self.summary, self.request_id
+            )),
+            needs_response: false,
+            remind_every: None,
+            max_reminders: None,
+            sound: None,
+            media: None,
+        }
+    }
+}
+
 /// Changes no prompt may carry: they would widen what other PCs may do.
 pub fn never_by_prompt(action: &str, params: &Value) -> bool {
     use crate::permission_commands::{Feature, PermissionCommand, PermissionRequest};
@@ -362,6 +403,40 @@ pub fn report(config_value: &Value, config: &Path, now_ms: u64) -> Result<Value>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn owner_alerts_are_one_line_fields_and_ask_nothing() {
+        let alert = OwnerAlert {
+            node_id: "pc-games".into(),
+            request_id: "r1".into(),
+            summary: "restart this PC in 60 s".into(),
+        };
+        alert.validate().unwrap();
+        match alert.notice() {
+            crate::notifications::Action::Send {
+                title,
+                needs_response,
+                media,
+                ..
+            } => {
+                assert!(title.contains("pc-games"));
+                assert!(!needs_response);
+                assert!(media.is_none());
+            }
+            _ => panic!("an owner alert is a notice"),
+        }
+        for bad in [
+            OwnerAlert { summary: String::new(), ..alert.clone() },
+            OwnerAlert { summary: "a\nb".into(), ..alert.clone() },
+            OwnerAlert { request_id: "x".repeat(65), ..alert.clone() },
+        ] {
+            assert!(bad.validate().is_err());
+        }
+        assert!(serde_json::from_value::<OwnerAlert>(
+            json!({"node_id":"a","request_id":"b","summary":"c","media":"C:/x.png"})
+        )
+        .is_err());
+    }
+
     #[test]
     fn request_statuses_are_checked() {
         let status = Status {

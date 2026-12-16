@@ -167,6 +167,48 @@ impl Runtime {
         Ok(json!({"node_id":node,"changed":result["changed"]}))
     }
 
+    /// Tell the PCs in the node group `owner` that another PC was asked
+    /// something (docs/OWNER-CONTROL.md). Opt-in: without that group nobody
+    /// is told. Best effort, in the background.
+    async fn alert_owner(&self, asked: &str, status: &eefn::remote_requests::Status) {
+        let Ok(groups) = self.node_groups.load() else {
+            return;
+        };
+        let Some(owner) = groups.groups.iter().find(|group| group.id == "owner") else {
+            return;
+        };
+        let connected = self.node_server.connected_nodes().await;
+        let alert = eefn::remote_requests::OwnerAlert {
+            node_id: asked.to_owned(),
+            request_id: status.request_id.clone(),
+            summary: status.summary.clone(),
+        };
+        if alert.validate().is_err() {
+            return;
+        }
+        for node in owner.members.iter().filter(|node| {
+            node.as_str() != asked && connected.contains_key(node.as_str())
+        }) {
+            let server = self.node_server.clone();
+            let node = node.clone();
+            let params = serde_json::to_value(&alert).unwrap_or_default();
+            tokio::spawn(async move {
+                if let Err(error) = server
+                    .invoke_remote(
+                        &node,
+                        "node.configure",
+                        "owner_alert",
+                        params,
+                        std::time::Duration::from_secs(15),
+                    )
+                    .await
+                {
+                    tracing::debug!(%error, %node, "owner alert not shown");
+                }
+            });
+        }
+    }
+
     /// Send eef nodes their resolved presets (network defaults, their groups,
     /// their own override) as ordinary node.configure requests: each PC's
     /// remote settings mode decides, and Prompt asks the person there.
@@ -2043,6 +2085,9 @@ impl Runtime {
                             "error":status.error,"at_ms":status.at_ms}),
                     )
                     .await;
+                if status.state == "asked" {
+                    self.alert_owner(node_id, &status).await;
+                }
                 Ok(json!({"schema_version":1,"received":true}))
             }
             // Node chat from an eef node: its id is the authenticated one.

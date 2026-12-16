@@ -56,4 +56,10 @@ eef node end-program --node <id> --pid 1234 --name game.exe [--reason "…"]
   dashboard's Nodes page; end it early on that PC with `eefn remote
   end-input`. Always needs no session; Disabled refuses.
 - Overriding the busy state follows the remote settings mode.
-- Still planned: mirroring the question to the PC the owner is using.
+- The PC the owner is using hears about it: when a PC is asked, the
+  coordinator shows a notice (no answer needed) on every connected eef node
+  in the node group `owner` (`eef groups create owner --name "My PCs"`,
+  `eef groups add owner <node-id>`), except the PC that was asked. Without
+  that group nobody is told. The notice text is composed on the receiving
+  PC from the request's summary; accepting still happens only at the PC
+  that was asked.
