@@ -188,6 +188,13 @@ enum Command {
         #[command(subcommand)]
         command: GroupsCommand,
     },
+    /// Adding this PC's own eef node during first-run setup.
+    Enrollment {
+        #[command(subcommand)]
+        command: EnrollmentCommand,
+    },
+    /// The eef node on this PC as this coordinator sees it (GET /api/node/status).
+    LocalNode,
     /// The assistant's response rules.
     Rules {
         #[command(subcommand)]
@@ -321,6 +328,16 @@ enum UpdateCommand {
     Check,
     /// Install the update the last check found.
     Apply,
+}
+
+#[derive(Debug, Subcommand)]
+enum EnrollmentCommand {
+    /// Where first-run enrollment of this PC's eef node stands.
+    Status,
+    /// Prepare enrollment from a JSON request file (eefn::enrollment::PrepareRequest).
+    Prepare { file: PathBuf },
+    /// Restart the coordinator to finish enrollment, from a JSON request file.
+    Restart { file: PathBuf },
 }
 
 #[derive(Debug, Subcommand)]
@@ -4388,6 +4405,24 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     .timeout(std::time::Duration::from_secs(600))
                     .send()
                     .await?
+            }
+        },
+        Command::LocalNode => client.get(format!("{base}/api/node/status")).send().await?,
+        Command::Enrollment { command } => match command {
+            EnrollmentCommand::Status => {
+                client
+                    .get(format!("{base}/api/commands/setup/enrollment"))
+                    .send()
+                    .await?
+            }
+            EnrollmentCommand::Prepare { file } | EnrollmentCommand::Restart { file } => {
+                let request: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
+                let path = if matches!(command, EnrollmentCommand::Prepare { .. }) {
+                    format!("{base}/api/commands/setup/enrollment")
+                } else {
+                    format!("{base}/api/commands/setup/restart")
+                };
+                client.post(path).json(&request).send().await?
             }
         },
         Command::Groups { command } => {

@@ -19,10 +19,5 @@
     "firmware_list": "microcontroller firmware, deferred to 0.6",
     "firmware_push": "microcontroller firmware, deferred to 0.6"
   },
-  "gaps": {
-    "enrollment_status": "first-run setup state",
-    "enrollment_prepare": "first-run setup",
-    "enrollment_restart": "first-run setup restart",
-    "node_status": "this PC's eef node status from the coordinator"
-  }
+  "gaps": {}
 }
