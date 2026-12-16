@@ -110,8 +110,9 @@ struct State {
     history: BTreeMap<String, std::collections::VecDeque<UsageSample>>,
 }
 
-/// One point of a node's recent use: `[ms, cpu, ram, gpu]`, percentages or null.
-pub type UsageSample = (u64, Option<f64>, Option<f64>, Option<f64>);
+/// One point of a node's recent use: `[ms, cpu, ram, gpu, gpu_temp]`:
+/// percentages, the GPU temperature in °C, or null.
+pub type UsageSample = (u64, Option<f64>, Option<f64>, Option<f64>, Option<f64>);
 /// At most one point per this many ms, and this many points (10 minutes).
 pub const HISTORY_STEP_MS: u64 = 5_000;
 pub const HISTORY_POINTS: usize = 120;
@@ -484,7 +485,7 @@ mod tests {
     fn usage_history_is_rolling_and_one_point_per_step() {
         let trust = NodeTrust::default();
         for second in 0..1000u64 {
-            trust.record_usage("n", (second * 1000, Some(1.0), None, None));
+            trust.record_usage("n", (second * 1000, Some(1.0), None, None, None));
         }
         let points = trust.history("n");
         assert_eq!(points.len(), HISTORY_POINTS);

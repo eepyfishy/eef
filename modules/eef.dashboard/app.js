@@ -580,7 +580,7 @@ const trustOf = id => (state.trust?.nodes ?? []).find(n => n.node_id === id) ?? 
 const deviceOf = id => (state.status?.world?.devices ?? []).find(d => d.node_id === id);
 // Coordinator history first; this browser's cached samples fill the rest.
 const series = (id, key) => mergeSeries(
-  historySeries(trustOf(id).history, key === 'cpu' ? 1 : key === 'ram' ? 2 : 3), state.history[id]?.[key]);
+  historySeries(trustOf(id).history, {cpu: 1, ram: 2, gpu: 3, temp: 4}[key]), state.history[id]?.[key]);
 // Chart history survives reloads: kept in this browser for 10 minutes.
 const HISTORY_KEY = 'eef.history.v1';
 function loadHistory() {

@@ -1295,6 +1295,7 @@ impl Runtime {
                         .as_f64()
                         .or_else(|| telemetry["local_usage"]["gpu_percent"].as_f64()),
                 ),
+                percent(telemetry["gpus"]["gpus"][0]["temp_c"].as_f64()),
             ),
         );
         self.publish_or_observe_node(
