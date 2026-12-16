@@ -279,7 +279,11 @@ pub fn seed(root: &Path, source: &Path) -> anyhow::Result<Vec<String>> {
                 let unchanged = hashes(&target).is_some_and(|now| {
                     serde_json::to_value(now).ok().as_ref() == Some(&previous["files"])
                 });
-                if !unchanged || previous["version"] == module.version.as_str() {
+                // An untouched copy follows the shipped files, also when a
+                // build changed them without raising the module's version.
+                if !unchanged
+                    || serde_json::to_value(&files).ok().as_ref() == Some(&previous["files"])
+                {
                     continue;
                 }
                 true
@@ -467,6 +471,15 @@ mod tests {
             std::fs::read_to_string(root.join(DEFAULT).join("index.html")).unwrap(),
             "v2"
         );
+        // A build that changes the files but not the version: still replaced
+        // (an untouched 0.5.0 dashboard was left on its first files).
+        ship(&source, "1.1.0", "v2 rebuilt");
+        assert_eq!(seed(&root, &source).unwrap(), [DEFAULT]);
+        assert_eq!(
+            std::fs::read_to_string(root.join(DEFAULT).join("index.html")).unwrap(),
+            "v2 rebuilt"
+        );
+        assert!(seed(&root, &source).unwrap().is_empty(), "same files again");
         // The owner edits it: a later upgrade leaves it alone.
         std::fs::write(root.join(DEFAULT).join("index.html"), "mine").unwrap();
         ship(&source, "1.2.0", "v3");
