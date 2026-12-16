@@ -1452,10 +1452,9 @@ impl NodeService {
             }
             // The network's default notice sound: used only where the person
             // here chose no sound of their own, so it follows no remote mode.
-            "network_sound" => crate::network_sound::execute(
-                &self.config_path,
-                &serde_json::from_value(params)?,
-            ),
+            "network_sound" => {
+                crate::network_sound::execute(&self.config_path, &serde_json::from_value(params)?)
+            }
             "diagnostics" => Ok(self.diagnostics()),
             "get" => {
                 config["psk"] = json!(SECRET_PLACEHOLDER);

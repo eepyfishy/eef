@@ -179,8 +179,10 @@ impl Runtime {
                 json!({"sound":crate::network_sound::view(sound.as_ref())}),
             )
             .await;
-        Ok(json!({"schema_version":1,"sound":crate::network_sound::view(sound.as_ref()),
-            "nodes":nodes}))
+        Ok(
+            json!({"schema_version":1,"sound":crate::network_sound::view(sound.as_ref()),
+            "nodes":nodes}),
+        )
     }
 
     /// What a reconnecting eef node missed: its recent messages, which it

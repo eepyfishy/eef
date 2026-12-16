@@ -434,10 +434,12 @@ mod tests {
         assert!(find(&config, "someone.weather", Some("9.0.0")).is_err());
         assert!(find(&config, "someone.else", None).is_err());
         let report = available(&config).unwrap();
-        assert!(report["modules"][0]["get"]
-            .as_str()
-            .unwrap()
-            .starts_with("eefn modules get someone.weather"));
+        assert!(
+            report["modules"][0]["get"]
+                .as_str()
+                .unwrap()
+                .starts_with("eefn modules get someone.weather")
+        );
     }
 
     #[test]

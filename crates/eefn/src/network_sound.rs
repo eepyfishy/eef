@@ -140,8 +140,10 @@ pub fn execute(config: &Path, command: &Command) -> Result<Value> {
             had
         }
     };
-    Ok(json!({"schema_version":1,"report_type":"network_sound","success":true,
-        "changed":changed,"held":held(config)}))
+    Ok(
+        json!({"schema_version":1,"report_type":"network_sound","success":true,
+        "changed":changed,"held":held(config)}),
+    )
 }
 
 /// Fill in the network default where the person at this PC chose no sound
@@ -173,8 +175,14 @@ mod tests {
         let file = dir.path().join("chime.wav");
         std::fs::write(&file, wav()).unwrap();
         let sound = Sound::from_file(&file, 80).unwrap();
-        assert_eq!(execute(&config, &Command::Set(sound.clone())).unwrap()["changed"], true);
-        assert_eq!(execute(&config, &Command::Set(sound.clone())).unwrap()["changed"], false);
+        assert_eq!(
+            execute(&config, &Command::Set(sound.clone())).unwrap()["changed"],
+            true
+        );
+        assert_eq!(
+            execute(&config, &Command::Set(sound.clone())).unwrap()["changed"],
+            false
+        );
         assert_eq!(held(&config).unwrap().volume_percent, 80);
 
         let mut settings = crate::notifications::Settings::default();
@@ -199,7 +207,10 @@ mod tests {
         loud.volume_percent = 201;
         assert!(execute(&config, &Command::Set(loud)).is_err());
 
-        assert_eq!(execute(&config, &Command::Clear {}).unwrap()["changed"], true);
+        assert_eq!(
+            execute(&config, &Command::Clear {}).unwrap()["changed"],
+            true
+        );
         assert!(held(&config).is_none());
         let mut settings = crate::notifications::Settings::default();
         apply_default(&config, &mut settings);

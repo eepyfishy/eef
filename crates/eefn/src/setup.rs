@@ -269,9 +269,7 @@ fn edge_path() -> Option<std::path::PathBuf> {
     ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"]
         .iter()
         .filter_map(std::env::var_os)
-        .map(|root| {
-            std::path::PathBuf::from(root).join(r"Microsoft\Edge\Application\msedge.exe")
-        })
+        .map(|root| std::path::PathBuf::from(root).join(r"Microsoft\Edge\Application\msedge.exe"))
         .find(|path| path.is_file())
 }
 

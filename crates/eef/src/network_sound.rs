@@ -108,7 +108,10 @@ mod tests {
             update_for(Some(&quieter), Some(&sound)),
             Some(Command::Set(_))
         ));
-        assert!(matches!(update_for(None, Some(&sound)), Some(Command::Set(_))));
+        assert!(matches!(
+            update_for(None, Some(&sound)),
+            Some(Command::Set(_))
+        ));
         assert_eq!(update_for(Some(&same), None), Some(Command::Clear {}));
         assert_eq!(update_for(None, None), None);
 
