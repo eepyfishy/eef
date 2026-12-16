@@ -3974,10 +3974,11 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .await?
         }
         Command::Coordinator {
-            command: CoordinatorCommand::Takeover {
-                expected_epoch,
-                yes,
-            },
+            command:
+                CoordinatorCommand::Takeover {
+                    expected_epoch,
+                    yes,
+                },
         } => {
             if !yes {
                 bail!(

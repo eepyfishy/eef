@@ -1489,11 +1489,10 @@ async fn coordinator_takeover(
         return Err(anyhow::anyhow!("unsupported takeover request").into());
     }
     let seen = runtime.node_server.coordinator_epoch_seen();
-    let record = runtime.epoch.take_over(
-        request.expected_epoch,
-        seen,
-        eefn::notifications::now_ms(),
-    )?;
+    let record =
+        runtime
+            .epoch
+            .take_over(request.expected_epoch, seen, eefn::notifications::now_ms())?;
     runtime
         .node_server
         .set_coordinator_epoch(&runtime.coordinator_id, record.epoch);

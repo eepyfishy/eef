@@ -29,10 +29,7 @@ pub struct Fence {
 }
 
 pub fn path_for(config: &Path) -> PathBuf {
-    config
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(FILE)
+    config.parent().unwrap_or_else(|| Path::new(".")).join(FILE)
 }
 
 /// The fence this eef node holds; none yet means epoch 0.
@@ -64,7 +61,10 @@ pub fn decide(fence: &Fence, coordinator_id: Option<&str>, epoch: u64) -> Result
         bail!(
             "coordinator {} is at epoch {epoch}, but {} took over at epoch {}; it is fenced off on this eef node",
             coordinator_id.unwrap_or("(unnamed)"),
-            fence.coordinator_id.as_deref().unwrap_or("another coordinator"),
+            fence
+                .coordinator_id
+                .as_deref()
+                .unwrap_or("another coordinator"),
             fence.epoch
         )
     }
@@ -76,7 +76,10 @@ pub fn decide(fence: &Fence, coordinator_id: Option<&str>, epoch: u64) -> Result
             bail!(
                 "coordinator {} claims epoch {epoch}, which {} already holds on this eef node",
                 coordinator_id.unwrap_or("(unnamed)"),
-                fence.coordinator_id.as_deref().unwrap_or("another coordinator")
+                fence
+                    .coordinator_id
+                    .as_deref()
+                    .unwrap_or("another coordinator")
             )
         }
         return Ok(false);
@@ -125,7 +128,10 @@ mod tests {
         assert!(!path_for(&config).exists(), "nothing recorded at epoch 0");
         // The owner takes over on the standby.
         let fence = admit(&config, Some("ideapad"), 1).unwrap();
-        assert_eq!((fence.epoch, fence.coordinator_id.as_deref()), (1, Some("ideapad")));
+        assert_eq!(
+            (fence.epoch, fence.coordinator_id.as_deref()),
+            (1, Some("ideapad"))
+        );
         admit(&config, Some("ideapad"), 1).unwrap();
         // The main comes back with its old epoch: refused, durably.
         for (id, epoch) in [(Some("gigabyte"), 0), (None, 0), (Some("gigabyte"), 1)] {

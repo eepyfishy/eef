@@ -31,8 +31,7 @@ impl Epoch {
             Ok(bytes) => {
                 let record: Record = serde_json::from_slice(&bytes)
                     .context("coordinator epoch file is unreadable")?;
-                if record.schema_version != 1 || record.epoch > eefn::coordinator_epoch::MAX_EPOCH
-                {
+                if record.schema_version != 1 || record.epoch > eefn::coordinator_epoch::MAX_EPOCH {
                     bail!("coordinator epoch file is not valid")
                 }
                 Ok(record)
@@ -77,13 +76,13 @@ impl Epoch {
 pub fn status(coordinator_id: &str, own: &Record, seen: u64) -> serde_json::Value {
     let superseded = seen > own.epoch;
     serde_json::json!({"schema_version":1,"coordinator_id":coordinator_id,
-        "epoch":own.epoch,"epoch_seen":seen,"superseded":superseded,
-        "took_over_at_ms":(own.took_over_at_ms > 0).then_some(own.took_over_at_ms),
-        "note": if superseded {
-            "An eef node holds a higher epoch: another coordinator took over, and eef nodes that know it refuse this one. Take over again here to hand back."
-        } else {
-            "Take over only when the other coordinator is down; eef nodes that connect here then refuse the other one."
-        }})
+    "epoch":own.epoch,"epoch_seen":seen,"superseded":superseded,
+    "took_over_at_ms":(own.took_over_at_ms > 0).then_some(own.took_over_at_ms),
+    "note": if superseded {
+        "An eef node holds a higher epoch: another coordinator took over, and eef nodes that know it refuse this one. Take over again here to hand back."
+    } else {
+        "Take over only when the other coordinator is down; eef nodes that connect here then refuse the other one."
+    }})
 }
 
 pub fn default_path(data: &Path) -> PathBuf {
