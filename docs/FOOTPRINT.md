@@ -64,6 +64,12 @@ Start-up, from process start to the line in its log:
 The IdeaPad has not been measured yet. 0.4.0's running figures were not taken
 before the upgrade; its applications differ from 0.4.1 only by the tray.
 
+## Model backends
+
+The eef node bundles llama-server for the default llama.cpp backend; Ollama
+is never installed by eef. Moving llama-server into an opt-in module is
+planned (MODEL-BACKENDS.md).
+
 ## Re-measuring
 
 - Sizes: `node tools/report-footprint.mjs --apps DIR --installers DIR

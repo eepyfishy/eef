@@ -140,6 +140,13 @@ pub struct NodeClientConfig {
     /// Owner settings for reporting that the person at this PC is busy.
     #[serde(default)]
     pub local_activity: crate::local_activity::Policy,
+    /// What the backend report reads (crate::backends).
+    #[serde(default)]
+    pub active_backend: Option<String>,
+    #[serde(default)]
+    pub llama_binary: Option<PathBuf>,
+    #[serde(default)]
+    pub gguf_models: u32,
 }
 
 fn default_heartbeat() -> f64 {
@@ -715,6 +722,13 @@ impl NodeClient {
             self.config.local_activity.clone(),
         )));
         let gpu_sensors = Arc::new(std::sync::Mutex::new(crate::gpu_sensors::Sampler::default()));
+        let mut backends = crate::backends::Detector::new(
+            self.config.active_backend.clone(),
+            self.config.llama_binary.clone(),
+            self.config.gguf_models,
+            self.config.ollama_url.clone(),
+        );
+        let backend_http = reqwest::Client::new();
         let mut heartbeat = AbortTask(tokio::spawn(async move {
             loop {
                 let started = Instant::now();
@@ -755,6 +769,7 @@ impl NodeClient {
                 {
                     message["gpus"] = json!(gpus);
                 }
+                message["backends"] = json!(backends.sample(&backend_http, false).await);
                 if write_session_frame(
                     &heartbeat_crypto,
                     &heartbeat_writer,
@@ -2222,6 +2237,9 @@ mod tests {
                 ollama_url: default_ollama_url(),
                 ollama_models: vec![],
                 local_activity: Default::default(),
+                active_backend: None,
+                llama_binary: None,
+                gguf_models: 0,
             },
             engine,
         )

@@ -52,6 +52,11 @@ At start an eef node uses, in order: the `python` set in its config,
 `EEF_PYTHON`, the enabled `eef.python` module under `modules/`, then the Python
 bundled with it.
 
+## Model backends
+
+llama.cpp is the default model backend and Ollama is optional; see
+MODEL-BACKENDS.md. Making each one a module of its own is planned there.
+
 ## The modules page in the dashboard
 
 The default dashboard lists every module like a mod manager: the modules

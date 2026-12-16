@@ -268,6 +268,13 @@ pub fn heartbeat_telemetry(heartbeat: &Value, received_ms: u64) -> Value {
     {
         telemetry.insert("gpus".into(), json!(gpus));
     }
+    // Model backends: llama.cpp (the default) and the optional Ollama.
+    if let Some(backends) = heartbeat
+        .get("backends")
+        .and_then(eefn::backends::from_value)
+    {
+        telemetry.insert("backends".into(), json!(backends));
+    }
     // The person's own use against the eef node's busy limits, and any override.
     if let Some(usage) = heartbeat
         .get("local_usage")

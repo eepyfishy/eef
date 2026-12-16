@@ -4702,11 +4702,37 @@ async fn run_node(
     if !matches!(provider.as_str(), "auto" | "ollama" | "llamacpp") {
         bail!("models.provider must be auto, ollama, or llamacpp")
     }
-    let ollama_available = startup_ollama_available(&provider, &ollama_url).await;
-    let use_ollama = provider == "ollama" || (provider == "auto" && ollama_available);
-    let use_llamacpp = provider == "llamacpp" || (provider == "auto" && !ollama_available);
+    let gguf_configured = file
+        .models
+        .as_ref()
+        .and_then(|models| models.llamacpp.as_ref())
+        .is_some_and(|config| !config.slots.is_empty());
+    // auto defaults to llama.cpp: a configured GGUF wins, and Ollama is
+    // probed only when there is none (docs/MODEL-BACKENDS.md).
+    let ollama_available = !(provider == "auto" && gguf_configured)
+        && startup_ollama_available(&provider, &ollama_url).await;
+    let (use_ollama, use_llamacpp) = choose_backend(&provider, gguf_configured, ollama_available);
     info!(%provider, ollama_probed = provider != "llamacpp", ollama_available, use_ollama, use_llamacpp, "model provider selected");
 
+    let llama_binary = file
+        .models
+        .as_ref()
+        .and_then(|models| models.llamacpp.as_ref())
+        .map(|config| {
+            component_layout.model_binary(&args.config, &config.binary, &default_llama_binary())
+        })
+        .unwrap_or_else(|| {
+            component_layout.model_binary(
+                &args.config,
+                &default_llama_binary(),
+                &default_llama_binary(),
+            )
+        });
+    let gguf_models = file
+        .models
+        .as_ref()
+        .and_then(|models| models.llamacpp.as_ref())
+        .map_or(0, |config| config.slots.len().min(u32::MAX as usize) as u32);
     let model_server = if use_llamacpp {
         file.models
             .as_ref()
@@ -5033,6 +5059,15 @@ async fn run_node(
                     ollama_url,
                     ollama_models: active_ollama_models,
                     local_activity: file.local_activity.clone(),
+                    active_backend: if use_ollama {
+                        Some("ollama".into())
+                    } else if use_llamacpp && gguf_models > 0 {
+                        Some("llamacpp".into())
+                    } else {
+                        None
+                    },
+                    llama_binary: Some(llama_binary.clone()),
+                    gguf_models,
                 },
                 engine.clone(),
             )?
@@ -5320,6 +5355,18 @@ fn parse_selected_model(value: &str) -> Result<SelectedModel> {
     })
 }
 
+/// Which backend a provider setting uses: `(ollama, llamacpp)`. `auto`
+/// prefers llama.cpp whenever a GGUF is configured, falls back to a running
+/// Ollama, and otherwise stays on llama.cpp.
+fn choose_backend(provider: &str, gguf_configured: bool, ollama_available: bool) -> (bool, bool) {
+    match provider {
+        "ollama" => (true, false),
+        "llamacpp" => (false, true),
+        _ if gguf_configured || !ollama_available => (false, true),
+        _ => (true, false),
+    }
+}
+
 async fn startup_ollama_available(provider: &str, url: &str) -> bool {
     // An explicit GGUF selection must not query an unrelated provider during
     // startup. Automatic selection keeps the existing bounded inventory probe.
@@ -5331,6 +5378,15 @@ async fn startup_ollama_available(provider: &str, url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_defaults_to_llamacpp_and_uses_ollama_only_without_a_gguf() {
+        use super::choose_backend;
+        assert_eq!(choose_backend("auto", true, true), (false, true));
+        assert_eq!(choose_backend("auto", false, false), (false, true));
+        assert_eq!(choose_backend("auto", false, true), (true, false));
+        assert_eq!(choose_backend("ollama", true, false), (true, false));
+        assert_eq!(choose_backend("llamacpp", false, true), (false, true));
+    }
     #[tokio::test]
     async fn explicit_gguf_startup_skips_inventory_while_auto_and_ollama_still_probe() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

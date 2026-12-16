@@ -212,6 +212,7 @@ a.trow:hover,a.lrow:hover{background:var(--surface2)}
 .trow .title{font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .jobs-table .trow{grid-template-columns:minmax(160px,1.4fr) 110px 70px minmax(120px,1fr) 130px 80px}
 .models-table .trow{grid-template-columns:minmax(150px,1.2fr) 90px 70px 120px 90px 100px 100px minmax(200px,1.3fr)}
+.backends-table .trow{grid-template-columns:minmax(140px,1fr) 1.4fr 1.4fr}
 .notice-row{grid-template-columns:minmax(140px,1fr) 100px 140px 90px}
 .module-row{grid-template-columns:minmax(140px,1fr) 80px 2fr 140px}
 .cap-row{grid-template-columns:130px repeat(8,minmax(70px,1fr));font-size:11.5px}

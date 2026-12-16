@@ -10,8 +10,9 @@ Ollama residency control or automatic/on-demand/idle loading policy.
 
 `models.provider` controls the backend:
 
-- `auto` (default) uses Ollama when its local API is reachable; otherwise it
-  uses the bundled llama.cpp server.
+- `auto` (default) uses llama.cpp: a configured GGUF slot always wins, and
+  Ollama is used only when no GGUF is configured and its local API answers
+  (see MODEL-BACKENDS.md).
 - `ollama` requires the configured Ollama service.
 - `llamacpp` always uses the bundled/configured llama.cpp server.
 

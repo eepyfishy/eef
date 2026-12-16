@@ -19,6 +19,7 @@ pub mod camera_setup;
 pub mod camera_sources;
 pub mod camera_submission;
 mod capture_ownership;
+pub mod backends;
 pub mod client;
 pub mod conditional_pipeline;
 pub mod connection_commands;

@@ -469,6 +469,22 @@ function cudaText(gpus) {
   return [gpus.cuda_driver ? `driver supports CUDA ${gpus.cuda_driver}` : 'CUDA version not reported',
     gpus.cuda_toolkit ? `toolkit ${gpus.cuda_toolkit} installed` : 'no toolkit'].join(' · ');
 }
+// Model backends one eef node reports: llama.cpp (the default) and the
+// optional Ollama. [name, text, available] per backend, or null.
+function backendRows(b) {
+  if (b?.schema_version !== 1) return null;
+  const l = b.llamacpp ?? {}, o = b.ollama ?? {};
+  const use = name => b.active === name ? ' · in use' : '';
+  return [
+    ['llama.cpp', l.installed ? `${l.version ?? 'version not reported'} · ${l.models} GGUF model${l.models === 1 ? '' : 's'}${use('llamacpp')}` : 'not installed', !!l.installed],
+    ['Ollama', o.running ? `running${o.version ? ` ${o.version}` : ''} · ${o.models ?? 0} model${o.models === 1 ? '' : 's'}${use('ollama')}`
+      : o.installed ? 'installed, not running' : 'not installed', !!o.running],
+  ];
+}
+function backendText(b) {
+  const rows = backendRows(b);
+  return rows ? rows.map(([name, text]) => `${name}: ${text}`).join(' · ') : null;
+}
 // view:end
 
 // ---- page --------------------------------------------------------------
@@ -1131,6 +1147,7 @@ function nodesPage() {
         : sp.gpu_vram_mb ? `${(sp.gpu_vram_mb / 1024).toFixed(1)} GB` : null],
       ['gpu temperature', Number.isFinite(t.gpus?.gpus?.[0]?.temp_c) ? `${Math.round(t.gpus.gpus[0].temp_c)} °C${Number.isFinite(t.gpus.gpus[0].power_w) ? ` · ${t.gpus.gpus[0].power_w.toFixed(0)} W` : ''}` : null],
       ['cuda', cudaText(t.gpus)],
+      ['model backends', backendText(t.backends)],
       ['memory', t.ram_total_bytes ? `${gb(t.ram_used_bytes)} used of ${gb(t.ram_total_bytes)}` : sp.ram_mb ? `${Math.round(sp.ram_mb / 1024)} GB` : null],
       ['disk', Number.isFinite(t.disk_free_gb) ? `${t.disk_free_gb} GB free${sp.storage_gb ? ` of ${sp.storage_gb} GB` : ''}` : null],
       ['displays', displayText(t.displays ?? trust.displays) || null],
@@ -1292,6 +1309,21 @@ function modelsPage() {
   const page = element('div', 'page');
   const groups = modelsByNode(state.status);
   const raw = state.status?.models ?? [];
+  const pcs = (state.status?.world?.devices ?? []).filter(d => d.connected);
+  const backends = element('div', 'table backends-table');
+  const bhead = element('div', 'trow head');
+  for (const h of ['PC', 'llama.cpp (default)', 'Ollama (optional)']) bhead.append(element('span', '', h));
+  backends.append(bhead);
+  for (const d of pcs) {
+    const rows = backendRows(d.telemetry?.backends);
+    const row = element('div', 'trow');
+    row.append(element('span', 'title', d.name || d.node_id));
+    if (rows) for (const [, text, ok] of rows) row.append(element('span', ok ? 'status running' : 'dim', text));
+    else row.append(missing('not reported by this PC yet'), missing('not reported by this PC yet'));
+    backends.append(row);
+  }
+  page.append(box('backends on each PC', 'eef runs GGUF models with llama.cpp by default; Ollama is used only where it is installed and no GGUF is set up. Checked every 3 minutes.',
+    [pcs.length ? backends : empty('No PC is online.')]));
   for (const group of groups) {
     const table = element('div', 'table models-table');
     const head = element('div', 'trow head');
@@ -1309,12 +1341,12 @@ function modelsPage() {
     const pc = deviceOf(group.node_id);
     page.append(box(group.name, `${group.models.length} model${group.models.length === 1 ? '' : 's'} · ${pc?.specs?.gpu_model || 'graphics not reported'} · ${pc?.telemetry?.ram_total_bytes ? `${gb(pc.telemetry.ram_total_bytes - pc.telemetry.ram_used_bytes)} memory free` : 'memory not reported'}`, [table]));
   }
-  if (!groups.length) page.append(box('models', '', [empty('No PC advertises a model. Choose models on each PC with eefn models; Ollama models it finds are listed here.')]));
+  if (!groups.length) page.append(box('models', '', [empty('No PC advertises a model. Point each PC at GGUF files with eefn models; Ollama models are listed where Ollama runs.')]));
   page.append(box('running a model', 'Every run is an ordinary job graph you approve, so it shows in jobs and Stop works.', [
     line('one prompt', element('code', 'try', 'eef models run gemma4:latest "hello"')),
     line('time limit', 'up to 10 minutes with --timeout, loading included; each PC may set less'),
     line('live answer', 'the text is shown as it is written (next test build)'),
-    line('load / unload', 'load an Ollama model ahead of use, or unload it now, with its button (the PC must allow remote management)'),
+    line('load / unload', 'load or unload a model with its button (the PC must allow remote management)'),
     line('chat', 'lives in eve, built on this same API'),
   ]));
   return page;
