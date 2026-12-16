@@ -9,6 +9,25 @@ use std::time::{Duration, Instant};
 /// report.
 pub const RECHECK: Duration = Duration::from_secs(180);
 
+fn recheck_signal() -> &'static tokio::sync::Notify {
+    static SIGNAL: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+    SIGNAL.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Check the backends again now instead of at the next `RECHECK`; the next
+/// heartbeat carries the result. Read-only like every check.
+pub fn recheck_now() {
+    recheck_signal().notify_one();
+}
+
+/// Wait for the next scheduled or requested recheck.
+pub async fn until_next_check() {
+    tokio::select! {
+        () = tokio::time::sleep(RECHECK) => {}
+        () = recheck_signal().notified() => {}
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Backends {

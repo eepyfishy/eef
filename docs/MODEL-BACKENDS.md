@@ -18,8 +18,12 @@ The choice is made when the eef node starts.
 
 ## What each PC reports
 
-Every heartbeat carries a `backends` report. It is rechecked every 3 minutes
-and only reads: nothing is installed, started or downloaded.
+Every heartbeat carries a `backends` report. It is rechecked every 3 minutes,
+or at once on request (`eef node recheck-backends --node <id>`, the
+`recheck_backends` management action, or "check backends again" on the
+dashboard's Nodes page), and only reads: nothing is installed, started or
+downloaded. A llama.cpp build chosen at start (a GPU module installed later)
+still takes a restart of the eef node.
 
 ```json
 {"schema_version": 1, "active": "llamacpp",
@@ -92,7 +96,7 @@ decision.
 
 ## Not yet
 
-- Rechecking backends on request (today every 3 minutes). Parts already go
-  only where a backend is available: an eef node advertises `llm.infer` and
-  `vlm.analyze` only for models a backend serves, and a part runs only on an
-  eef node that advertises its capability.
+- Nothing left here. Parts already go only where a backend is available:
+  an eef node advertises `llm.infer` and `vlm.analyze` only for models a
+  backend serves, and a part runs only on an eef node that advertises its
+  capability.

@@ -1299,6 +1299,12 @@ function nodesPage() {
       line('models', models.length ? models.map(m => `${m.id} (${m.status})`).join(' · ') : missing('none')),
       line('running', running.length ? running.join(' · ') : 'nothing'));
     const chart = pcChart(`nodes:${d.node_id}`, d.node_id, {height: 100});
+    const recheck = element('button', 'chip', 'check backends again'); recheck.type = 'button';
+    recheck.disabled = !d.connected;
+    recheck.addEventListener('click', async () => {
+      try { await manage(d.node_id, 'recheck_backends'); toast('Checking; the next heartbeat shows it.'); } catch (error) { toast(error.message, 'bad'); }
+    });
+    lists.append(recheck);
     const open = element('a', 'jump', 'open details panel');
     open.href = routeHash('nodes', {kind: 'node', id: d.node_id});
     const body = element('div', 'node-body');

@@ -755,7 +755,7 @@ impl NodeClient {
             loop {
                 let report = detector.sample(&http, true).await;
                 *latest_backends.lock().expect("backend report") = Some(report);
-                tokio::time::sleep(crate::backends::RECHECK).await;
+                crate::backends::until_next_check().await;
             }
         }));
         let mut heartbeat = AbortTask(tokio::spawn(async move {

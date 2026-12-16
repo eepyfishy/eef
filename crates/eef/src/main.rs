@@ -500,6 +500,12 @@ enum NodeCommand {
         #[command(subcommand)]
         command: eefn::notifications::SettingsAction,
     },
+    /// Look at another PC's model backends again now (read-only); the next
+    /// heartbeat carries the report.
+    RecheckBackends {
+        #[arg(long)]
+        node: String,
+    },
     /// Ask to control another PC's mouse and keyboard for a few minutes
     /// (input.control). The person there is asked first unless they set
     /// disruptive actions to Always there.
@@ -4054,6 +4060,16 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         Command::Node {
             command: NodeCommand::Camera { node, command },
         } => return remote_camera_cli(&client, &base, node, command).await,
+        Command::Node {
+            command: NodeCommand::RecheckBackends { node },
+        } => {
+            eefn::network::validate_remote_node_id(node)?;
+            client
+                .post(format!("{base}/api/devices/{node}/manage"))
+                .json(&json!({"action":"recheck_backends","params":{}}))
+                .send()
+                .await?
+        }
         Command::Node {
             command:
                 NodeCommand::InputSession {

@@ -1541,6 +1541,12 @@ impl NodeService {
                 Ok(json!({"schema_version":1,"shown":true,"changed":false,
                     "notice_id":report.pointer("/notice/id")}))
             }
+            // Read-only: the backends are looked at again now.
+            "recheck_backends" => {
+                crate::backends::recheck_now();
+                Ok(json!({"schema_version":1,"rechecking":true,"changed":false,
+                    "note":"The next heartbeat carries the new backend report."}))
+            }
             "diagnostics" => Ok(self.diagnostics()),
             "get" => {
                 config["psk"] = json!(SECRET_PLACEHOLDER);
