@@ -42,6 +42,15 @@ run 49537861178 (validation/v0.5/slice3-python-module):
 
 The eef node budget was lowered to match (34 MB installer, 80 MB installed).
 
+### 0.5 test.7: eef.exe budget raised
+
+`eef.exe` reached 28,109,824 bytes (26.8 MiB) in CI run 49862471676
+(0.5.0-alpha.7), past its 28 MB budget: the coordinator gained node groups and
+presets, the remaining owner CLI commands (CLI parity), owner alerts, input
+control sessions and job-graph alternates. The budget was raised to 31 MB, about
+10% above that build. The installers stayed within theirs (`eef-installer.exe`
+25.8 MB, `eefn-installer.exe` 31.7 MB, `eefn.exe` 25.7 MB).
+
 ## Running (Gigabyte, 0.4.1 test.1)
 
 Measured on 2026-12-10 on the Gigabyte (13th Gen Intel Core i5-13420H, 32 GB),
