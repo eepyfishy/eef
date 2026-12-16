@@ -421,6 +421,12 @@ pub enum Action {
         #[arg(long)]
         sha256: Option<String>,
     },
+    /// List the modules the added module indexes offer (docs/MODULE-INDEX.md).
+    Available {},
+    /// Add a module index file. Nothing is downloaded.
+    AddIndex { file: PathBuf },
+    /// Stop using a module index file.
+    RemoveIndex { file: PathBuf },
 }
 
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
@@ -652,6 +658,24 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
     let manifests = catalogue();
     let mut state = State::load(&path)?;
     let mut changed = false;
+    match action {
+        Action::Available {} => return crate::module_index::available(config),
+        Action::AddIndex { file } | Action::RemoveIndex { file } => {
+            if origin != Origin::Local {
+                bail!("module indexes are added only by the person at this PC")
+            }
+            if let Action::AddIndex { .. } = action {
+                let loaded = crate::module_index::add_source(config, file)?;
+                return Ok(serde_json::json!({"schema_version":1,"report_type":"module_index",
+                    "added":loaded.path,"name":loaded.body.name,"trust":loaded.trust,
+                    "modules":loaded.body.modules.len()}));
+            }
+            let removed = crate::module_index::remove_source(config, file)?;
+            return Ok(serde_json::json!({"schema_version":1,"report_type":"module_index",
+                "removed":removed}));
+        }
+        _ => {}
+    }
     if let Action::Install { archive, sha256 } = action {
         if origin != Origin::Local {
             bail!("modules are installed only by the person at this PC")

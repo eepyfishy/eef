@@ -1,0 +1,359 @@
+//! Module indexes (docs/MODULE-INDEX.md): lists of modules that can be
+//! installed, read from files the owner adds. Nothing is downloaded here.
+//!
+//! An index is official when it is signed with a key in
+//! `module-index-keys.json`, which the eef node installer ships beside
+//! eefn.exe like `module-pins.json`. No such key is published yet, so today
+//! every index is a local source: listed, marked unsigned, and installable
+//! only with the archive hash its entry gives, which `eefn modules install
+//! --sha256` checks.
+use anyhow::{Context, Result, bail, ensure};
+use base64::Engine as _;
+use ring::signature::{ED25519, UnparsedPublicKey};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const SCHEMA: u32 = 1;
+const MAX_INDEX_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_ENTRIES: usize = 2000;
+const MAX_SOURCES: usize = 32;
+const SOURCES_FILE: &str = "module-sources.json";
+const KEYS_FILE: &str = "module-index-keys.json";
+
+/// One module an index offers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub id: String,
+    pub version: String,
+    pub kind: crate::modules::Kind,
+    #[serde(default)]
+    pub description: String,
+    pub min_engine: String,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    /// The archive's file name, as released.
+    pub archive: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    /// Where the archive is published, for the person to fetch it; eefn
+    /// never downloads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// The signed part of an index.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Body {
+    pub schema_version: u32,
+    pub name: String,
+    pub published_at_ms: u64,
+    pub modules: Vec<Entry>,
+}
+
+/// An index file: its body and, for an official one, an Ed25519 signature
+/// over the body's canonical JSON: compact, object keys sorted (as
+/// serde_json writes a `Value`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct File {
+    pub body: serde_json::Value,
+    #[serde(default)]
+    pub signature: Option<Signature>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signature {
+    pub key_id: String,
+    /// Base64 of the 64-byte Ed25519 signature.
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Keys {
+    pub schema_version: u32,
+    /// key id -> base64 Ed25519 public key.
+    pub keys: std::collections::BTreeMap<String, String>,
+}
+
+fn b64() -> base64::engine::GeneralPurpose {
+    base64::engine::general_purpose::STANDARD
+}
+
+fn is_hex_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+impl Entry {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            crate::modules::valid_module_id(&self.id),
+            "invalid module id {}",
+            self.id
+        );
+        ensure!(
+            crate::gpu_sensors::version_like(&self.version)
+                && crate::gpu_sensors::version_like(&self.min_engine),
+            "module {} has an invalid version",
+            self.id
+        );
+        ensure!(is_hex_sha256(&self.sha256), "module {} has an invalid sha256", self.id);
+        ensure!(
+            !self.archive.is_empty()
+                && self.archive.len() <= 200
+                && !self.archive.contains(['/', '\\', ':'])
+                && self.archive.ends_with(".zip"),
+            "module {} has an invalid archive name",
+            self.id
+        );
+        ensure!(self.description.len() <= 1000, "module {} description is too long", self.id);
+        for need in &self.requires {
+            ensure!(crate::modules::valid_module_id(need), "invalid requirement {need}");
+        }
+        if let Some(url) = &self.url {
+            ensure!(
+                url.len() <= 2048 && url.starts_with("https://"),
+                "module {} url must be https",
+                self.id
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Where an index came from and whether it is official.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trust {
+    /// Signed with a key the installer ships.
+    Official { key_id: String },
+    /// A file the owner added; not signed by a shipped key.
+    Local,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Loaded {
+    pub path: PathBuf,
+    pub trust: Trust,
+    pub body: Body,
+}
+
+/// Read and check one index file.
+pub fn load(path: &Path, keys: &Keys) -> Result<Loaded> {
+    let size = std::fs::metadata(path)
+        .with_context(|| format!("cannot read {}", path.display()))?
+        .len();
+    ensure!(size <= MAX_INDEX_BYTES, "module index is too large");
+    let bytes = std::fs::read(path)?;
+    let file: File = serde_json::from_slice(&bytes).context("not a module index")?;
+    let body: Body = serde_json::from_value(file.body.clone()).context("not a module index")?;
+    ensure!(body.schema_version == SCHEMA, "unsupported module index");
+    ensure!(
+        !body.name.is_empty() && body.name.len() <= 100,
+        "module index name must be 1-100 bytes"
+    );
+    ensure!(body.modules.len() <= MAX_ENTRIES, "module index lists too many modules");
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in &body.modules {
+        entry.validate()?;
+        ensure!(
+            seen.insert((entry.id.clone(), entry.version.clone())),
+            "module index lists {} {} twice",
+            entry.id,
+            entry.version
+        );
+    }
+    let trust = match &file.signature {
+        None => Trust::Local,
+        Some(signature) => {
+            let key = keys
+                .keys
+                .get(&signature.key_id)
+                .with_context(|| format!("module index key {} is not shipped", signature.key_id))?;
+            let key = b64().decode(key).context("invalid module index key")?;
+            let value = b64()
+                .decode(&signature.value)
+                .context("invalid module index signature")?;
+            UnparsedPublicKey::new(&ED25519, key)
+                .verify(&serde_json::to_vec(&file.body)?, &value)
+                .map_err(|_| anyhow::anyhow!("module index signature does not verify"))?;
+            Trust::Official {
+                key_id: signature.key_id.clone(),
+            }
+        }
+    };
+    Ok(Loaded {
+        path: path.to_owned(),
+        trust,
+        body,
+    })
+}
+
+/// The keys shipped beside the running eefn; none yet means no official index.
+pub fn shipped_keys() -> Keys {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| std::fs::read(exe.with_file_name(KEYS_FILE)).ok())
+        .and_then(|bytes| serde_json::from_slice::<Keys>(&bytes).ok())
+        .filter(|keys| keys.schema_version == 1)
+        .unwrap_or(Keys {
+            schema_version: 1,
+            ..Keys::default()
+        })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sources {
+    pub schema_version: u32,
+    pub files: Vec<PathBuf>,
+}
+
+pub fn sources_path(config: &Path) -> PathBuf {
+    config.with_file_name(SOURCES_FILE)
+}
+
+pub fn load_sources(config: &Path) -> Result<Sources> {
+    match std::fs::read(sources_path(config)) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Sources {
+            schema_version: 1,
+            files: Vec::new(),
+        }),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Add an index file the person at this PC chose; it is checked first.
+pub fn add_source(config: &Path, file: &Path) -> Result<Loaded> {
+    let file = std::fs::canonicalize(file)
+        .with_context(|| format!("cannot find {}", file.display()))?;
+    let loaded = load(&file, &shipped_keys())?;
+    let mut sources = load_sources(config)?;
+    if !sources.files.contains(&file) {
+        if sources.files.len() >= MAX_SOURCES {
+            bail!("at most {MAX_SOURCES} module indexes")
+        }
+        sources.files.push(file);
+        crate::atomic_file::write(&sources_path(config), &serde_json::to_vec_pretty(&sources)?)?;
+    }
+    Ok(loaded)
+}
+
+pub fn remove_source(config: &Path, file: &Path) -> Result<bool> {
+    let mut sources = load_sources(config)?;
+    let before = sources.files.len();
+    let target = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_owned());
+    sources.files.retain(|f| f != &target && f != file);
+    let changed = sources.files.len() != before;
+    if changed {
+        crate::atomic_file::write(&sources_path(config), &serde_json::to_vec_pretty(&sources)?)?;
+    }
+    Ok(changed)
+}
+
+/// Every module the added indexes offer, each with its source; an index
+/// that no longer reads is reported, not dropped.
+pub fn available(config: &Path) -> Result<serde_json::Value> {
+    let keys = shipped_keys();
+    let mut modules = Vec::new();
+    let mut indexes = Vec::new();
+    for file in load_sources(config)?.files {
+        match load(&file, &keys) {
+            Ok(loaded) => {
+                indexes.push(serde_json::json!({"path":loaded.path,"name":loaded.body.name,
+                    "trust":loaded.trust,"modules":loaded.body.modules.len()}));
+                for entry in &loaded.body.modules {
+                    modules.push(serde_json::json!({"entry":entry,"index":loaded.body.name,
+                        "trust":loaded.trust,
+                        "install":format!("eefn modules install {} --sha256 {}", entry.archive, entry.sha256)}));
+                }
+            }
+            Err(error) => indexes.push(serde_json::json!({"path":file,"error":format!("{error:#}")})),
+        }
+    }
+    Ok(serde_json::json!({"schema_version":1,"report_type":"module_index",
+        "official_keys":keys.keys.len(),"indexes":indexes,"modules":modules,
+        "note":"Nothing is downloaded. Fetch an archive yourself, then install it with the command shown; its hash is checked."}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use serde_json::json;
+
+    fn body() -> serde_json::Value {
+        json!({"schema_version":1,"name":"test index","published_at_ms":1,"modules":[{
+            "id":"someone.weather","version":"1.2.0","kind":"capabilities",
+            "min_engine":"0.5.0","archive":"someone.weather-1.2.0.zip",
+            "sha256":"a".repeat(64),"size_bytes":1000,
+            "url":"https://example.com/someone.weather-1.2.0.zip"}]})
+    }
+
+    #[test]
+    fn local_indexes_list_and_signed_ones_need_a_shipped_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let local = dir.path().join("local.json");
+        std::fs::write(&local, serde_json::to_vec(&json!({"body":body()})).unwrap()).unwrap();
+        let loaded = add_source(&config, &local).unwrap();
+        assert_eq!(loaded.trust, Trust::Local);
+        let report = available(&config).unwrap();
+        assert_eq!(report["modules"][0]["entry"]["id"], "someone.weather");
+        assert!(report["modules"][0]["install"].as_str().unwrap().contains("--sha256 aaaa"));
+
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let text = serde_json::to_string(&body()).unwrap();
+        let signature = b64().encode(pair.sign(text.as_bytes()).as_ref());
+        let signed = dir.path().join("signed.json");
+        std::fs::write(
+            &signed,
+            format!(r#"{{"body":{text},"signature":{{"key_id":"eef-2027","value":"{signature}"}}}}"#),
+        )
+        .unwrap();
+        let mut keys = Keys {
+            schema_version: 1,
+            ..Keys::default()
+        };
+        assert!(load(&signed, &keys).is_err(), "key not shipped");
+        keys.keys
+            .insert("eef-2027".into(), b64().encode(pair.public_key().as_ref()));
+        assert_eq!(
+            load(&signed, &keys).unwrap().trust,
+            Trust::Official {
+                key_id: "eef-2027".into()
+            }
+        );
+        let tampered = std::fs::read_to_string(&signed)
+            .unwrap()
+            .replace("test index", "evil index");
+        std::fs::write(&signed, tampered).unwrap();
+        assert!(load(&signed, &keys).is_err(), "body changed after signing");
+        assert!(remove_source(&config, &local).unwrap());
+    }
+
+    #[test]
+    fn entries_are_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        for (field, value) in [
+            ("sha256", json!("xyz")),
+            ("archive", json!("../evil.zip")),
+            ("url", json!("http://plain.example/a.zip")),
+            ("id", json!("Bad Id")),
+        ] {
+            let mut bad = body();
+            bad["modules"][0][field] = value;
+            let path = dir.path().join("bad.json");
+            std::fs::write(&path, serde_json::to_vec(&json!({"body":bad})).unwrap()).unwrap();
+            assert!(load(&path, &Keys::default()).is_err(), "{field}");
+        }
+    }
+}

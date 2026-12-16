@@ -1,0 +1,67 @@
+# Module indexes
+
+A module index lists modules that can be installed on an eef node. eefn reads
+index files the owner adds; it never downloads an index or an archive.
+
+```powershell
+eefn modules add-index C:\path\to\index.json
+```
+
+```powershell
+eefn modules available
+```
+
+`available` lists each offered module with its index, whether that index is
+official, and the exact install command, which carries the archive's
+SHA-256: `eefn modules install <archive> --sha256 <hash>`. Fetch the archive
+yourself (an entry may say where it is published); the install checks the
+hash before anything is written. `eefn modules remove-index <file>` stops
+using an index. Adding and removing indexes is local only; the coordinator
+can read `available` through the eef node's session (`node.configure`
+action `modules`).
+
+## Format (schema 1)
+
+```json
+{
+  "body": {
+    "schema_version": 1,
+    "name": "eef official",
+    "published_at_ms": 1797400000000,
+    "modules": [
+      {
+        "id": "eef.python",
+        "version": "3.11.9",
+        "kind": "runtime",
+        "description": "Python runtime for plugins",
+        "min_engine": "0.5.0",
+        "requires": [],
+        "permissions": [],
+        "archive": "eef.python-3.11.9-module.zip",
+        "sha256": "<64 lowercase hex>",
+        "size_bytes": 84800000,
+        "url": "https://..."
+      }
+    ]
+  },
+  "signature": { "key_id": "eef-2027", "value": "<base64 Ed25519>" }
+}
+```
+
+- Module ids are namespaced and lowercase, like module manifests. Versions
+  are numeric (`1.2.0`). An id and version appear at most once.
+- `archive` is a plain `.zip` file name; `url`, when given, is https.
+- At most 2000 entries and 4 MiB per index, 32 indexes per eef node.
+
+## Official and local indexes
+
+The signature is Ed25519 over the body's canonical JSON (compact, object keys
+sorted). An index is **official** when its `key_id` names a key in
+`module-index-keys.json`, which the eef node installer ships beside eefn.exe
+like `module-pins.json`, and the signature verifies. A signed index whose key
+is not shipped, or whose signature fails, is refused.
+
+No official key is published yet (release signing is not set up), so every
+index today is **local**: it has no signature, is listed as such, and its
+entries install only with their hash. Local indexes are how custom and
+third-party sources work; their trust is the owner's choice of file.
