@@ -3284,6 +3284,11 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
             eefn::model_downloads::NodeModelsAction::Selection(action) => {
                 execute_model_command(args, action).await
             }
+            eefn::model_downloads::NodeModelsAction::ScanFolder { folder } => {
+                Ok(serde_json::json!({"schema_version":1,"report_type":"gguf_folder",
+                    "folder":folder,"models":eefn::gguf::scan(folder)?,
+                    "note":"Set models.llamacpp.folder to this folder to use them from the next start."}))
+            }
             action if action.changes_custom_models() => action
                 .custom_change(&args.config)
                 .expect("custom model change"),
@@ -4065,6 +4070,49 @@ struct LlamaConfig {
     binary: PathBuf,
     #[serde(default)]
     slots: Vec<ModelSlot>,
+    /// A folder of GGUF files: each one becomes a model at start, unless a
+    /// slot above already names that file (docs/MODEL-BACKENDS.md).
+    #[serde(default)]
+    folder: Option<PathBuf>,
+    /// Layers the folder's models put on the graphics card (0: none).
+    #[serde(default)]
+    folder_gpu_layers: i32,
+}
+
+/// Slots for the GGUF files in a models folder that no slot names yet.
+fn folder_slots(
+    existing: &[ModelSlot],
+    config: &Path,
+    found: Vec<eefn::gguf::Found>,
+    gpu_layers: i32,
+) -> Vec<ModelSlot> {
+    let paths: Vec<PathBuf> = existing
+        .iter()
+        .map(|slot| resolve_relative(config, &slot.model_path))
+        .collect();
+    let mut ids: std::collections::BTreeSet<String> =
+        existing.iter().map(|slot| slot.model_id.clone()).collect();
+    let mut port = existing.iter().map(|slot| slot.port).max().unwrap_or(8081);
+    let mut added = Vec::new();
+    for file in found {
+        let Some(info) = file.info else { continue };
+        if paths.contains(&file.path) || !ids.insert(file.model_id.clone()) {
+            continue;
+        }
+        let Some(next) = port.checked_add(1) else { break };
+        port = next;
+        let context = info.context_length.unwrap_or(4096).clamp(512, 8192);
+        if let Ok(slot) = serde_json::from_value::<ModelSlot>(serde_json::json!({
+            "model_id": file.model_id,
+            "port": port,
+            "model_path": file.path,
+            "context": context,
+            "gpu_layers": gpu_layers,
+        })) {
+            added.push(slot);
+        }
+    }
+    added
 }
 
 fn default_llama_binary() -> PathBuf {
@@ -4821,6 +4869,21 @@ async fn run_node(
         .unwrap_or_else(auto_provider);
     if !matches!(provider.as_str(), "auto" | "ollama" | "llamacpp") {
         bail!("models.provider must be auto, ollama, or llamacpp")
+    }
+    // A models folder adds a slot for each GGUF file in it.
+    if let Some(llama) = file.models.as_mut().and_then(|m| m.llamacpp.as_mut()) {
+        if let Some(folder) = llama.folder.clone() {
+            let folder = resolve_relative(&args.config, &folder);
+            match eefn::gguf::scan(&folder) {
+                Ok(found) => {
+                    let added =
+                        folder_slots(&llama.slots, &args.config, found, llama.folder_gpu_layers);
+                    info!(folder = %folder.display(), models = added.len(), "models folder read");
+                    llama.slots.extend(added);
+                }
+                Err(error) => warn!(%error, "models folder not read"),
+            }
+        }
     }
     let gguf_configured = file
         .models

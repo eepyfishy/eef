@@ -67,6 +67,9 @@ pub enum NodeModelsAction {
         #[arg(long)]
         id: String,
     },
+    /// List the GGUF files in a folder with what their headers say (name,
+    /// quantization, context, size). Reads headers only; loads nothing.
+    ScanFolder { folder: std::path::PathBuf },
 }
 
 impl NodeModelsAction {
@@ -169,7 +172,9 @@ impl NodeModelsAction {
             Self::CancelDownload { id } => DownloadCommand::Cancel {
                 operation_id: id.clone(),
             },
-            Self::AddGguf { .. } | Self::ForgetGguf { .. } => return None,
+            Self::AddGguf { .. } | Self::ForgetGguf { .. } | Self::ScanFolder { .. } => {
+                return None;
+            }
         })
     }
 }

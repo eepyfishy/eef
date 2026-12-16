@@ -77,6 +77,76 @@ pub fn read(path: &Path) -> Result<GgufInfo> {
     Ok(info)
 }
 
+/// At most this many files in a models folder are read.
+pub const MAX_FOLDER_FILES: usize = 64;
+
+/// A GGUF file found in a models folder.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Found {
+    pub path: std::path::PathBuf,
+    /// A model id made from the file name, such as "qwen2.5-7b-instruct-q4_k_m".
+    pub model_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub info: Option<GgufInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A model id from a GGUF file name: lowercase letters, digits, '.', '-'
+/// and '_', at most 64 characters.
+pub fn model_id_for(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
+    let mut id: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    id = id.trim_matches(|c| c == '-' || c == '.').chars().take(64).collect();
+    (!id.is_empty()).then_some(id)
+}
+
+/// The GGUF files directly in `dir` (not its subfolders), sorted by name,
+/// with what each header says. Vision projector files (`mmproj`) are left
+/// out: they are not models on their own. Nothing is loaded or run.
+pub fn scan(dir: &Path) -> Result<Vec<Found>> {
+    let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("Cannot read the models folder {}", dir.display()))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
+                && !path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().contains("mmproj"))
+        })
+        .collect();
+    paths.sort_by_key(|p| p.to_string_lossy().to_ascii_lowercase());
+    paths.truncate(MAX_FOLDER_FILES);
+    Ok(paths
+        .into_iter()
+        .filter_map(|path| {
+            let model_id = model_id_for(&path)?;
+            let (info, error) = match read(&path) {
+                Ok(info) => (Some(info), None),
+                Err(e) => (None, Some(format!("{e:#}"))),
+            };
+            Some(Found {
+                path,
+                model_id,
+                info,
+                error,
+            })
+        })
+        .collect())
+}
+
 enum Scalar {
     Int(u64),
     Text(String),
@@ -293,5 +363,17 @@ mod tests {
         let info = read(&path).unwrap();
         assert_eq!(info.size_bytes, bytes.len() as u64);
         assert_eq!(info.quantization.as_deref(), Some("Q8_0"));
+    }
+
+    #[test]
+    fn a_models_folder_lists_its_gguf_files_but_not_projectors() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["B Model Q4_K_M.gguf", "a.gguf", "mmproj-a.gguf", "notes.txt"] {
+            std::fs::write(dir.path().join(name), b"not a real header").unwrap();
+        }
+        let found = scan(dir.path()).unwrap();
+        let ids: Vec<_> = found.iter().map(|f| f.model_id.as_str()).collect();
+        assert_eq!(ids, ["a", "b-model-q4_k_m"]);
+        assert!(found.iter().all(|f| f.info.is_none() && f.error.is_some()));
     }
 }
