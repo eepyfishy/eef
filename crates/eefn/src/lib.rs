@@ -79,6 +79,7 @@ pub mod model_server;
 pub mod model_setup;
 pub mod model_state;
 pub mod model_verification;
+pub mod module_apis;
 pub mod module_index;
 pub mod module_storage;
 pub mod modules;
