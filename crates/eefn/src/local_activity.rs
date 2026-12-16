@@ -750,16 +750,26 @@ pub fn gpu_instance(name: &str) -> Option<(u32, &str)> {
     Some((pid.parse().ok()?, engine))
 }
 
-/// Sum utilization per engine over processes that count.
+/// Highest believable utilization of one engine by one process.
+pub const MAX_PROCESS_GPU_PERCENT: f64 = 100.0;
+/// Highest believable dedicated GPU memory of one process, in bytes. Windows
+/// sometimes reports nonsense for a process (a game recorder was seen at
+/// 14 TB); such a reading is skipped rather than marking the PC busy.
+pub const MAX_PROCESS_VRAM_BYTES: f64 = 256.0 * 1024.0 * 1024.0 * 1024.0;
+
+/// Sum utilization (or memory) per engine (or adapter) over processes that
+/// count, skipping readings above `max_sample`.
 pub fn engine_totals<'a>(
     samples: impl IntoIterator<Item = (&'a str, f64)>,
     counts: &dyn Fn(u32) -> bool,
+    max_sample: f64,
 ) -> Vec<f64> {
     let mut engines = std::collections::BTreeMap::<&str, f64>::new();
     for (name, value) in samples {
         if let Some((pid, engine)) = gpu_instance(name)
             && value.is_finite()
             && value > 0.0
+            && value <= max_sample
             && counts(pid)
         {
             *engines.entry(engine).or_default() += value;
@@ -869,10 +879,20 @@ mod windows {
         pub fn open(policy: &super::Policy) -> Self {
             Self {
                 gpu: (policy.enabled && policy.gpu_busy_percent > 0)
-                    .then(|| PdhArray::open("\\GPU Engine(*)\\Utilization Percentage"))
+                    .then(|| {
+                        PdhArray::open(
+                            "\\GPU Engine(*)\\Utilization Percentage",
+                            super::MAX_PROCESS_GPU_PERCENT,
+                        )
+                    })
                     .flatten(),
                 vram: (policy.enabled && policy.vram_busy_mb > 0)
-                    .then(|| PdhArray::open("\\GPU Process Memory(*)\\Dedicated Usage"))
+                    .then(|| {
+                        PdhArray::open(
+                            "\\GPU Process Memory(*)\\Dedicated Usage",
+                            super::MAX_PROCESS_VRAM_BYTES,
+                        )
+                    })
                     .flatten(),
                 last_system: None,
                 last_excluded: Default::default(),
@@ -967,13 +987,14 @@ mod windows {
     pub struct PdhArray {
         query: PDH_HQUERY,
         counter: PDH_HCOUNTER,
+        max_sample: f64,
     }
     // SAFETY: PDH query and counter handles are not tied to the thread that
     // opened them, and the sampler is used behind one lock at a time.
     unsafe impl Send for PdhArray {}
 
     impl PdhArray {
-        pub fn open(path: &str) -> Option<Self> {
+        pub fn open(path: &str, max_sample: f64) -> Option<Self> {
             let path = path.encode_utf16().chain([0]).collect::<Vec<_>>();
             let mut query = std::ptr::null_mut();
             let mut counter = std::ptr::null_mut();
@@ -990,7 +1011,11 @@ mod windows {
                 // The first collection only sets the baseline.
                 PdhCollectQueryData(query);
             }
-            Some(Self { query, counter })
+            Some(Self {
+                query,
+                counter,
+                max_sample,
+            })
         }
 
         pub fn totals(&mut self, counts: &dyn Fn(u32) -> bool) -> Vec<f64> {
@@ -1044,6 +1069,7 @@ mod windows {
                 super::engine_totals(
                     samples.iter().map(|(name, value)| (name.as_str(), *value)),
                     counts,
+                    self.max_sample,
                 )
             }
         }
@@ -1311,7 +1337,7 @@ mod tests {
             ("pid_13_luid_0x0_0x1_phys_0_eng_0_engtype_3D", f64::NAN),
         ];
         // Process 12 is eef's own model server.
-        let totals = engine_totals(samples, &|pid| pid != 12);
+        let totals = engine_totals(samples, &|pid| pid != 12, MAX_PROCESS_GPU_PERCENT);
         assert_eq!(totals, [70.0, 5.0]);
         // Dedicated memory instances are named per adapter.
         let memory = engine_totals(
@@ -1319,10 +1345,21 @@ mod tests {
                 ("pid_10_luid_0x0_0x1_phys_0", 1.0e9),
                 ("pid_11_luid_0x0_0x1_phys_0", 2.0e9),
                 ("pid_11_luid_0x0_0x2_phys_0", 3.0e9),
+                // Windows reported 14 TB for one game recorder; skipped.
+                ("pid_14_luid_0x0_0x1_phys_0", 1.5e13),
             ],
             &|_| true,
+            MAX_PROCESS_VRAM_BYTES,
         );
         assert_eq!(memory, [3.0e9, 3.0e9]);
+        assert_eq!(
+            engine_totals(
+                [("pid_10_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 250.0)],
+                &|_| true,
+                MAX_PROCESS_GPU_PERCENT
+            ),
+            Vec::<f64>::new()
+        );
         assert_eq!(
             gpu_instance("pid_42_luid_0x0_phys_0"),
             Some((42, "luid_0x0_phys_0"))
