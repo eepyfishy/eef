@@ -700,7 +700,9 @@ pub fn known_manifests(config: &Path, state: &State) -> BTreeMap<String, Manifes
         if let Ok(manifest) = serde_json::from_slice::<Manifest>(&bytes)
             && manifest.validate().is_ok()
             && manifest.id == *id
-            && manifests.get(id).is_some_and(|known| known.kind == manifest.kind)
+            && manifests
+                .get(id)
+                .is_some_and(|known| known.kind == manifest.kind)
         {
             manifests.insert(id.clone(), manifest);
         }
@@ -722,9 +724,11 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
                 .filter(|(_, m)| m.enabled)
                 .filter_map(|(id, _)| manifests.get(id))
                 .map(|m| (m.id.as_str(), m.apis.as_slice()));
-            return Ok(serde_json::json!({"schema_version":1,"report_type":"module_apis",
+            return Ok(
+                serde_json::json!({"schema_version":1,"report_type":"module_apis",
                 "apis":crate::module_apis::registry(enabled),
-                "note":"Offering an API grants nothing; calls still need permissions and grants."}));
+                "note":"Offering an API grants nothing; calls still need permissions and grants."}),
+            );
         }
         Action::AddIndex { file } | Action::RemoveIndex { file } => {
             if origin != Origin::Local {
@@ -732,13 +736,17 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
             }
             if let Action::AddIndex { .. } = action {
                 let loaded = crate::module_index::add_source(config, file)?;
-                return Ok(serde_json::json!({"schema_version":1,"report_type":"module_index",
+                return Ok(
+                    serde_json::json!({"schema_version":1,"report_type":"module_index",
                     "added":loaded.path,"name":loaded.body.name,"trust":loaded.trust,
-                    "modules":loaded.body.modules.len()}));
+                    "modules":loaded.body.modules.len()}),
+                );
             }
             let removed = crate::module_index::remove_source(config, file)?;
-            return Ok(serde_json::json!({"schema_version":1,"report_type":"module_index",
-                "removed":removed}));
+            return Ok(
+                serde_json::json!({"schema_version":1,"report_type":"module_index",
+                "removed":removed}),
+            );
         }
         _ => {}
     }
@@ -899,9 +907,18 @@ mod tests {
             m
         };
         let manifests: BTreeMap<String, Manifest> = [
-            ("someone.weather".to_owned(), with_api("someone.weather", "1.0")),
-            ("someone.weather-fork".to_owned(), with_api("someone.weather-fork", "1.2")),
-            ("someone.weather-next".to_owned(), with_api("someone.weather-next", "2.0")),
+            (
+                "someone.weather".to_owned(),
+                with_api("someone.weather", "1.0"),
+            ),
+            (
+                "someone.weather-fork".to_owned(),
+                with_api("someone.weather-fork", "1.2"),
+            ),
+            (
+                "someone.weather-next".to_owned(),
+                with_api("someone.weather-next", "2.0"),
+            ),
         ]
         .into();
         let mut state = State::default();
@@ -916,15 +933,31 @@ mod tests {
                 },
             );
         }
-        assert!(state.set_enabled("someone.weather", true, &manifests).unwrap());
+        assert!(
+            state
+                .set_enabled("someone.weather", true, &manifests)
+                .unwrap()
+        );
         let error = state
             .set_enabled("someone.weather-fork", true, &manifests)
             .unwrap_err()
             .to_string();
         assert!(error.contains("someone.weather already offers"), "{error}");
-        assert!(state.set_enabled("someone.weather-next", true, &manifests).unwrap());
-        assert!(state.set_enabled("someone.weather", false, &manifests).unwrap());
-        assert!(state.set_enabled("someone.weather-fork", true, &manifests).unwrap());
+        assert!(
+            state
+                .set_enabled("someone.weather-next", true, &manifests)
+                .unwrap()
+        );
+        assert!(
+            state
+                .set_enabled("someone.weather", false, &manifests)
+                .unwrap()
+        );
+        assert!(
+            state
+                .set_enabled("someone.weather-fork", true, &manifests)
+                .unwrap()
+        );
         let mut bad = manifest("someone.weather", &[]);
         bad.apis = vec![
             serde_json::from_value(json!({"name":"eef.forecast","version":"1",

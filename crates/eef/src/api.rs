@@ -800,15 +800,19 @@ async fn node_modules(
         }
     };
     let listed = call(eefn::modules::Action::List {}).await?;
-    let steps = plan(&Known::from_report(&listed)?, &request.enable, &request.disable)?;
+    let steps = plan(
+        &Known::from_report(&listed)?,
+        &request.enable,
+        &request.disable,
+    )?;
     let remote_allowed = listed["remote_allowed"] == true;
     let mut report = serde_json::json!({"schema_version":1,"report_type":"node_module_change",
-        "node_id":request.node_id,"steps":steps,"remote_allowed":remote_allowed,
-        "applied":false,"note":if remote_allowed {
-            "Changes take effect at the eef node's next start."
-        } else {
-            "This PC does not allow changes from other PCs; run the local commands at that PC."
-        }});
+    "node_id":request.node_id,"steps":steps,"remote_allowed":remote_allowed,
+    "applied":false,"note":if remote_allowed {
+        "Changes take effect at the eef node's next start."
+    } else {
+        "This PC does not allow changes from other PCs; run the local commands at that PC."
+    }});
     if !request.apply || steps.is_empty() {
         return Ok(Json(report));
     }
@@ -849,8 +853,10 @@ async fn node_modules(
                 done.push(step);
             }
             Err(error) => {
-                results.push(serde_json::json!({"module":step.module,"enable":step.enable,
-                    "state":"failed","error":error.to_string()}));
+                results.push(
+                    serde_json::json!({"module":step.module,"enable":step.enable,
+                    "state":"failed","error":error.to_string()}),
+                );
                 failure = Some(error.to_string());
                 break;
             }
@@ -867,7 +873,8 @@ async fn node_modules(
                 eefn::modules::Action::Disable { id }
             };
             let ok = call(command).await.is_ok();
-            rolled_back.push(serde_json::json!({"module":back.module,"enable":back.enable,"ok":ok}));
+            rolled_back
+                .push(serde_json::json!({"module":back.module,"enable":back.enable,"ok":ok}));
         }
     }
     report["applied"] = serde_json::json!(failure.is_none());

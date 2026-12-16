@@ -86,7 +86,10 @@ fn b64() -> base64::engine::GeneralPurpose {
 }
 
 fn is_hex_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 impl Entry {
@@ -102,7 +105,11 @@ impl Entry {
             "module {} has an invalid version",
             self.id
         );
-        ensure!(is_hex_sha256(&self.sha256), "module {} has an invalid sha256", self.id);
+        ensure!(
+            is_hex_sha256(&self.sha256),
+            "module {} has an invalid sha256",
+            self.id
+        );
         ensure!(
             !self.archive.is_empty()
                 && self.archive.len() <= 200
@@ -111,9 +118,16 @@ impl Entry {
             "module {} has an invalid archive name",
             self.id
         );
-        ensure!(self.description.len() <= 1000, "module {} description is too long", self.id);
+        ensure!(
+            self.description.len() <= 1000,
+            "module {} description is too long",
+            self.id
+        );
         for need in &self.requires {
-            ensure!(crate::modules::valid_module_id(need), "invalid requirement {need}");
+            ensure!(
+                crate::modules::valid_module_id(need),
+                "invalid requirement {need}"
+            );
         }
         if let Some(url) = &self.url {
             ensure!(
@@ -157,7 +171,10 @@ pub fn load(path: &Path, keys: &Keys) -> Result<Loaded> {
         !body.name.is_empty() && body.name.len() <= 100,
         "module index name must be 1-100 bytes"
     );
-    ensure!(body.modules.len() <= MAX_ENTRIES, "module index lists too many modules");
+    ensure!(
+        body.modules.len() <= MAX_ENTRIES,
+        "module index lists too many modules"
+    );
     let mut seen = std::collections::BTreeSet::new();
     for entry in &body.modules {
         entry.validate()?;
@@ -231,8 +248,8 @@ pub fn load_sources(config: &Path) -> Result<Sources> {
 
 /// Add an index file the person at this PC chose; it is checked first.
 pub fn add_source(config: &Path, file: &Path) -> Result<Loaded> {
-    let file = std::fs::canonicalize(file)
-        .with_context(|| format!("cannot find {}", file.display()))?;
+    let file =
+        std::fs::canonicalize(file).with_context(|| format!("cannot find {}", file.display()))?;
     let loaded = load(&file, &shipped_keys())?;
     let mut sources = load_sources(config)?;
     if !sources.files.contains(&file) {
@@ -266,20 +283,26 @@ pub fn available(config: &Path) -> Result<serde_json::Value> {
     for file in load_sources(config)?.files {
         match load(&file, &keys) {
             Ok(loaded) => {
-                indexes.push(serde_json::json!({"path":loaded.path,"name":loaded.body.name,
-                    "trust":loaded.trust,"modules":loaded.body.modules.len()}));
+                indexes.push(
+                    serde_json::json!({"path":loaded.path,"name":loaded.body.name,
+                    "trust":loaded.trust,"modules":loaded.body.modules.len()}),
+                );
                 for entry in &loaded.body.modules {
                     modules.push(serde_json::json!({"entry":entry,"index":loaded.body.name,
                         "trust":loaded.trust,
                         "install":format!("eefn modules install {} --sha256 {}", entry.archive, entry.sha256)}));
                 }
             }
-            Err(error) => indexes.push(serde_json::json!({"path":file,"error":format!("{error:#}")})),
+            Err(error) => {
+                indexes.push(serde_json::json!({"path":file,"error":format!("{error:#}")}))
+            }
         }
     }
-    Ok(serde_json::json!({"schema_version":1,"report_type":"module_index",
+    Ok(
+        serde_json::json!({"schema_version":1,"report_type":"module_index",
         "official_keys":keys.keys.len(),"indexes":indexes,"modules":modules,
-        "note":"Nothing is downloaded. Fetch an archive yourself, then install it with the command shown; its hash is checked."}))
+        "note":"Nothing is downloaded. Fetch an archive yourself, then install it with the command shown; its hash is checked."}),
+    )
 }
 
 #[cfg(test)]
@@ -306,7 +329,12 @@ mod tests {
         assert_eq!(loaded.trust, Trust::Local);
         let report = available(&config).unwrap();
         assert_eq!(report["modules"][0]["entry"]["id"], "someone.weather");
-        assert!(report["modules"][0]["install"].as_str().unwrap().contains("--sha256 aaaa"));
+        assert!(
+            report["modules"][0]["install"]
+                .as_str()
+                .unwrap()
+                .contains("--sha256 aaaa")
+        );
 
         let rng = ring::rand::SystemRandom::new();
         let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
@@ -316,7 +344,9 @@ mod tests {
         let signed = dir.path().join("signed.json");
         std::fs::write(
             &signed,
-            format!(r#"{{"body":{text},"signature":{{"key_id":"eef-2027","value":"{signature}"}}}}"#),
+            format!(
+                r#"{{"body":{text},"signature":{{"key_id":"eef-2027","value":"{signature}"}}}}"#
+            ),
         )
         .unwrap();
         let mut keys = Keys {

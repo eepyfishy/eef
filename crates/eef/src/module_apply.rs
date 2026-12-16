@@ -216,6 +216,10 @@ mod tests {
         assert!(plan(&known(), &["eef.unknown".into()], &[]).is_err());
         assert!(plan(&known(), &["eef.media".into()], &["eef.python".into()]).is_err());
         assert!(plan(&known(), &["eef.chat".into()], &[]).unwrap().len() == 1);
-        assert!(plan(&known(), &[], &["eef.chat".into()]).unwrap().is_empty());
+        assert!(
+            plan(&known(), &[], &["eef.chat".into()])
+                .unwrap()
+                .is_empty()
+        );
     }
 }

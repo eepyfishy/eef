@@ -74,8 +74,16 @@ impl Api {
             "invalid API name {}",
             self.name
         );
-        ensure!(major(&self.version).is_some(), "API {} needs a numeric version", self.name);
-        ensure!(self.description.len() <= 1000, "API {} description is too long", self.name);
+        ensure!(
+            major(&self.version).is_some(),
+            "API {} needs a numeric version",
+            self.name
+        );
+        ensure!(
+            self.description.len() <= 1000,
+            "API {} description is too long",
+            self.name
+        );
         ensure!(
             !self.operations.is_empty() && self.operations.len() <= MAX_OPERATIONS,
             "API {} needs 1 to {MAX_OPERATIONS} operations",
@@ -110,7 +118,10 @@ impl Api {
 
 /// Checks a module's declared APIs together.
 pub fn validate_all(module_id: &str, apis: &[Api]) -> Result<()> {
-    ensure!(apis.len() <= MAX_APIS, "module {module_id} offers too many APIs");
+    ensure!(
+        apis.len() <= MAX_APIS,
+        "module {module_id} offers too many APIs"
+    );
     let mut seen = std::collections::BTreeSet::new();
     for api in apis {
         api.validate(module_id)?;
@@ -154,7 +165,9 @@ pub fn registry<'a>(
     let mut out: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
     for (module, apis) in enabled {
         for api in apis {
-            out.entry(api.name.clone()).or_default().push(serde_json::json!({
+            out.entry(api.name.clone())
+                .or_default()
+                .push(serde_json::json!({
                 "version":api.version,"module":module,"description":api.description,
                 "operations":api.operations}));
         }
@@ -183,7 +196,10 @@ mod tests {
             ("someone..forecast", "1.0"),
             ("someone.weather.forecast", "v1"),
         ] {
-            assert!(validate_all("someone.weather", &[api(name, version)]).is_err(), "{name}");
+            assert!(
+                validate_all("someone.weather", &[api(name, version)]).is_err(),
+                "{name}"
+            );
         }
         assert!(
             validate_all(
@@ -200,20 +216,35 @@ mod tests {
 
     #[test]
     fn the_same_api_and_major_from_two_modules_clashes() {
-        validate_all("someone.weather-fork", &[api("someone.weather.forecast", "1.3")]).unwrap();
+        validate_all(
+            "someone.weather-fork",
+            &[api("someone.weather.forecast", "1.3")],
+        )
+        .unwrap();
         let first = vec![api("someone.weather.forecast", "1.0")];
         let same = vec![api("someone.weather.forecast", "1.3")];
         let next_major = vec![api("someone.weather.forecast", "2.0")];
         let enabled = [("someone.weather", first.as_slice())];
         assert_eq!(
-            clash("someone.weather-fork", &same, enabled.iter().map(|(m, a)| (*m, *a))),
+            clash(
+                "someone.weather-fork",
+                &same,
+                enabled.iter().map(|(m, a)| (*m, *a))
+            ),
             Some(("someone.weather".into(), "someone.weather.forecast".into()))
         );
         assert_eq!(
-            clash("someone.weather-fork", &next_major, enabled.iter().map(|(m, a)| (*m, *a))),
+            clash(
+                "someone.weather-fork",
+                &next_major,
+                enabled.iter().map(|(m, a)| (*m, *a))
+            ),
             None
         );
         let registry = registry(enabled.iter().map(|(m, a)| (*m, *a)));
-        assert_eq!(registry["someone.weather.forecast"][0]["module"], "someone.weather");
+        assert_eq!(
+            registry["someone.weather.forecast"][0]["module"],
+            "someone.weather"
+        );
     }
 }
