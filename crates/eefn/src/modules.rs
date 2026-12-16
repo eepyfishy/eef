@@ -437,6 +437,14 @@ pub enum Action {
         #[arg(long)]
         sha256: Option<String>,
     },
+    /// Download a module an added index offers, check its size and SHA-256,
+    /// and install it. Only on this PC, and only when asked.
+    Get {
+        id: String,
+        /// A version the index lists; the newest one without it.
+        #[arg(long)]
+        version: Option<String>,
+    },
     /// List the modules the added module indexes offer (docs/MODULE-INDEX.md).
     Available {},
     /// The APIs the enabled modules offer (docs/MODULE-APIS.md).
@@ -729,6 +737,13 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
                 "apis":crate::module_apis::registry(enabled),
                 "note":"Offering an API grants nothing; calls still need permissions and grants."}),
             );
+        }
+        Action::Get { .. } => {
+            bail!(if origin == Origin::Local {
+                "downloading a module runs in eefn modules get on this PC"
+            } else {
+                "modules are installed only by the person at this PC"
+            })
         }
         Action::AddIndex { file } | Action::RemoveIndex { file } => {
             if origin != Origin::Local {

@@ -1425,7 +1425,7 @@ impl NodeService {
             "modules" => {
                 use crate::modules::{Action, Origin, RemoteMode};
                 let command: Action = serde_json::from_value(params)?;
-                if matches!(command, Action::Install { .. }) {
+                if matches!(command, Action::Install { .. } | Action::Get { .. }) {
                     bail!("modules are installed only by the person at this PC")
                 }
                 let mode = if allowed {

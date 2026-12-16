@@ -1,7 +1,8 @@
 # Module indexes
 
 A module index lists modules that can be installed on an eef node. eefn reads
-index files the owner adds; it never downloads an index or an archive.
+index files the owner adds; it never downloads an index, and downloads an
+archive only when the person at that PC asks (`eefn modules get`).
 
 ```powershell
 eefn modules add-index C:\path\to\index.json
@@ -15,7 +16,17 @@ eefn modules available
 official, and the exact install command, which carries the archive's
 SHA-256: `eefn modules install <archive> --sha256 <hash>`. Fetch the archive
 yourself (an entry may say where it is published); the install checks the
-hash before anything is written. `eefn modules remove-index <file>` stops
+hash before anything is written.
+
+```powershell
+eefn modules get someone.weather [--version 1.2.0]
+```
+
+`get` takes the newest version the added indexes offer (or the one named),
+downloads its `url` (https only, no more than `size_bytes`, resumed by byte
+range if the connection drops) into `module-downloads/` beside the config,
+checks the SHA-256 and installs it like `install`, then deletes the download.
+It runs only on that PC: the coordinator cannot ask for it. `eefn modules remove-index <file>` stops
 using an index. Adding and removing indexes is local only; the coordinator
 can read `available` through the eef node's session (`node.configure`
 action `modules`).
