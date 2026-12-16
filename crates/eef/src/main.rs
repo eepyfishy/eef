@@ -155,6 +155,9 @@ enum Command {
         #[command(subcommand)]
         command: ModulesCommand,
     },
+    /// This coordinator's status: version, role, the eef nodes and what they
+    /// report (the same as /api/status).
+    Status,
     /// Node chat with the people at the other PCs (docs/CHAT.md).
     Chat {
         #[command(subcommand)]
@@ -4114,6 +4117,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .send()
                 .await?
         }
+        Command::Status => client.get(format!("{base}/api/status")).send().await?,
         Command::Chat {
             command: ChatCommand::List { limit },
         } => {
