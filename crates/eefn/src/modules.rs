@@ -924,7 +924,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.json");
         assert_eq!(installed_llama_server(&config), None);
-        let root = files_dir(&config).join("eef.llamacpp").join("b10621");
+        let root = files_dir(&config).join("eef.llamacpp").join("0.10621.0");
         std::fs::create_dir_all(&root).unwrap();
         let server = root.join(if cfg!(windows) {
             "llama-server.exe"
@@ -936,7 +936,7 @@ mod tests {
         state.modules.insert(
             "eef.llamacpp".into(),
             Installed {
-                version: "b10621".into(),
+                version: "0.10621.0".into(),
                 kind: Kind::Runtime,
                 enabled: true,
                 location: None,
