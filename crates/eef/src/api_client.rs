@@ -599,6 +599,17 @@ impl Client {
         .await
     }
 
+    /// POST /api/commands/node/modules
+    pub async fn node_modules(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/node/modules".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
     /// GET /api/node-chat
     pub async fn node_chat_list(&self, query: &[(&str, String)]) -> Result<Value, Error> {
         self.call(

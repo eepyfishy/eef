@@ -302,6 +302,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             post(node_busy).layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route(
+            "/api/commands/node/modules",
+            post(node_modules).layer(axum::extract::DefaultBodyLimit::max(8192)),
+        )
+        .route(
             "/api/commands/node/notification-settings",
             post(node_notification_settings).layer(axum::extract::DefaultBodyLimit::max(8192)),
         )
@@ -753,6 +757,132 @@ async fn node_busy(
             .await;
     }
     Ok(Json(response?))
+}
+/// Plan, or plan and apply, module changes on an eef node (docs/MODULES.md).
+/// Applying sends nothing where that PC does not allow remote management;
+/// the plan then lists the commands to run at that PC. A failed step undoes
+/// the steps already done, newest first.
+async fn node_modules(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<crate::module_apply::Request>,
+) -> ApiResult<Value> {
+    use crate::module_apply::{Known, plan, undo};
+    if request.schema_version != 1 {
+        return Err(anyhow::anyhow!("Unsupported module change schema").into());
+    }
+    eefn::network::validate_remote_node_id(&request.node_id)?;
+    let timeout = std::time::Duration::from_secs(10);
+    let call = |command: eefn::modules::Action| {
+        let runtime = runtime.clone();
+        let node = request.node_id.clone();
+        async move {
+            let report = runtime
+                .node_server
+                .invoke_remote(
+                    &node,
+                    "node.configure",
+                    "modules",
+                    serde_json::to_value(&command)?,
+                    timeout,
+                )
+                .await?;
+            let data = report.get("data").cloned().unwrap_or(report.clone());
+            if report["success"] == false || data["success"] == false {
+                anyhow::bail!(
+                    "{}",
+                    report["error"]
+                        .as_str()
+                        .or(data["note"].as_str())
+                        .unwrap_or("the eef node refused the module change")
+                )
+            }
+            Ok::<Value, anyhow::Error>(data)
+        }
+    };
+    let listed = call(eefn::modules::Action::List {}).await?;
+    let steps = plan(&Known::from_report(&listed)?, &request.enable, &request.disable)?;
+    let remote_allowed = listed["remote_allowed"] == true;
+    let mut report = serde_json::json!({"schema_version":1,"report_type":"node_module_change",
+        "node_id":request.node_id,"steps":steps,"remote_allowed":remote_allowed,
+        "applied":false,"note":if remote_allowed {
+            "Changes take effect at the eef node's next start."
+        } else {
+            "This PC does not allow changes from other PCs; run the local commands at that PC."
+        }});
+    if !request.apply || steps.is_empty() {
+        return Ok(Json(report));
+    }
+    if !remote_allowed {
+        return Err(anyhow::anyhow!(
+            "{} does not allow module changes from other PCs; run these at that PC: {}",
+            request.node_id,
+            steps
+                .iter()
+                .map(|s| s.local_command.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+        .into());
+    }
+    let mut results = Vec::new();
+    let mut done: Vec<&crate::module_apply::Step> = Vec::new();
+    let mut failure = None;
+    for (index, step) in steps.iter().enumerate() {
+        let id = step.module.clone();
+        let command = if step.enable {
+            eefn::modules::Action::Enable { id }
+        } else {
+            eefn::modules::Action::Disable { id }
+        };
+        let outcome = call(command).await;
+        runtime
+            .bus
+            .publish(
+                "node.modules_step",
+                serde_json::json!({"node_id":request.node_id,"step":index + 1,"of":steps.len(),
+                    "module":step.module,"enable":step.enable,"ok":outcome.is_ok()}),
+            )
+            .await;
+        match outcome {
+            Ok(_) => {
+                results.push(serde_json::json!({"module":step.module,"enable":step.enable,"state":"applied"}));
+                done.push(step);
+            }
+            Err(error) => {
+                results.push(serde_json::json!({"module":step.module,"enable":step.enable,
+                    "state":"failed","error":error.to_string()}));
+                failure = Some(error.to_string());
+                break;
+            }
+        }
+    }
+    let mut rolled_back = Vec::new();
+    if failure.is_some() {
+        for step in done.iter().rev() {
+            let back = undo(step);
+            let id = back.module.clone();
+            let command = if back.enable {
+                eefn::modules::Action::Enable { id }
+            } else {
+                eefn::modules::Action::Disable { id }
+            };
+            let ok = call(command).await.is_ok();
+            rolled_back.push(serde_json::json!({"module":back.module,"enable":back.enable,"ok":ok}));
+        }
+    }
+    report["applied"] = serde_json::json!(failure.is_none());
+    report["results"] = serde_json::json!(results);
+    report["rolled_back"] = serde_json::json!(rolled_back);
+    report["error"] = serde_json::json!(failure);
+    runtime
+        .bus
+        .publish(
+            "node.modules_applied",
+            serde_json::json!({"node_id":request.node_id,"applied":failure.is_none(),
+                "steps":steps.len(),"rolled_back":rolled_back.len()}),
+        )
+        .await;
+    Ok(Json(report))
 }
 /// Show or change an eef node's notification settings. A change applies only
 /// where that PC allows remote management; it can never change that switch.

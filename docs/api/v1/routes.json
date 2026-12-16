@@ -398,6 +398,14 @@
       "contract": "shape_only"
     },
     {
+      "operation": "node_modules",
+      "method": "POST",
+      "path": "/api/commands/node/modules",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "node_chat_list",
       "method": "GET",
       "path": "/api/node-chat",

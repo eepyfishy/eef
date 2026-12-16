@@ -38,6 +38,7 @@ pub mod model;
 pub mod model_inventory;
 pub mod model_roles;
 pub mod model_verification;
+pub mod module_apply;
 pub mod node_camera;
 pub mod node_control;
 pub mod node_model_bootstrap;

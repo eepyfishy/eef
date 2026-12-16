@@ -229,6 +229,10 @@ class EefClient:
         """POST /api/coordinator/standby-copy (shape only)."""
         return self._call("POST", "/api/coordinator/standby-copy", query=None, body=body)
 
+    def node_modules(self, body):
+        """POST /api/commands/node/modules (shape only)."""
+        return self._call("POST", "/api/commands/node/modules", query=None, body=body)
+
     def node_chat_list(self, query=None):
         """GET /api/node-chat (shape only)."""
         return self._call("GET", "/api/node-chat", query=query)

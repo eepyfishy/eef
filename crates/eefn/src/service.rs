@@ -1255,6 +1255,25 @@ impl NodeService {
                     Origin::Remote(mode),
                 )
             }
+            // Modules (docs/MODULES.md): listing is open to the coordinator;
+            // enabling or disabling follows this PC's remote-settings switch.
+            // Installing stays with the person at this PC.
+            "modules" => {
+                use crate::modules::{Action, Origin, RemoteMode};
+                let command: Action = serde_json::from_value(params)?;
+                if matches!(command, Action::Install { .. }) {
+                    bail!("modules are installed only by the person at this PC")
+                }
+                let mode = if allowed {
+                    RemoteMode::Always
+                } else {
+                    RemoteMode::Disabled
+                };
+                let mut report =
+                    crate::modules::execute(&self.config_path, &command, Origin::Remote(mode))?;
+                report["remote_allowed"] = json!(allowed);
+                Ok(report)
+            }
             // Reading is open to the coordinator; changes follow this PC's
             // remote-settings switch, like notification settings.
             "busy" => {

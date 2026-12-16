@@ -150,6 +150,11 @@ enum Command {
         #[command(subcommand)]
         command: CoordinatorCommand,
     },
+    /// Plan or apply module changes on an eef node (docs/MODULES.md).
+    Modules {
+        #[command(subcommand)]
+        command: ModulesCommand,
+    },
     /// Node chat with the people at the other PCs (docs/CHAT.md).
     Chat {
         #[command(subcommand)]
@@ -221,6 +226,31 @@ enum CoordinatorCommand {
         #[arg(long)]
         expected_epoch: u64,
         /// Confirm: the other coordinator is down and is to be fenced off.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ModulesCommand {
+    /// Show the ordered steps, with the command to run at that PC for each.
+    Plan {
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        enable: Vec<String>,
+        #[arg(long)]
+        disable: Vec<String>,
+    },
+    /// Apply the plan where that PC allows changes from other PCs; a failed
+    /// step undoes the ones before it.
+    Apply {
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        enable: Vec<String>,
+        #[arg(long)]
+        disable: Vec<String>,
         #[arg(long)]
         yes: bool,
     },
@@ -4036,6 +4066,37 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         } => {
             client
                 .get(format!("{base}/api/coordinator/standby-copy"))
+                .send()
+                .await?
+        }
+        Command::Modules { command } => {
+            let (node, enable, disable, apply) = match command {
+                ModulesCommand::Plan {
+                    node,
+                    enable,
+                    disable,
+                } => (node, enable, disable, false),
+                ModulesCommand::Apply {
+                    node,
+                    enable,
+                    disable,
+                    yes,
+                } => {
+                    if !yes {
+                        bail!("check the plan with eef modules plan first, then add --yes")
+                    }
+                    (node, enable, disable, true)
+                }
+            };
+            client
+                .post(format!("{base}/api/commands/node/modules"))
+                .json(&eef::module_apply::Request {
+                    schema_version: 1,
+                    node_id: node.clone(),
+                    enable: enable.clone(),
+                    disable: disable.clone(),
+                    apply,
+                })
                 .send()
                 .await?
         }
