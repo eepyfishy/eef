@@ -186,9 +186,11 @@ impl Runtime {
         if alert.validate().is_err() {
             return;
         }
-        for node in owner.members.iter().filter(|node| {
-            node.as_str() != asked && connected.contains_key(node.as_str())
-        }) {
+        for node in owner
+            .members
+            .iter()
+            .filter(|node| node.as_str() != asked && connected.contains_key(node.as_str()))
+        {
             let server = self.node_server.clone();
             let node = node.clone();
             let params = serde_json::to_value(&alert).unwrap_or_default();

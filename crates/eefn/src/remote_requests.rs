@@ -425,16 +425,27 @@ mod tests {
             _ => panic!("an owner alert is a notice"),
         }
         for bad in [
-            OwnerAlert { summary: String::new(), ..alert.clone() },
-            OwnerAlert { summary: "a\nb".into(), ..alert.clone() },
-            OwnerAlert { request_id: "x".repeat(65), ..alert.clone() },
+            OwnerAlert {
+                summary: String::new(),
+                ..alert.clone()
+            },
+            OwnerAlert {
+                summary: "a\nb".into(),
+                ..alert.clone()
+            },
+            OwnerAlert {
+                request_id: "x".repeat(65),
+                ..alert.clone()
+            },
         ] {
             assert!(bad.validate().is_err());
         }
-        assert!(serde_json::from_value::<OwnerAlert>(
-            json!({"node_id":"a","request_id":"b","summary":"c","media":"C:/x.png"})
-        )
-        .is_err());
+        assert!(
+            serde_json::from_value::<OwnerAlert>(
+                json!({"node_id":"a","request_id":"b","summary":"c","media":"C:/x.png"})
+            )
+            .is_err()
+        );
     }
 
     #[test]
