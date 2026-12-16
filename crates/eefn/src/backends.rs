@@ -177,7 +177,11 @@ async fn ollama(http: &reqwest::Client, base: &str) -> Ollama {
 }
 
 fn ollama_program_found() -> bool {
-    let name = if cfg!(windows) { "ollama.exe" } else { "ollama" };
+    let name = if cfg!(windows) {
+        "ollama.exe"
+    } else {
+        "ollama"
+    };
     let mut places: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default();

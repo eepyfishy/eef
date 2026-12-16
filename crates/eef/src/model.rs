@@ -248,7 +248,11 @@ impl ModelRegistry {
                 } else {
                     ModelStatus::Unloaded
                 },
-                size_bytes: 0,
+                size_bytes: entry
+                    .get("size_bytes")
+                    .and_then(Value::as_u64)
+                    .filter(|size| *size <= 1 << 40)
+                    .unwrap_or(0),
                 model_metadata: Some(metadata),
                 owned_load: advertised.last_successful_owned_load,
                 owned_decode: advertised.last_successful_owned_decode,

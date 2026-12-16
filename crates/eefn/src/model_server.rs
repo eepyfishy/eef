@@ -88,6 +88,19 @@ impl ModelSlot {
         if let Some(limit) = self.job_memory_limit_mib {
             value["job_memory_limit_mib"] = json!(limit);
         }
+        // What the GGUF header says; never its path.
+        if let Ok(info) = crate::gguf::read(&self.model_path) {
+            value["size_bytes"] = json!(info.size_bytes);
+            if let Some(architecture) = info.architecture {
+                value["family"] = json!(architecture);
+            }
+            if let Some(quantization) = info.quantization {
+                value["quantization"] = json!(quantization);
+            }
+            if let Some(context) = info.context_length {
+                value["context_length"] = json!(context);
+            }
+        }
         Ok(value)
     }
 }
