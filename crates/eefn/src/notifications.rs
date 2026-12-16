@@ -865,6 +865,18 @@ pub fn deliver_to(
     local: (u8, u32),
     renderer: &str,
 ) -> Result<serde_json::Value> {
+    deliver_while(config, now, local, renderer, false)
+}
+
+/// `deliver_to`, knowing whether the person at this PC is busy now: then
+/// notices that need no answer wait; ones asking for an answer still show.
+pub fn deliver_while(
+    config: &Path,
+    now: u64,
+    local: (u8, u32),
+    renderer: &str,
+    busy: bool,
+) -> Result<serde_json::Value> {
     let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut settings = load_settings(config)?;
     crate::network_sound::apply_default(config, &mut settings);
@@ -917,7 +929,7 @@ pub fn deliver_to(
             if !due || delivered.len() >= MAX_DELIVERED {
                 continue;
             }
-            if quiet {
+            if quiet || (busy && !notice.needs_response) {
                 if !notice.held {
                     notice.held = true;
                     changed = true;
@@ -996,6 +1008,21 @@ mod tests {
         )
         .unwrap();
         value["notice"]["id"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn a_busy_pc_holds_notices_that_need_no_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let info = send(&config, "Backup finished", false);
+        let question = send(&config, "Restart tonight?", true);
+        let busy = deliver_while(&config, 1_000, (0, 600), BUILT_IN_RENDERER, true).unwrap();
+        assert_eq!(ids(&busy), vec![question]);
+        let held = execute(&config, &Action::Show { id: info.clone() }, "local", Origin::Local)
+            .unwrap();
+        assert_eq!(held["notice"]["held"], true);
+        let free = deliver_while(&config, 2_000, (0, 600), BUILT_IN_RENDERER, false).unwrap();
+        assert_eq!(ids(&free), vec![info]);
     }
 
     #[test]

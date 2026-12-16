@@ -283,5 +283,8 @@ the implementation; the real one belongs in the eef tray app.
   them as `node.notice_answered` events (`eef events --topics
   node.notice_answered`). Answers to notices made on that PC stay there.
 
-Not yet: video, a busy-PC hold for local notices, and placement chosen by a
-granted client.
+- Busy hold: while the PC counts as busy (the same signal job graphs use,
+  including an override), notices that need no answer wait and show once it
+  is free; notices asking for an answer still show.
+
+Not yet: video, and placement chosen by a granted client.

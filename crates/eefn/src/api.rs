@@ -475,11 +475,13 @@ async fn notifications_deliver(
             .map_err(|error| anyhow::anyhow!("invalid delivery request: {error}"))?
             .renderer
     };
-    Ok(Json(crate::notifications::deliver_to(
+    let now = crate::notifications::now_ms();
+    Ok(Json(crate::notifications::deliver_while(
         &state.config_path,
-        crate::notifications::now_ms(),
+        now,
         crate::notifications::local_now(),
         &renderer,
+        crate::local_activity::busy_now(now),
     )?))
 }
 /// The renderer finished showing a notice.
