@@ -62,6 +62,15 @@ an enabled `eef.llamacpp` module (`modules/eef.llamacpp/<version>/`). An
 installed graphics-card build is used in place of the bundled CPU one;
 `eefn modules suggest-llama` names the one that suits the PC.
 
+## Modules in the eef node app
+
+The eef node app's Models page lists this PC's modules with a switch each,
+what the added module indexes offer with a Get button (the same as
+`eefn modules get`), and the llama.cpp build in use and the one suggested for
+this PC's graphics card. Only the person at this PC sees it (local API
+`POST /api/commands/modules`, loopback only); changes apply from the next
+restart.
+
 ## The modules page in the dashboard
 
 The default dashboard lists every module like a mod manager: the modules

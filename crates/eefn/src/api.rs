@@ -115,6 +115,7 @@ impl NodeService {
             .route("/api/commands/busy", post(busy_command))
             .route("/api/commands/remote", post(remote_command))
             .route("/api/v1/discover", get(discover_coordinators))
+            .route("/api/commands/modules", post(modules_command))
             .route(
                 "/api/v1/settings/remote",
                 get(remote_settings).put(remote_settings_set),
@@ -525,6 +526,27 @@ async fn busy_command(
     )?))
 }
 /// `eefn remote` while this eef node runs (crate::remote_requests).
+/// `eefn modules` for the person at this PC (the local app): list, enable,
+/// disable, suggest a llama.cpp build, and get one from an added index.
+async fn modules_command(
+    State(state): State<Arc<NodeService>>,
+    Json(action): Json<crate::modules::Action>,
+) -> Result<Json<Value>, ApiError> {
+    if let crate::modules::Action::Get { id, version } = &action {
+        return Ok(Json(
+            crate::module_index::get(&state.config_path, id, version.as_deref()).await?,
+        ));
+    }
+    let config = state.config_path.clone();
+    Ok(Json(
+        tokio::task::spawn_blocking(move || {
+            crate::modules::execute(&config, &action, crate::modules::Origin::Local)
+        })
+        .await
+        .map_err(anyhow::Error::from)??,
+    ))
+}
+
 /// Coordinators on the local network that turned discovery on
 /// (docs/LAN-DISCOVERY.md). Finding one grants nothing.
 async fn discover_coordinators() -> Result<Json<Value>, ApiError> {

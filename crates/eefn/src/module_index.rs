@@ -400,6 +400,29 @@ pub async fn download(config: &Path, entry: &Entry) -> Result<PathBuf> {
     }
 }
 
+/// `eefn modules get`: find, download, check and install a module an added
+/// index offers. Only for the person at this PC (the command line or the
+/// local app); never from another PC.
+pub async fn get(config: &Path, id: &str, version: Option<&str>) -> Result<serde_json::Value> {
+    let (entry, trust) = find(config, id, version)?;
+    let archive = download(config, &entry).await?;
+    let install = crate::modules::Action::Install {
+        archive: archive.clone(),
+        sha256: Some(entry.sha256.clone()),
+    };
+    let config_path = config.to_owned();
+    let mut report = tokio::task::spawn_blocking(move || {
+        crate::modules::execute(&config_path, &install, crate::modules::Origin::Local)
+    })
+    .await?;
+    let _ = std::fs::remove_file(&archive);
+    if let Ok(report) = &mut report {
+        report["downloaded"] = serde_json::json!({"id":entry.id,"version":entry.version,
+            "bytes":entry.size_bytes,"index_trust":trust});
+    }
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

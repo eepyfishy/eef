@@ -3169,22 +3169,7 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
             eefn::modules::keep_earlier_python(&args.config, &layout.earlier_python_folders())?;
         }
         if let eefn::modules::Action::Get { id, version } = command {
-            let (entry, trust) = eefn::module_index::find(&args.config, id, version.as_deref())?;
-            let archive = eefn::module_index::download(&args.config, &entry).await?;
-            let mut report = eefn::modules::execute(
-                &args.config,
-                &eefn::modules::Action::Install {
-                    archive: archive.clone(),
-                    sha256: Some(entry.sha256.clone()),
-                },
-                eefn::modules::Origin::Local,
-            );
-            let _ = std::fs::remove_file(&archive);
-            if let Ok(report) = &mut report {
-                report["downloaded"] = serde_json::json!({"id":entry.id,"version":entry.version,
-                    "bytes":entry.size_bytes,"index_trust":trust});
-            }
-            return report;
+            return eefn::module_index::get(&args.config, id, version.as_deref()).await;
         }
         return eefn::modules::execute(&args.config, command, eefn::modules::Origin::Local);
     }
