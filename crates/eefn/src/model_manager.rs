@@ -759,7 +759,12 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert!(reply["content"].as_str().is_some_and(|text| !text.is_empty()), "{reply}");
+        assert!(
+            reply["content"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "{reply}"
+        );
         server.stop().await.unwrap();
     }
 

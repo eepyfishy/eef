@@ -40,8 +40,13 @@ pub fn validate(entry: &Value) -> Result<()> {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
         "sha256 must be 64 lowercase hex characters"
     );
-    let bytes = entry["bytes"].as_u64().context("the file size in bytes is required")?;
-    ensure!(bytes > 0 && bytes <= MAX_BYTES, "the file size is out of range");
+    let bytes = entry["bytes"]
+        .as_u64()
+        .context("the file size in bytes is required")?;
+    ensure!(
+        bytes > 0 && bytes <= MAX_BYTES,
+        "the file size is out of range"
+    );
     if let Some(gb) = entry.get("recommended_ram_gb").filter(|v| !v.is_null()) {
         ensure!(
             gb.as_u64().is_some_and(|gb| (1..=1024).contains(&gb)),
@@ -118,11 +123,14 @@ pub fn add(path: &Path, catalog: &Value, mut entry: Value) -> Result<Value> {
     }
     validate(&entry)?;
     let id = entry["id"].clone();
-    if catalog
-        .as_array()
-        .is_some_and(|list| list.iter().any(|known| known["id"] == id && known["custom"] != json!(true)))
-    {
-        bail!("{} is a curated model id; choose another", id.as_str().unwrap_or_default())
+    if catalog.as_array().is_some_and(|list| {
+        list.iter()
+            .any(|known| known["id"] == id && known["custom"] != json!(true))
+    }) {
+        bail!(
+            "{} is a curated model id; choose another",
+            id.as_str().unwrap_or_default()
+        )
     }
     let mut file: Value = serde_json::from_slice(&std::fs::read(path)?)?;
     let list = file
@@ -133,12 +141,17 @@ pub fn add(path: &Path, catalog: &Value, mut entry: Value) -> Result<Value> {
         .as_array_mut()
         .context("custom models must be a list")?;
     list.retain(|known| known["id"] != id);
-    ensure!(list.len() < MAX_ENTRIES, "too many custom models (up to {MAX_ENTRIES})");
+    ensure!(
+        list.len() < MAX_ENTRIES,
+        "too many custom models (up to {MAX_ENTRIES})"
+    );
     list.push(entry.clone());
     crate::setup::write_json(path, &file)?;
-    Ok(json!({"schema_version":1,"report_type":"custom_model_added","model":entry,
+    Ok(
+        json!({"schema_version":1,"report_type":"custom_model_added","model":entry,
         "downloaded":false,
-        "note":"Nothing was downloaded. Install it with: eefn models install --model ID"}))
+        "note":"Nothing was downloaded. Install it with: eefn models install --model ID"}),
+    )
 }
 
 /// Forget an owner-added entry. Downloaded files are kept.
@@ -155,8 +168,10 @@ pub fn forget(path: &Path, id: &str) -> Result<Value> {
     if removed {
         crate::setup::write_json(path, &file)?;
     }
-    Ok(json!({"schema_version":1,"report_type":"custom_model_forgotten","id":id,
-        "changed":removed,"note":"Downloaded files and selections are kept."}))
+    Ok(
+        json!({"schema_version":1,"report_type":"custom_model_forgotten","id":id,
+        "changed":removed,"note":"Downloaded files and selections are kept."}),
+    )
 }
 
 #[cfg(test)]

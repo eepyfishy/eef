@@ -29,9 +29,9 @@ pub mod context;
 #[path = "../../../shared/coordinator_config.rs"]
 pub mod coordinator_config;
 pub mod coordinator_epoch;
-pub mod custom_models;
 pub mod credential_pairing;
 pub mod crypto;
+pub mod custom_models;
 pub mod dashboard;
 pub mod displays;
 mod download_receipts;

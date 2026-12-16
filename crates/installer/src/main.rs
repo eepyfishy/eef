@@ -1841,7 +1841,10 @@ mod tests {
         // Written by eefn at run time, never shipped: notice sound and volume,
         // modules, the notice journal.
         let kept = [
-            ("notification-settings.json", &b"{\"sound_path\":\"C:\\\\owner.wav\",\"sound_volume_percent\":100}"[..]),
+            (
+                "notification-settings.json",
+                &b"{\"sound_path\":\"C:\\\\owner.wav\",\"sound_volume_percent\":100}"[..],
+            ),
             ("modules.json", &b"{\"schema_version\":1}"[..]),
             ("notifications.json", &b"[]"[..]),
         ];
@@ -1853,7 +1856,10 @@ mod tests {
         for (name, bytes) in kept {
             assert_eq!(fs::read(dir.path().join(name)).unwrap(), bytes, "{name}");
         }
-        assert_eq!(fs::read(dir.path().join("eefn.exe")).unwrap(), b"new program");
+        assert_eq!(
+            fs::read(dir.path().join("eefn.exe")).unwrap(),
+            b"new program"
+        );
     }
 
     #[cfg(windows)]
