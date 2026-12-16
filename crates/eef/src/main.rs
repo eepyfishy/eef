@@ -158,6 +158,12 @@ enum Command {
     /// This coordinator's status: version, role, the eef nodes and what they
     /// report (the same as /api/status).
     Status,
+    /// The network's default notice sound, used by eef nodes whose person
+    /// chose no sound of their own (docs/NOTIFICATIONS.md).
+    NetworkSound {
+        #[command(subcommand)]
+        command: NetworkSoundCommand,
+    },
     /// Node chat with the people at the other PCs (docs/CHAT.md).
     Chat {
         #[command(subcommand)]
@@ -257,6 +263,21 @@ enum ModulesCommand {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum NetworkSoundCommand {
+    /// The current network sound and its volume.
+    Show,
+    /// Use a WAV file (at most 1 MiB) as the network sound.
+    Set {
+        file: PathBuf,
+        /// 0 to 200 percent of the file; 100 plays it as is.
+        #[arg(long, default_value_t = 100)]
+        volume: u32,
+    },
+    /// Remove the network sound; each PC uses its own setting again.
+    Clear,
 }
 
 #[derive(Debug, Subcommand)]
@@ -4144,6 +4165,22 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .await?
         }
         Command::Status => client.get(format!("{base}/api/status")).send().await?,
+        Command::NetworkSound { command } => {
+            let url = format!("{base}/api/commands/network-sound");
+            match command {
+                NetworkSoundCommand::Show => client.get(url).send().await?,
+                NetworkSoundCommand::Set { file, volume } => {
+                    let sound = eefn::network_sound::Sound::from_file(file, *volume)?;
+                    client
+                        .put(url)
+                        .timeout(std::time::Duration::from_secs(120))
+                        .json(&sound)
+                        .send()
+                        .await?
+                }
+                NetworkSoundCommand::Clear => client.delete(url).send().await?,
+            }
+        }
         Command::Chat {
             command: ChatCommand::List { limit },
         } => {

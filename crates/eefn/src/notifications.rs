@@ -821,7 +821,8 @@ pub fn deliver_to(
     renderer: &str,
 ) -> Result<serde_json::Value> {
     let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-    let settings = load_settings(config)?;
+    let mut settings = load_settings(config)?;
+    crate::network_sound::apply_default(config, &mut settings);
     let serves = {
         let mut asked = LAST_ASKED
             .lock()

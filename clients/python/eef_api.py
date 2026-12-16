@@ -460,3 +460,15 @@ class EefClient:
     def world(self):
         """GET /api/world (shape only)."""
         return self._call("GET", "/api/world", query=None)
+
+    def network_sound_status(self):
+        """GET /api/commands/network-sound (shape only)."""
+        return self._call("GET", "/api/commands/network-sound", query=None)
+
+    def network_sound_set(self, body):
+        """PUT /api/commands/network-sound (shape only)."""
+        return self._call("PUT", "/api/commands/network-sound", query=None, body=body)
+
+    def network_sound_clear(self):
+        """DELETE /api/commands/network-sound (shape only)."""
+        return self._call("DELETE", "/api/commands/network-sound", query=None)

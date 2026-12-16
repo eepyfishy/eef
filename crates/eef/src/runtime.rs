@@ -82,6 +82,8 @@ pub struct Runtime {
     pub ui_modules: PathBuf,
     /// Node chat: the bounded journal of messages relayed (docs/CHAT.md).
     pub chat: Arc<crate::chat::ChatLog>,
+    /// The network's default notice sound (crate::network_sound).
+    pub network_sound: Arc<crate::network_sound::Store>,
     pub epoch: Arc<crate::takeover::Epoch>,
     initialized: AtomicBool,
     node_event_loss_count: AtomicU64,
@@ -125,6 +127,60 @@ impl Runtime {
         }
         self.bus.publish("chat.message", json!(message)).await;
         Ok(message)
+    }
+
+    /// Bring one eef node's copy of the network sound in line with ours.
+    /// Older eef nodes do not know it; that is not an error worth more.
+    pub async fn share_network_sound(&self, node: &str) -> anyhow::Result<Value> {
+        let network = self.network_sound.load()?;
+        let held = self
+            .node_server
+            .invoke_remote(
+                node,
+                "node.configure",
+                "network_sound",
+                json!({"show":{}}),
+                std::time::Duration::from_secs(5),
+            )
+            .await?;
+        let Some(command) = crate::network_sound::update_for(held.get("held"), network.as_ref())
+        else {
+            return Ok(json!({"node_id":node,"changed":false}));
+        };
+        let result = self
+            .node_server
+            .invoke_remote(
+                node,
+                "node.configure",
+                "network_sound",
+                serde_json::to_value(&command)?,
+                std::time::Duration::from_secs(20),
+            )
+            .await?;
+        Ok(json!({"node_id":node,"changed":result["changed"]}))
+    }
+
+    /// Set or clear the network sound and share it with every connected eef node.
+    pub async fn set_network_sound(
+        &self,
+        sound: Option<eefn::network_sound::Sound>,
+    ) -> anyhow::Result<Value> {
+        self.network_sound.save(sound.as_ref())?;
+        let mut nodes = Vec::new();
+        for node in self.node_server.connected_nodes().await.into_keys() {
+            nodes.push(match self.share_network_sound(&node).await {
+                Ok(value) => value,
+                Err(error) => json!({"node_id":node,"error":format!("{error:#}")}),
+            });
+        }
+        self.bus
+            .publish(
+                "network.sound",
+                json!({"sound":crate::network_sound::view(sound.as_ref())}),
+            )
+            .await;
+        Ok(json!({"schema_version":1,"sound":crate::network_sound::view(sound.as_ref()),
+            "nodes":nodes}))
     }
 
     /// What a reconnecting eef node missed: its recent messages, which it
@@ -277,6 +333,13 @@ impl Runtime {
             Path::new("config/default_identity.yaml"),
             Path::new("data/chat.json"),
         )));
+        let network_sound = Arc::new(crate::network_sound::Store::new(
+            layout.default_data_directory(
+                config.source().unwrap_or_else(|| Path::new("")),
+                Path::new("config/default_identity.yaml"),
+                Path::new("data/network-sound.json"),
+            ),
+        ));
         // Backup coordinator: the epoch eef nodes fence on (crate::takeover).
         let epoch = Arc::new(crate::takeover::Epoch::new(layout.default_data_directory(
             config.source().unwrap_or_else(|| Path::new("")),
@@ -357,6 +420,7 @@ impl Runtime {
             pending_restart: AtomicBool::new(false),
             ui_modules,
             chat,
+            network_sound,
             epoch,
             initialized: AtomicBool::new(false),
             node_event_loss_count: AtomicU64::new(0),
@@ -1121,6 +1185,13 @@ impl Runtime {
                             && message["gateway_registration_refresh"] != json!(true)
                         {
                             runtime.chat_backlog(id).await;
+                            let runtime = runtime.clone();
+                            let id = id.to_owned();
+                            tokio::spawn(async move {
+                                if let Err(error) = runtime.share_network_sound(&id).await {
+                                    tracing::debug!(%error, node = id, "network sound not shared");
+                                }
+                            });
                         }
                         if let Some(id) = message["node_id"].as_str() {
                             // Same-session metadata/capacity refreshes update

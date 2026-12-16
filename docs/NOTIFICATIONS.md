@@ -159,13 +159,25 @@ plays a scaled copy of a 16-bit PCM WAV in memory, other files at 100),
 per-eef-node permission to show notices, and an off switch. Quiet hours also
 silence the sound.
 
-### Network default sound (planned)
+### Network default sound
 
 The owner of a network can set a default notification sound and volume for
 the whole network: the coordinator keeps it and eef nodes that have not
 chosen their own use it. A choice made on an eef node, or by the person at
-that PC, always wins, and turning sound off locally always works. Not
-implemented yet; today each eef node has only its own settings.
+that PC, always wins, and turning sound off locally always works.
+
+- `eef network-sound set <file.wav> [--volume 0-200]`, `show`, `clear`
+  (API: GET, PUT and DELETE `/api/commands/network-sound`). A WAV file of at
+  most 1 MiB; it is kept in the coordinator's `data/network-sound.json`.
+- The coordinator hands it to every connected eef node when it changes and to
+  each eef node when it connects, sending the file only when that PC's copy
+  differs. The eef node keeps `network-sound.wav` and `network-sound.json`
+  beside its config.
+- An eef node uses it only while its own settings name no sound file
+  (`sound_path`); then the network volume applies too. `sound_enabled: false`
+  on that PC still plays nothing. Because it never overrides a local choice,
+  it does not follow the remote settings mode.
+- eef nodes older than 0.5.0-alpha.6 ignore it.
 
 ## Tests
 

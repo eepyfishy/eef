@@ -85,6 +85,7 @@ pub mod module_index;
 pub mod module_storage;
 pub mod modules;
 pub mod network;
+pub mod network_sound;
 mod network_interpretation;
 pub mod notifications;
 pub mod package_health;

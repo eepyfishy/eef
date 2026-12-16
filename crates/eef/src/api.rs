@@ -370,6 +370,15 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
                 )),
         )
         .route(
+            "/api/commands/network-sound",
+            get(network_sound_status)
+                .put(network_sound_set)
+                .delete(network_sound_clear)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    eefn::network_sound::MAX_BYTES * 4 / 3 + 4096,
+                )),
+        )
+        .route(
             "/api/node-chat",
             get(node_chat_list)
                 .post(node_chat_send)
@@ -1696,6 +1705,28 @@ async fn standby_copy_store(
     snapshot.store(&path, &runtime.coordinator_id)?;
     Ok(Json(json!({"schema_version":1,"stored":true,
         "coordinator_id":snapshot.coordinator_id,"taken_at_ms":snapshot.taken_at_ms})))
+}
+
+/// The network's default notice sound (crate::network_sound), without its bytes.
+async fn network_sound_status(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let sound = runtime.network_sound.load()?;
+    Ok(Json(json!({"schema_version":1,
+        "sound":crate::network_sound::view(sound.as_ref()),
+        "note":"eef nodes use it where the person at that PC chose no sound of their own."})))
+}
+
+/// Set the network sound and share it with every connected eef node.
+async fn network_sound_set(
+    State(runtime): State<Arc<Runtime>>,
+    Json(sound): Json<eefn::network_sound::Sound>,
+) -> ApiResult<Value> {
+    sound.bytes()?;
+    Ok(Json(runtime.set_network_sound(Some(sound)).await?))
+}
+
+/// Remove the network sound; eef nodes go back to their own setting.
+async fn network_sound_clear(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    Ok(Json(runtime.set_network_sound(None).await?))
 }
 
 /// Node chat: the coordinator's journal, newest last (docs/CHAT.md).

@@ -909,6 +909,30 @@
       "response": "schemas/object.json",
       "contract": "shape_only",
       "probe": true
+    },
+    {
+      "operation": "network_sound_status",
+      "method": "GET",
+      "path": "/api/commands/network-sound",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "network_sound_set",
+      "method": "PUT",
+      "path": "/api/commands/network-sound",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "network_sound_clear",
+      "method": "DELETE",
+      "path": "/api/commands/network-sound",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
     }
   ]
 }

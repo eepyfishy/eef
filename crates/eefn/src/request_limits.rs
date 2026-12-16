@@ -99,6 +99,7 @@ impl RequestBudget {
                         | "notification_settings"
                         | "busy"
                         | "modules"
+                        | "network_sound"
                 ));
         self.admit_class(control)
     }
