@@ -1131,7 +1131,7 @@ impl NodeService {
                 }
                 Mode::Prompt => self.ask_here(action, params),
                 Mode::Always => {
-                    let result = crate::disruptive::run(action, &params);
+                    let result = crate::disruptive::run(&self.config_path, action, &params);
                     self.log_remote(action, &params, "always", &result);
                     result
                 }
@@ -1269,7 +1269,7 @@ impl NodeService {
             bail!("remote settings modes are changed only on this PC, not by accepting a request")
         }
         let result = if crate::disruptive::is_disruptive(&pending.action) {
-            crate::disruptive::run(&pending.action, &pending.params)
+            crate::disruptive::run(&self.config_path, &pending.action, &pending.params)
         } else {
             Box::pin(self.dispatch_remote(&pending.action, pending.params.clone(), false)).await
         };

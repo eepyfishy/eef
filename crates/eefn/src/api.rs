@@ -563,6 +563,12 @@ async fn remote_command(
         Action::Show {} => state.remote_settings()?,
         Action::Mode { mode } => state.set_remote_mode(mode)?,
         Action::Disruptive { mode } => state.set_disruptive_mode(mode)?,
+        Action::EndInput {} => {
+            let ended = crate::disruptive::end_input_session(&state.config_path)?;
+            let mut report = state.remote_settings()?;
+            report["ended"] = json!(ended);
+            report
+        }
         Action::Accept { id } => state.answer_remote(&id, true).await?,
         Action::Decline { id } => state.answer_remote(&id, false).await?,
     }))

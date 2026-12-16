@@ -500,6 +500,18 @@ enum NodeCommand {
         #[command(subcommand)]
         command: eefn::notifications::SettingsAction,
     },
+    /// Ask to control another PC's mouse and keyboard for a few minutes
+    /// (input.control). The person there is asked first unless they set
+    /// disruptive actions to Always there.
+    InputSession {
+        #[arg(long)]
+        node: String,
+        /// 1 to 30 minutes.
+        #[arg(long, default_value_t = 10)]
+        minutes: u32,
+        #[arg(long, default_value = "")]
+        reason: String,
+    },
     /// Restart another PC after a warning. The person at that PC is asked
     /// first unless they set disruptive actions to Always there.
     RestartPc {
@@ -4042,6 +4054,23 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         Command::Node {
             command: NodeCommand::Camera { node, command },
         } => return remote_camera_cli(&client, &base, node, command).await,
+        Command::Node {
+            command:
+                NodeCommand::InputSession {
+                    node,
+                    minutes,
+                    reason,
+                },
+        } => {
+            eefn::network::validate_remote_node_id(node)?;
+            let params = json!({"minutes":minutes,"reason":reason});
+            eefn::disruptive::validate(eefn::disruptive::INPUT_SESSION, &params)?;
+            client
+                .post(format!("{base}/api/devices/{node}/manage"))
+                .json(&json!({"action":eefn::disruptive::INPUT_SESSION,"params":params}))
+                .send()
+                .await?
+        }
         Command::Node {
             command:
                 NodeCommand::RestartPc {

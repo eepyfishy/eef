@@ -39,12 +39,15 @@ pub enum Action {
         #[arg(value_enum)]
         mode: Mode,
     },
-    /// Set whether other PCs may restart this PC or end a program here:
-    /// prompt (ask here first, the default), always, or disabled.
+    /// Set whether other PCs may restart this PC, end a program here or
+    /// control the mouse and keyboard: prompt (ask here first, the
+    /// default), always, or disabled.
     Disruptive {
         #[arg(value_enum)]
         mode: Mode,
     },
+    /// End an open mouse and keyboard control session now.
+    EndInput {},
     /// Apply a waiting request from another PC.
     Accept { id: String },
     /// Drop a waiting request from another PC.
@@ -351,6 +354,7 @@ pub fn never_by_prompt(action: &str, params: &Value) -> bool {
 pub fn report(config_value: &Value, config: &Path, now_ms: u64) -> Result<Value> {
     Ok(json!({"schema_version":1,"report_type":"remote_settings",
         "mode":mode(config_value),"disruptive_mode":crate::disruptive::mode(config_value),
+        "input_control_until_ms":crate::disruptive::input_session_until(config, now_ms),
         "waiting":waiting(config, now_ms)?,
         "recent_changes":history(config)?.into_iter().take(50).collect::<Vec<_>>(),
         "note":"Set only on this PC. Disabled refuses settings changes from other PCs, Prompt asks here first, Always applies them and logs them here."}))

@@ -1,5 +1,6 @@
 //! Disruptive actions another PC may ask for (docs/OWNER-CONTROL.md):
-//! restarting this PC and ending one program. They ask the person at this
+//! restarting this PC, ending one program, and a time-limited session of
+//! mouse and keyboard control (`input.control`). They ask the person at this
 //! PC first by default (Prompt), and follow their own mode, set only here:
 //! `management.disruptive_actions` = `prompt` (default), `always` or
 //! `disabled`. A request waits like a remote settings change
@@ -13,6 +14,11 @@ pub use crate::modules::RemoteMode as Mode;
 
 pub const RESTART_PC: &str = "restart_pc";
 pub const END_PROGRAM: &str = "end_program";
+/// Allow `input.control` from other PCs for a few minutes.
+pub const INPUT_SESSION: &str = "input_control_session";
+/// The longest input-control session one acceptance allows.
+pub const MAX_INPUT_MINUTES: u32 = 30;
+const INPUT_SESSION_FILE: &str = "input-control-session.json";
 
 /// Programs ending would break Windows or eef itself.
 const PROTECTED: &[&str] = &[
@@ -36,7 +42,7 @@ const PROTECTED: &[&str] = &[
 ];
 
 pub fn is_disruptive(action: &str) -> bool {
-    matches!(action, RESTART_PC | END_PROGRAM)
+    matches!(action, RESTART_PC | END_PROGRAM | INPUT_SESSION)
 }
 
 /// This PC's mode for disruptive actions.
@@ -93,6 +99,73 @@ pub struct EndProgram {
     pub reason: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputSession {
+    /// 1 to 30 minutes.
+    #[serde(default = "default_minutes")]
+    pub minutes: u32,
+    #[serde(default)]
+    pub reason: String,
+}
+
+fn default_minutes() -> u32 {
+    10
+}
+
+impl InputSession {
+    pub fn validate(&self) -> Result<()> {
+        if !(1..=MAX_INPUT_MINUTES).contains(&self.minutes) {
+            bail!("an input control session is 1 to {MAX_INPUT_MINUTES} minutes")
+        }
+        reason(&self.reason)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenSession {
+    until_ms: u64,
+}
+
+fn session_path(config: &std::path::Path) -> std::path::PathBuf {
+    config
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join(INPUT_SESSION_FILE)
+}
+
+/// Until when other PCs may control the mouse and keyboard here, if a
+/// session the person here accepted (or Always) is still open.
+pub fn input_session_until(config: &std::path::Path, now_ms: u64) -> Option<u64> {
+    let bytes = std::fs::read(session_path(config)).ok()?;
+    let open: OpenSession = serde_json::from_slice(&bytes).ok()?;
+    // A clock moved back never stretches a session past its longest length.
+    (open.until_ms > now_ms
+        && open.until_ms - now_ms <= u64::from(MAX_INPUT_MINUTES) * 60_000)
+        .then_some(open.until_ms)
+}
+
+/// End an open input control session now.
+pub fn end_input_session(config: &std::path::Path) -> Result<bool> {
+    match std::fs::remove_file(session_path(config)) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn open_input_session(config: &std::path::Path, session: &InputSession, now_ms: u64) -> Result<Value> {
+    session.validate()?;
+    let until_ms = now_ms + u64::from(session.minutes) * 60_000;
+    crate::atomic_file::write(
+        &session_path(config),
+        &serde_json::to_vec(&OpenSession { until_ms })?,
+    )?;
+    Ok(json!({"schema_version":1,"success":true,"input_control_until_ms":until_ms,
+        "note":"Other PCs may control the mouse and keyboard here until then. End it early with: eefn remote end-input"}))
+}
+
 fn reason(text: &str) -> Result<()> {
     if text.chars().count() > 200 || text.chars().any(char::is_control) {
         bail!("the reason is one line of at most 200 characters")
@@ -137,6 +210,7 @@ pub fn validate(action: &str, params: &Value) -> Result<()> {
     match action {
         RESTART_PC => serde_json::from_value::<RestartPc>(params.clone())?.validate(),
         END_PROGRAM => serde_json::from_value::<EndProgram>(params.clone())?.validate(),
+        INPUT_SESSION => serde_json::from_value::<InputSession>(params.clone())?.validate(),
         _ => bail!("not a disruptive action"),
     }
 }
@@ -149,14 +223,22 @@ pub fn question(action: &str, params: &Value) -> String {
             "Another PC asks to end {} on this PC",
             params["name"].as_str().unwrap_or("a program")
         ),
+        INPUT_SESSION => format!(
+            "Another PC asks to control the mouse and keyboard here for {} minutes",
+            params["minutes"].as_u64().unwrap_or(10)
+        ),
         _ => "Another PC asks to change a setting here".into(),
     }
 }
 
 /// Run an accepted (or Always) disruptive action.
-pub fn run(action: &str, params: &Value) -> Result<Value> {
+pub fn run(config: &std::path::Path, action: &str, params: &Value) -> Result<Value> {
     validate(action, params)?;
     match action {
+        INPUT_SESSION => {
+            let session: InputSession = serde_json::from_value(params.clone())?;
+            open_input_session(config, &session, crate::notifications::now_ms())
+        }
         RESTART_PC => {
             let restart: RestartPc = serde_json::from_value(params.clone())?;
             restart_pc(&restart)
@@ -255,11 +337,37 @@ mod tests {
     }
 
     #[test]
+    fn input_control_sessions_are_short_and_end_on_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        assert!(validate(INPUT_SESSION, &json!({"minutes":0})).is_err());
+        assert!(validate(INPUT_SESSION, &json!({"minutes":31})).is_err());
+        assert!(question(INPUT_SESSION, &json!({"minutes":5})).contains("5 minutes"));
+        assert_eq!(input_session_until(&config, 1_000), None);
+        let session = InputSession { minutes: 5, reason: String::new() };
+        open_input_session(&config, &session, 1_000).unwrap();
+        assert_eq!(input_session_until(&config, 2_000), Some(301_000));
+        assert_eq!(input_session_until(&config, 301_000), None);
+        // A clock set far back does not keep it open longer.
+        assert_eq!(input_session_until(&config, 0), Some(301_000));
+        std::fs::write(
+            dir.path().join(INPUT_SESSION_FILE),
+            br#"{"until_ms":99999999999}"#,
+        )
+        .unwrap();
+        assert_eq!(input_session_until(&config, 1_000), None);
+        assert!(end_input_session(&config).unwrap());
+        assert!(!end_input_session(&config).unwrap());
+    }
+
+    #[test]
     fn a_reused_process_id_never_ends_another_program() {
         let own = std::process::id();
         // This test's own process: refused by id before any name check.
-        assert!(run(END_PROGRAM, &json!({"pid":own,"name":"game.exe"})).is_err());
+        let config = std::path::Path::new("config.json");
+        assert!(run(config, END_PROGRAM, &json!({"pid":own,"name":"game.exe"})).is_err());
         let error = run(
+            config,
             END_PROGRAM,
             &json!({"pid":u32::MAX - 7,"name":"surely-not-running.exe"}),
         )

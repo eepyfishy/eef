@@ -509,6 +509,44 @@ impl NodeEngine {
         }
         self.python.clone().context("Python runtime is unavailable")
     }
+    /// Mouse and keyboard control from other PCs follows this PC's mode for
+    /// disruptive actions: Prompt (the default) needs a session the person
+    /// here accepted, asked for on the first action; Always needs none;
+    /// Disabled refuses. The media switch above still has to be on.
+    async fn input_control_gate(&self) -> Result<()> {
+        // Without a node service (local tools and tests) only the switch decides.
+        let Some(service) = self.service.as_ref() else {
+            return Ok(());
+        };
+        let config = service.read_config().unwrap_or(Value::Null);
+        match crate::disruptive::mode(&config) {
+            crate::disruptive::Mode::Always => Ok(()),
+            crate::disruptive::Mode::Disabled => {
+                bail!("mouse and keyboard control from other PCs is turned off on this PC")
+            }
+            crate::disruptive::Mode::Prompt => {
+                if crate::disruptive::input_session_until(
+                    &service.config_path,
+                    crate::notifications::now_ms(),
+                )
+                .is_some()
+                {
+                    return Ok(());
+                }
+                let asked = service
+                    .remote(
+                        crate::disruptive::INPUT_SESSION,
+                        json!({"minutes":10,"reason":"a job asked to control the mouse and keyboard"}),
+                    )
+                    .await?;
+                bail!(
+                    "The person at this PC was asked to allow mouse and keyboard control for 10 minutes (request {}); nothing was done. Run it again once they accept.",
+                    asked["request_id"].as_str().unwrap_or("unknown")
+                )
+            }
+        }
+    }
+
     fn media_allowed(&self, capability: &str) -> bool {
         match capability {
             "audio.capture" => self.policy.media.microphone,
@@ -1076,6 +1114,9 @@ impl NodeEngine {
     ) -> Result<Value> {
         if !self.media_allowed(capability) {
             bail!("Local media permission is disabled")
+        }
+        if capability == "input.control" {
+            self.input_control_gate().await?;
         }
         if crate::pipeline::is_compound(capability) || capability == "peer.transfer" {
             return Err(crate::execution_boundary::ExecutionGrantRequired.into());

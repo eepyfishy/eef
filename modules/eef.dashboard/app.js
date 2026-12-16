@@ -1389,9 +1389,13 @@ function disruptiveForm(d) {
     if (!pid.value || !name.value.trim()) { toast('Give the process id and the program file name.', 'bad'); return; }
     if (confirm(`End ${name.value.trim()} (${pid.value}) on ${d.name || d.node_id}? Unsaved work in it is lost.`)) ask('end_program', {pid: Number(pid.value), name: name.value.trim(), reason: 'asked from the eef dashboard'});
   });
+  const minutes = element('input'); minutes.type = 'number'; minutes.min = 1; minutes.max = 30; minutes.value = 10;
+  const control = element('button', '', 'Ask for mouse and keyboard'); control.type = 'button';
+  control.addEventListener('click', () => ask('input_control_session', {minutes: Number(minutes.value), reason: 'asked from the eef dashboard'}));
+  const session = element('label', 'inline', 'minutes'); session.append(minutes);
   const warn = element('label', 'inline', 'warning, seconds'); warn.append(delay);
   const which = element('label', 'inline', 'program'); which.append(pid, name);
-  form.append(warn, restart, which, end, element('p', 'dim small', 'The person at that PC is asked first unless they chose Always there.'));
+  form.append(warn, restart, which, end, session, control, element('p', 'dim small', 'The person at that PC is asked first unless they chose Always there.'));
   return form;
 }
 function configureForm(d) {

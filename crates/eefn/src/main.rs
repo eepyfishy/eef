@@ -606,6 +606,12 @@ async fn execute_remote(
                 value["changed"] = serde_json::json!(changed);
                 Ok(value)
             }
+            Action::EndInput {} => {
+                let ended = eefn::disruptive::end_input_session(&args.config)?;
+                let mut value = report(&config, &args.config, now)?;
+                value["ended"] = serde_json::json!(ended);
+                Ok(value)
+            }
             Action::Accept { .. } | Action::Decline { .. } => {
                 bail!("this eef node is not running; start it to answer requests")
             }
