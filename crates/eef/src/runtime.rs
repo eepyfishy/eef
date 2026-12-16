@@ -1078,16 +1078,6 @@ impl Runtime {
                         submissions.spawn(async move { worker.on_node_submission(message).await });
                     }
                     Ok(NodeEvent::Down(node_id)) => runtime.sync_node_state(&node_id, true).await,
-                    Ok(NodeEvent::Chat(message)) => {
-                        if let (Some(node), Ok(post)) = (
-                            message["node_id"].as_str(),
-                            serde_json::from_value::<eefn::chat::Post>(message["post"].clone()),
-                        ) && node != runtime.coordinator_id
-                            && let Err(error) = runtime.chat_post(node, post).await
-                        {
-                            warn!(%error, "chat post refused");
-                        }
-                    }
                     Ok(NodeEvent::GrantAccepted(_)) => {} // Direct durable observers own grant checkpoints; this broadcast is informational only.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
                         let _ = runtime.node_event_loss_count.fetch_update(
@@ -1762,6 +1752,15 @@ impl Runtime {
                     Ok(input) => self.origin_concrete_request(input, &context).await,
                     Err(_) => Err(anyhow::anyhow!("Invalid caller-supplied concrete request")),
                 }
+            }
+            // Node chat from an eef node: its id is the authenticated one.
+            "chat.post" => {
+                let post: eefn::chat::Post = serde_json::from_value(message["payload"].clone())
+                    .context("Invalid chat post")?;
+                if node_id == self.coordinator_id {
+                    bail!("an eef node cannot post as the coordinator")
+                }
+                Ok(json!(self.chat_post(node_id, post).await?))
             }
             "network.peers" => {
                 self.discovery

@@ -57,6 +57,7 @@ pub const KINDS: &[&str] = &[
     "requests.recover_result",
     "requests.abandon",
     "network.peers",
+    "chat.post",
     "jobs.list",
     "jobs.find",
     "jobs.get",

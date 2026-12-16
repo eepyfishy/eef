@@ -6,8 +6,10 @@ Status: in progress on `validation/v0.5/chat`. Built: the coordinator's
 relay and journal (`GET`/`POST /api/node-chat`), delivery over the eef
 nodes' sessions, history and notices on eef nodes with `eef.chat` enabled
 (`eefn modules enable eef.chat`), and the dashboard's chat page, which writes
-as the coordinator's PC. Not yet: sending from an eef node (`eefn chat send`)
-and the `eef chat` command.
+as the coordinator's PC. From an eef node: `eefn network chat "text" [--to
+<node>]` sends through the running eef node (a `chat.post` submission, so the
+coordinator stamps the authenticated sender), and `eefn network chat-history`
+reads this PC's history. Not yet: replying from the notice itself.
 
 ## Shape
 

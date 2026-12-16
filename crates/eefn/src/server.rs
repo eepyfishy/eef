@@ -80,9 +80,6 @@ pub enum NodeEvent {
     Submission(Value),
     Down(String),
     GrantAccepted(Value),
-    /// A chat post from an eef node: `{"node_id", "post"}`, the node id
-    /// taken from the authenticated session (crate::chat).
-    Chat(Value),
 }
 
 #[derive(Clone)]
@@ -2175,18 +2172,6 @@ impl NodeServer {
                         .is_some_and(|c| c.session_id == session_id && c.credential_transport);
                     message["credential_transport"] = json!(credential_transport);
                     let _ = self.inner.events.send(NodeEvent::Submission(message));
-                }
-                Some("chat") => {
-                    require_node_id(&message, authenticated_id)?;
-                    if !registered {
-                        bail!("register before chatting")
-                    }
-                    let post: crate::chat::Post = serde_json::from_value(message["post"].clone())
-                        .context("invalid chat post")?;
-                    post.validate()?;
-                    let _ = self.inner.events.send(NodeEvent::Chat(
-                        json!({"node_id": authenticated_id, "post": post}),
-                    ));
                 }
                 Some("grant_lease_probe") => {
                     if !registered {

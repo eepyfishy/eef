@@ -184,6 +184,8 @@ pub enum NetworkCommand {
     Diagnose,
     Set { changes: NetworkChanges },
     Peers { query: PeerQuery },
+    /// Node chat through the coordinator (crate::chat); needs eef.chat.
+    Chat { post: crate::chat::Post },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

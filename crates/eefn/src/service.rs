@@ -673,6 +673,12 @@ impl NodeService {
         ) {
             bail!("peer inspection requires the running node's eef connection")
         }
+        if matches!(
+            request.command,
+            crate::network::NetworkCommand::Chat { .. }
+        ) {
+            bail!("chat needs the running eef node's connection")
+        }
         let _guard = self.config_lock.lock().expect("config lock");
         let mut config = self.read_config()?;
         if config["node_id"].as_str() != Some(self.node_id.as_str()) {
@@ -941,6 +947,19 @@ impl NodeService {
                 .submissions
                 .request("network.peers", serde_json::to_value(query)?)
                 .await;
+        }
+        if let crate::network::NetworkCommand::Chat { post } = &request.command {
+            if !crate::chat::enabled(&self.config_path) {
+                bail!("chat is off on this PC; the owner can run eefn modules enable eef.chat")
+            }
+            post.validate()?;
+            let message: crate::chat::Message = serde_json::from_value(
+                self.submissions
+                    .request("chat.post", serde_json::to_value(post)?)
+                    .await?,
+            )?;
+            crate::chat::History::open(&self.config_path)?.add(&message)?;
+            return Ok(json!({"schema_version":1,"success":true,"message":message}));
         }
         self.network_command(request)
     }

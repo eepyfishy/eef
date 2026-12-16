@@ -2070,6 +2070,18 @@ async fn execute_restart(args: &Args, wait_seconds: u64) -> Result<serde_json::V
 #[derive(Debug, Subcommand)]
 enum NetworkAction {
     Show,
+    /// Send a chat message to the people at the other PCs (needs eef.chat).
+    Chat {
+        text: String,
+        /// Only to this eef node.
+        #[arg(long)]
+        to: Option<String>,
+    },
+    /// Show this PC's chat history.
+    ChatHistory {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
     /// Export a minimal connection report; does not upload anything.
     Diagnose,
     /// Inspect only peers disclosed by eef's owner; does not authorize access.
@@ -3695,8 +3707,24 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     let Commands::Network { command } = command else {
         unreachable!()
     };
+    if let NetworkAction::ChatHistory { limit } = command {
+        let messages = eefn::chat::History::open(&args.config)?.list()?;
+        let skip = messages.len().saturating_sub(*limit);
+        return Ok(serde_json::json!({"schema_version":1,
+            "enabled":eefn::chat::enabled(&args.config),
+            "messages":messages[skip..]}));
+    }
     let command = match command {
         NetworkAction::Show => NetworkCommand::Show,
+        NetworkAction::ChatHistory { .. } => unreachable!(),
+        NetworkAction::Chat { text, to } => {
+            let post = eefn::chat::Post {
+                text: text.clone(),
+                to: to.clone(),
+            };
+            post.validate()?;
+            NetworkCommand::Chat { post }
+        }
         NetworkAction::Diagnose => NetworkCommand::Diagnose,
         NetworkAction::Peers { node, after, limit } => {
             let query = eefn::network::PeerQuery {
