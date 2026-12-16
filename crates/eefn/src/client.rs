@@ -1900,7 +1900,15 @@ mod tests {
         .unwrap_err();
         assert!(format!("{error:#}").contains("fenced"), "{error:#}");
         assert_eq!(main.coordinator_epoch_seen(), 1);
-        assert!(main.connected_nodes().await.is_empty());
+        // Refused before registering; the session closes as the socket does.
+        assert!(main.registered_nodes().await.is_empty());
+        timeout(Duration::from_secs(5), async {
+            while !main.connected_nodes().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
         main.stop().await;
     }
 
