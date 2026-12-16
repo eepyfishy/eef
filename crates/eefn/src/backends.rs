@@ -72,6 +72,10 @@ pub struct Detector {
     pub llama_binary: Option<PathBuf>,
     pub gguf_models: u32,
     pub ollama_url: String,
+    /// Ask Ollama's API; off when the owner chose llama.cpp explicitly, so
+    /// an unrelated provider is never queried (only its program is looked
+    /// for).
+    pub probe_ollama: bool,
     last: Option<(Instant, Backends)>,
     llama_version: Option<(PathBuf, Option<String>)>,
 }
@@ -88,6 +92,7 @@ impl Detector {
             llama_binary,
             gguf_models,
             ollama_url,
+            probe_ollama: true,
             last: None,
             llama_version: None,
         }
@@ -121,7 +126,14 @@ impl Detector {
                 version,
                 models: self.gguf_models,
             },
-            ollama: ollama(http, &self.ollama_url).await,
+            ollama: if self.probe_ollama {
+                ollama(http, &self.ollama_url).await
+            } else {
+                Ollama {
+                    installed: ollama_program_found(),
+                    ..Ollama::default()
+                }
+            },
         };
         self.last = Some((Instant::now(), report.clone()));
         report
@@ -145,33 +157,18 @@ async fn llama_version(binary: &std::path::Path) -> Option<String> {
         .or_else(|| parse_llama_version(&String::from_utf8_lossy(&output.stdout)))
 }
 
+/// Only the model list eefn already reads at startup (`/api/tags`): running
+/// when it answers. The version is left out rather than adding a request.
 async fn ollama(http: &reqwest::Client, base: &str) -> Ollama {
-    let get = |path: &str| {
-        http.get(format!("{base}{path}"))
-            .timeout(Duration::from_secs(2))
-            .send()
-    };
-    let version = match get("/api/version").await {
-        Ok(response) if response.status().is_success() => {
-            crate::model_manager::bounded_json(response).await.ok()
-        }
-        _ => None,
-    };
-    let running = version.is_some();
-    let models = if running {
-        crate::client::installed_ollama_models(http, base)
-            .await
-            .ok()
-            .map(|models| models.len().min(u32::MAX as usize) as u32)
-    } else {
-        None
-    };
+    let models = crate::client::installed_ollama_models(http, base)
+        .await
+        .ok()
+        .map(|models| models.len().min(u32::MAX as usize) as u32);
+    let running = models.is_some();
     Ollama {
         installed: running || ollama_program_found(),
         running,
-        version: version
-            .and_then(|v| v["version"].as_str().map(str::to_owned))
-            .filter(|v| v.len() <= 64),
+        version: None,
         models,
     }
 }

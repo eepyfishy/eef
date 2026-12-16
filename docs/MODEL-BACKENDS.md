@@ -24,15 +24,18 @@ and only reads: nothing is installed, started or downloaded.
 ```json
 {"schema_version": 1, "active": "llamacpp",
  "llamacpp": {"installed": true, "version": "b4567", "models": 2},
- "ollama": {"installed": true, "running": false}}
+ "ollama": {"installed": true, "running": true, "models": 3}}
 ```
 
 - `llamacpp.installed`: llama-server is where the eef node looks for it;
   `version` is from `llama-server --version`; `models` counts the configured
   GGUF slots.
 - `ollama.installed`: the Ollama program is on PATH or in its usual install
-  folder, or its API answers. `running`: `/api/version` answered within 2
-  seconds, with its `version` and the number of installed `models`.
+  folder, or its API answers. `running`: its model list (`/api/tags`, the
+  same request eefn makes at startup) answered within 2 seconds, with the
+  number of installed `models`. With `models.provider` set to `llamacpp`
+  Ollama's API is never asked; only its program is looked for. Its version
+  is not reported yet.
 - `active`: the backend in use, or none when there is nothing to run.
 
 The coordinator drops a malformed report and shows the rest in

@@ -147,6 +147,8 @@ pub struct NodeClientConfig {
     pub llama_binary: Option<PathBuf>,
     #[serde(default)]
     pub gguf_models: u32,
+    #[serde(default)]
+    pub probe_ollama: bool,
 }
 
 fn default_heartbeat() -> f64 {
@@ -722,13 +724,25 @@ impl NodeClient {
             self.config.local_activity.clone(),
         )));
         let gpu_sensors = Arc::new(std::sync::Mutex::new(crate::gpu_sensors::Sampler::default()));
-        let mut backends = crate::backends::Detector::new(
+        // Backends are checked beside the heartbeat, never in its way: a slow
+        // Ollama or llama-server only delays its own report.
+        let backends = Arc::new(std::sync::Mutex::new(None));
+        let mut detector = crate::backends::Detector::new(
             self.config.active_backend.clone(),
             self.config.llama_binary.clone(),
             self.config.gguf_models,
             self.config.ollama_url.clone(),
         );
-        let backend_http = reqwest::Client::new();
+        detector.probe_ollama = self.config.probe_ollama;
+        let latest_backends = backends.clone();
+        let _backend_checks = AbortTask(tokio::spawn(async move {
+            let http = reqwest::Client::new();
+            loop {
+                let report = detector.sample(&http, true).await;
+                *latest_backends.lock().expect("backend report") = Some(report);
+                tokio::time::sleep(crate::backends::RECHECK).await;
+            }
+        }));
         let mut heartbeat = AbortTask(tokio::spawn(async move {
             loop {
                 let started = Instant::now();
@@ -769,7 +783,9 @@ impl NodeClient {
                 {
                     message["gpus"] = json!(gpus);
                 }
-                message["backends"] = json!(backends.sample(&backend_http, false).await);
+                if let Some(report) = backends.lock().expect("backend report").clone() {
+                    message["backends"] = json!(report);
+                }
                 if write_session_frame(
                     &heartbeat_crypto,
                     &heartbeat_writer,
@@ -2240,6 +2256,7 @@ mod tests {
                 active_backend: None,
                 llama_binary: None,
                 gguf_models: 0,
+                probe_ollama: false,
             },
             engine,
         )
