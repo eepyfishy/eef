@@ -191,7 +191,9 @@ pub fn node_remote_mode(config: &Path) -> &'static str {
     };
     if value.pointer("/management/allow_remote") == Some(&Value::Bool(true)) {
         "always"
-    } else if value.pointer("/management/remote_settings").and_then(Value::as_str)
+    } else if value
+        .pointer("/management/remote_settings")
+        .and_then(Value::as_str)
         == Some("prompt")
     {
         "prompt"

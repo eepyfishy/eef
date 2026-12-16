@@ -1057,13 +1057,20 @@ fn set_remote_mode(spec: RoleSpec, mode: &'static str) {
         let body = json!({ "mode": mode });
         let timeout = Duration::from_secs(10);
         let result = match local_api::node_address(&spec.config()) {
-            Some(address) => {
-                local_api::json(address, "PUT", "/api/v1/settings/remote", Some(&body), timeout)
-            }
+            Some(address) => local_api::json(
+                address,
+                "PUT",
+                "/api/v1/settings/remote",
+                Some(&body),
+                timeout,
+            ),
             None => Err("the eef node's local API is not available yet".into()),
         };
         if let Err(error) = result {
-            notify("Could not change how other PCs' changes are handled".into(), error);
+            notify(
+                "Could not change how other PCs' changes are handled".into(),
+                error,
+            );
         }
     });
 }
