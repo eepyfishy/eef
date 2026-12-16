@@ -85,7 +85,7 @@ impl ModuleStorage {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        crate::atomic_file::write(&path, bytes)
+        Ok(crate::atomic_file::write(&path, bytes)?)
     }
 
     /// Move the whole folder aside to `module-data/.removed/<id>-<seconds>`,
