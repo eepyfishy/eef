@@ -414,7 +414,8 @@ impl RemoteNotice {
 
 const MAX_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
 
-/// An image file on this PC the renderer can draw: PNG, JPEG, GIF or BMP.
+/// An image or video file on this PC the renderer can draw: PNG, JPEG, GIF
+/// or BMP, or an MP4, M4V, MOV, WMV or AVI video (shown muted, up to 15 s).
 fn media_file(path: &Path) -> Result<PathBuf> {
     let path = std::path::absolute(path)?;
     let extension = path
@@ -422,13 +423,16 @@ fn media_file(path: &Path) -> Result<PathBuf> {
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp") {
-        bail!("media must be a PNG, JPEG, GIF or BMP image (video needs the media module)")
+    if !matches!(
+        extension.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "mp4" | "m4v" | "mov" | "wmv" | "avi"
+    ) {
+        bail!("media must be a PNG, JPEG, GIF or BMP image or an MP4, M4V, MOV, WMV or AVI video")
     }
     let metadata = std::fs::metadata(&path)
         .with_context(|| format!("{} is not a file on this PC", path.display()))?;
     if !metadata.is_file() || metadata.len() > MAX_MEDIA_BYTES {
-        bail!("media must be an image file of at most 32 MiB")
+        bail!("media must be a file of at most 32 MiB")
     }
     Ok(path)
 }
@@ -1275,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_owner_here_attaches_media_and_only_images() {
+    fn only_the_owner_here_attaches_media_and_only_images_or_videos() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.json");
         let image = dir.path().join("photo.png");
@@ -1294,7 +1298,10 @@ mod tests {
         assert!(execute(&config, &with(&image), "coordinator", Origin::Local).is_err());
         let video = dir.path().join("clip.mp4");
         std::fs::write(&video, b"mp4").unwrap();
-        assert!(execute(&config, &with(&video), "local", Origin::Local).is_err());
+        assert!(execute(&config, &with(&video), "local", Origin::Local).is_ok());
+        let other = dir.path().join("clip.webm");
+        std::fs::write(&other, b"webm").unwrap();
+        assert!(execute(&config, &with(&other), "local", Origin::Local).is_err());
         assert!(
             execute(
                 &config,

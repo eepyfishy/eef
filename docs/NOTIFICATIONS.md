@@ -251,13 +251,17 @@ the implementation; the real one belongs in the eef tray app.
   graph for it: it runs once and waits while the person at that PC is busy,
   like any part. `eef graphs show --graph notice-...` follows it.
 - **Media**: `eefn notify send --media <file>` (or `media` in the local
-  API) attaches a PNG, JPEG, GIF or BMP image of at most 32 MiB on this PC.
+  API) attaches a PNG, JPEG, GIF or BMP image, or an MP4, M4V, MOV, WMV or
+  AVI video, of at most 32 MiB on this PC.
   It is used in place, never copied, and only the owner on this PC can
   attach one; a notice from another PC cannot name a file. The overlay draws
   it above the notice's first page, scaled down to fit 40% by 35% of the
   screen, with rounded corners; an animated GIF plays at its own frame
   delays (at most 300 frames) and stays at least one loop, up to 15 s.
-  Video needs a media module and is not drawn.
+  A video is decoded by Windows' own Media Foundation (nothing is
+  downloaded): muted, its first 15 s at 8 frames a second, frames larger
+  than 4K refused; it loops like a GIF. A file Windows cannot decode shows
+  the notice without media.
 - **Default renderer**: the eef tray asks the eef node on its PC every two
   seconds and draws the overlay described above (draw-in, shrink and move up,
   text swap, subtitle paging with a page marker, undraw), with per-pixel
@@ -288,4 +292,4 @@ the implementation; the real one belongs in the eef tray app.
   including an override), notices that need no answer wait and show once it
   is free; notices asking for an answer still show.
 
-Not yet: video, and placement chosen by a granted client.
+Not yet: placement chosen by a granted client.
