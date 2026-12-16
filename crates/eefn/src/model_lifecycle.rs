@@ -43,6 +43,15 @@ pub enum LifecycleCommand {
         #[arg(long)]
         operation_id: String,
     },
+    /// Ask the shared Ollama service to unload an applied Ollama selection
+    /// now (keep_alive 0). Requests already running finish first; other
+    /// programs using the same Ollama model lose its residency too.
+    ReleaseOllama {
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        operation_id: String,
+    },
     /// Unload only when no eef-owned inference pin is active; no forced stop.
     Unload {
         #[arg(long)]
@@ -109,6 +118,10 @@ impl LifecycleRequest {
                 model,
                 operation_id,
                 ..
+            }
+            | LifecycleCommand::ReleaseOllama {
+                model,
+                operation_id,
             } => {
                 crate::model_selection::validate_id(model)?;
                 crate::automation_occurrence::uuid(operation_id)?;
@@ -342,6 +355,38 @@ impl crate::NodeService {
                 }
                 Some(operation_id.clone())
             }
+            LifecycleCommand::ReleaseOllama {
+                model,
+                operation_id,
+            } => {
+                let mut records = runtime.records.lock().unwrap();
+                if let Some(old) = records.get(operation_id) {
+                    if old.receipt.command != request.command {
+                        bail!("Model lifecycle receipt conflicts; inspect original")
+                    }
+                    reused = true;
+                } else {
+                    if records.len() >= runtime.policy.receipt_capacity {
+                        bail!("Model lifecycle receipt capacity reached; no admission")
+                    }
+                    let engine = runtime.engine.upgrade().context("Model runtime closed")?;
+                    self.inspect_grant_configuration(|config| {
+                        runtime.authorized(config, remote)?;
+                        if !matches!(config.pointer("/models/provider").and_then(Value::as_str).unwrap_or("auto"), "auto" | "ollama")
+                            || !engine.can_prepare_ollama(model) {
+                            bail!("Applied Ollama release unavailable; inspect selection")
+                        }
+                        runtime.queue.try_send(operation_id.clone())?;
+                        records.insert(operation_id.clone(), Operation {
+                            receipt: Receipt { command: request.command.clone(), phase: "queued".into(), error_code: None,
+                                shared_service_effects_possible: true, preparation: None },
+                            cancel: watch::channel(false).0, remote,
+                        });
+                        Ok(())
+                    })?;
+                }
+                Some(operation_id.clone())
+            }
             LifecycleCommand::PrepareOllama {
                 model,
                 operation_id,
@@ -559,6 +604,7 @@ impl ModelRuntime {
             let model = match &command {
                 LifecycleCommand::Load { model, .. }
                 | LifecycleCommand::Unload { model, .. }
+                | LifecycleCommand::ReleaseOllama { model, .. }
                 | LifecycleCommand::PrepareOllama { model, .. } => model,
                 _ => unreachable!(),
             };
@@ -575,6 +621,13 @@ impl ModelRuntime {
                             tokio::time::timeout(Duration::from_secs(self.policy.load_timeout_seconds),
                                 engine.prepare_ollama_checked(model,digest.as_deref(),||service.inspect_grant_configuration(|config|self.authorized(config,remote))))
                                 .await.context("Ollama preparation deadline exceeded")?.map(Some)
+                        },
+                        LifecycleCommand::ReleaseOllama{..}=>{
+                            let service=self.service.upgrade().context("model owner service closed")?;
+                            let engine=self.engine.upgrade().context("model engine closed")?;
+                            tokio::time::timeout(Duration::from_secs(self.policy.load_timeout_seconds),
+                                engine.release_ollama_checked(model,||service.inspect_grant_configuration(|config|self.authorized(config,remote))))
+                                .await.context("Ollama release deadline exceeded")?.map(|()|None)
                         },
                         LifecycleCommand::Load{..}=>{
                             let server=self.server.as_ref().context("Owned model runtime unavailable")?;
@@ -595,7 +648,10 @@ impl ModelRuntime {
                     }}=>result,
                 }
             };
-            if !matches!(command, LifecycleCommand::PrepareOllama { .. }) {
+            if !matches!(
+                command,
+                LifecycleCommand::PrepareOllama { .. } | LifecycleCommand::ReleaseOllama { .. }
+            ) {
                 if let Some(server) = &self.server {
                     server.release_control(model, &id);
                 }
@@ -619,6 +675,8 @@ impl ModelRuntime {
                     op.receipt.error_code = Some(
                         if matches!(command, LifecycleCommand::PrepareOllama { .. }) {
                             "ollama_preparation_failed"
+                        } else if matches!(command, LifecycleCommand::ReleaseOllama { .. }) {
+                            "ollama_release_failed"
                         } else {
                             "owned_model_operation_failed"
                         }
@@ -795,6 +853,7 @@ pub fn confirmed(value: &Value, request: &LifecycleRequest) -> bool {
         LifecycleCommand::Load { operation_id, .. }
         | LifecycleCommand::Unload { operation_id, .. }
         | LifecycleCommand::PrepareOllama { operation_id, .. }
+        | LifecycleCommand::ReleaseOllama { operation_id, .. }
         | LifecycleCommand::Cancel { operation_id } => Some(operation_id.as_str()),
     };
     if selected.is_some() != r.receipt.is_some() {
@@ -807,7 +866,8 @@ pub fn confirmed(value: &Value, request: &LifecycleRequest) -> bool {
             expected_runtime_id: Some(r.runtime_id.clone()),
             command: receipt.command.clone(),
         };
-        let shared = matches!(receipt.command, LifecycleCommand::PrepareOllama { .. });
+        let prepares = matches!(receipt.command, LifecycleCommand::PrepareOllama { .. });
+        let shared = prepares || matches!(receipt.command, LifecycleCommand::ReleaseOllama { .. });
         if nested.validate().is_err()
             || (if shared {
                 !r.ollama_preparation_supported
@@ -815,7 +875,7 @@ pub fn confirmed(value: &Value, request: &LifecycleRequest) -> bool {
                 !r.supported
             })
             || receipt.shared_service_effects_possible != shared
-            || receipt.preparation.is_some() != (shared && receipt.phase == "completed")
+            || receipt.preparation.is_some() != (prepares && receipt.phase == "completed")
         {
             return false;
         }
@@ -864,7 +924,8 @@ pub fn confirmed(value: &Value, request: &LifecycleRequest) -> bool {
                 }
             }
             LifecycleCommand::Load { operation_id, .. }
-            | LifecycleCommand::Unload { operation_id, .. } => {
+            | LifecycleCommand::Unload { operation_id, .. }
+            | LifecycleCommand::ReleaseOllama { operation_id, .. } => {
                 if Some(operation_id.as_str()) != selected {
                     return false;
                 }
@@ -876,6 +937,7 @@ pub fn confirmed(value: &Value, request: &LifecycleRequest) -> bool {
             LifecycleCommand::Load { .. }
                 | LifecycleCommand::Unload { .. }
                 | LifecycleCommand::PrepareOllama { .. }
+                | LifecycleCommand::ReleaseOllama { .. }
         ) && receipt.command != request.command
         {
             return false;
@@ -961,6 +1023,29 @@ mod tests {
             .bind_model_runtime(&engine, uuid::Uuid::new_v4().to_string())
             .unwrap();
         (dir, service, engine, guard)
+    }
+    #[test]
+    fn release_by_name_needs_a_runtime_a_model_and_an_operation() {
+        let mut request = LifecycleRequest {
+            schema_version: 1,
+            expected_node_id: "pc".into(),
+            expected_runtime_id: Some(uuid::Uuid::new_v4().to_string()),
+            command: LifecycleCommand::ReleaseOllama {
+                model: "gemma4:latest".into(),
+                operation_id: uuid::Uuid::new_v4().to_string(),
+            },
+        };
+        request.validate().unwrap();
+        let wire = serde_json::to_value(&request.command).unwrap();
+        assert_eq!(wire["operation"], "release_ollama");
+        request.expected_runtime_id = None;
+        assert!(request.validate().is_err());
+        request.expected_runtime_id = Some(uuid::Uuid::new_v4().to_string());
+        request.command = LifecycleCommand::ReleaseOllama {
+            model: "gemma4:latest".into(),
+            operation_id: "not-a-uuid".into(),
+        };
+        assert!(request.validate().is_err());
     }
     fn prepare_command() -> LifecycleCommand {
         LifecycleCommand::PrepareOllama {

@@ -11,7 +11,14 @@ eefn model-lifecycle show --json
 eefn model-lifecycle --runtime RUNTIME_UUID prepare-ollama --model INSTALLED_MODEL_ID --digest PROVIDER_DIGEST --operation-id OPERATION_UUID --json
 eefn model-lifecycle show --operation-id OPERATION_UUID --json
 eefn model-lifecycle --runtime RUNTIME_UUID cancel --operation-id OPERATION_UUID --json
+eefn model-lifecycle --runtime RUNTIME_UUID release-ollama --model INSTALLED_MODEL_ID --operation-id OPERATION_UUID --json
 ```
+
+`release-ollama` asks the shared Ollama service to drop the applied model from
+memory now (`keep_alive` 0, no prompt). Requests already running finish
+first, and other programs using the same Ollama model lose its residency
+too. It needs the same owner approval as preparation, cannot be cancelled,
+and its receipt reports `ollama_release_failed` when Ollama does not confirm.
 
 Use the exact model name and digest from `inventory.ollama_models` and generate
 one UUID for each distinct preparation intent. `--digest` may be left out: the

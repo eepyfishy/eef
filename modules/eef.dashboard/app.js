@@ -1243,17 +1243,18 @@ function jobsPage() {
   return page;
 }
 
-// Load a model ahead of its first use: the eef node prepares the one Ollama
-// model installed under that name (it reads the digest itself). Only where
-// that PC allows remote management; Ollama unloads it after its keep-alive.
+// Load a model ahead of its first use, or unload it now: the eef node
+// prepares the one Ollama model installed under that name (it reads the
+// digest itself), or asks Ollama to drop it. Only where that PC allows
+// remote management.
 const loading = new Map();
 function loadButton(nodeId, m) {
   const key = `${nodeId}/${m.id}`;
   const phase = loading.get(key);
   if (m.backend !== 'ollama') return element('span', 'dim', m.status === 'loaded' ? 'loaded' : 'on first use');
-  if (m.status === 'loaded' && !phase) return element('span', 'status running', 'loaded');
   if (phase) return element('span', `status ${phase === 'failed' ? 'failed' : ''}`, phase.replaceAll('_', ' '));
-  const b = element('button', 'chip', 'load');
+  const unload = m.status === 'loaded';
+  const b = element('button', 'chip', unload ? 'unload' : 'load');
   b.type = 'button';
   b.addEventListener('click', async () => {
     loading.set(key, 'asking');
@@ -1264,7 +1265,7 @@ function loadButton(nodeId, m) {
       const runtime = (shown.data ?? shown).runtime_id;
       if (!runtime) throw new Error('That PC has no model runtime to load into.');
       const id = crypto.randomUUID();
-      await ask({expected_runtime_id: runtime, command: {operation: 'prepare_ollama', model: m.id, operation_id: id}});
+      await ask({expected_runtime_id: runtime, command: {operation: unload ? 'release_ollama' : 'prepare_ollama', model: m.id, operation_id: id}});
       loading.set(key, 'queued');
       for (let i = 0; i < 240; i += 1) {
         await new Promise(r => setTimeout(r, 1000));
@@ -1274,7 +1275,7 @@ function loadButton(nodeId, m) {
         if (builtPage === 'models') render(true);
         if (['completed', 'failed', 'cancelled', 'interrupted'].includes(now)) break;
       }
-      toast(loading.get(key) === 'completed' ? `${m.id} is loaded on ${deviceOf(nodeId)?.name ?? 'that PC'}.` : `Loading ${m.id}: ${loading.get(key)}.`,
+      toast(loading.get(key) === 'completed' ? `${m.id} is ${unload ? 'unloaded from' : 'loaded on'} ${deviceOf(nodeId)?.name ?? 'that PC'}.` : `${unload ? 'Unloading' : 'Loading'} ${m.id}: ${loading.get(key)}.`,
         loading.get(key) === 'completed' ? '' : 'bad');
     } catch (error) {
       loading.set(key, 'failed');
@@ -1313,7 +1314,7 @@ function modelsPage() {
     line('one prompt', element('code', 'try', 'eef models run gemma4:latest "hello"')),
     line('time limit', 'up to 10 minutes with --timeout, loading included; each PC may set less'),
     line('live answer', 'the text is shown as it is written (next test build)'),
-    line('load / unload', 'load an Ollama model ahead of use with its button (the PC must allow remote management); Ollama unloads it after its keep-alive'),
+    line('load / unload', 'load an Ollama model ahead of use, or unload it now, with its button (the PC must allow remote management)'),
     line('chat', 'lives in eve, built on this same API'),
   ]));
   return page;

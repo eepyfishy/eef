@@ -1974,6 +1974,36 @@ impl NodeEngine {
             .any(|model| self.can_prepare_ollama(model))
     }
 
+    /// Ask Ollama to drop an applied model from memory now (keep_alive 0, no
+    /// prompt). Ollama lets requests already running finish first. Nothing
+    /// from user or model input is sent.
+    pub(crate) async fn release_ollama_checked(
+        &self,
+        model: &str,
+        authorized: impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        if !self.can_prepare_ollama(model) {
+            bail!("Applied Ollama release selection unavailable")
+        }
+        authorized()?;
+        let response = self
+            .http
+            .post(format!("{}/api/generate", self.ollama_url))
+            .json(&json!({"model": model, "keep_alive": 0, "stream": false}))
+            .send()
+            .await?
+            .error_for_status()?;
+        let result = crate::model_manager::bounded_json(response).await?;
+        if result.get("error").is_some_and(|v| !v.is_null())
+            || result["done"] != true
+            || result["response"].as_str().is_some_and(|text| !text.is_empty())
+        {
+            bail!("Ollama did not confirm the release")
+        }
+        authorized()?;
+        Ok(())
+    }
+
     /// Empty-message preload only. Provider reports do not establish exclusive
     /// ownership, a memory quota, future residency or successful interpretation.
     pub(crate) async fn prepare_ollama_checked(
