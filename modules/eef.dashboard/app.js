@@ -85,6 +85,9 @@ function coordinatorCard(status, link, now) {
   if (c.state === 'active') badges.push(['active', 'ok']);
   else if (c.state === 'waiting_for_node') badges.push(['waiting for an eef node', 'warn']);
   else if (c.state) badges.push([String(c.state).replaceAll('_', ' '), 'warn']);
+  // Backup coordinator: an eef node holds a higher epoch, so another
+  // coordinator took over and eef nodes that know it refuse this one.
+  if (Number.isFinite(c.epoch) && c.epoch_seen > c.epoch) badges.push(['taken over by another coordinator', 'off']);
   const standby = (status?.world?.devices ?? [])
     .filter(d => d?.network?.coordinator?.state === 'standby')
     .map(d => `${d.name || d.node_id} (${d.connected ? 'connected' : 'offline'})`);
@@ -98,6 +101,7 @@ function coordinatorCard(status, link, now) {
     ['Running for', Number.isFinite(uptime) ? ago(now - uptime * 1000, now)?.replace(' ago', '') ?? 'not reported' : 'not reported'],
     ['Last answer', ago(link.last_ok_ms, now) ?? 'none yet'],
     ['Standby coordinator', standby.length ? standby.join(', ') : 'none'],
+    ['Epoch', Number.isFinite(c.epoch) ? `${c.epoch}${c.epoch_seen > c.epoch ? ` (eef nodes hold ${c.epoch_seen})` : ''}` : 'not reported'],
   ];
   if (!reachable && link.failures > 0) {
     rows.splice(6, 0, ['Unreachable', `${link.failures} tr${link.failures === 1 ? 'y' : 'ies'} since ${ago(link.since_ms, now) ?? 'just now'}`]);

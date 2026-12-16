@@ -2009,6 +2009,8 @@ impl Runtime {
                 "state": if connected_nodes > 0 { "active" } else { "waiting_for_node" },
                 "connected_nodes": connected_nodes,
                 "pc": eefn::setup::hostname(),
+                "epoch": self.node_server.coordinator_epoch().map(|(_, epoch)| epoch),
+                "epoch_seen": self.node_server.coordinator_epoch_seen(),
             },
         })
     }
