@@ -49,13 +49,30 @@ Windows CI downloads the pinned llama.cpp CPU build and a 1 MiB GGUF
 the GGUF header, checks the backend report, starts llama-server with it and
 asks for a short completion.
 
+## Graphics-card builds
+
+The bundled llama-server is the CPU build. Graphics-card builds are optional
+modules, never downloaded on their own:
+
+- `eef.llamacpp-cuda` (NVIDIA, driver supporting CUDA 12.4 or newer), which
+  needs `eef.cuda-runtime` (the CUDA libraries, about 390 MB);
+- `eef.llamacpp-vulkan` (most AMD, Intel and older NVIDIA cards).
+
+`eefn modules suggest-llama` reads this PC's graphics card and names the
+build that suits it; `eefn modules get <id>` downloads and installs one from
+an added module index, on that PC only. At the next start the eef node uses
+the first installed and enabled build: CUDA, then Vulkan, then the bundled
+CPU build. A llama-server named in the config always wins. Disabling the
+module goes back to the CPU build.
+
+The archives come from pinned upstream llama.cpp release files (SHA-256
+checked and scanned), repacked with a `module.json` by the dispatch-only
+`llama.cpp modules` workflow (tools/build-llamacpp-modules.ps1), which also
+writes their index entries. Publishing them in an index is the owner's
+decision.
+
 ## Not yet
 
-- Releasing `eef.llamacpp` archives (pinned in module-pins.json) in builds
-  that match the PC: CUDA where the driver allows, else Vulkan, else CPU.
-  The module itself is known today: an eef node without a bundled
-  llama-server uses the one in an enabled `eef.llamacpp` module. Ollama
-  needs no module; it is used only where it is already installed.
 - Reading name, size, quantization, context length and VRAM from GGUF
   headers in a models folder, instead of listing slots by hand.
 - One backend interface for load/unload: today the load and unload buttons

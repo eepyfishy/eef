@@ -1,0 +1,39 @@
+name: llama.cpp modules
+
+# Dispatch-only: repack pinned upstream llama.cpp graphics-card builds as eef
+# modules (CI artifact only; never published).
+on:
+  workflow_dispatch:
+    inputs:
+      min_engine:
+        description: 'The oldest eef version the modules work with, such as 0.5.0-alpha.6'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  modules:
+    name: llama.cpp modules
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build the module archives
+        shell: powershell
+        env:
+          MIN_ENGINE: ${{ inputs.min_engine }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:MIN_ENGINE -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { throw 'min_engine is not a version' }
+          & ./tools/build-llamacpp-modules.ps1 -MinEngine $env:MIN_ENGINE
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: llamacpp-modules-${{ github.sha }}
+          path: release/llamacpp-modules/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

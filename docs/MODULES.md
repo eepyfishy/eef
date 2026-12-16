@@ -2,7 +2,8 @@
 
 A module is an optional part of an eef node: the Python runtime (`eef.python`),
 media (`eef.media`), input control (`eef.input`) and the llama.cpp server
-(`eef.llamacpp`) today. eefn keeps what is
+(`eef.llamacpp`, with the graphics-card builds `eef.llamacpp-cuda`,
+`eef.cuda-runtime` and `eef.llamacpp-vulkan`) today. eefn keeps what is
 installed and enabled in `modules.json` beside its config; it never changes
 `config.json` or any permission.
 
@@ -57,7 +58,9 @@ bundled with it.
 
 llama.cpp is the default model backend and Ollama is optional; see
 MODEL-BACKENDS.md. An eef node without a bundled llama-server uses the one in
-an enabled `eef.llamacpp` module (`modules/eef.llamacpp/<version>/`).
+an enabled `eef.llamacpp` module (`modules/eef.llamacpp/<version>/`). An
+installed graphics-card build is used in place of the bundled CPU one;
+`eefn modules suggest-llama` names the one that suits the PC.
 
 ## The modules page in the dashboard
 

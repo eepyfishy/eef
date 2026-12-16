@@ -4863,12 +4863,22 @@ async fn run_node(
                 &default_llama_binary(),
             )
         });
-    // Without a bundled llama-server, an enabled eef.llamacpp module's.
-    let llama_binary = if llama_binary.is_file() {
-        llama_binary
-    } else {
-        eefn::modules::installed_llama_server(&args.config).unwrap_or(llama_binary)
-    };
+    // A graphics-card llama.cpp module the person installed wins over the
+    // bundled CPU build; without a bundled one, the eef.llamacpp module's.
+    // A llama-server named in the config always wins.
+    let named = file
+        .models
+        .as_ref()
+        .and_then(|models| models.llamacpp.as_ref())
+        .is_some_and(|config| config.binary != default_llama_binary());
+    let (llama_binary, llama_libraries) =
+        match eefn::modules::installed_llama_server(&args.config) {
+            Some(module) if !named && (module.is_gpu() || !llama_binary.is_file()) => {
+                info!(module = module.module, "llama-server from a module");
+                (module.binary, module.library_dirs)
+            }
+            _ => (llama_binary, Vec::new()),
+        };
     let gguf_models = file
         .models
         .as_ref()
@@ -4879,8 +4889,9 @@ async fn run_node(
             .as_ref()
             .and_then(|models| models.llamacpp.as_ref())
             .map(|config| {
-                ModelServer::new(
+                ModelServer::with_libraries(
                     llama_binary.clone(),
+                    llama_libraries.clone(),
                     config
                         .slots
                         .iter()
