@@ -4728,6 +4728,12 @@ async fn run_node(
                 &default_llama_binary(),
             )
         });
+    // Without a bundled llama-server, an enabled eef.llamacpp module's.
+    let llama_binary = if llama_binary.is_file() {
+        llama_binary
+    } else {
+        eefn::modules::installed_llama_server(&args.config).unwrap_or(llama_binary)
+    };
     let gguf_models = file
         .models
         .as_ref()
@@ -4739,11 +4745,7 @@ async fn run_node(
             .and_then(|models| models.llamacpp.as_ref())
             .map(|config| {
                 ModelServer::new(
-                    component_layout.model_binary(
-                        &args.config,
-                        &config.binary,
-                        &default_llama_binary(),
-                    ),
+                    llama_binary.clone(),
                     config
                         .slots
                         .iter()

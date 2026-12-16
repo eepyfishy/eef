@@ -350,6 +350,14 @@ pub fn catalogue() -> BTreeMap<String, Manifest> {
             ],
         ),
         entry(
+            "eef.llamacpp",
+            Kind::Runtime,
+            "llama.cpp server for GGUF models, the default model backend",
+            &[],
+            &[],
+            &[],
+        ),
+        entry(
             "eef.input",
             Kind::Capabilities,
             "Keyboard and mouse control",
@@ -466,6 +474,25 @@ pub fn installed_python(config: &Path) -> Option<PathBuf> {
             .join("python")
     });
     let executable = python_in(&root);
+    executable.is_file().then_some(executable)
+}
+
+/// llama-server from an installed, enabled eef.llamacpp module, if its
+/// files are in place: `modules/eef.llamacpp/<version>/llama-server.exe`
+/// (or `llama-server` elsewhere). Used when no bundled one is configured.
+pub fn installed_llama_server(config: &Path) -> Option<PathBuf> {
+    let state = State::load(&State::path_for(config)).ok()?;
+    let module = state.modules.get("eef.llamacpp").filter(|m| m.enabled)?;
+    let root = module.location.clone().unwrap_or_else(|| {
+        files_dir(config)
+            .join("eef.llamacpp")
+            .join(&module.version)
+    });
+    let executable = root.join(if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    });
     executable.is_file().then_some(executable)
 }
 
@@ -886,6 +913,36 @@ mod tests {
         .unwrap();
         assert_eq!(keep_earlier_python(&config, &roots).unwrap(), None);
         assert_eq!(installed_python(&config), None);
+    }
+
+    #[test]
+    fn llama_server_comes_from_an_enabled_llamacpp_module() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        assert_eq!(installed_llama_server(&config), None);
+        let root = files_dir(&config).join("eef.llamacpp").join("b10621");
+        std::fs::create_dir_all(&root).unwrap();
+        let server = root.join(if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        });
+        std::fs::write(&server, b"fixture").unwrap();
+        let mut state = State::default();
+        state.modules.insert(
+            "eef.llamacpp".into(),
+            Installed {
+                version: "b10621".into(),
+                kind: Kind::Runtime,
+                enabled: true,
+                location: None,
+            },
+        );
+        state.save(&State::path_for(&config)).unwrap();
+        assert_eq!(installed_llama_server(&config), Some(server));
+        state.modules.get_mut("eef.llamacpp").unwrap().enabled = false;
+        state.save(&State::path_for(&config)).unwrap();
+        assert_eq!(installed_llama_server(&config), None);
     }
 
     #[test]

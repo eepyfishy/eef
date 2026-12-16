@@ -48,10 +48,11 @@ asks for a short completion.
 
 ## Not yet
 
-- Shipping llama.cpp as an opt-in module (`eef.llamacpp`) with a pinned
-  llama-server release whose build matches the PC (CUDA where the driver
-  allows, else Vulkan, else CPU), and Ollama as `eef.ollama`. Today
-  llama-server is bundled with the eef node.
+- Releasing `eef.llamacpp` archives (pinned in module-pins.json) in builds
+  that match the PC: CUDA where the driver allows, else Vulkan, else CPU.
+  The module itself is known today: an eef node without a bundled
+  llama-server uses the one in an enabled `eef.llamacpp` module. Ollama
+  needs no module; it is used only where it is already installed.
 - Reading name, size, quantization, context length and VRAM from GGUF
   headers in a models folder, instead of listing slots by hand.
 - One backend interface for load/unload: today the load and unload buttons

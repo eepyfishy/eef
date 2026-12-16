@@ -395,6 +395,7 @@ const CATALOGUE = [
   {id: 'eef.media', name: 'Media', kind: 'capabilities', description: 'Camera, microphone, screen capture, audio output and speech', requires: ['eef.python'],
     capabilities: ['audio.capture', 'audio.play', 'camera.capture', 'screen.capture', 'tts.speak'],
     permissions: ['media.audio_output', 'media.camera', 'media.microphone', 'media.screen_capture', 'media.tts'], platforms: ['windows']},
+  {id: 'eef.llamacpp', name: 'llama.cpp', kind: 'runtime', description: 'llama.cpp server for GGUF models, the default model backend', requires: [], capabilities: [], permissions: [], platforms: ['windows'], backend: 'llamacpp'},
   {id: 'eef.input', name: 'Input control', kind: 'capabilities', description: 'Keyboard and mouse control', requires: ['eef.python'],
     capabilities: ['input.control', 'keyboard'], permissions: ['media.input_control'], platforms: ['windows']},
 ];
@@ -404,7 +405,7 @@ function modulesOn(devices, catalogue = CATALOGUE) {
   const on = Object.fromEntries(catalogue.map(m => [m.id, []]));
   for (const d of devices ?? []) {
     const caps = new Set(d.capabilities ?? []);
-    for (const m of catalogue) if (m.capabilities.some(c => caps.has(c))) on[m.id].push(d.node_id);
+    for (const m of catalogue) if (m.capabilities.some(c => caps.has(c)) || (m.backend && d.telemetry?.backends?.[m.backend]?.installed)) on[m.id].push(d.node_id);
   }
   for (const m of catalogue) if (on[m.id].length) for (const r of m.requires) for (const n of on[m.id]) if (!on[r]?.includes(n)) on[r]?.push(n);
   return on;

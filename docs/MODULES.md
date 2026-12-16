@@ -1,7 +1,8 @@
 # Modules on an eef node
 
 A module is an optional part of an eef node: the Python runtime (`eef.python`),
-media (`eef.media`) and input control (`eef.input`) today. eefn keeps what is
+media (`eef.media`), input control (`eef.input`) and the llama.cpp server
+(`eef.llamacpp`) today. eefn keeps what is
 installed and enabled in `modules.json` beside its config; it never changes
 `config.json` or any permission.
 
@@ -55,7 +56,8 @@ bundled with it.
 ## Model backends
 
 llama.cpp is the default model backend and Ollama is optional; see
-MODEL-BACKENDS.md. Making each one a module of its own is planned there.
+MODEL-BACKENDS.md. An eef node without a bundled llama-server uses the one in
+an enabled `eef.llamacpp` module (`modules/eef.llamacpp/<version>/`).
 
 ## The modules page in the dashboard
 

@@ -130,7 +130,7 @@ assert.deepEqual(gh.g.gpu, [[5, 8]]);
 assert.deepEqual(gh.g.temp, [[5, 73]]);
 // Modules: what runs where, and a plan from a queue.
 const on = modulesOn([{node_id: 'a', capabilities: ['tts.speak']}, {node_id: 'b', capabilities: ['system.info']}]);
-assert.deepEqual(on, {'eef.python': ['a'], 'eef.media': ['a'], 'eef.input': []});
+assert.deepEqual(on, {'eef.python': ['a'], 'eef.media': ['a'], 'eef.llamacpp': [], 'eef.input': []});
 const plan = modulePlan([{id: 'eef.input', node: 'b', action: 'enable'}], on);
 assert.deepEqual(plan.steps.map(s => s.command), ['eefn modules enable eef.python', 'eefn modules enable eef.input']);
 assert.equal(plan.steps[0].why, 'needed by eef.input');
@@ -139,7 +139,8 @@ const off = modulePlan([{id: 'eef.python', node: 'a', action: 'disable'}], on);
 assert.deepEqual(off.steps.map(s => `${s.action} ${s.id}`), ['disable eef.media', 'disable eef.python'], 'dependents go first');
 assert.deepEqual(modulePlan([{id: 'eef.media', node: 'a', action: 'enable'}], on).steps, [], 'already running');
 assert.deepEqual(modulePlan([{id: 'x.y', node: 'a', action: 'enable'}], on).notes, ['x.y is not a known module']);
-assert.equal(CATALOGUE.length, 3);
+assert.equal(CATALOGUE.length, 4);
+assert.deepEqual(modulesOn([{node_id: 'g', telemetry: {backends: {llamacpp: {installed: true}}}}])['eef.llamacpp'], ['g'], 'llama.cpp shows where it is installed');
 assert.equal(eventLine({topic: 'node.state_reconciled', timestamp_ms: 7, data: {}}, {}), null);
 assert.equal(eventLine({topic: 'runtime.started', data: {}}, {}), null, 'no time, no line');
 assert.deepEqual(graphChanges([{graph_id: 'a', status: 'running'}], [{graph_id: 'a', status: 'succeeded', updated_ms: 9}, {graph_id: 'b', status: 'proposed', updated_ms: 8}], 1),
