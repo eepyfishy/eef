@@ -26,7 +26,6 @@
     "enrollment_prepare": "first-run setup",
     "enrollment_restart": "first-run setup restart",
     "logs": "read the coordinator log",
-    "node_busy": "set or clear another PC's busy override",
     "node_status": "this PC's eef node status from the coordinator",
     "rules_list": "list rules",
     "rules_create": "add a rule",

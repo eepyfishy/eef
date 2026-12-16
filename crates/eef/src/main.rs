@@ -339,6 +339,14 @@ enum NodeCommand {
         #[command(subcommand)]
         command: eefn::notifications::SettingsAction,
     },
+    /// Show another PC's use against its busy limits, or set or clear its busy
+    /// override; changes apply only where that PC allows remote settings.
+    Busy {
+        #[arg(long)]
+        node: String,
+        #[command(subcommand)]
+        command: eefn::local_activity::Command,
+    },
     /// Inspect or set a node's workload policy; never start capture or work.
     WorkloadPolicy {
         #[arg(long)]
@@ -3818,6 +3826,24 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         Command::Node {
             command: NodeCommand::Camera { node, command },
         } => return remote_camera_cli(&client, &base, node, command).await,
+        Command::Node {
+            command: NodeCommand::Busy { node, command },
+        } => {
+            eefn::network::validate_remote_node_id(node)?;
+            let body = json!({"schema_version":1,"node_id":node,"command":command});
+            let url = format!("{base}/api/commands/node/busy");
+            let client = client.clone();
+            return Box::pin(async move {
+                let response = client
+                    .post(url)
+                    .timeout(std::time::Duration::from_secs(10))
+                    .json(&body)
+                    .send()
+                    .await?;
+                command_response(response).await
+            })
+            .await;
+        }
         Command::Node {
             command: NodeCommand::NotificationSettings { node, command },
         } => {
