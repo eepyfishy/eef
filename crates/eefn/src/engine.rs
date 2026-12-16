@@ -1996,7 +1996,9 @@ impl NodeEngine {
         let result = crate::model_manager::bounded_json(response).await?;
         if result.get("error").is_some_and(|v| !v.is_null())
             || result["done"] != true
-            || result["response"].as_str().is_some_and(|text| !text.is_empty())
+            || result["response"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty())
         {
             bail!("Ollama did not confirm the release")
         }

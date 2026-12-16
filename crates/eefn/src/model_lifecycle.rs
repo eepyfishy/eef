@@ -372,16 +372,31 @@ impl crate::NodeService {
                     let engine = runtime.engine.upgrade().context("Model runtime closed")?;
                     self.inspect_grant_configuration(|config| {
                         runtime.authorized(config, remote)?;
-                        if !matches!(config.pointer("/models/provider").and_then(Value::as_str).unwrap_or("auto"), "auto" | "ollama")
-                            || !engine.can_prepare_ollama(model) {
+                        if !matches!(
+                            config
+                                .pointer("/models/provider")
+                                .and_then(Value::as_str)
+                                .unwrap_or("auto"),
+                            "auto" | "ollama"
+                        ) || !engine.can_prepare_ollama(model)
+                        {
                             bail!("Applied Ollama release unavailable; inspect selection")
                         }
                         runtime.queue.try_send(operation_id.clone())?;
-                        records.insert(operation_id.clone(), Operation {
-                            receipt: Receipt { command: request.command.clone(), phase: "queued".into(), error_code: None,
-                                shared_service_effects_possible: true, preparation: None },
-                            cancel: watch::channel(false).0, remote,
-                        });
+                        records.insert(
+                            operation_id.clone(),
+                            Operation {
+                                receipt: Receipt {
+                                    command: request.command.clone(),
+                                    phase: "queued".into(),
+                                    error_code: None,
+                                    shared_service_effects_possible: true,
+                                    preparation: None,
+                                },
+                                cancel: watch::channel(false).0,
+                                remote,
+                            },
+                        );
                         Ok(())
                     })?;
                 }
