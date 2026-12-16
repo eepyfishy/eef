@@ -19,6 +19,9 @@ eefn discover [--wait-ms 1500]
 
 sends one broadcast on the local network and lists the coordinators that
 answered: their id, PC name, address and the port eef nodes connect to.
+The eef node app's Network page has the same as "Look on this network"
+(local API `GET /api/v1/discover`), with a button that adds a found address
+to the saved connections; the connection code is still needed.
 
 ## What it is not
 

@@ -114,6 +114,7 @@ impl NodeService {
             .route("/api/commands/notifications", post(notifications_command))
             .route("/api/commands/busy", post(busy_command))
             .route("/api/commands/remote", post(remote_command))
+            .route("/api/v1/discover", get(discover_coordinators))
             .route(
                 "/api/v1/settings/remote",
                 get(remote_settings).put(remote_settings_set),
@@ -524,6 +525,14 @@ async fn busy_command(
     )?))
 }
 /// `eefn remote` while this eef node runs (crate::remote_requests).
+/// Coordinators on the local network that turned discovery on
+/// (docs/LAN-DISCOVERY.md). Finding one grants nothing.
+async fn discover_coordinators() -> Result<Json<Value>, ApiError> {
+    let found =
+        crate::lan_discovery::discover(std::time::Duration::from_millis(1500)).await?;
+    Ok(Json(serde_json::json!({"schema_version":1,"found":found})))
+}
+
 async fn remote_command(
     State(state): State<Arc<NodeService>>,
     Json(action): Json<crate::remote_requests::Action>,
