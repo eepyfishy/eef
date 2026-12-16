@@ -52,5 +52,6 @@ reported as not connected. Applying is never automatic yet.
 ## Not yet
 
 - Applying when an eef node connects or a preset changes (opt-in).
-- Groups on the dashboard, and placing job parts by group.
+- Placing job parts by group. (The dashboard's Nodes page lists groups,
+  creates them, adds and removes PCs and applies presets.)
 - Capability groups formed by eef.

@@ -1312,7 +1312,55 @@ function nodesPage() {
   }
   page.append(box('your PCs', `${devices.filter(d => d.connected).length} of ${devices.length} online. Each row shows its hardware, limits, history and what it can do; click a name to fold it.`,
     devices.length ? [list] : [empty('No PC has joined yet. On another PC, install eefn and pair it with the code from eef invite.')]));
+  page.append(box('groups', 'Groups of PCs with presets of notice settings and busy limits: network defaults, then each group, then a PC\'s own. Presets never grant permissions; applying follows each PC\'s remote settings mode.', [groupsPanel(devices)]));
   return page;
+}
+
+// Node groups (docs/NODE-GROUPS.md): read when opened, changed one step at a time.
+function groupsPanel(devices) {
+  const wrap = element('div', 'form');
+  const out = element('div');
+  const nameOf = id => devices.find(d => d.node_id === id)?.name || String(id).slice(0, 14);
+  const show = async () => {
+    out.textContent = 'reading…';
+    try {
+      const r = await send('GET', '/api/commands/node-groups');
+      out.replaceChildren();
+      const groups = r.groups?.groups ?? [];
+      if (!groups.length) out.append(empty('No groups yet.'));
+      for (const g of groups) {
+        const row = element('div', 'facts');
+        const preset = Object.entries({...(g.preset?.notices ?? {}), ...(g.preset?.busy ?? {})}).map(([k, v]) => `${k} ${JSON.stringify(v)}`).join(' · ');
+        row.append(line(`${g.name} (${g.id})`, `${[...(g.members ?? [])].map(nameOf).join(', ') || 'no PCs'}${preset ? ` — ${preset}` : ''}`));
+        const pick = element('select');
+        for (const d of devices) { const o = element('option', '', d.name || d.node_id); o.value = d.node_id; pick.append(o); }
+        const add = element('button', 'chip', 'add PC'); add.type = 'button';
+        add.addEventListener('click', () => change({add: {id: g.id, node: pick.value}}));
+        const rm = element('button', 'chip', 'remove PC'); rm.type = 'button';
+        rm.addEventListener('click', () => change({remove: {id: g.id, node: pick.value}}));
+        row.append(pick, add, rm);
+        out.append(row);
+      }
+    } catch (error) { out.textContent = error.message; }
+  };
+  const change = async body => {
+    try { await send('POST', '/api/commands/node-groups', body); await show(); } catch (error) { toast(error.message, 'bad'); }
+  };
+  const id = element('input'); id.placeholder = 'id, such as games';
+  const name = element('input'); name.placeholder = 'name';
+  const create = element('button', 'chip', 'create group'); create.type = 'button';
+  create.addEventListener('click', () => change({create: {id: id.value.trim(), name: name.value.trim() || id.value.trim()}}));
+  const load = element('button', 'chip', 'show groups'); load.type = 'button';
+  load.addEventListener('click', show);
+  const apply = element('button', '', 'apply presets to connected PCs'); apply.type = 'button';
+  apply.addEventListener('click', async () => {
+    try {
+      const r = await send('POST', '/api/commands/node-groups/apply', {});
+      toast((r.nodes ?? []).map(n => `${nameOf(n.node_id)}: ${(n.requests ?? []).map(q => q.outcome).join(', ') || 'nothing to send'}`).join(' · ') || 'No PC connected.');
+    } catch (error) { toast(error.message, 'bad'); }
+  });
+  wrap.append(load, id, name, create, apply, out, element('p', 'dim small', 'Presets are set with eef groups preset <target> <file>.'));
+  return wrap;
 }
 
 // Change an eef node's own settings from here, through the coordinator
