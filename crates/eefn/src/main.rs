@@ -3284,11 +3284,11 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
             eefn::model_downloads::NodeModelsAction::Selection(action) => {
                 execute_model_command(args, action).await
             }
-            eefn::model_downloads::NodeModelsAction::ScanFolder { folder } => {
-                Ok(serde_json::json!({"schema_version":1,"report_type":"gguf_folder",
+            eefn::model_downloads::NodeModelsAction::ScanFolder { folder } => Ok(
+                serde_json::json!({"schema_version":1,"report_type":"gguf_folder",
                     "folder":folder,"models":eefn::gguf::scan(folder)?,
-                    "note":"Set models.llamacpp.folder to this folder to use them from the next start."}))
-            }
+                    "note":"Set models.llamacpp.folder to this folder to use them from the next start."}),
+            ),
             action if action.changes_custom_models() => action
                 .custom_change(&args.config)
                 .expect("custom model change"),
@@ -4099,7 +4099,9 @@ fn folder_slots(
         if paths.contains(&file.path) || !ids.insert(file.model_id.clone()) {
             continue;
         }
-        let Some(next) = port.checked_add(1) else { break };
+        let Some(next) = port.checked_add(1) else {
+            break;
+        };
         port = next;
         let context = info.context_length.unwrap_or(4096).clamp(512, 8192);
         if let Ok(slot) = serde_json::from_value::<ModelSlot>(serde_json::json!({

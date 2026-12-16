@@ -106,7 +106,11 @@ pub fn model_id_for(path: &Path) -> Option<String> {
             }
         })
         .collect();
-    id = id.trim_matches(|c| c == '-' || c == '.').chars().take(64).collect();
+    id = id
+        .trim_matches(|c| c == '-' || c == '.')
+        .chars()
+        .take(64)
+        .collect();
     (!id.is_empty()).then_some(id)
 }
 
@@ -368,7 +372,12 @@ mod tests {
     #[test]
     fn a_models_folder_lists_its_gguf_files_but_not_projectors() {
         let dir = tempfile::tempdir().unwrap();
-        for name in ["B Model Q4_K_M.gguf", "a.gguf", "mmproj-a.gguf", "notes.txt"] {
+        for name in [
+            "B Model Q4_K_M.gguf",
+            "a.gguf",
+            "mmproj-a.gguf",
+            "notes.txt",
+        ] {
             std::fs::write(dir.path().join(name), b"not a real header").unwrap();
         }
         let found = scan(dir.path()).unwrap();
