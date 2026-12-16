@@ -2560,6 +2560,7 @@ async fn model_run_cli(
             continuous: None,
             yield_to_user: false,
             alternates: vec![],
+            requires_cuda: None,
         }],
     };
     graph_command(

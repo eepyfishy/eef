@@ -177,6 +177,10 @@ them by default.
 - `"yield_to_user": false` runs a part on its node even while the user there
   is busy. Such a part cannot have alternates.
 - Stop still works while a part is held.
+- `"requires_cuda": "12"` (or `"12.4"`) runs a part only on an eef node whose
+  NVIDIA driver reports at least that CUDA version in its heartbeat (see
+  NODE-TRUST.md). An attempt on a node with an older or unreported CUDA is
+  refused, and a busy part moves only to an alternate that has it.
 - Core CI makes this source's executor busy with an owner-listed program, then
   checks that a part moves to its alternate and that a part without one waits,
   sends nothing, and runs once the program exits.

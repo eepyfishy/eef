@@ -362,6 +362,7 @@ impl GraphDriver {
             for node in std::iter::once(&part.node_id).chain(&part.alternates) {
                 if node != &state.node_id
                     && trust.busy_reasons(node).is_empty()
+                    && trust.cuda_meets(node, part.requires_cuda.as_deref())
                     && crate::request_planning::live_peer(
                         &self.server,
                         node,
@@ -432,6 +433,16 @@ impl GraphDriver {
         )
         .await
         .context("Part's eef node cannot take it now")?;
+        if !self
+            .registry
+            .node_trust()
+            .cuda_meets(&part.node_id, part.requires_cuda.as_deref())
+        {
+            bail!(
+                "Part needs CUDA {} or newer; its eef node does not report it",
+                part.requires_cuda.as_deref().unwrap_or_default()
+            )
+        }
         let session = self.server.grant_session(&part.node_id).await?;
         let policy: eefn::grants::GrantPolicy = serde_json::from_value(session["limits"].clone())?;
         policy.validate()?;

@@ -101,6 +101,8 @@ struct State {
     busy: BTreeMap<String, Vec<eefn::local_activity::Reason>>,
     /// The monitors each connected node last reported.
     displays: BTreeMap<String, Vec<eefn::displays::Display>>,
+    /// The CUDA version each eef node's NVIDIA driver supports.
+    cuda: BTreeMap<String, String>,
     /// Recent pings to each connected node (crate::link_quality).
     links: BTreeMap<String, crate::link_quality::Window>,
     /// A short rolling history of each node's use, for charts that open
@@ -133,6 +135,7 @@ impl NodeTrust {
                 credentialed: credentialed.into_iter().collect(),
                 busy: BTreeMap::new(),
                 displays: BTreeMap::new(),
+                cuda: BTreeMap::new(),
                 links: BTreeMap::new(),
                 history: BTreeMap::new(),
             })),
@@ -174,6 +177,7 @@ impl NodeTrust {
     pub fn clear_activity(&self, node_id: &str) -> bool {
         let mut state = self.state.write().expect("node trust lock");
         state.displays.remove(node_id);
+        state.cuda.remove(node_id);
         state.links.remove(node_id);
         state.busy.remove(node_id).is_some()
     }
@@ -185,6 +189,27 @@ impl NodeTrust {
             Some(displays) => state.displays.insert(node_id.into(), displays),
             None => state.displays.remove(node_id),
         };
+    }
+    /// Record the CUDA version from the latest heartbeat (none without an
+    /// NVIDIA driver or from older eef nodes).
+    pub fn set_cuda(&self, node_id: &str, cuda: Option<String>) {
+        let mut state = self.state.write().expect("node trust lock");
+        match cuda {
+            Some(cuda) => state.cuda.insert(node_id.into(), cuda),
+            None => state.cuda.remove(node_id),
+        };
+    }
+    /// Whether a node's CUDA meets a part's requirement; no requirement
+    /// always does.
+    pub fn cuda_meets(&self, node_id: &str, needed: Option<&str>) -> bool {
+        needed.is_none_or(|needed| {
+            self.state
+                .read()
+                .expect("node trust lock")
+                .cuda
+                .get(node_id)
+                .is_some_and(|have| eefn::gpu_sensors::cuda_at_least(have, needed))
+        })
     }
     pub fn displays(&self, node_id: &str) -> Option<Vec<eefn::displays::Display>> {
         self.state
@@ -472,6 +497,17 @@ mod tests {
         assert!(trust.history("other").is_empty());
     }
 
+    #[test]
+    fn cuda_requirements_follow_the_latest_heartbeat() {
+        let trust = NodeTrust::enforced(BTreeMap::new(), ["pc".to_owned()]);
+        assert!(trust.cuda_meets("pc", None));
+        assert!(!trust.cuda_meets("pc", Some("12")));
+        trust.set_cuda("pc", Some("12.4".into()));
+        assert!(trust.cuda_meets("pc", Some("12")));
+        assert!(!trust.cuda_meets("pc", Some("12.6")));
+        trust.clear_activity("pc");
+        assert!(!trust.cuda_meets("pc", Some("12")));
+    }
     #[test]
     fn displays_follow_the_latest_heartbeat_and_clear_on_disconnect() {
         let trust = NodeTrust::enforced(BTreeMap::new(), ["pc".to_owned()]);

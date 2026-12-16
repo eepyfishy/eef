@@ -1259,6 +1259,13 @@ impl Runtime {
             node_id,
             message.get("displays").and_then(eefn::displays::from_value),
         );
+        self.registry.node_trust().set_cuda(
+            node_id,
+            message
+                .get("gpus")
+                .and_then(eefn::gpu_sensors::from_value)
+                .and_then(|gpus| gpus.cuda_driver),
+        );
         if self.registry.node_trust().set_activity(node_id, &activity) {
             self.publish_or_observe_node(
                 "node.local_activity",

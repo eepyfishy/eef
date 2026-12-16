@@ -60,7 +60,8 @@ pub struct Gpus {
     pub gpus: Vec<Gpu>,
 }
 
-fn version_like(text: &str) -> bool {
+/// A dotted version such as "12" or "12.4".
+pub fn version_like(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 32
         && text

@@ -93,6 +93,12 @@ pub struct PartSpec {
     /// its PC is busy.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternates: Vec<String>,
+    /// Run only on an eef node whose NVIDIA driver supports at least this
+    /// CUDA version, such as "12" or "12.4". An attempt is refused where
+    /// CUDA is older or not reported, and a busy part moves only to an
+    /// alternate that has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_cuda: Option<String>,
 }
 
 /// A continuous part runs its operation again and again for up to
@@ -154,6 +160,7 @@ pub fn notice_graph(node_id: &str, notice: eefn::notifications::RemoteNotice) ->
             continuous: None,
             yield_to_user: true,
             alternates: vec![],
+            requires_cuda: None,
         }],
     };
     spec.validate()?;
@@ -215,6 +222,16 @@ impl GraphSpec {
                         part.part_id
                     )
                 }
+            }
+            if part
+                .requires_cuda
+                .as_deref()
+                .is_some_and(|v| !eefn::gpu_sensors::version_like(v))
+            {
+                bail!(
+                    "part '{}' needs a CUDA version such as 12 or 12.4",
+                    part.part_id
+                )
             }
             if part.alternates.len() > MAX_ALTERNATES {
                 bail!("part '{}' has too many alternate eef nodes", part.part_id)
@@ -721,6 +738,7 @@ pub(crate) mod tests {
             continuous: None,
             yield_to_user: true,
             alternates: Vec::new(),
+            requires_cuda: None,
         }
     }
 
