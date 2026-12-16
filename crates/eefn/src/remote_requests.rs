@@ -99,6 +99,42 @@ pub struct Pending {
     pub notice: Option<String>,
 }
 
+/// What an eef node tells its coordinator about a request it asked the
+/// person there about: asked, accepted or declined, and how it went. The
+/// coordinator only records it (node.remote_request); the answer stays at
+/// that PC.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Status {
+    pub request_id: String,
+    pub action: String,
+    pub summary: String,
+    /// "asked", "accepted", "declined".
+    pub state: String,
+    #[serde(default)]
+    pub applied: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub at_ms: u64,
+}
+impl Status {
+    pub fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            ["asked", "accepted", "declined"].contains(&self.state.as_str()),
+            "unknown request state"
+        );
+        anyhow::ensure!(
+            !self.request_id.is_empty()
+                && self.request_id.len() <= 64
+                && self.action.len() <= 64
+                && self.summary.chars().count() <= 400
+                && self.error.as_ref().is_none_or(|e| e.chars().count() <= 400),
+            "invalid request status"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Logged {
@@ -306,6 +342,23 @@ pub fn report(config_value: &Value, config: &Path, now_ms: u64) -> Result<Value>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn request_statuses_are_checked() {
+        let status = Status {
+            request_id: "r1".into(),
+            action: "restart_pc".into(),
+            summary: "restart this PC in 60 s".into(),
+            state: "accepted".into(),
+            applied: true,
+            error: None,
+            at_ms: 1,
+        };
+        status.validate().unwrap();
+        let mut odd = status.clone();
+        odd.state = "approved_by_coordinator".into();
+        assert!(odd.validate().is_err());
+    }
+
     use super::*;
 
     #[test]

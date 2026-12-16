@@ -362,6 +362,10 @@ function eventLine(event, names) {
     'update.failed': () => 'an update failed',
     'network.changed': () => 'network settings changed',
     'config.saved': () => 'settings saved',
+    'node.remote_request': () => d.state === 'asked'
+      ? `${who} is asking the person there: ${d.summary ?? d.action}`
+      : `${who}: ${d.summary ?? d.action} ${d.state}${d.state === 'accepted' ? (d.applied ? ' and done' : ` but failed${d.error ? `: ${d.error}` : ''}`) : ''}`,
+    'node.notice_answered': () => `${who} answered "${d.title ?? 'a notice'}"${d.choice ? `: ${d.choice}` : ''}${d.text ? ` (${d.text})` : ''}`,
   }[event?.topic];
   return text && Number.isFinite(event.timestamp_ms) ? [event.timestamp_ms, text()] : null;
 }

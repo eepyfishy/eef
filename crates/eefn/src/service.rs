@@ -1204,6 +1204,7 @@ impl NodeService {
                 }
                 Err(error) => tracing::warn!(%error, "could not show the remote request notice"),
             }
+            self.tell_coordinator(&pending, "asked", false, None);
         }
         Ok(
             json!({"schema_version":1,"success":false,"applied":false,"changed":false,
@@ -1211,6 +1212,36 @@ impl NodeService {
             "expires_ms":pending.expires_ms,"node_id":self.node_id,
             "note":"This PC asks the person at it first. Nothing changed yet; it applies only if they accept it within 15 minutes."}),
         )
+    }
+
+    /// Let the coordinator know where a request it sent stands, so the owner
+    /// sees it there. Best effort: an offline coordinator just misses it.
+    fn tell_coordinator(
+        &self,
+        pending: &crate::remote_requests::Pending,
+        state: &str,
+        applied: bool,
+        error: Option<String>,
+    ) {
+        let status = crate::remote_requests::Status {
+            request_id: pending.id.clone(),
+            action: pending.action.clone(),
+            summary: pending.summary.chars().take(400).collect(),
+            state: state.into(),
+            applied,
+            error: error.map(|e| e.chars().take(400).collect()),
+            at_ms: crate::notifications::now_ms(),
+        };
+        let submissions = self.submissions.clone();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        handle.spawn(async move {
+            let payload = serde_json::to_value(&status).unwrap_or_default();
+            if let Err(error) = submissions.request("remote.status", payload).await {
+                tracing::info!(%error, "the request status did not reach eef");
+            }
+        });
     }
 
     /// The person at this PC answers a waiting remote request.
@@ -1230,6 +1261,7 @@ impl NodeService {
             );
         }
         if !accept {
+            self.tell_coordinator(&pending, "declined", false, None);
             return Ok(json!({"schema_version":1,"success":true,"applied":false,
                 "declined":pending.id,"summary":pending.summary}));
         }
@@ -1242,6 +1274,12 @@ impl NodeService {
             Box::pin(self.dispatch_remote(&pending.action, pending.params.clone(), false)).await
         };
         self.log_remote(&pending.action, &pending.params, "accepted", &result);
+        self.tell_coordinator(
+            &pending,
+            "accepted",
+            result.is_ok(),
+            result.as_ref().err().map(|e| format!("{e:#}")),
+        );
         let mut value = result?;
         value["accepted"] = json!(pending.id);
         Ok(value)

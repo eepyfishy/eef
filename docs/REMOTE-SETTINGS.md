@@ -112,7 +112,11 @@ each eef node; the default for a new or newly paired node stays Disabled.
 - Log: every remote change applied under Always and every accepted one is kept
   in `remote-changes.json` (last 200), shown in the eef node app and by
   `eefn remote show`.
-- Not yet: mirroring a Prompt to the PC the owner is using; folding
+- The coordinator hears where each such request stands: the eef node sends
+  it asked, accepted (done or failed) or declined, recorded as
+  `node.remote_request` events and shown in the dashboard's activity feed.
+  The answer itself is only ever given at that PC.
+- Not yet: a notice on the PC the owner is using for those; folding
   `permissions.remote_updates` into the mode; one mode per peer.
 
 ## Slices 1–3 checked against this rule

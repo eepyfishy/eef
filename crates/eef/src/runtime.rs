@@ -1954,6 +1954,24 @@ impl Runtime {
                     .await;
                 Ok(json!({"schema_version":1,"received":true}))
             }
+            // Where a request this coordinator sent stands at the eef node
+            // that asked its person (docs/REMOTE-SETTINGS.md).
+            "remote.status" => {
+                let status: eefn::remote_requests::Status =
+                    serde_json::from_value(message["payload"].clone())
+                        .context("Invalid request status")?;
+                status.validate()?;
+                self.bus
+                    .publish(
+                        "node.remote_request",
+                        json!({"node_id":node_id,"request_id":status.request_id,
+                            "action":status.action,"summary":status.summary,
+                            "state":status.state,"applied":status.applied,
+                            "error":status.error,"at_ms":status.at_ms}),
+                    )
+                    .await;
+                Ok(json!({"schema_version":1,"received":true}))
+            }
             // Node chat from an eef node: its id is the authenticated one.
             "chat.post" => {
                 let post: eefn::chat::Post = serde_json::from_value(message["payload"].clone())
