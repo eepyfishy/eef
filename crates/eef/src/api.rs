@@ -370,6 +370,11 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
                 )),
         )
         .route(
+            "/api/commands/node-groups",
+            get(node_groups_list).post(node_groups_change),
+        )
+        .route("/api/commands/node-groups/apply", post(node_groups_apply))
+        .route(
             "/api/commands/network-sound",
             get(network_sound_status)
                 .put(network_sound_set)
@@ -1709,6 +1714,42 @@ async fn standby_copy_store(
 }
 
 /// The network's default notice sound (crate::network_sound), without its bytes.
+/// Node groups and presets (crate::node_groups).
+async fn node_groups_list(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let groups = runtime.node_groups.load()?;
+    let plans = groups
+        .named_nodes()
+        .iter()
+        .map(|node| crate::node_groups::plan(&groups, node))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(Json(json!({"schema_version":1,"groups":groups,"nodes":plans,
+        "note":"Presets hold notice settings and busy limits only; they never grant permissions. Applying follows each PC's remote settings mode."})))
+}
+
+async fn node_groups_change(
+    State(runtime): State<Arc<Runtime>>,
+    Json(change): Json<crate::node_groups::Change>,
+) -> ApiResult<Value> {
+    let groups = runtime.node_groups.change(&change)?;
+    Ok(Json(json!({"schema_version":1,"groups":groups})))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplyGroups {
+    #[serde(default)]
+    node: Option<String>,
+}
+
+async fn node_groups_apply(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<ApplyGroups>,
+) -> ApiResult<Value> {
+    Ok(Json(
+        runtime.apply_node_groups(request.node.as_deref()).await?,
+    ))
+}
+
 async fn network_sound_status(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
     let sound = runtime.network_sound.load()?;
     Ok(Json(json!({"schema_version":1,

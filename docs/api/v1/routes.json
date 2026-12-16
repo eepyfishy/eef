@@ -933,6 +933,30 @@
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
+    },
+    {
+      "operation": "node_groups_list",
+      "method": "GET",
+      "path": "/api/commands/node-groups",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_groups_change",
+      "method": "POST",
+      "path": "/api/commands/node-groups",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_groups_apply",
+      "method": "POST",
+      "path": "/api/commands/node-groups/apply",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
     }
   ]
 }

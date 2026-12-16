@@ -84,6 +84,8 @@ pub struct Runtime {
     pub chat: Arc<crate::chat::ChatLog>,
     /// The network's default notice sound (crate::network_sound).
     pub network_sound: Arc<crate::network_sound::Store>,
+    /// Node groups and presets (crate::node_groups).
+    pub node_groups: Arc<crate::node_groups::Store>,
     pub epoch: Arc<crate::takeover::Epoch>,
     initialized: AtomicBool,
     node_event_loss_count: AtomicU64,
@@ -163,6 +165,58 @@ impl Runtime {
             )
             .await?;
         Ok(json!({"node_id":node,"changed":result["changed"]}))
+    }
+
+    /// Send eef nodes their resolved presets (network defaults, their groups,
+    /// their own override) as ordinary node.configure requests: each PC's
+    /// remote settings mode decides, and Prompt asks the person there.
+    pub async fn apply_node_groups(&self, only: Option<&str>) -> anyhow::Result<Value> {
+        let groups = self.node_groups.load()?;
+        let connected = self.node_server.connected_nodes().await;
+        let mut nodes: Vec<String> = match only {
+            Some(node) => vec![node.to_owned()],
+            None => connected.keys().cloned().collect(),
+        };
+        nodes.sort();
+        let mut results = Vec::new();
+        for node in nodes {
+            let preset = groups.resolve(&node);
+            let mut requests = Vec::new();
+            for (action, params) in preset.commands()? {
+                let outcome = if connected.contains_key(&node) {
+                    match self
+                        .node_server
+                        .invoke_remote(
+                            &node,
+                            "node.configure",
+                            action,
+                            params,
+                            std::time::Duration::from_secs(15),
+                        )
+                        .await
+                    {
+                        Ok(reply) if reply["prompt_required"] == true
+                            || reply["data"]["prompt_required"] == true =>
+                        {
+                            json!("asked the person there")
+                        }
+                        Ok(reply) if reply["success"] == false => {
+                            json!(reply["error"].as_str().unwrap_or("refused"))
+                        }
+                        Ok(_) => json!("applied"),
+                        Err(error) => json!(format!("{error:#}")),
+                    }
+                } else {
+                    json!("not connected")
+                };
+                requests.push(json!({"action":action,"outcome":outcome}));
+            }
+            results.push(json!({"node_id":node,"requests":requests}));
+        }
+        self.bus
+            .publish("network.groups_applied", json!({"nodes":results.len()}))
+            .await;
+        Ok(json!({"schema_version":1,"report_type":"node_groups_applied","nodes":results}))
     }
 
     /// Set or clear the network sound and share it with every connected eef node.
@@ -361,6 +415,13 @@ impl Runtime {
                 Path::new("data/network-sound.json"),
             ),
         ));
+        let node_groups = Arc::new(crate::node_groups::Store::new(
+            layout.default_data_directory(
+                config.source().unwrap_or_else(|| Path::new("")),
+                Path::new("config/default_identity.yaml"),
+                Path::new("data/node-groups.json"),
+            ),
+        ));
         // Backup coordinator: the epoch eef nodes fence on (crate::takeover).
         let epoch = Arc::new(crate::takeover::Epoch::new(layout.default_data_directory(
             config.source().unwrap_or_else(|| Path::new("")),
@@ -442,6 +503,7 @@ impl Runtime {
             ui_modules,
             chat,
             network_sound,
+            node_groups,
             epoch,
             initialized: AtomicBool::new(false),
             node_event_loss_count: AtomicU64::new(0),

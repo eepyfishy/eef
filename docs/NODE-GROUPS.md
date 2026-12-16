@@ -1,0 +1,56 @@
+# Node groups and presets
+
+The coordinator keeps groups of eef nodes in `data/node-groups.json`, with
+presets at three levels:
+
+1. network defaults (every eef node),
+2. each group the eef node is in, in group-id order,
+3. that eef node's own override.
+
+Later levels win field by field. Areas (sites) stay a separate field used in
+placement; a group is a named set of eef nodes that any PC can be in more
+than once.
+
+## What a preset can hold
+
+- `notices`: the notice settings of `eefn notify settings set`: `enabled`,
+  `anchor`, `box_opacity`, `hold_wpm`, `max_width_percent`, `sound_volume`,
+  `quiet` (quiet-hours windows), `no_quiet`.
+- `busy`: the busy limits of `eefn busy limits`: `enabled`, `cpu`, `ram`,
+  `gpu`, `vram_mb`, `sustain_seconds`, `release_seconds`, `fullscreen`.
+
+Nothing else: a preset never grants a permission, names a file on a PC (the
+network sound is separate), lists apps, or changes a remote settings mode.
+The file is checked against the eef node's own command shapes when saved.
+
+## Commands
+
+```powershell
+eef groups create games --name "Gaming PCs"
+eef groups add games <node-id>
+eef groups preset network defaults.json
+eef groups preset games games.json
+eef groups preset node:<node-id> mine.json
+eef groups list
+eef groups apply [--node <node-id>]
+```
+
+`eef groups list` (`GET /api/commands/node-groups`) shows each named eef
+node's groups, resolved preset and the requests applying would send. Changes
+are `POST /api/commands/node-groups` with one of `create`, `rename`,
+`delete`, `add`, `remove` or `preset`.
+
+## Applying
+
+`eef groups apply` (`POST /api/commands/node-groups/apply`) sends each
+connected eef node its resolved preset as ordinary `node.configure`
+requests. Each PC's remote settings mode decides (REMOTE-SETTINGS.md):
+Always applies, Prompt asks the person there, Disabled refuses. The report
+lists the outcome per request; nothing is retried and an offline eef node is
+reported as not connected. Applying is never automatic yet.
+
+## Not yet
+
+- Applying when an eef node connects or a preset changes (opt-in).
+- Groups on the dashboard, and placing job parts by group.
+- Capability groups formed by eef.

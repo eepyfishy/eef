@@ -182,6 +182,12 @@ enum Command {
         #[command(subcommand)]
         command: UpdateCommand,
     },
+    /// Groups of eef nodes and their presets (notice settings and busy
+    /// limits only; docs/NODE-GROUPS.md).
+    Groups {
+        #[command(subcommand)]
+        command: GroupsCommand,
+    },
     /// The assistant's response rules.
     Rules {
         #[command(subcommand)]
@@ -315,6 +321,47 @@ enum UpdateCommand {
     Check,
     /// Install the update the last check found.
     Apply,
+}
+
+#[derive(Debug, Subcommand)]
+enum GroupsCommand {
+    /// The groups, presets and what each named eef node would get.
+    List,
+    Create {
+        id: String,
+        #[arg(long)]
+        name: String,
+    },
+    Rename {
+        id: String,
+        #[arg(long)]
+        name: String,
+    },
+    Delete {
+        id: String,
+    },
+    /// Put an eef node in a group.
+    Add {
+        id: String,
+        node: String,
+    },
+    Remove {
+        id: String,
+        node: String,
+    },
+    /// Replace a preset from a JSON file such as
+    /// {"notices":{"sound_volume":60},"busy":{"gpu":40}}. TARGET is a group
+    /// id, "network" for the defaults, or "node:<id>" for one eef node.
+    Preset {
+        target: String,
+        file: PathBuf,
+    },
+    /// Send connected eef nodes their resolved presets; each PC's remote
+    /// settings mode decides.
+    Apply {
+        #[arg(long)]
+        node: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -4343,6 +4390,40 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     .await?
             }
         },
+        Command::Groups { command } => {
+            let change = match command {
+                GroupsCommand::List => None,
+                GroupsCommand::Create { id, name } => Some(json!({"create":{"id":id,"name":name}})),
+                GroupsCommand::Rename { id, name } => Some(json!({"rename":{"id":id,"name":name}})),
+                GroupsCommand::Delete { id } => Some(json!({"delete":{"id":id}})),
+                GroupsCommand::Add { id, node } => Some(json!({"add":{"id":id,"node":node}})),
+                GroupsCommand::Remove { id, node } => Some(json!({"remove":{"id":id,"node":node}})),
+                GroupsCommand::Preset { target, file } => {
+                    let preset: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
+                    Some(json!({"preset":{"target":target,"preset":preset}}))
+                }
+                GroupsCommand::Apply { .. } => None,
+            };
+            if let GroupsCommand::Apply { node } = command {
+                client
+                    .post(format!("{base}/api/commands/node-groups/apply"))
+                    .json(&json!({"node":node}))
+                    .timeout(std::time::Duration::from_secs(300))
+                    .send()
+                    .await?
+            } else if let Some(change) = change {
+                client
+                    .post(format!("{base}/api/commands/node-groups"))
+                    .json(&change)
+                    .send()
+                    .await?
+            } else {
+                client
+                    .get(format!("{base}/api/commands/node-groups"))
+                    .send()
+                    .await?
+            }
+        }
         Command::Rules { command } => match command {
             RulesCommand::List => client.get(format!("{base}/api/rules")).send().await?,
             RulesCommand::Add { file } => {

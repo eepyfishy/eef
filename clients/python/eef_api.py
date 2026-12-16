@@ -472,3 +472,15 @@ class EefClient:
     def network_sound_clear(self):
         """DELETE /api/commands/network-sound (shape only)."""
         return self._call("DELETE", "/api/commands/network-sound", query=None)
+
+    def node_groups_list(self):
+        """GET /api/commands/node-groups (shape only)."""
+        return self._call("GET", "/api/commands/node-groups", query=None)
+
+    def node_groups_change(self, body):
+        """POST /api/commands/node-groups (shape only)."""
+        return self._call("POST", "/api/commands/node-groups", query=None, body=body)
+
+    def node_groups_apply(self, body):
+        """POST /api/commands/node-groups/apply (shape only)."""
+        return self._call("POST", "/api/commands/node-groups/apply", query=None, body=body)
