@@ -97,7 +97,11 @@ impl ModuleStorage {
         let base = self.root.parent().context("module data root")?;
         let removed = base.join(".removed");
         std::fs::create_dir_all(&removed)?;
-        let id = self.root.file_name().context("module id")?.to_string_lossy();
+        let id = self
+            .root
+            .file_name()
+            .context("module id")?
+            .to_string_lossy();
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
@@ -129,7 +133,11 @@ mod tests {
         chat.write("history.json", b"0123456789abcdef").unwrap();
         assert!(chat.write("more.json", b"x").is_err(), "over quota");
         let other = ModuleStorage::open(&config, "eef.media", 16).unwrap();
-        assert_eq!(other.read("history.json").unwrap(), None, "separate folders");
+        assert_eq!(
+            other.read("history.json").unwrap(),
+            None,
+            "separate folders"
+        );
         assert!(ModuleStorage::open(&config, "../x", 16).is_err());
     }
 
@@ -143,7 +151,10 @@ mod tests {
         }
         chat.write("rooms/network.json", b"[]").unwrap();
         let moved = chat.remove().unwrap().unwrap();
-        assert!(moved.join("rooms/network.json").is_file(), "nothing deleted");
+        assert!(
+            moved.join("rooms/network.json").is_file(),
+            "nothing deleted"
+        );
         assert!(!chat.root().exists());
         assert_eq!(chat.remove().unwrap(), None);
     }
