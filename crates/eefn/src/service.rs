@@ -673,10 +673,7 @@ impl NodeService {
         ) {
             bail!("peer inspection requires the running node's eef connection")
         }
-        if matches!(
-            request.command,
-            crate::network::NetworkCommand::Chat { .. }
-        ) {
+        if matches!(request.command, crate::network::NetworkCommand::Chat { .. }) {
             bail!("chat needs the running eef node's connection")
         }
         let _guard = self.config_lock.lock().expect("config lock");
