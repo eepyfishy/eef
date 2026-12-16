@@ -321,10 +321,16 @@ enum UpdateCommand {
 enum RulesCommand {
     List,
     /// Add a rule from a JSON file.
-    Add { file: PathBuf },
-    Remove { id: String },
+    Add {
+        file: PathBuf,
+    },
+    Remove {
+        id: String,
+    },
     /// Turn a rule on or off.
-    Toggle { id: String },
+    Toggle {
+        id: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -4317,8 +4323,18 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             }
         },
         Command::Update { command } => match command {
-            UpdateCommand::Status => client.get(format!("{base}/api/update/status")).send().await?,
-            UpdateCommand::Check => client.post(format!("{base}/api/update/check")).send().await?,
+            UpdateCommand::Status => {
+                client
+                    .get(format!("{base}/api/update/status"))
+                    .send()
+                    .await?
+            }
+            UpdateCommand::Check => {
+                client
+                    .post(format!("{base}/api/update/check"))
+                    .send()
+                    .await?
+            }
             UpdateCommand::Apply => {
                 client
                     .post(format!("{base}/api/update/apply"))
@@ -4331,7 +4347,11 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             RulesCommand::List => client.get(format!("{base}/api/rules")).send().await?,
             RulesCommand::Add { file } => {
                 let rule: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
-                client.post(format!("{base}/api/rules")).json(&rule).send().await?
+                client
+                    .post(format!("{base}/api/rules"))
+                    .json(&rule)
+                    .send()
+                    .await?
             }
             RulesCommand::Remove { id } => {
                 client
