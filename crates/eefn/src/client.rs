@@ -1847,6 +1847,49 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn a_taken_over_coordinator_is_fenced_off_at_session_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let fenced = |endpoint: String| {
+            let mut client = probe_client(endpoint);
+            client.config.epoch_fence = Some(config.clone());
+            Arc::new(client)
+        };
+        // The backup took over at epoch 1: the eef node accepts and records it.
+        let backup = crate::NodeServer::new("test-secret", "127.0.0.1", 0).unwrap();
+        backup.set_coordinator_epoch("ideapad", 1);
+        backup.start().await.unwrap();
+        let client = fenced(format!("127.0.0.1:{}", backup.port()));
+        let runner = client.clone();
+        let task = tokio::spawn(async move { runner.connect_once().await });
+        timeout(Duration::from_secs(5), async {
+            while crate::coordinator_epoch::load(&config).unwrap().epoch != 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        backup.stop().await;
+        let _ = timeout(Duration::from_secs(5), task).await.unwrap();
+        // The main comes back at epoch 0: refused before registration, and
+        // it sees that an eef node holds epoch 1.
+        let main = crate::NodeServer::new("test-secret", "127.0.0.1", 0).unwrap();
+        main.set_coordinator_epoch("gigabyte", 0);
+        main.start().await.unwrap();
+        let error = timeout(
+            Duration::from_secs(5),
+            fenced(format!("127.0.0.1:{}", main.port())).connect_once(),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("fenced"), "{error:#}");
+        assert_eq!(main.coordinator_epoch_seen(), 1);
+        assert!(main.connected_nodes().await.is_empty());
+        main.stop().await;
+    }
+
+    #[tokio::test]
     async fn registration_receipt_observation_clears_on_clean_socket_close() {
         let server = crate::NodeServer::new("test-secret", "127.0.0.1", 0).unwrap();
         server.start().await.unwrap();
