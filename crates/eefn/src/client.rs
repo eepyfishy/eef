@@ -1890,6 +1890,7 @@ mod tests {
         // it sees that an eef node holds epoch 1.
         let main = crate::NodeServer::new("test-secret", "127.0.0.1", 0).unwrap();
         main.set_coordinator_epoch("gigabyte", 0);
+        let mut events = main.subscribe();
         main.start().await.unwrap();
         let error = timeout(
             Duration::from_secs(5),
@@ -1901,9 +1902,14 @@ mod tests {
         assert!(format!("{error:#}").contains("fenced"), "{error:#}");
         assert_eq!(main.coordinator_epoch_seen(), 1);
         // Refused before registering; the session closes as the socket does.
-        assert!(main.registered_nodes().await.is_empty());
+        while let Ok(event) = events.try_recv() {
+            assert!(
+                !matches!(event, crate::server::NodeEvent::Registered(_)),
+                "the fenced coordinator never got a registration"
+            );
+        }
         timeout(Duration::from_secs(5), async {
-            while !main.connected_nodes().await.is_empty() {
+            while !main.connected_nodes().await.is_empty() || !main.registered_nodes().await.is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
