@@ -9,7 +9,10 @@ nodes' sessions, history and notices on eef nodes with `eef.chat` enabled
 as the coordinator's PC. From an eef node: `eefn network chat "text" [--to
 <node>]` sends through the running eef node (a `chat.post` submission, so the
 coordinator stamps the authenticated sender), and `eefn network chat-history`
-reads this PC's history. Not yet: replying from the notice itself.
+reads this PC's history. The overlay notice is click-through, so a reply
+goes from the tray: its Chat item opens the eef node app's chat view
+(`/chat`, served by the eef node on this PC), which reads and sends through
+`GET`/`POST /api/v1/chat`. Each notice ends with that hint.
 
 ## Shape
 

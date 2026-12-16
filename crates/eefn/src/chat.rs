@@ -135,13 +135,28 @@ pub fn notice(message: &Message) -> crate::notifications::Action {
     };
     crate::notifications::Action::Send {
         title: title.chars().take(120).collect(),
-        body: Some(message.text.clone()),
+        body: Some(notice_body(&message.text)),
         needs_response: false,
         remind_every: None,
         max_reminders: None,
         sound: None,
         media: None,
     }
+}
+
+/// The text, cut to fit a notice, and where to reply.
+fn notice_body(text: &str) -> String {
+    const HINT: &str = "\n\nReply: eef tray menu, Chat";
+    const ROOM: usize = 3900;
+    let mut body = String::new();
+    for c in text.chars() {
+        if body.len() + c.len_utf8() > ROOM {
+            body.push('…');
+            break;
+        }
+        body.push(c);
+    }
+    body + HINT
 }
 
 #[cfg(test)]
@@ -211,6 +226,11 @@ mod tests {
             panic!()
         };
         assert_eq!(title, "Gigabyte (to you)");
-        assert_eq!(body.as_deref(), Some("psst"));
+        assert!(body.as_deref().unwrap().starts_with("psst\n\nReply:"));
+        let long = notice(&message(&"é".repeat(2048)));
+        let crate::notifications::Action::Send { body, .. } = long else {
+            panic!()
+        };
+        assert!(body.unwrap().len() <= 4000, "fits a notice");
     }
 }
