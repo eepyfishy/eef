@@ -1597,7 +1597,8 @@ async fn device_manage(
             Duration::from_secs(30),
         )
         .await?;
-    if response["success"].as_bool() == Some(false) {
+    // A request waiting for the person at that PC is an answer, not a failure.
+    if response["success"].as_bool() == Some(false) && response["prompt_required"] != true {
         return Err(anyhow::anyhow!(
             "{}",
             response["error"]

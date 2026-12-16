@@ -330,7 +330,7 @@ pub fn find(config: &Path, id: &str, version: Option<&str>) -> Result<(Entry, Tr
                 .as_ref()
                 .is_none_or(|(b, _)| version_key(&entry.version) > version_key(&b.version))
             {
-                best = Some((entry, loaded.trust));
+                best = Some((entry, loaded.trust.clone()));
             }
         }
     }

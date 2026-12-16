@@ -1121,9 +1121,23 @@ impl NodeService {
     /// Disabled refuses it. Reads answer in every mode.
     pub async fn remote(self: &Arc<Self>, action: &str, params: Value) -> Result<Value> {
         use crate::remote_requests::{self as requests, Mode};
-        let mode = self
-            .read_config()
-            .map_or(Mode::Disabled, |config| requests::mode(&config));
+        let config = self.read_config().unwrap_or(Value::Null);
+        // Restarting this PC or ending a program: asked here first by default.
+        if crate::disruptive::is_disruptive(action) {
+            crate::disruptive::validate(action, &params)?;
+            return match crate::disruptive::mode(&config) {
+                Mode::Disabled => bail!(
+                    "restarting this PC or ending programs from other PCs is turned off here"
+                ),
+                Mode::Prompt => self.ask_here(action, params),
+                Mode::Always => {
+                    let result = crate::disruptive::run(action, &params);
+                    self.log_remote(action, &params, "always", &result);
+                    result
+                }
+            };
+        }
+        let mode = requests::mode(&config);
         let result = Box::pin(self.dispatch_remote(action, params.clone(), true)).await;
         match mode {
             Mode::Always => {
@@ -1155,7 +1169,7 @@ impl NodeService {
             error: result.as_ref().err().map(|error| format!("{error:#}")),
         };
         if let Err(error) = crate::remote_requests::log(&self.config_path, entry) {
-            warn!(%error, "could not log a remote settings change");
+            tracing::warn!(%error, "could not log a remote settings change");
         }
     }
 
@@ -1168,7 +1182,7 @@ impl NodeService {
             let notice = crate::notifications::execute(
                 &self.config_path,
                 &crate::notifications::Action::Send {
-                    title: "Another PC asks to change a setting here".into(),
+                    title: crate::disruptive::question(action, &params),
                     body: Some(format!(
                         "{}\n\nAccept or decline it in the eef node app (Remote requests), or with: eefn remote accept {}. It expires in 15 minutes.",
                         pending.summary, pending.id
@@ -1222,8 +1236,11 @@ impl NodeService {
         if crate::remote_requests::never_by_prompt(&pending.action, &pending.params) {
             bail!("remote settings modes are changed only on this PC, not by accepting a request")
         }
-        let result =
-            Box::pin(self.dispatch_remote(&pending.action, pending.params.clone(), false)).await;
+        let result = if crate::disruptive::is_disruptive(&pending.action) {
+            crate::disruptive::run(&pending.action, &pending.params)
+        } else {
+            Box::pin(self.dispatch_remote(&pending.action, pending.params.clone(), false)).await
+        };
         self.log_remote(&pending.action, &pending.params, "accepted", &result);
         let mut value = result?;
         value["accepted"] = json!(pending.id);
@@ -1235,6 +1252,23 @@ impl NodeService {
         let _guard = self.config_lock.lock().expect("config lock");
         let mut config = self.read_config()?;
         let changed = crate::remote_requests::set_mode(&mut config, mode)?;
+        if changed {
+            self.save_config_locked(config.clone())?;
+        }
+        let mut report = crate::remote_requests::report(
+            &config,
+            &self.config_path,
+            crate::notifications::now_ms(),
+        )?;
+        report["changed"] = json!(changed);
+        Ok(report)
+    }
+
+    /// The local switch for restarting this PC or ending programs remotely.
+    pub fn set_disruptive_mode(&self, mode: crate::remote_requests::Mode) -> Result<Value> {
+        let _guard = self.config_lock.lock().expect("config lock");
+        let mut config = self.read_config()?;
+        let changed = crate::disruptive::set_mode(&mut config, mode)?;
         if changed {
             self.save_config_locked(config.clone())?;
         }
@@ -1498,6 +1532,12 @@ fn validate_config_shape(value: &Value) -> Result<()> {
     crate::listening::revision(value)?;
     crate::workload_policy::from_config(value)?;
     crate::workload_policy::revision(value)?;
+    if value
+        .pointer("/management/disruptive_actions")
+        .is_some_and(|mode| mode != "always" && mode != "disabled")
+    {
+        bail!("management.disruptive_actions is \"always\" or \"disabled\"; prompt is the default")
+    }
     if value
         .pointer("/management/remote_settings")
         .is_some_and(|mode| mode != "prompt")
@@ -2370,6 +2410,68 @@ mod tests {
             crate::remote_requests::waiting(&path, crate::notifications::now_ms())
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn restarting_a_pc_or_ending_a_program_asks_the_person_there_first() {
+        use crate::remote_requests::Mode;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        crate::setup::write_json(
+            &path,
+            &json!({"node_id":"stable","psk":"secret","endpoints":[],
+                "management":{"allow_remote":true}}),
+        )
+        .unwrap();
+        let service = NodeService::new(path.clone(), "stable".into());
+        // Even with remote settings on Always, these ask first by default.
+        let end = json!({"pid":4_000_000_001u32,"name":"game.exe","reason":"frozen"});
+        let asked = service.remote("end_program", end.clone()).await.unwrap();
+        assert_eq!(asked["prompt_required"], true);
+        let notices = crate::notifications::execute(
+            &path,
+            &crate::notifications::Action::List {},
+            "local",
+            crate::modules::Origin::Local,
+        )
+        .unwrap();
+        assert!(
+            notices["notices"][0]["title"]
+                .as_str()
+                .unwrap()
+                .contains("game.exe")
+        );
+        // Bad requests are refused before anyone is asked.
+        assert!(
+            service
+                .remote("end_program", json!({"pid":4242,"name":"lsass.exe"}))
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .remote("restart_pc", json!({"delay_s":1}))
+                .await
+                .is_err()
+        );
+        // Accepted: it runs (here the process is gone, so nothing ends) and is logged.
+        let id = asked["request_id"].as_str().unwrap();
+        assert!(service.answer_remote(id, true).await.is_err());
+        let log = crate::remote_requests::history(&path).unwrap();
+        assert_eq!(log[0].action, "end_program");
+        assert!(!log[0].applied);
+        // Disabled refuses without asking.
+        service.set_disruptive_mode(Mode::Disabled).unwrap();
+        assert!(service.remote("end_program", end).await.is_err());
+        assert!(
+            crate::remote_requests::waiting(&path, crate::notifications::now_ms())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            service.remote_settings().unwrap()["disruptive_mode"],
+            "disabled"
         );
     }
 

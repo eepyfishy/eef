@@ -530,6 +530,7 @@ async fn remote_command(
     Ok(Json(match action {
         Action::Show {} => state.remote_settings()?,
         Action::Mode { mode } => state.set_remote_mode(mode)?,
+        Action::Disruptive { mode } => state.set_disruptive_mode(mode)?,
         Action::Accept { id } => state.answer_remote(&id, true).await?,
         Action::Decline { id } => state.answer_remote(&id, false).await?,
     }))
@@ -540,13 +541,23 @@ async fn remote_settings(State(state): State<Arc<NodeService>>) -> Result<Json<V
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RemoteModeBody {
-    mode: crate::remote_requests::Mode,
+    #[serde(default)]
+    mode: Option<crate::remote_requests::Mode>,
+    #[serde(default)]
+    disruptive: Option<crate::remote_requests::Mode>,
 }
 async fn remote_settings_set(
     State(state): State<Arc<NodeService>>,
     Json(body): Json<RemoteModeBody>,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(state.set_remote_mode(body.mode)?))
+    let mut report = state.remote_settings()?;
+    if let Some(mode) = body.mode {
+        report = state.set_remote_mode(mode)?;
+    }
+    if let Some(mode) = body.disruptive {
+        report = state.set_disruptive_mode(mode)?;
+    }
+    Ok(Json(report))
 }
 async fn remote_request_answer(
     State(state): State<Arc<NodeService>>,

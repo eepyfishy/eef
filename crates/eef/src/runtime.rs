@@ -1191,7 +1191,7 @@ impl Runtime {
                             let id = id.to_owned();
                             tokio::spawn(async move {
                                 if let Err(error) = runtime.share_network_sound(&id).await {
-                                    tracing::debug!(%error, node = id, "network sound not shared");
+                                    tracing::debug!(%error, node = %id, "network sound not shared");
                                 }
                             });
                         }

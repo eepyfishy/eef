@@ -360,6 +360,30 @@ enum NodeCommand {
         #[command(subcommand)]
         command: eefn::notifications::SettingsAction,
     },
+    /// Restart another PC after a warning. The person at that PC is asked
+    /// first unless they set disruptive actions to Always there.
+    RestartPc {
+        #[arg(long)]
+        node: String,
+        /// Seconds of warning before Windows restarts (30 to 3600).
+        #[arg(long, default_value_t = 60)]
+        delay_s: u32,
+        #[arg(long, default_value = "")]
+        reason: String,
+    },
+    /// End one program on another PC, named by process id and file name.
+    /// The person at that PC is asked first unless they chose Always there.
+    EndProgram {
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        pid: u32,
+        /// The program's file name, like game.exe; it must match the process.
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "")]
+        reason: String,
+    },
     /// Show another PC's use against its busy limits, or set or clear its busy
     /// override; changes apply only where that PC allows remote settings.
     Busy {
@@ -3847,6 +3871,41 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         Command::Node {
             command: NodeCommand::Camera { node, command },
         } => return remote_camera_cli(&client, &base, node, command).await,
+        Command::Node {
+            command:
+                NodeCommand::RestartPc {
+                    node,
+                    delay_s,
+                    reason,
+                },
+        } => {
+            eefn::network::validate_remote_node_id(node)?;
+            let params = json!({"delay_s":delay_s,"reason":reason});
+            eefn::disruptive::validate(eefn::disruptive::RESTART_PC, &params)?;
+            client
+                .post(format!("{base}/api/devices/{node}/manage"))
+                .json(&json!({"action":eefn::disruptive::RESTART_PC,"params":params}))
+                .send()
+                .await?
+        }
+        Command::Node {
+            command:
+                NodeCommand::EndProgram {
+                    node,
+                    pid,
+                    name,
+                    reason,
+                },
+        } => {
+            eefn::network::validate_remote_node_id(node)?;
+            let params = json!({"pid":pid,"name":name,"reason":reason});
+            eefn::disruptive::validate(eefn::disruptive::END_PROGRAM, &params)?;
+            client
+                .post(format!("{base}/api/devices/{node}/manage"))
+                .json(&json!({"action":eefn::disruptive::END_PROGRAM,"params":params}))
+                .send()
+                .await?
+        }
         Command::Node {
             command: NodeCommand::Busy { node, command },
         } => {

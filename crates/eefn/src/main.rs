@@ -591,6 +591,15 @@ async fn execute_remote(
                 value["changed"] = serde_json::json!(changed);
                 Ok(value)
             }
+            Action::Disruptive { mode } => {
+                let changed = eefn::disruptive::set_mode(&mut config, *mode)?;
+                if changed {
+                    eefn::setup::write_json(&args.config, &config)?;
+                }
+                let mut value = report(&config, &args.config, now)?;
+                value["changed"] = serde_json::json!(changed);
+                Ok(value)
+            }
             Action::Accept { .. } | Action::Decline { .. } => {
                 bail!("this eef node is not running; start it to answer requests")
             }

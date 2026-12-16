@@ -28,9 +28,23 @@ are outside the safe auto-grant list by default (`node.busy` is in the `other`
 class; `process_control` covers processes, applications and input), so every
 plan using them waits for approval unless the owner grants it explicitly.
 
-Planned: the confirmation shows on the target PC and is mirrored to the PC the
-owner is using, with the same Prompt / Always / Disabled modes as remote
-settings changes ([REMOTE-SETTINGS.md](REMOTE-SETTINGS.md)): Prompt asks the
-person at the PC (the default for disruptive actions), Always applies, and
-Disabled refuses. Restarting a PC and ending a named process are not
-capabilities yet.
+Restarting a PC and ending one program are built (0.5.0-alpha.6):
+
+```powershell
+eef node restart-pc --node <id> [--delay-s 60] [--reason "game froze"]
+eef node end-program --node <id> --pid 1234 --name game.exe [--reason "…"]
+```
+
+- They follow their own mode on that PC, set only there (`eefn remote
+  disruptive prompt|always|disabled`, or the eef node app's Settings):
+  **Prompt** (the default) shows a notice and waits for the person there to
+  accept, like a remote settings change; **Always** does it and lists it in
+  that PC's log of remote changes; **Disabled** refuses. Remote settings set to
+  Always do not change this: these still ask first.
+- A restart warns for 30 to 3600 seconds (default 60) through Windows'
+  own restart, which the person can cancel with `shutdown /a`.
+- Ending a program needs its process id and file name; both must match the
+  running process, so a reused id never ends something else. Windows parts
+  and eef's own programs are never ended this way.
+- Still planned: mirroring the question to the PC the owner is using, and
+  overriding the busy state and taking input under the same modes.
