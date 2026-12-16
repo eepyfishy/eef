@@ -1018,8 +1018,13 @@ mod tests {
         let question = send(&config, "Restart tonight?", true);
         let busy = deliver_while(&config, 1_000, (0, 600), BUILT_IN_RENDERER, true).unwrap();
         assert_eq!(ids(&busy), vec![question]);
-        let held = execute(&config, &Action::Show { id: info.clone() }, "local", Origin::Local)
-            .unwrap();
+        let held = execute(
+            &config,
+            &Action::Show { id: info.clone() },
+            "local",
+            Origin::Local,
+        )
+        .unwrap();
         assert_eq!(held["notice"]["held"], true);
         let free = deliver_while(&config, 2_000, (0, 600), BUILT_IN_RENDERER, false).unwrap();
         assert_eq!(ids(&free), vec![info]);

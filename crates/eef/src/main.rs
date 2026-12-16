@@ -158,6 +158,35 @@ enum Command {
     /// This coordinator's status: version, role, the eef nodes and what they
     /// report (the same as /api/status).
     Status,
+    /// The devices and areas the coordinator knows.
+    World,
+    /// Saved task plans.
+    Tasks,
+    /// Recent coordinator messages (newest last).
+    Logs {
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
+    /// Show or replace this coordinator's settings.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+    /// Whether eef starts when you sign in on this PC.
+    Startup {
+        #[command(subcommand)]
+        command: StartupCommand,
+    },
+    /// This coordinator's own updates: status, check, or apply one now.
+    Update {
+        #[command(subcommand)]
+        command: UpdateCommand,
+    },
+    /// The assistant's response rules.
+    Rules {
+        #[command(subcommand)]
+        command: RulesCommand,
+    },
     /// The network's default notice sound, used by eef nodes whose person
     /// chose no sound of their own (docs/NOTIFICATIONS.md).
     NetworkSound {
@@ -263,6 +292,39 @@ enum ModulesCommand {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum ConfigCommand {
+    /// Print the settings (secrets are replaced).
+    Show,
+    /// Replace the settings with a JSON file (validated, a backup is kept).
+    Save { file: PathBuf },
+}
+
+#[derive(Debug, Subcommand)]
+enum StartupCommand {
+    Show,
+    On,
+    Off,
+}
+
+#[derive(Debug, Subcommand)]
+enum UpdateCommand {
+    Status,
+    Check,
+    /// Install the update the last check found.
+    Apply,
+}
+
+#[derive(Debug, Subcommand)]
+enum RulesCommand {
+    List,
+    /// Add a rule from a JSON file.
+    Add { file: PathBuf },
+    Remove { id: String },
+    /// Turn a rule on or off.
+    Toggle { id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -4224,6 +4286,66 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .await?
         }
         Command::Status => client.get(format!("{base}/api/status")).send().await?,
+        Command::World => client.get(format!("{base}/api/world")).send().await?,
+        Command::Tasks => client.get(format!("{base}/api/tasks")).send().await?,
+        Command::Logs { limit } => {
+            client
+                .get(format!("{base}/api/logs"))
+                .query(&[("limit", limit.to_string())])
+                .send()
+                .await?
+        }
+        Command::Config { command } => match command {
+            ConfigCommand::Show => client.get(format!("{base}/api/config")).send().await?,
+            ConfigCommand::Save { file } => {
+                let config: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
+                client
+                    .put(format!("{base}/api/config"))
+                    .json(&json!({"config":config}))
+                    .send()
+                    .await?
+            }
+        },
+        Command::Startup { command } => match command {
+            StartupCommand::Show => client.get(format!("{base}/api/startup")).send().await?,
+            StartupCommand::On | StartupCommand::Off => {
+                client
+                    .put(format!("{base}/api/startup"))
+                    .json(&json!({"enabled":matches!(command, StartupCommand::On)}))
+                    .send()
+                    .await?
+            }
+        },
+        Command::Update { command } => match command {
+            UpdateCommand::Status => client.get(format!("{base}/api/update/status")).send().await?,
+            UpdateCommand::Check => client.post(format!("{base}/api/update/check")).send().await?,
+            UpdateCommand::Apply => {
+                client
+                    .post(format!("{base}/api/update/apply"))
+                    .timeout(std::time::Duration::from_secs(600))
+                    .send()
+                    .await?
+            }
+        },
+        Command::Rules { command } => match command {
+            RulesCommand::List => client.get(format!("{base}/api/rules")).send().await?,
+            RulesCommand::Add { file } => {
+                let rule: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
+                client.post(format!("{base}/api/rules")).json(&rule).send().await?
+            }
+            RulesCommand::Remove { id } => {
+                client
+                    .delete(format!("{base}/api/rules/{}", urlencoding_path(id)))
+                    .send()
+                    .await?
+            }
+            RulesCommand::Toggle { id } => {
+                client
+                    .post(format!("{base}/api/rules/{}/toggle", urlencoding_path(id)))
+                    .send()
+                    .await?
+            }
+        },
         Command::NetworkSound { command } => {
             let url = format!("{base}/api/commands/network-sound");
             match command {
@@ -4251,6 +4373,18 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         }
     };
     command_response(response).await
+}
+
+/// A rule id as one path segment.
+fn urlencoding_path(id: &str) -> String {
+    id.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// Print logged events as JSON lines until stopped. A dropped connection is

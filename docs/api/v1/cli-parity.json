@@ -20,23 +20,9 @@
     "firmware_push": "microcontroller firmware, deferred to 0.6"
   },
   "gaps": {
-    "config_get": "show the coordinator's settings",
-    "config_save": "change the coordinator's settings",
     "enrollment_status": "first-run setup state",
     "enrollment_prepare": "first-run setup",
     "enrollment_restart": "first-run setup restart",
-    "logs": "read the coordinator log",
-    "node_status": "this PC's eef node status from the coordinator",
-    "rules_list": "list rules",
-    "rules_create": "add a rule",
-    "rules_delete": "remove a rule",
-    "rules_toggle": "turn a rule on or off",
-    "startup_get": "whether eef starts at sign-in",
-    "startup_set": "start eef at sign-in or not",
-    "tasks": "list tasks",
-    "update_apply": "update the coordinator itself",
-    "update_check": "check for a coordinator update",
-    "update_status": "the coordinator's update state",
-    "world": "the network's devices and areas"
+    "node_status": "this PC's eef node status from the coordinator"
   }
 }
