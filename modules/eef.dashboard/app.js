@@ -632,6 +632,54 @@ async function post(path, body) {
   if (!response.ok || value.success === false) throw new Error(value.error || value.message || `${path} answered ${response.status}`);
   return value;
 }
+async function send(method, path, body) {
+  const response = await fetch(path, {method, headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: body === undefined ? undefined : JSON.stringify(body)});
+  const value = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(value.error || `${path} answered ${response.status}`);
+  return value;
+}
+// The network's default notice sound: a WAV file every eef node uses unless
+// the person at that PC chose their own (docs/NOTIFICATIONS.md).
+function networkSoundForm() {
+  const form = element('div', 'form');
+  const now = element('div', 'facts');
+  const show = s => now.replaceChildren(s
+    ? line('sound', `${(s.bytes / 1024).toFixed(0)} KB · ${s.volume_percent}% · ${s.sha256.slice(0, 12)}`)
+    : line('sound', 'none: each PC uses its own'));
+  now.append(missing('reading…'));
+  get('/api/commands/network-sound').then(v => show(v.sound)).catch(() => now.replaceChildren(missing('not available')));
+  const file = element('input'); file.type = 'file'; file.accept = '.wav,audio/wav';
+  const volume = element('input'); volume.type = 'range'; volume.min = 0; volume.max = 200; volume.step = 5; volume.value = 100;
+  const shown = num('100%');
+  volume.addEventListener('input', () => { shown.textContent = `${volume.value}%`; });
+  const save = element('button', 'go', 'Use for the network'); save.type = 'button';
+  const clear = element('button', '', 'Remove'); clear.type = 'button';
+  save.addEventListener('click', async () => {
+    const chosen = file.files?.[0];
+    if (!chosen) { toast('Choose a WAV file first.', 'bad'); return; }
+    if (chosen.size > 1024 * 1024) { toast('The sound is larger than 1 MiB.', 'bad'); return; }
+    try {
+      const bytes = new Uint8Array(await chosen.arrayBuffer());
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      const reply = await send('PUT', '/api/commands/network-sound', {
+        sha256: [...digest].map(b => b.toString(16).padStart(2, '0')).join(''),
+        volume_percent: Number(volume.value), wav_base64: btoa(binary)});
+      show(reply.sound);
+      toast(`Shared with ${(reply.nodes ?? []).filter(n => !n.error).length} connected eef node(s).`);
+    } catch (error) { toast(error.message, 'bad'); }
+  });
+  clear.addEventListener('click', async () => {
+    try { show((await send('DELETE', '/api/commands/network-sound')).sound); toast('Removed; each PC uses its own sound.'); }
+    catch (error) { toast(error.message, 'bad'); }
+  });
+  const pickFile = element('label', 'inline', 'wav file'); pickFile.append(file);
+  const pickVolume = element('label', 'inline', 'volume'); pickVolume.append(volume, shown);
+  form.append(now, pickFile, pickVolume, save, clear,
+    element('p', 'dim small', 'A PC whose person chose their own sound keeps it; sound turned off on a PC stays off.'));
+  return form;
+}
 async function putConfig(config) {
   const response = await fetch('/api/config', {method: 'PUT', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify({config})});
   const value = await response.json().catch(() => ({}));
@@ -1253,7 +1301,7 @@ function nodesPage() {
     const left = element('div'), right = element('div');
     left.append(grid);
     right.append(element('h3', '', 'last 10 minutes'), chart, element('h3', '', 'own use against busy limits'), limits, lists, open);
-    if (d.connected) left.append(element('h3', '', 'settings on this PC'), configureForm(d));
+    if (d.connected) left.append(element('h3', '', 'settings on this PC'), configureForm(d), element('h3', '', 'restart or end a program'), disruptiveForm(d));
     body.append(left, right);
     item.append(summary, body);
     list.append(item);
@@ -1267,6 +1315,33 @@ function nodesPage() {
 // (POST /api/devices/{id}/manage). The node applies them only when it allows
 // remote management; a restart of that node applies them.
 const manage = (nodeId, action, params = {}) => post(`/api/devices/${encodeURIComponent(nodeId)}/manage`, {action, params});
+// Restart that PC or end one program on it. The person at that PC is asked
+// first unless they chose Always there (docs/OWNER-CONTROL.md).
+function disruptiveForm(d) {
+  const form = element('div', 'form');
+  const ask = async (action, params) => {
+    try {
+      const reply = await send('POST', `/api/devices/${encodeURIComponent(d.node_id)}/manage`, {action, params});
+      toast(reply.prompt_required ? 'Asked the person at that PC; it happens only if they accept within 15 minutes.' : 'Done on that PC.');
+    } catch (error) { toast(error.message, 'bad'); }
+  };
+  const delay = element('input'); delay.type = 'number'; delay.min = 30; delay.max = 3600; delay.value = 60;
+  const restart = element('button', '', 'Restart this PC'); restart.type = 'button';
+  restart.addEventListener('click', () => {
+    if (confirm(`Restart ${d.name || d.node_id} after ${delay.value} seconds? Unsaved work there may be lost.`)) ask('restart_pc', {delay_s: Number(delay.value), reason: 'asked from the eef dashboard'});
+  });
+  const pid = element('input'); pid.type = 'number'; pid.min = 1; pid.placeholder = 'process id';
+  const name = element('input'); name.placeholder = 'game.exe';
+  const end = element('button', '', 'End this program'); end.type = 'button';
+  end.addEventListener('click', () => {
+    if (!pid.value || !name.value.trim()) { toast('Give the process id and the program file name.', 'bad'); return; }
+    if (confirm(`End ${name.value.trim()} (${pid.value}) on ${d.name || d.node_id}? Unsaved work in it is lost.`)) ask('end_program', {pid: Number(pid.value), name: name.value.trim(), reason: 'asked from the eef dashboard'});
+  });
+  const warn = element('label', 'inline', 'warning, seconds'); warn.append(delay);
+  const which = element('label', 'inline', 'program'); which.append(pid, name);
+  form.append(warn, restart, which, end, element('p', 'dim small', 'The person at that PC is asked first unless they chose Always there.'));
+  return form;
+}
 function configureForm(d) {
   const form = element('form', 'form configure');
   form.dataset.node = d.node_id;
@@ -1792,6 +1867,7 @@ function settingsPage() {
   };
   node.addEventListener('change', load);
   page.append(box('notices on a PC', 'Set on that PC; changed from here only where it allows it.', [pick, out]));
+  page.append(box('network sound', 'The default notice sound for every eef node.', [networkSoundForm()]));
   setTimeout(load, 0);
   return page;
 }
