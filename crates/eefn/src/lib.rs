@@ -58,6 +58,7 @@ mod interpreter_serving;
 pub mod interpreter_task;
 pub mod job_accounting;
 pub mod job_commands;
+pub mod lan_discovery;
 pub mod listening;
 pub mod live_output;
 pub mod local_activity;

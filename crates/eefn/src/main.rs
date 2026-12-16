@@ -166,6 +166,12 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::local_activity::Command,
     },
+    /// Look for eef coordinators on the local network that have discovery
+    /// turned on. Finding one grants nothing; pair with its owner's invite.
+    Discover {
+        #[arg(long, default_value_t = 1500)]
+        wait_ms: u64,
+    },
     /// How settings changes from other PCs are handled here (Disabled, Prompt
     /// or Always), the requests waiting for an answer, and the change log.
     Remote {
@@ -3146,6 +3152,13 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     }
     if let Commands::Busy { command } = command {
         return execute_busy(args, command).await;
+    }
+    if let Commands::Discover { wait_ms } = command {
+        let found =
+            eefn::lan_discovery::discover(Duration::from_millis((*wait_ms).clamp(200, 10_000)))
+                .await?;
+        return Ok(serde_json::json!({"schema_version":1,"found":found,
+            "note":"Coordinators answer only when their owner turned discovery on. To join one, ask its owner for a private invite (eef invite)."}));
     }
     if let Commands::Remote { command } = command {
         return execute_remote(args, command).await;

@@ -1052,6 +1052,21 @@ impl Runtime {
         background.push(self.world.start(&self.bus));
         background.push(self.assistant.start_event_listener());
         background.push(self.start_node_event_listener());
+        // Answer coordinator discovery on the local network, only when the
+        // owner turned it on (docs/LAN-DISCOVERY.md).
+        if self.config.bool("lan_discovery.enabled", false) {
+            let answer = eefn::lan_discovery::Answer {
+                schema_version: 1,
+                coordinator_id: self.coordinator_id.clone(),
+                name: eefn::setup::hostname().chars().take(64).collect(),
+                node_port: self.node_server.port(),
+            };
+            background.push(tokio::spawn(async move {
+                if let Err(error) = eefn::lan_discovery::serve(answer).await {
+                    tracing::warn!(%error, "local network discovery stopped");
+                }
+            }));
+        }
         if let Some(task) = self.update.start(self.bus.clone()) {
             background.push(task);
         }
