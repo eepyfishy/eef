@@ -33,7 +33,12 @@ eef groups preset games games.json
 eef groups preset node:<node-id> mine.json
 eef groups list
 eef groups apply [--node <node-id>]
+eef groups on-connect on|off
+eef notify --group games --title "Server restart at 9"
 ```
+
+`eef notify --group` sends one notice to each member, through each PC's
+own notice settings.
 
 `eef groups list` (`GET /api/commands/node-groups`) shows each named eef
 node's groups, resolved preset and the requests applying would send. Changes

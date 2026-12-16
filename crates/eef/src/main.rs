@@ -233,8 +233,11 @@ enum Command {
     /// under its own notification settings and quiet hours.
     Notify {
         /// The eef node whose screen shows it.
+        #[arg(long, required_unless_present = "group", conflicts_with = "group")]
+        node: Option<String>,
+        /// Every eef node in this group (eef groups), one notice each.
         #[arg(long)]
-        node: String,
+        group: Option<String>,
         #[arg(long)]
         title: String,
         /// The text; `@path` reads it from a file.
@@ -3640,6 +3643,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         }
         Command::Notify {
             node,
+            group,
             title,
             body,
             needs_response,
@@ -3647,21 +3651,51 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             max_reminders,
             no_sound,
         } => {
-            // Boxed: the debug build's main future would overflow the stack.
-            return Box::pin(notify_cli(
-                &client,
-                &base,
-                node,
-                eefn::notifications::RemoteNotice {
-                    title: title.clone(),
-                    body: body.clone(),
-                    needs_response: *needs_response,
-                    remind_every_s: *remind_every,
-                    max_reminders: *max_reminders,
-                    sound: no_sound.then_some(eefn::notifications::Sound::None),
-                },
-            ))
-            .await;
+            let notice = eefn::notifications::RemoteNotice {
+                title: title.clone(),
+                body: body.clone(),
+                needs_response: *needs_response,
+                remind_every_s: *remind_every,
+                max_reminders: *max_reminders,
+                sound: no_sound.then_some(eefn::notifications::Sound::None),
+            };
+            let nodes: Vec<String> = match (node, group) {
+                (Some(node), _) => vec![node.clone()],
+                (None, Some(group)) => {
+                    let groups = command_response(
+                        client
+                            .get(format!("{base}/api/commands/node-groups"))
+                            .send()
+                            .await?,
+                    )
+                    .await?;
+                    let members = groups["groups"]["groups"]
+                        .as_array()
+                        .and_then(|all| all.iter().find(|g| g["id"] == group.as_str()))
+                        .with_context(|| format!("no group {group}"))?["members"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    members
+                        .iter()
+                        .filter_map(|m| m.as_str().map(str::to_owned))
+                        .collect()
+                }
+                (None, None) => bail!("give --node or --group"),
+            };
+            if nodes.len() == 1 && group.is_none() {
+                // Boxed: the debug build's main future would overflow the stack.
+                return Box::pin(notify_cli(&client, &base, &nodes[0], notice)).await;
+            }
+            let mut sent = Vec::new();
+            for node in &nodes {
+                let result = Box::pin(notify_cli(&client, &base, node, notice.clone())).await;
+                sent.push(match result {
+                    Ok(value) => json!({"node_id":node,"result":value}),
+                    Err(error) => json!({"node_id":node,"error":format!("{error:#}")}),
+                });
+            }
+            return Ok(json!({"schema_version":1,"group":group,"notices":sent}));
         }
         Command::Graphs { command } => {
             command.validate()?;
