@@ -1243,6 +1243,49 @@ function jobsPage() {
   return page;
 }
 
+// Load a model ahead of its first use: the eef node prepares the one Ollama
+// model installed under that name (it reads the digest itself). Only where
+// that PC allows remote management; Ollama unloads it after its keep-alive.
+const loading = new Map();
+function loadButton(nodeId, m) {
+  const key = `${nodeId}/${m.id}`;
+  const phase = loading.get(key);
+  if (m.backend !== 'ollama') return element('span', 'dim', m.status === 'loaded' ? 'loaded' : 'on first use');
+  if (m.status === 'loaded' && !phase) return element('span', 'status running', 'loaded');
+  if (phase) return element('span', `status ${phase === 'failed' ? 'failed' : ''}`, phase.replaceAll('_', ' '));
+  const b = element('button', 'chip', 'load');
+  b.type = 'button';
+  b.addEventListener('click', async () => {
+    loading.set(key, 'asking');
+    render(true);
+    try {
+      const ask = command => post('/api/commands/node/model-lifecycle', {schema_version: 1, expected_node_id: nodeId, ...command});
+      const shown = await ask({expected_runtime_id: null, command: {operation: 'show', operation_id: null}});
+      const runtime = (shown.data ?? shown).runtime_id;
+      if (!runtime) throw new Error('That PC has no model runtime to load into.');
+      const id = crypto.randomUUID();
+      await ask({expected_runtime_id: runtime, command: {operation: 'prepare_ollama', model: m.id, operation_id: id}});
+      loading.set(key, 'queued');
+      for (let i = 0; i < 240; i += 1) {
+        await new Promise(r => setTimeout(r, 1000));
+        const r = await ask({expected_runtime_id: null, command: {operation: 'show', operation_id: id}});
+        const now = (r.data ?? r).receipt?.phase ?? 'running';
+        loading.set(key, now);
+        if (builtPage === 'models') render(true);
+        if (['completed', 'failed', 'cancelled', 'interrupted'].includes(now)) break;
+      }
+      toast(loading.get(key) === 'completed' ? `${m.id} is loaded on ${deviceOf(nodeId)?.name ?? 'that PC'}.` : `Loading ${m.id}: ${loading.get(key)}.`,
+        loading.get(key) === 'completed' ? '' : 'bad');
+    } catch (error) {
+      loading.set(key, 'failed');
+      toast(error.message, 'bad');
+    }
+    setTimeout(() => { loading.delete(key); if (builtPage === 'models') render(true); }, 8000);
+    refresh();
+  });
+  return b;
+}
+
 // Models: per PC, everything the eef node reports about each model.
 function modelsPage() {
   const page = element('div', 'page');
@@ -1251,7 +1294,7 @@ function modelsPage() {
   for (const group of groups) {
     const table = element('div', 'table models-table');
     const head = element('div', 'trow head');
-    for (const h of ['model', 'state', 'backend', 'takes', 'size', 'video memory', 'last used', 'try it']) head.append(element('span', '', h));
+    for (const h of ['model', 'state', 'backend', 'takes', 'size', 'video memory', 'load', 'try it']) head.append(element('span', '', h));
     table.append(head);
     for (const m of group.models) {
       const r = raw.find(x => x.node_id === group.node_id && x.model_id === m.id) ?? {};
@@ -1259,7 +1302,7 @@ function modelsPage() {
       row.append(element('span', 'title mono', m.id), element('span', `status ${m.status}`, m.status), element('span', 'dim', m.backend),
         element('span', 'dim', `${m.inputs.join(' + ') || 'text'} → text`),
         r.size_bytes ? num(gb(r.size_bytes)) : missing('not reported'), r.vram_needed_mb ? num(`${(r.vram_needed_mb / 1024).toFixed(1)} GB`) : missing('not reported'),
-        missing('not reported'), element('code', 'try', `eef models run ${m.id} "hello"`));
+        loadButton(group.node_id, m), element('code', 'try', `eef models run ${m.id} "hello"`));
       table.append(row);
     }
     const pc = deviceOf(group.node_id);
@@ -1270,7 +1313,7 @@ function modelsPage() {
     line('one prompt', element('code', 'try', 'eef models run gemma4:latest "hello"')),
     line('time limit', 'up to 10 minutes with --timeout, loading included; each PC may set less'),
     line('live answer', 'the text is shown as it is written (next test build)'),
-    line('load / unload', missing('buttons come with the next step; Ollama loads a model on first use')),
+    line('load / unload', 'load an Ollama model ahead of use with its button (the PC must allow remote management); Ollama unloads it after its keep-alive'),
     line('chat', 'lives in eve, built on this same API'),
   ]));
   return page;

@@ -14,7 +14,11 @@ eefn model-lifecycle --runtime RUNTIME_UUID cancel --operation-id OPERATION_UUID
 ```
 
 Use the exact model name and digest from `inventory.ollama_models` and generate
-one UUID for each distinct preparation intent. These are provider identity
+one UUID for each distinct preparation intent. `--digest` may be left out: the
+eef node then prepares the one model installed under that name, reads its
+digest itself and holds it fixed for the rest of the preparation (it still
+refuses when the name is missing, duplicated or remote). The receipt reports
+the digest it used. These are provider identity
 reports, **not verified local artifact hashes**. The applied provider must be
 Ollama (explicitly or selected by `auto`), the model must already be selected for generation, and saved model/policy
 state must still match the applied runtime. Saving a different selection/context

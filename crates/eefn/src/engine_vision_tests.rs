@@ -167,7 +167,7 @@ async fn model_request_ceiling_is_shared_by_text_vision_preparation_and_both_bac
         }
         assert!(
             owner
-                .prepare_ollama_checked("selected", &"a".repeat(64), || Ok(()))
+                .prepare_ollama_checked("selected", Some(&"a".repeat(64)), || Ok(()))
                 .await
                 .is_err()
         );

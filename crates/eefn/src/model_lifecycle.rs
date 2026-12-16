@@ -35,8 +35,11 @@ pub enum LifecycleCommand {
         #[arg(long)]
         model: String,
         /// Exact provider-reported digest from installed-model inspection.
+        /// Leave it out to prepare the one model installed under this name;
+        /// the eef node then reads and checks its digest itself.
         #[arg(long)]
-        digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
         #[arg(long)]
         operation_id: String,
     },
@@ -93,7 +96,7 @@ impl LifecycleRequest {
             } => {
                 crate::model_selection::validate_id(model)?;
                 crate::automation_occurrence::uuid(operation_id)?;
-                if !valid_provider_digest(digest) {
+                if digest.as_deref().is_some_and(|d| !valid_provider_digest(d)) {
                     bail!("Inspect the installed Ollama model's exact SHA-256 digest")
                 }
             }
@@ -570,7 +573,7 @@ impl ModelRuntime {
                             let service=self.service.upgrade().context("model owner service closed")?;
                             let engine=self.engine.upgrade().context("model engine closed")?;
                             tokio::time::timeout(Duration::from_secs(self.policy.load_timeout_seconds),
-                                engine.prepare_ollama_checked(model,digest,||service.inspect_grant_configuration(|config|self.authorized(config,remote))))
+                                engine.prepare_ollama_checked(model,digest.as_deref(),||service.inspect_grant_configuration(|config|self.authorized(config,remote))))
                                 .await.context("Ollama preparation deadline exceeded")?.map(Some)
                         },
                         LifecycleCommand::Load{..}=>{
@@ -850,7 +853,9 @@ pub fn confirmed(value: &Value, request: &LifecycleRequest) -> bool {
             } => {
                 if Some(operation_id.as_str()) != selected
                     || receipt.preparation.as_ref().is_some_and(|p| {
-                        p.provider_reported_digest != *digest
+                        digest
+                            .as_ref()
+                            .is_some_and(|d| p.provider_reported_digest != *d)
                             || !valid_provider_digest(&p.provider_reported_digest)
                             || p.observed_context_tokens == Some(0)
                     })
@@ -960,7 +965,7 @@ mod tests {
     fn prepare_command() -> LifecycleCommand {
         LifecycleCommand::PrepareOllama {
             model: "selected".into(),
-            digest: "a".repeat(64),
+            digest: Some("a".repeat(64)),
             operation_id: uuid::Uuid::new_v4().to_string(),
         }
     }
@@ -1048,7 +1053,7 @@ mod tests {
             "sha256:".to_string() + &digest,
         ] {
             if let LifecycleCommand::PrepareOllama { digest, .. } = &mut request.command {
-                *digest = bad;
+                *digest = Some(bad);
             }
             assert!(request.validate().is_err());
         }
@@ -1123,7 +1128,7 @@ mod tests {
         assert!(confirmed(&reply, &req));
         let mut conflict = req.clone();
         if let LifecycleCommand::PrepareOllama { digest, .. } = &mut conflict.command {
-            *digest = "b".repeat(64);
+            *digest = Some("b".repeat(64));
         }
         assert!(
             service
@@ -1159,7 +1164,7 @@ mod tests {
         let no_network = std::sync::atomic::AtomicUsize::new(0);
         assert!(
             engine
-                .prepare_ollama_checked("selected", &"a".repeat(64), || {
+                .prepare_ollama_checked("selected", Some(&"a".repeat(64)), || {
                     no_network.fetch_add(1, Ordering::SeqCst);
                     bail!("revoked")
                 })

@@ -1979,12 +1979,12 @@ impl NodeEngine {
     pub(crate) async fn prepare_ollama_checked(
         &self,
         model: &str,
-        digest: &str,
+        digest: Option<&str>,
         authorized: impl Fn() -> Result<()>,
     ) -> Result<crate::model_lifecycle::OllamaPreparationObservation> {
         use crate::model_lifecycle::{OllamaPreparationObservation, valid_provider_digest};
         if !self.can_prepare_ollama(model)
-            || !valid_provider_digest(digest)
+            || digest.is_some_and(|d| !valid_provider_digest(d))
             || self.ollama_keep_alive_seconds == Some(0)
         {
             bail!("Applied Ollama preparation selection/retention unavailable")
@@ -2001,7 +2001,7 @@ impl NodeEngine {
                 .error_for_status()?;
             crate::model_manager::bounded_json(response).await
         };
-        let check_tag = |tags: &Value| -> Result<()> {
+        let check_tag = |tags: &Value, digest: &str| -> Result<()> {
             let matches: Vec<_> = tags["models"]
                 .as_array()
                 .context("Invalid installed model report")?
@@ -2021,7 +2021,30 @@ impl NodeEngine {
             }
             Ok(())
         };
-        check_tag(&inspect().await?)?;
+        let tags = inspect().await?;
+        // Without a digest from the caller, the one model installed under
+        // this name is the one prepared; its digest is then held fixed.
+        let resolved = match digest {
+            Some(digest) => digest.to_owned(),
+            None => {
+                let named: Vec<_> = tags["models"]
+                    .as_array()
+                    .context("Invalid installed model report")?
+                    .iter()
+                    .filter(|item| item["name"].as_str() == Some(model))
+                    .collect();
+                match named.as_slice() {
+                    [one] => one["digest"]
+                        .as_str()
+                        .filter(|d| valid_provider_digest(d))
+                        .context("Installed Ollama model has no exact digest")?
+                        .to_owned(),
+                    _ => bail!("Installed local Ollama identity changed or unavailable"),
+                }
+            }
+        };
+        let digest = resolved.as_str();
+        check_tag(&tags, digest)?;
         // Nothing from user/model input is included. No prompt, template, tools,
         // system message, thinking or sampling option can turn this into inference.
         let mut payload = json!({"model":model,"messages":[],"stream":false});
@@ -2054,7 +2077,7 @@ impl NodeEngine {
         {
             bail!("Ollama did not confirm empty-request preparation")
         }
-        check_tag(&inspect().await?)?;
+        check_tag(&inspect().await?, digest)?;
         authorized()?;
         let response = self
             .http
