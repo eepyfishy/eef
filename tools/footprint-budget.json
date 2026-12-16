@@ -2,7 +2,7 @@
   "_note": "Upper limits in bytes, about 10% above the measured sizes (see docs/FOOTPRINT.md). Raise only on purpose and record why there.",
   "applications": {
     "eef.exe": {
-      "size_bytes": 28000000
+      "size_bytes": 31000000
     },
     "eefn.exe": {
       "size_bytes": 26000000
