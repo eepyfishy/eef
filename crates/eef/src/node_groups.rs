@@ -133,7 +133,10 @@ fn valid_id(id: &str) -> bool {
 impl Groups {
     pub fn validate(&self) -> Result<()> {
         ensure!(self.schema_version == 1, "unknown node groups file");
-        ensure!(self.groups.len() <= MAX_GROUPS, "at most {MAX_GROUPS} groups");
+        ensure!(
+            self.groups.len() <= MAX_GROUPS,
+            "at most {MAX_GROUPS} groups"
+        );
         let mut seen = BTreeSet::new();
         for group in &self.groups {
             ensure!(
@@ -197,14 +200,31 @@ impl Groups {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
-    Create { id: String, name: String },
-    Rename { id: String, name: String },
-    Delete { id: String },
-    Add { id: String, node: String },
-    Remove { id: String, node: String },
+    Create {
+        id: String,
+        name: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    Delete {
+        id: String,
+    },
+    Add {
+        id: String,
+        node: String,
+    },
+    Remove {
+        id: String,
+        node: String,
+    },
     /// Replace a preset: a group's, the network defaults (`target`
     /// "network") or one eef node's override (`target` "node:<id>").
-    Preset { target: String, preset: Preset },
+    Preset {
+        target: String,
+        preset: Preset,
+    },
 }
 
 pub struct Store {
@@ -377,8 +397,6 @@ mod tests {
         ] {
             assert!(bad.validate().is_err());
         }
-        assert!(
-            serde_json::from_value::<Preset>(json!({"permissions":{"camera":true}})).is_err()
-        );
+        assert!(serde_json::from_value::<Preset>(json!({"permissions":{"camera":true}})).is_err());
     }
 }

@@ -195,8 +195,9 @@ impl Runtime {
                         )
                         .await
                     {
-                        Ok(reply) if reply["prompt_required"] == true
-                            || reply["data"]["prompt_required"] == true =>
+                        Ok(reply)
+                            if reply["prompt_required"] == true
+                                || reply["data"]["prompt_required"] == true =>
                         {
                             json!("asked the person there")
                         }

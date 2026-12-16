@@ -1722,8 +1722,10 @@ async fn node_groups_list(State(runtime): State<Arc<Runtime>>) -> ApiResult<Valu
         .iter()
         .map(|node| crate::node_groups::plan(&groups, node))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    Ok(Json(json!({"schema_version":1,"groups":groups,"nodes":plans,
-        "note":"Presets hold notice settings and busy limits only; they never grant permissions. Applying follows each PC's remote settings mode."})))
+    Ok(Json(
+        json!({"schema_version":1,"groups":groups,"nodes":plans,
+        "note":"Presets hold notice settings and busy limits only; they never grant permissions. Applying follows each PC's remote settings mode."}),
+    ))
 }
 
 async fn node_groups_change(
