@@ -355,6 +355,14 @@ pub fn catalogue() -> BTreeMap<String, Manifest> {
             ],
         ),
         entry(
+            "eef.chat",
+            Kind::Capabilities,
+            "Text chat with the people at the other PCs of this network",
+            &[],
+            &["chat.message"],
+            &[],
+        ),
+        entry(
             "eef.llamacpp",
             Kind::Runtime,
             "llama.cpp server for GGUF models, the default model backend",

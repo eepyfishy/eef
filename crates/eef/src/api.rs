@@ -352,6 +352,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         .route("/api/jobs/{id}/{action}", post(jobs_control))
         .route("/api/logs", get(logs))
         .route("/api/events", get(events))
+        .route(
+            "/api/node-chat",
+            get(node_chat_list).post(node_chat_send).layer(axum::extract::DefaultBodyLimit::max(8192)),
+        )
         .route("/api/capabilities", get(capabilities))
         .route("/api/assistant/status", get(assistant_status))
         .route("/api/assistant/execute", post(assistant_execute))
@@ -1442,6 +1446,34 @@ async fn device_manage(
         .into());
     }
     Ok(Json(response.get("data").cloned().unwrap_or(response)))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatQuery {
+    limit: Option<usize>,
+    node: Option<String>,
+}
+
+/// Node chat: the coordinator's journal, newest last (docs/CHAT.md).
+async fn node_chat_list(
+    State(runtime): State<Arc<Runtime>>,
+    Query(query): Query<ChatQuery>,
+) -> Json<Value> {
+    let limit = query.limit.unwrap_or(100).min(crate::chat::MAX_JOURNAL);
+    Json(json!({"schema_version":1,"coordinator":runtime.coordinator_id,
+        "messages":runtime.chat.list(query.node.as_deref(), limit)}))
+}
+
+/// Post to node chat as the person at the coordinator's PC.
+async fn node_chat_send(
+    State(runtime): State<Arc<Runtime>>,
+    Json(post): Json<eefn::chat::Post>,
+) -> ApiResult<Value> {
+    let message = runtime
+        .chat_post(&runtime.coordinator_id.clone(), post)
+        .await?;
+    Ok(Json(json!({"schema_version":1,"message":message})))
 }
 
 async fn update_status(State(runtime): State<Arc<Runtime>>) -> Json<Value> {

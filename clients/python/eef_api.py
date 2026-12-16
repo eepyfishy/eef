@@ -209,6 +209,14 @@ class EefClient:
         """POST /api/commands/standing-grants (shape only)."""
         return self._call("POST", "/api/commands/standing-grants", query=None, body=body)
 
+    def node_chat_list(self, query=None):
+        """GET /api/node-chat (shape only)."""
+        return self._call("GET", "/api/node-chat", query=query)
+
+    def node_chat_send(self, body):
+        """POST /api/node-chat (shape only)."""
+        return self._call("POST", "/api/node-chat", query=None, body=body)
+
     def events(self, query=None):
         """GET /api/events (shape only)."""
         return self._call("GET", "/api/events", query=query)

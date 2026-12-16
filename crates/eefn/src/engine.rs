@@ -1313,6 +1313,29 @@ impl NodeEngine {
         Ok(json!({"launched": application, "pid": child.id()}))
     }
 
+    /// A chat message relayed by the coordinator: kept in this PC's eef.chat
+    /// history and, unless it is backlog from before a reconnect, shown as a
+    /// notice. Nothing when the owner has not enabled eef.chat.
+    pub(crate) fn chat_received(&self, message: &crate::chat::Message, backlog: bool) -> Result<()> {
+        let Some(service) = self.service.as_ref() else {
+            return Ok(());
+        };
+        if !crate::chat::enabled(&service.config_path) {
+            return Ok(());
+        }
+        message.validate()?;
+        let added = crate::chat::History::open(&service.config_path)?.add(message)?;
+        if added && !backlog {
+            crate::notifications::execute(
+                &service.config_path,
+                &crate::chat::notice(message),
+                "chat",
+                crate::modules::Origin::Local,
+            )?;
+        }
+        Ok(())
+    }
+
     /// A notice from another PC, under an execution grant for notify.show.
     /// It is kept and shown like a local one, under this PC's settings; the
     /// sender is the coordinator that granted it, never a request field.

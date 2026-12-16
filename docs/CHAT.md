@@ -2,7 +2,12 @@
 
 Text chat between the people at the PCs of one eef network, like the chat in
 a LAN VPN client. It is people-to-people only; talking to a model is eve's.
-Status: design. Nothing here is built yet; it follows test.4.
+Status: in progress on `validation/v0.5/chat`. Built: the coordinator's
+relay and journal (`GET`/`POST /api/node-chat`), delivery over the eef
+nodes' sessions, history and notices on eef nodes with `eef.chat` enabled
+(`eefn modules enable eef.chat`), and the dashboard's chat page, which writes
+as the coordinator's PC. Not yet: sending from an eef node (`eefn chat send`)
+and the `eef chat` command.
 
 ## Shape
 

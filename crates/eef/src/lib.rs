@@ -13,6 +13,7 @@ mod automation_trigger;
 pub mod brain;
 pub mod camera_submission;
 pub mod capability;
+pub mod chat;
 pub mod config;
 pub mod credentials;
 pub mod discovery;

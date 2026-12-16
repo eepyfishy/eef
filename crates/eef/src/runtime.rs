@@ -80,6 +80,8 @@ pub struct Runtime {
     pub pending_restart: AtomicBool,
     /// Installed dashboard modules (`data/ui-modules`), served at /app/<id>/.
     pub ui_modules: PathBuf,
+    /// Node chat: the bounded journal of messages relayed (docs/CHAT.md).
+    pub chat: Arc<crate::chat::ChatLog>,
     initialized: AtomicBool,
     node_event_loss_count: AtomicU64,
     node_state_reconciliation_count: AtomicU64,
@@ -87,6 +89,53 @@ pub struct Runtime {
     submissions: AsyncMutex<tokio::task::JoinSet<()>>,
     pub(crate) model_verification: AsyncMutex<()>,
     pub(crate) setup_model_checks: Arc<crate::setup_model_check::Manager>,
+}
+
+impl Runtime {
+    /// Relay a chat post: stamp it with its sender, keep it, forward it to
+    /// every connected eef node it is for, and tell dashboards.
+    pub async fn chat_post(
+        &self,
+        from_node: &str,
+        post: eefn::chat::Post,
+    ) -> anyhow::Result<eefn::chat::Message> {
+        let summary = self.world.summary().await;
+        let coordinator = (from_node == self.coordinator_id).then(eefn::setup::hostname);
+        let name = summary["devices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|d| d["node_id"] == from_node)
+            .and_then(|d| d["name"].as_str())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .or(coordinator)
+            .unwrap_or_else(|| from_node.to_owned());
+        let message = self
+            .chat
+            .post(from_node, &name, post, eefn::notifications::now_ms())?;
+        for node in self.node_server.connected_nodes().await.into_keys() {
+            if crate::chat::deliver_to(&message, &node) {
+                let _ = self
+                    .node_server
+                    .send_to_node(&node, json!({"type":"chat","message":message}))
+                    .await;
+            }
+        }
+        self.bus.publish("chat.message", json!(message)).await;
+        Ok(message)
+    }
+
+    /// What a reconnecting eef node missed: its recent messages, which it
+    /// keeps without showing them again.
+    async fn chat_backlog(&self, node: &str) {
+        for message in self.chat.list(Some(node), 20) {
+            let _ = self
+                .node_server
+                .send_to_node(node, json!({"type":"chat","message":message,"backlog":true}))
+                .await;
+        }
+    }
 }
 
 impl Runtime {
@@ -219,6 +268,11 @@ impl Runtime {
             Path::new("config/default_identity.yaml"),
             Path::new("data/ui-modules"),
         );
+        let chat = Arc::new(crate::chat::ChatLog::open(layout.default_data_directory(
+            config.source().unwrap_or_else(|| Path::new("")),
+            Path::new("config/default_identity.yaml"),
+            Path::new("data/chat.json"),
+        )));
         // Add shipped dashboards (eef.dashboard) as ordinary module folders.
         // A failure leaves dashboards as they were; /app/recovery still works.
         match crate::ui_modules::seed(&ui_modules, &layout.bundled_modules()) {
@@ -291,6 +345,7 @@ impl Runtime {
             restart: Arc::new(tokio::sync::Notify::new()),
             pending_restart: AtomicBool::new(false),
             ui_modules,
+            chat,
             initialized: AtomicBool::new(false),
             node_event_loss_count: AtomicU64::new(0),
             node_state_reconciliation_count: AtomicU64::new(0),
@@ -985,6 +1040,11 @@ impl Runtime {
             loop {
                 match events.recv().await {
                     Ok(NodeEvent::Registered(message)) => {
+                        if let Some(id) = message["node_id"].as_str()
+                            && message["gateway_registration_refresh"] != json!(true)
+                        {
+                            runtime.chat_backlog(id).await;
+                        }
                         if let Some(id) = message["node_id"].as_str() {
                             // Same-session metadata/capacity refreshes update
                             // observers, not connection-triggered automation.
@@ -1018,6 +1078,16 @@ impl Runtime {
                         submissions.spawn(async move { worker.on_node_submission(message).await });
                     }
                     Ok(NodeEvent::Down(node_id)) => runtime.sync_node_state(&node_id, true).await,
+                    Ok(NodeEvent::Chat(message)) => {
+                        if let (Some(node), Ok(post)) = (
+                            message["node_id"].as_str(),
+                            serde_json::from_value::<eefn::chat::Post>(message["post"].clone()),
+                        ) && node != runtime.coordinator_id
+                            && let Err(error) = runtime.chat_post(node, post).await
+                        {
+                            warn!(%error, "chat post refused");
+                        }
+                    }
                     Ok(NodeEvent::GrantAccepted(_)) => {} // Direct durable observers own grant checkpoints; this broadcast is informational only.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
                         let _ = runtime.node_event_loss_count.fetch_update(
