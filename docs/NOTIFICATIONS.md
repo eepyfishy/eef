@@ -171,7 +171,8 @@ that PC, always wins, and turning sound off locally always works.
   most 1 MiB; it is kept in the coordinator's `data/network-sound.json`.
 - The coordinator hands it to every connected eef node when it changes and to
   each eef node when it connects, sending the file only when that PC's copy
-  differs. The eef node keeps `network-sound.wav` and `network-sound.json`
+  differs. Removing it tells the connected eef nodes; one that was offline
+  then keeps its copy until a new network sound is set. The eef node keeps `network-sound.wav` and `network-sound.json`
   beside its config.
 - An eef node uses it only while its own settings name no sound file
   (`sound_path`); then the network volume applies too. `sound_enabled: false`

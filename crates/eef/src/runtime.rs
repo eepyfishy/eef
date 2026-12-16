@@ -133,6 +133,11 @@ impl Runtime {
     /// Older eef nodes do not know it; that is not an error worth more.
     pub async fn share_network_sound(&self, node: &str) -> anyhow::Result<Value> {
         let network = self.network_sound.load()?;
+        // Without a network sound, connecting eef nodes are not asked at all;
+        // clearing it tells the connected ones (set_network_sound).
+        if network.is_none() {
+            return Ok(json!({"node_id":node,"changed":false}));
+        }
         let held = self
             .node_server
             .invoke_remote(
@@ -168,7 +173,21 @@ impl Runtime {
         self.network_sound.save(sound.as_ref())?;
         let mut nodes = Vec::new();
         for node in self.node_server.connected_nodes().await.into_keys() {
-            nodes.push(match self.share_network_sound(&node).await {
+            let shared = if sound.is_some() {
+                self.share_network_sound(&node).await
+            } else {
+                self.node_server
+                    .invoke_remote(
+                        &node,
+                        "node.configure",
+                        "network_sound",
+                        serde_json::to_value(eefn::network_sound::Command::Clear {})?,
+                        std::time::Duration::from_secs(10),
+                    )
+                    .await
+                    .map(|result| json!({"node_id":node,"changed":result["changed"]}))
+            };
+            nodes.push(match shared {
                 Ok(value) => value,
                 Err(error) => json!({"node_id":node,"error":format!("{error:#}")}),
             });
