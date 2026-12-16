@@ -235,17 +235,44 @@ pub fn open_dashboard(host: &str, port: u16) {
 }
 
 /// Open a page of a local dashboard in the default browser.
+/// Open a local page: in a window of its own (Microsoft Edge's app mode,
+/// which Windows ships) when Edge is there, else in the default browser.
 pub fn open_page(host: &str, port: u16, path: &str) {
     let host = if host == "0.0.0.0" { "127.0.0.1" } else { host };
     let url = format!("http://{host}:{port}{path}");
     #[cfg(windows)]
     {
+        if let Some(edge) = edge_path() {
+            if std::process::Command::new(edge)
+                .arg(format!("--app={url}"))
+                .spawn()
+                .is_ok()
+            {
+                return;
+            }
+        }
         let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
     }
     #[cfg(not(windows))]
     {
         let _ = url;
     }
+}
+
+/// Edge where Windows installs it, if present. `EEF_OPEN_IN_BROWSER=1`
+/// keeps pages in the default browser instead.
+#[cfg(windows)]
+fn edge_path() -> Option<std::path::PathBuf> {
+    if std::env::var_os("EEF_OPEN_IN_BROWSER").is_some_and(|v| v == "1") {
+        return None;
+    }
+    ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|root| {
+            std::path::PathBuf::from(root).join(r"Microsoft\Edge\Application\msedge.exe")
+        })
+        .find(|path| path.is_file())
 }
 
 #[cfg(test)]
