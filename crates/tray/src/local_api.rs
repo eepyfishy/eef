@@ -183,6 +183,23 @@ pub fn node_paused(config: &Path) -> bool {
     }
 }
 
+/// How the eef node handles settings changes from other PCs
+/// (eefn::remote_requests::mode): "always", "prompt" or "disabled".
+pub fn node_remote_mode(config: &Path) -> &'static str {
+    let Some(value) = read_small(config) else {
+        return "disabled";
+    };
+    if value.pointer("/management/allow_remote") == Some(&Value::Bool(true)) {
+        "always"
+    } else if value.pointer("/management/remote_settings").and_then(Value::as_str)
+        == Some("prompt")
+    {
+        "prompt"
+    } else {
+        "disabled"
+    }
+}
+
 /// Short text for an update check answer.
 pub fn describe_update(value: &Value) -> String {
     let current = value["current_version"].as_str().unwrap_or("unknown");
@@ -274,6 +291,11 @@ mod tests {
         let saved = b"\xef\xbb\xbf{\"connection_enabled\":false}";
         std::fs::write(&config, saved).unwrap();
         assert!(node_paused(&config));
+        assert_eq!(node_remote_mode(&config), "disabled");
+        std::fs::write(&config, br#"{"management":{"remote_settings":"prompt"}}"#).unwrap();
+        assert_eq!(node_remote_mode(&config), "prompt");
+        std::fs::write(&config, br#"{"management":{"allow_remote":true}}"#).unwrap();
+        assert_eq!(node_remote_mode(&config), "always");
     }
 
     #[test]

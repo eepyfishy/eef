@@ -68,12 +68,18 @@ const ID_LOGS: usize = 15;
 const ID_UPDATES: usize = 16;
 const ID_QUIT: usize = 17;
 const ID_CHAT: usize = 18;
+const ID_REMOTE_PROMPT: usize = 19;
+const ID_REMOTE_ALWAYS: usize = 20;
+const ID_REMOTE_DISABLED: usize = 21;
+/// The eef node's settings file, for the menu's remote settings mode.
+static NODE_CONFIG: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 enum Request {
     Add(Launch),
     OpenDashboard(TrayRole),
     OpenChat,
     SetPaused(bool),
+    SetRemoteMode(&'static str),
     Restart,
     OpenLogs,
     CheckUpdates,
@@ -616,6 +622,28 @@ unsafe fn show_menu(window: HWND) {
             } else {
                 append(menu, usable, ID_PAUSE, "Pause eef node");
             }
+            // Settings changes from other PCs (docs/REMOTE-SETTINGS.md).
+            let config = NODE_CONFIG.lock().unwrap().clone();
+            if let Some(config) = config {
+                let mode = local_api::node_remote_mode(&config);
+                let choices = CreatePopupMenu();
+                if !choices.is_null() {
+                    for (id, value, label) in [
+                        (ID_REMOTE_PROMPT, "prompt", "Ask me first"),
+                        (ID_REMOTE_ALWAYS, "always", "Always allow"),
+                        (ID_REMOTE_DISABLED, "disabled", "Never"),
+                    ] {
+                        let checked = if mode == value { MF_CHECKED } else { 0 };
+                        append(choices, usable | checked, id, label);
+                    }
+                    append(
+                        menu,
+                        usable | MF_POPUP,
+                        choices as usize,
+                        "Settings changes from other PCs",
+                    );
+                }
+            }
         }
         append(menu, available(open), ID_RESTART, "Restart");
         append(menu, MF_STRING, ID_LOGS, "Open logs");
@@ -640,6 +668,9 @@ fn on_command(id: usize) {
         ID_CHAT => Request::OpenChat,
         ID_PAUSE => Request::SetPaused(true),
         ID_RESUME => Request::SetPaused(false),
+        ID_REMOTE_PROMPT => Request::SetRemoteMode("prompt"),
+        ID_REMOTE_ALWAYS => Request::SetRemoteMode("always"),
+        ID_REMOTE_DISABLED => Request::SetRemoteMode("disabled"),
         ID_RESTART => Request::Restart,
         ID_LOGS => Request::OpenLogs,
         ID_UPDATES => Request::CheckUpdates,
@@ -979,6 +1010,9 @@ fn probe_loop(targets: Targets, probes: Probes) {
         for (spec, running) in current {
             let config = spec.config();
             let paused = spec.role == TrayRole::Node && local_api::node_paused(&config);
+            if spec.role == TrayRole::Node {
+                *NODE_CONFIG.lock().unwrap() = Some(config.clone());
+            }
             let mut probe = Probe::Unknown;
             if running {
                 let address = match spec.role {
@@ -1014,6 +1048,22 @@ fn set_paused(spec: RoleSpec, paused: bool) {
         if let Err(error) = result {
             let action = if paused { "pause" } else { "resume" };
             notify(format!("Could not {action} the eef node"), error);
+        }
+    });
+}
+
+fn set_remote_mode(spec: RoleSpec, mode: &'static str) {
+    std::thread::spawn(move || {
+        let body = json!({ "mode": mode });
+        let timeout = Duration::from_secs(10);
+        let result = match local_api::node_address(&spec.config()) {
+            Some(address) => {
+                local_api::json(address, "PUT", "/api/v1/settings/remote", Some(&body), timeout)
+            }
+            None => Err("the eef node's local API is not available yet".into()),
+        };
+        if let Err(error) = result {
+            notify("Could not change how other PCs' changes are handled".into(), error);
         }
     });
 }
@@ -1070,6 +1120,11 @@ fn handle(supervisor: &mut Supervisor<WindowsHost>, request: Request, now: Insta
         Request::SetPaused(paused) => {
             if let Some(spec) = supervisor.spec(TrayRole::Node) {
                 set_paused(spec.clone(), paused);
+            }
+        }
+        Request::SetRemoteMode(mode) => {
+            if let Some(spec) = supervisor.spec(TrayRole::Node) {
+                set_remote_mode(spec.clone(), mode);
             }
         }
         Request::Restart => supervisor.restart(now),
