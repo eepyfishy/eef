@@ -1290,7 +1290,7 @@ function configureForm(d) {
       };
       fields.replaceChildren();
       input('name', 'name', config.name);
-      input('area (comma separated)', 'metadata.area', (config.metadata?.area ?? []).join(', '));
+      input('area, outer first (Home / Study)', 'metadata.area', (config.metadata?.area ?? []).join(' / '));
       (config.metadata?.resources ?? []).forEach((r, i) => input(`${r.capability ?? 'resource'} ${r.id ?? i + 1}`, `metadata.resources.${i}.name`, r.name));
       const save = element('button', 'chip on', 'save on this PC');
       const cancel = element('button', 'chip', 'cancel');
@@ -1308,7 +1308,7 @@ function configureForm(d) {
             let item = next;
             for (const key of path.slice(0, -1)) item = item[key] ??= {};
             const value = control.value.trim();
-            item[path.at(-1)] = path.join('.') === 'metadata.area' ? value.split(',').map(a => a.trim()).filter(Boolean) : value;
+            item[path.at(-1)] = path.join('.') === 'metadata.area' ? value.split('/').map(a => a.trim()).filter(Boolean) : value;
           }
           await manage(d.node_id, 'save', {config: next});
           status.textContent = 'saved; restarting that eef node to apply…';
