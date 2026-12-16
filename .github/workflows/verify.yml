@@ -139,6 +139,27 @@ jobs:
         if: matrix.os == 'windows-2025' && matrix.mode == 'headless'
         run: |
           & ./tools/prepare-camera-check-python.ps1
+      - name: Tiny model for the llama.cpp end-to-end test (pinned downloads; runner only)
+        if: matrix.os == 'windows-2025' && matrix.mode == 'headless'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'tiny-model'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $pins = @(
+            @{ Url = 'https://github.com/ggml-org/llama.cpp/releases/download/b10621/llama-b10621-bin-win-cpu-x64.zip'; File = 'llama.zip'; Sha = '0e8b65e650e369f70f8307d890508886f171ef4fb00facccddd4a1b7ffdaca51' },
+            @{ Url = 'https://huggingface.co/ggml-org/models-moved/resolve/main/tinyllamas/stories260K.gguf'; File = 'stories260K.gguf'; Sha = '270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d' }
+          )
+          foreach ($pin in $pins) {
+            $path = Join-Path $dir $pin.File
+            Invoke-WebRequest -Uri $pin.Url -OutFile $path -UseBasicParsing
+            $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $pin.Sha) { throw "$($pin.File) checksum mismatch: $actual" }
+          }
+          Expand-Archive -LiteralPath (Join-Path $dir 'llama.zip') -DestinationPath (Join-Path $dir 'llama')
+          $server = Get-ChildItem -Path (Join-Path $dir 'llama') -Recurse -Filter 'llama-server.exe' | Select-Object -First 1
+          if (-not $server) { throw 'llama-server.exe not in the pinned archive' }
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "EEF_TEST_LLAMA_SERVER=$($server.FullName)`nEEF_TEST_TINY_GGUF=$(Join-Path $dir 'stories260K.gguf')`n")
       - name: Workspace and all-target regression tests
         id: workspace_tests
         run: |

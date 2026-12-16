@@ -242,3 +242,64 @@ mod tests {
         assert_eq!(report.ollama.models, None);
     }
 }
+
+/// Runs only in CI's tiny-model step, which downloads the pinned llama.cpp
+/// CPU build and a 1 MiB GGUF and points these variables at them.
+#[cfg(test)]
+mod tiny_model {
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn llama_server_runs_a_tiny_gguf_end_to_end() {
+        let (Some(binary), Some(model)) = (
+            std::env::var_os("EEF_TEST_LLAMA_SERVER"),
+            std::env::var_os("EEF_TEST_TINY_GGUF"),
+        ) else {
+            return;
+        };
+        let (binary, model) = (std::path::PathBuf::from(binary), std::path::PathBuf::from(model));
+        let info = crate::gguf::read(&model).unwrap();
+        assert_eq!(info.architecture.as_deref(), Some("llama"));
+        assert!(info.context_length.is_some_and(|c| c > 0));
+
+        let mut detector = super::Detector::new(
+            Some("llamacpp".into()),
+            Some(binary.clone()),
+            1,
+            "http://127.0.0.1:9".into(),
+        );
+        let report = detector.sample(&reqwest::Client::new(), true).await;
+        assert!(report.llamacpp.installed);
+        assert!(report.llamacpp.version.is_some(), "{report:?}");
+
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let slot: crate::model_server::ModelSlot = serde_json::from_value(serde_json::json!({
+            "model_id": "tiny", "port": port, "model_path": model, "context": 256
+        }))
+        .unwrap();
+        let advertised = slot.advertise().unwrap();
+        assert_eq!(advertised["family"], "llama");
+        assert_eq!(advertised["size_bytes"], info.size_bytes);
+        let server = crate::model_server::ModelServer::new(binary, vec![slot]);
+        server.start(Duration::from_secs(120)).await.unwrap();
+        let reply: serde_json::Value = reqwest::Client::new()
+            .post(format!("{}/completion", server.base_url(Some("tiny")).unwrap()))
+            .json(&serde_json::json!({"prompt": "Once upon a time", "n_predict": 8}))
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        server.stop().await.unwrap();
+        assert!(
+            reply["content"].as_str().is_some_and(|text| !text.is_empty()),
+            "{reply}"
+        );
+    }
+}

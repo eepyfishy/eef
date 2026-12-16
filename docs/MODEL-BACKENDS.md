@@ -39,6 +39,13 @@ The coordinator drops a malformed report and shows the rest in
 `/api/status` telemetry. The dashboard lists it on each PC's row on the
 nodes page and in "backends on each PC" on the models page.
 
+## CI
+
+Windows CI downloads the pinned llama.cpp CPU build and a 1 MiB GGUF
+(stories260K), both checked by SHA-256, onto the runner only. A test reads
+the GGUF header, checks the backend report, starts llama-server with it and
+asks for a short completion.
+
 ## Not yet
 
 - Shipping llama.cpp as an opt-in module (`eef.llamacpp`) with a pinned
@@ -49,5 +56,4 @@ nodes page and in "backends on each PC" on the models page.
   headers in a models folder, instead of listing slots by hand.
 - One backend interface for load/unload: today the load and unload buttons
   prepare and release Ollama models, and llama.cpp slots load on first use.
-- A CI run with a tiny GGUF.
 - Rechecking on request and placing parts only where a backend is available.
