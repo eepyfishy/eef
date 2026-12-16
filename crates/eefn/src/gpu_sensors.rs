@@ -32,7 +32,8 @@ pub struct Gpu {
 }
 impl Gpu {
     fn valid(&self) -> bool {
-        let finite = |v: Option<f64>, max: f64| v.is_none_or(|v| v.is_finite() && (0.0..=max).contains(&v));
+        let finite =
+            |v: Option<f64>, max: f64| v.is_none_or(|v| v.is_finite() && (0.0..=max).contains(&v));
         !self.name.is_empty()
             && self.name.len() <= MAX_TEXT
             && finite(self.util_percent, 100.0)
@@ -42,10 +43,7 @@ impl Gpu {
             && self
                 .vram_used_mb
                 .is_none_or(|u| u <= self.vram_total_mb.unwrap_or(16 * 1024 * 1024))
-            && self
-                .compute_capability
-                .as_deref()
-                .is_none_or(version_like)
+            && self.compute_capability.as_deref().is_none_or(version_like)
     }
 }
 
@@ -65,7 +63,9 @@ pub struct Gpus {
 fn version_like(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 32
-        && text.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        && text
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The cards in a heartbeat, or None when the field is not in this shape.
@@ -82,10 +82,14 @@ pub fn from_value(raw: &Value) -> Option<Gpus> {
 
 /// Whether a PC's CUDA meets a requirement such as "12" or "12.4".
 pub fn cuda_at_least(have: &str, need: &str) -> bool {
-    let parse = |text: &str| -> Vec<u32> { text.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
+    let parse =
+        |text: &str| -> Vec<u32> { text.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
     let (have, need) = (parse(have), parse(need));
     for i in 0..need.len().max(have.len()) {
-        let (h, n) = (have.get(i).copied().unwrap_or(0), need.get(i).copied().unwrap_or(0));
+        let (h, n) = (
+            have.get(i).copied().unwrap_or(0),
+            need.get(i).copied().unwrap_or(0),
+        );
         if h != n {
             return h > n;
         }
@@ -167,12 +171,18 @@ fn nvidia_smi(args: &[&str]) -> Option<String> {
 
 fn cuda_toolkit() -> Option<String> {
     let root = std::path::PathBuf::from(std::env::var_os("CUDA_PATH")?);
-    let nvcc = root.join("bin").join(if cfg!(windows) { "nvcc.exe" } else { "nvcc" });
+    let nvcc = root
+        .join("bin")
+        .join(if cfg!(windows) { "nvcc.exe" } else { "nvcc" });
     if !nvcc.is_file() {
         return None;
     }
     // CUDA_PATH ends in ...\CUDA\v12.4 on Windows.
-    let name = root.file_name()?.to_string_lossy().trim_start_matches('v').to_owned();
+    let name = root
+        .file_name()?
+        .to_string_lossy()
+        .trim_start_matches('v')
+        .to_owned();
     version_like(&name).then_some(name)
 }
 
@@ -253,11 +263,15 @@ mod tests {
         assert_eq!(gpus[1].util_percent, None);
         assert_eq!(gpus[1].compute_capability, None);
         assert_eq!(
-            parse_cuda_version("| NVIDIA-SMI 566.14   Driver Version: 566.14   CUDA Version: 12.7     |"),
+            parse_cuda_version(
+                "| NVIDIA-SMI 566.14   Driver Version: 566.14   CUDA Version: 12.7     |"
+            ),
             Some("12.7".into())
         );
         assert_eq!(
-            parse_cuda_version("| NVIDIA-SMI 610.47   KMD Version: 610.47   CUDA UMD Version: 13.3     |"),
+            parse_cuda_version(
+                "| NVIDIA-SMI 610.47   KMD Version: 610.47   CUDA UMD Version: 13.3     |"
+            ),
             Some("13.3".into())
         );
         assert_eq!(parse_cuda_version("no driver"), None);

@@ -714,9 +714,7 @@ impl NodeClient {
         let local_activity = Arc::new(std::sync::Mutex::new(crate::local_activity::Sampler::new(
             self.config.local_activity.clone(),
         )));
-        let gpu_sensors = Arc::new(std::sync::Mutex::new(
-            crate::gpu_sensors::Sampler::default(),
-        ));
+        let gpu_sensors = Arc::new(std::sync::Mutex::new(crate::gpu_sensors::Sampler::default()));
         let mut heartbeat = AbortTask(tokio::spawn(async move {
             loop {
                 let started = Instant::now();
