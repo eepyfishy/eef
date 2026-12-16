@@ -58,6 +58,7 @@ pub const KINDS: &[&str] = &[
     "requests.abandon",
     "network.peers",
     "chat.post",
+    "notices.answer",
     "jobs.list",
     "jobs.find",
     "jobs.get",

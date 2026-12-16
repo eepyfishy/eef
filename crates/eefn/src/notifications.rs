@@ -176,6 +176,51 @@ pub enum State {
     Expired,
 }
 
+/// An answer to a notice the coordinator sent, travelling back to it
+/// (`notices.answer`); kept in the coordinator's event log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    pub notice_id: String,
+    pub title: String,
+    pub reply: Reply,
+}
+
+impl Answer {
+    pub fn validate(&self) -> Result<()> {
+        if self.notice_id.is_empty()
+            || self.notice_id.len() > 64
+            || self.title.chars().count() > MAX_TITLE
+            || self
+                .reply
+                .text
+                .as_ref()
+                .is_some_and(|t| t.chars().count() > MAX_REPLY)
+            || self
+                .reply
+                .choice
+                .as_ref()
+                .is_some_and(|c| c.chars().count() > MAX_TITLE)
+        {
+            bail!("invalid notice answer")
+        }
+        Ok(())
+    }
+
+    /// The answer to send back, if this report answered a coordinator's notice.
+    pub fn from_report(report: &serde_json::Value) -> Option<Self> {
+        let notice: Notice = serde_json::from_value(report.get("notice")?.clone()).ok()?;
+        (notice.sender == "coordinator").then_some(())?;
+        let answer = Self {
+            notice_id: notice.id,
+            title: notice.title,
+            reply: notice.reply?,
+        };
+        answer.validate().ok()?;
+        Some(answer)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
@@ -951,6 +996,60 @@ mod tests {
         )
         .unwrap();
         value["notice"]["id"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn answers_to_the_coordinators_notices_go_back_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let from_coordinator = execute(
+            &config,
+            &Action::Send {
+                title: "Restart tonight?".into(),
+                body: None,
+                needs_response: true,
+                remind_every: None,
+                max_reminders: Some(1),
+                sound: None,
+                media: None,
+            },
+            "coordinator",
+            Origin::Local,
+        )
+        .unwrap()["notice"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let answered = execute(
+            &config,
+            &Action::Respond {
+                id: from_coordinator.clone(),
+                text: Some("after 23:00".into()),
+                choice: Some("yes".into()),
+            },
+            "local",
+            Origin::Local,
+        )
+        .unwrap();
+        let answer = Answer::from_report(&answered).unwrap();
+        assert_eq!(answer.notice_id, from_coordinator);
+        assert_eq!(answer.title, "Restart tonight?");
+        assert_eq!(answer.reply.choice.as_deref(), Some("yes"));
+        assert_eq!(answer.reply.text.as_deref(), Some("after 23:00"));
+        // A notice from this PC itself stays here.
+        let local = send(&config, "Local", true);
+        let answered = execute(
+            &config,
+            &Action::Respond {
+                id: local,
+                text: None,
+                choice: None,
+            },
+            "local",
+            Origin::Local,
+        )
+        .unwrap();
+        assert!(Answer::from_report(&answered).is_none());
     }
 
     fn ids(value: &serde_json::Value) -> Vec<String> {

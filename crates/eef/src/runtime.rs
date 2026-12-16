@@ -1901,6 +1901,23 @@ impl Runtime {
                     Err(_) => Err(anyhow::anyhow!("Invalid caller-supplied concrete request")),
                 }
             }
+            // An answer to a notice this coordinator sent (`eef notify`),
+            // kept in the event log as node.notice_answered.
+            "notices.answer" => {
+                let answer: eefn::notifications::Answer =
+                    serde_json::from_value(message["payload"].clone())
+                        .context("Invalid notice answer")?;
+                answer.validate()?;
+                self.bus
+                    .publish(
+                        "node.notice_answered",
+                        json!({"node_id":node_id,"notice_id":answer.notice_id,
+                            "title":answer.title,"choice":answer.reply.choice,
+                            "text":answer.reply.text,"at_ms":answer.reply.at_ms}),
+                    )
+                    .await;
+                Ok(json!({"schema_version":1,"received":true}))
+            }
             // Node chat from an eef node: its id is the authenticated one.
             "chat.post" => {
                 let post: eefn::chat::Post = serde_json::from_value(message["payload"].clone())

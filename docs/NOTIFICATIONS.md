@@ -277,6 +277,11 @@ the implementation; the real one belongs in the eef tray app.
   for 30 s (or since the eef node started), the tray overlay shows them
   until it is back, so a closed renderer loses nothing.
 
-Not yet: video, a busy-PC hold for local notices,
-responses travelling back to the coordinator, and placement chosen by a
+- Answers travel back: answering a notice the coordinator sent (`eef notify`,
+  through the eef node app, its local API or `eefn notify respond` while the
+  eef node runs) sends the choice and text to the coordinator, which logs
+  them as `node.notice_answered` events (`eef events --topics
+  node.notice_answered`). Answers to notices made on that PC stay there.
+
+Not yet: video, a busy-PC hold for local notices, and placement chosen by a
 granted client.

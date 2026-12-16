@@ -330,15 +330,28 @@ impl NodeService {
 // Notifications for this PC's screen (docs/NOTIFICATIONS.md). The local API
 // is loopback only, so every caller here is the owner on this PC.
 fn notify(
-    state: &NodeService,
+    state: &Arc<NodeService>,
     action: crate::notifications::Action,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(crate::notifications::execute(
+    let report = crate::notifications::execute(
         &state.config_path,
         &action,
         "local",
         crate::modules::Origin::Local,
-    )?))
+    )?;
+    // An answer to the coordinator's notice goes back to it.
+    if matches!(action, crate::notifications::Action::Respond { .. }) {
+        if let Some(answer) = crate::notifications::Answer::from_report(&report) {
+            let state = state.clone();
+            tokio::spawn(async move {
+                let payload = serde_json::to_value(&answer).unwrap_or_default();
+                if let Err(error) = state.submissions.request("notices.answer", payload).await {
+                    tracing::info!(%error, "the notice answer did not reach eef");
+                }
+            });
+        }
+    }
+    Ok(Json(report))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
