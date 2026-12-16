@@ -550,8 +550,7 @@ async fn modules_command(
 /// Coordinators on the local network that turned discovery on
 /// (docs/LAN-DISCOVERY.md). Finding one grants nothing.
 async fn discover_coordinators() -> Result<Json<Value>, ApiError> {
-    let found =
-        crate::lan_discovery::discover(std::time::Duration::from_millis(1500)).await?;
+    let found = crate::lan_discovery::discover(std::time::Duration::from_millis(1500)).await?;
     Ok(Json(serde_json::json!({"schema_version":1,"found":found})))
 }
 

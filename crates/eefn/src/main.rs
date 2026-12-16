@@ -4856,14 +4856,14 @@ async fn run_node(
         .as_ref()
         .and_then(|models| models.llamacpp.as_ref())
         .is_some_and(|config| config.binary != default_llama_binary());
-    let (llama_binary, llama_libraries) =
-        match eefn::modules::installed_llama_server(&args.config) {
-            Some(module) if !named && (module.is_gpu() || !llama_binary.is_file()) => {
-                info!(module = module.module, "llama-server from a module");
-                (module.binary, module.library_dirs)
-            }
-            _ => (llama_binary, Vec::new()),
-        };
+    let (llama_binary, llama_libraries) = match eefn::modules::installed_llama_server(&args.config)
+    {
+        Some(module) if !named && (module.is_gpu() || !llama_binary.is_file()) => {
+            info!(module = module.module, "llama-server from a module");
+            (module.binary, module.library_dirs)
+        }
+        _ => (llama_binary, Vec::new()),
+    };
     let gguf_models = file
         .models
         .as_ref()

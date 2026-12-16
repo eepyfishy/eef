@@ -1268,7 +1268,10 @@ mod tests {
             .modules
             .insert("eef.llamacpp-cuda".into(), installed(true));
         state.save(&State::path_for(&config)).unwrap();
-        assert_eq!(installed_llama_server(&config).unwrap().module, "eef.llamacpp");
+        assert_eq!(
+            installed_llama_server(&config).unwrap().module,
+            "eef.llamacpp"
+        );
         state
             .modules
             .insert("eef.cuda-runtime".into(), installed(true));
@@ -1277,7 +1280,11 @@ mod tests {
         assert!(cuda.is_gpu());
         assert_eq!(
             cuda.library_dirs,
-            vec![files_dir(&config).join("eef.cuda-runtime").join("0.10621.0")]
+            vec![
+                files_dir(&config)
+                    .join("eef.cuda-runtime")
+                    .join("0.10621.0")
+            ]
         );
         state.modules.clear();
         state.save(&State::path_for(&config)).unwrap();
