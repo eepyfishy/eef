@@ -113,6 +113,15 @@ impl NodeService {
             )
             .route("/api/commands/notifications", post(notifications_command))
             .route("/api/commands/busy", post(busy_command))
+            .route("/api/commands/remote", post(remote_command))
+            .route(
+                "/api/v1/settings/remote",
+                get(remote_settings).put(remote_settings_set),
+            )
+            .route(
+                "/api/v1/remote-requests/{id}/{answer}",
+                post(remote_request_answer),
+            )
             .route("/api/diagnostics", get(diagnostics))
             .route("/api/commands/network", post(network_command))
             .route("/api/commands/connection", post(connection_command))
@@ -410,6 +419,21 @@ async fn notifications_respond(
     Path(id): Path<String>,
     Json(reply): Json<NoticeReply>,
 ) -> Result<Json<Value>, ApiError> {
+    // Answering the notice of a remote request answers the request.
+    let accept = match reply.choice.as_deref() {
+        Some("accept") => Some(true),
+        Some("decline") => Some(false),
+        _ => None,
+    };
+    if let Some(accept) = accept {
+        if crate::remote_requests::is_request_notice(
+            &state.config_path,
+            &id,
+            crate::notifications::now_ms(),
+        ) {
+            return Ok(Json(state.answer_remote(&id, accept).await?));
+        }
+    }
     notify(
         &state,
         crate::notifications::Action::Respond {
@@ -483,6 +507,44 @@ async fn busy_command(
         &command,
         crate::local_activity::Origin::Local,
     )?))
+}
+/// `eefn remote` while this eef node runs (crate::remote_requests).
+async fn remote_command(
+    State(state): State<Arc<NodeService>>,
+    Json(action): Json<crate::remote_requests::Action>,
+) -> Result<Json<Value>, ApiError> {
+    use crate::remote_requests::Action;
+    Ok(Json(match action {
+        Action::Show {} => state.remote_settings()?,
+        Action::Mode { mode } => state.set_remote_mode(mode)?,
+        Action::Accept { id } => state.answer_remote(&id, true).await?,
+        Action::Decline { id } => state.answer_remote(&id, false).await?,
+    }))
+}
+async fn remote_settings(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.remote_settings()?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoteModeBody {
+    mode: crate::remote_requests::Mode,
+}
+async fn remote_settings_set(
+    State(state): State<Arc<NodeService>>,
+    Json(body): Json<RemoteModeBody>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.set_remote_mode(body.mode)?))
+}
+async fn remote_request_answer(
+    State(state): State<Arc<NodeService>>,
+    Path((id, answer)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let accept = match answer.as_str() {
+        "accept" => true,
+        "decline" => false,
+        _ => return Err(anyhow::anyhow!("answer with accept or decline").into()),
+    };
+    Ok(Json(state.answer_remote(&id, accept).await?))
 }
 /// `eefn notify` while this eef node runs.
 async fn notifications_command(

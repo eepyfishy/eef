@@ -2057,9 +2057,9 @@ not completion: verify a new diagnostics `runtime_id` and node reconnection.
 Existing jobs are not automatically replayed. Plan restarts around active work.
 
 `node restart` restarts the **node app, not Windows**. The node owner must first
-enable Settings > Management from eef > "Allow eef to apply settings and restart
-this node." This existing permission also permits remote settings changes; the
-command cannot enable it itself. Denial returns `approval_required` with exit 1
+set Settings > "Settings changes from other PCs" to Always (or Prompt, which
+asks the person at that PC first; see docs/REMOTE-SETTINGS.md), or run
+`eefn remote mode always` there. The command cannot change that mode itself. Denial returns `approval_required` with exit 1
 and sends no restart. Restarting can interrupt active work; use an idle node.
 
 Unreleased after alpha.6: updated nodes add `control_schema_version:1`,

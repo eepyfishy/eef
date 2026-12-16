@@ -408,7 +408,7 @@ pub enum Origin {
 }
 
 /// docs/REMOTE-SETTINGS.md: set only locally, Disabled by default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteMode {
     #[default]

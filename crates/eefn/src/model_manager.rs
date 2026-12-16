@@ -182,6 +182,11 @@ pub(crate) async fn install_remote(state: Arc<NodeService>, request: Value) -> R
     install_authorized(state, request, true, uuid::Uuid::new_v4().to_string(), None).await
 }
 
+/// A remote install the person at this PC accepted (Prompt mode).
+pub(crate) async fn install_accepted(state: Arc<NodeService>, request: Value) -> Result<()> {
+    install_authorized(state, request, false, uuid::Uuid::new_v4().to_string(), None).await
+}
+
 pub(crate) async fn install_identified(
     state: Arc<NodeService>,
     model: String,

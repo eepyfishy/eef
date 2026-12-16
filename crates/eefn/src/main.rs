@@ -166,6 +166,12 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::local_activity::Command,
     },
+    /// How settings changes from other PCs are handled here (Disabled, Prompt
+    /// or Always), the requests waiting for an answer, and the change log.
+    Remote {
+        #[command(subcommand)]
+        command: eefn::remote_requests::Action,
+    },
     /// Show notices on this PC's screen, answer them, and change how they show.
     Notify {
         #[command(subcommand)]
@@ -561,6 +567,59 @@ async fn execute_busy(
         bail!(
             "{}",
             value["error"].as_str().unwrap_or("the busy command failed")
+        )
+    }
+    Ok(value)
+}
+
+async fn execute_remote(
+    args: &Args,
+    command: &eefn::remote_requests::Action,
+) -> Result<serde_json::Value> {
+    use eefn::remote_requests::{Action, report, set_mode};
+    if let Some(_offline_lock) = eefn::setup::instance_lock(&args.config)? {
+        let now = eefn::notifications::now_ms();
+        let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&args.config)?)?;
+        return match command {
+            Action::Show {} => report(&config, &args.config, now),
+            Action::Mode { mode } => {
+                let changed = set_mode(&mut config, *mode)?;
+                if changed {
+                    eefn::setup::write_json(&args.config, &config)?;
+                }
+                let mut value = report(&config, &args.config, now)?;
+                value["changed"] = serde_json::json!(changed);
+                Ok(value)
+            }
+            Action::Accept { .. } | Action::Decline { .. } => {
+                bail!("this eef node is not running; start it to answer requests")
+            }
+        };
+    }
+    let file = load_file(&args.config)?;
+    let local = file.dashboard.unwrap_or_default();
+    let address = eefn::local_commands::endpoint(
+        &args.config,
+        &file.node_id,
+        &local.host,
+        local.port,
+        local.enabled,
+    )?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .post(format!("http://{address}/api/commands/remote"))
+        .timeout(Duration::from_secs(120))
+        .json(command)
+        .send()
+        .await?;
+    let ok = response.status().is_success();
+    let value = eefn::model_manager::bounded_json(response).await?;
+    if !ok {
+        bail!(
+            "{}",
+            value["error"].as_str().unwrap_or("the remote settings command failed")
         )
     }
     Ok(value)
@@ -3076,6 +3135,9 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     }
     if let Commands::Busy { command } = command {
         return execute_busy(args, command).await;
+    }
+    if let Commands::Remote { command } = command {
+        return execute_remote(args, command).await;
     }
     if let Commands::Modules { command } = command {
         // Show (and record) an earlier bundled Python kept by an upgrade.

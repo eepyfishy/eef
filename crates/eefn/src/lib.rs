@@ -110,6 +110,7 @@ pub mod python;
 pub mod python_policy;
 pub mod registration;
 pub mod relay_setup;
+pub mod remote_requests;
 mod repair_receipts;
 pub mod repair_sources;
 pub mod request_abandon;

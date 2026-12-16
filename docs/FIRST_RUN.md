@@ -61,8 +61,9 @@ In eef, open Nodes and choose **Configure node**. The same permission,
 model, and name forms now refer to that PC, not the PC displaying eef.
 By default, Save sends a proposal: the owner reviews and saves it in that
 PC's node app. To permit immediate remote settings changes, model installs,
-and restarts, enable **Allow eef to apply settings and restart this node**
-locally in Settings and save. This trust change applies when saved. Remote
+and restarts, set **Settings changes from other PCs** to **Always** locally
+in Settings, or to **Prompt** to accept each one on that PC. This applies at
+once. Remote
 management cannot enable itself. Local file pickers and startup remain local.
 
 ## Add your second PC
