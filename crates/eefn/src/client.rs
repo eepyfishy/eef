@@ -1909,7 +1909,9 @@ mod tests {
             );
         }
         timeout(Duration::from_secs(5), async {
-            while !main.connected_nodes().await.is_empty() || !main.registered_nodes().await.is_empty() {
+            while !main.connected_nodes().await.is_empty()
+                || !main.registered_nodes().await.is_empty()
+            {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
