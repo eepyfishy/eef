@@ -194,10 +194,7 @@ mod tests {
         assert_eq!(output, 42);
         assert!(current().is_none(), "no sink outside the operation");
         let frames = frames.lock().unwrap();
-        let text: String = frames
-            .iter()
-            .map(|f| f["text"].as_str().unwrap())
-            .collect();
+        let text: String = frames.iter().map(|f| f["text"].as_str().unwrap()).collect();
         assert_eq!(text, "Hello there");
         let sequences: Vec<u64> = frames
             .iter()
@@ -209,19 +206,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_send_stops_frames_but_not_the_operation() {
-        let output = run(
-            "r1",
-            "g1",
-            |_| async { false },
-            async {
-                let sink = current().unwrap();
-                for _ in 0..3 {
-                    sink.send("x");
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                }
-                "done"
-            },
-        )
+        let output = run("r1", "g1", |_| async { false }, async {
+            let sink = current().unwrap();
+            for _ in 0..3 {
+                sink.send("x");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            "done"
+        })
         .await;
         assert_eq!(output, "done");
     }

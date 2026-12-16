@@ -2127,8 +2127,7 @@ impl NodeEngine {
         match live {
             Some(sink) => crate::model_response::ollama_stream(response, &sink).await,
             None => {
-                crate::model_response::chat(response, crate::model_selection::Backend::Ollama)
-                    .await
+                crate::model_response::chat(response, crate::model_selection::Backend::Ollama).await
             }
         }
     }

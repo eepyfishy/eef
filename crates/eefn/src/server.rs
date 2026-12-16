@@ -1719,9 +1719,7 @@ impl NodeServer {
             return;
         }
         let room = crate::live_output::MAX_PART_BYTES.saturating_sub(entry.text.len());
-        entry
-            .text
-            .push_str(crate::live_output::clip(text, room));
+        entry.text.push_str(crate::live_output::clip(text, room));
         entry.sequence = sequence;
         entry.updated = Instant::now();
     }
