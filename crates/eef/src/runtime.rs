@@ -82,6 +82,7 @@ pub struct Runtime {
     pub ui_modules: PathBuf,
     /// Node chat: the bounded journal of messages relayed (docs/CHAT.md).
     pub chat: Arc<crate::chat::ChatLog>,
+    pub epoch: Arc<crate::takeover::Epoch>,
     initialized: AtomicBool,
     node_event_loss_count: AtomicU64,
     node_state_reconciliation_count: AtomicU64,
@@ -276,6 +277,13 @@ impl Runtime {
             Path::new("config/default_identity.yaml"),
             Path::new("data/chat.json"),
         )));
+        // Backup coordinator: the epoch eef nodes fence on (crate::takeover).
+        let epoch = Arc::new(crate::takeover::Epoch::new(layout.default_data_directory(
+            config.source().unwrap_or_else(|| Path::new("")),
+            Path::new("config/default_identity.yaml"),
+            Path::new("data/coordinator-epoch.json"),
+        )));
+        node_server.set_coordinator_epoch(&coordinator_id, epoch.load()?.epoch);
         // Add shipped dashboards (eef.dashboard) as ordinary module folders.
         // A failure leaves dashboards as they were; /app/recovery still works.
         match crate::ui_modules::seed(&ui_modules, &layout.bundled_modules()) {
@@ -349,6 +357,7 @@ impl Runtime {
             pending_restart: AtomicBool::new(false),
             ui_modules,
             chat,
+            epoch,
             initialized: AtomicBool::new(false),
             node_event_loss_count: AtomicU64::new(0),
             node_state_reconciliation_count: AtomicU64::new(0),

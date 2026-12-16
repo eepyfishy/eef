@@ -5099,6 +5099,7 @@ async fn run_node(
                     llama_binary: Some(llama_binary.clone()),
                     gguf_models,
                     probe_ollama: provider != "llamacpp",
+                    epoch_fence: Some(args.config.clone()),
                 },
                 engine.clone(),
             )?

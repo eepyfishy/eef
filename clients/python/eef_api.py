@@ -209,6 +209,14 @@ class EefClient:
         """POST /api/commands/standing-grants (shape only)."""
         return self._call("POST", "/api/commands/standing-grants", query=None, body=body)
 
+    def coordinator_epoch(self):
+        """GET /api/coordinator/epoch (shape only)."""
+        return self._call("GET", "/api/coordinator/epoch", query=None)
+
+    def coordinator_takeover(self, body):
+        """POST /api/coordinator/epoch (shape only)."""
+        return self._call("POST", "/api/coordinator/epoch", query=None, body=body)
+
     def node_chat_list(self, query=None):
         """GET /api/node-chat (shape only)."""
         return self._call("GET", "/api/node-chat", query=query)

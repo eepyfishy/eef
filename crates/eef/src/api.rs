@@ -353,6 +353,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         .route("/api/logs", get(logs))
         .route("/api/events", get(events))
         .route(
+            "/api/coordinator/epoch",
+            get(coordinator_epoch).post(coordinator_takeover),
+        )
+        .route(
             "/api/node-chat",
             get(node_chat_list)
                 .post(node_chat_send)
@@ -1455,6 +1459,56 @@ async fn device_manage(
 struct ChatQuery {
     limit: Option<usize>,
     node: Option<String>,
+}
+
+/// Backup coordinator: this coordinator's epoch and the highest eef nodes
+/// reported (docs/BACKUP-COORDINATOR.md).
+async fn coordinator_epoch(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    Ok(Json(crate::takeover::status(
+        &runtime.coordinator_id,
+        &runtime.epoch.load()?,
+        runtime.node_server.coordinator_epoch_seen(),
+    )))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TakeoverRequest {
+    schema_version: u32,
+    /// The epoch the owner was shown.
+    expected_epoch: u64,
+}
+
+/// Take over as the active coordinator, as the owner, by hand. eef nodes
+/// that connect here from now on refuse the coordinator before it.
+async fn coordinator_takeover(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<TakeoverRequest>,
+) -> ApiResult<Value> {
+    if request.schema_version != 1 {
+        return Err(anyhow::anyhow!("unsupported takeover request").into());
+    }
+    let seen = runtime.node_server.coordinator_epoch_seen();
+    let record = runtime.epoch.take_over(
+        request.expected_epoch,
+        seen,
+        eefn::notifications::now_ms(),
+    )?;
+    runtime
+        .node_server
+        .set_coordinator_epoch(&runtime.coordinator_id, record.epoch);
+    runtime
+        .bus
+        .publish(
+            "coordinator.takeover",
+            json!({"coordinator_id":runtime.coordinator_id,"epoch":record.epoch}),
+        )
+        .await;
+    Ok(Json(crate::takeover::status(
+        &runtime.coordinator_id,
+        &record,
+        seen,
+    )))
 }
 
 /// Node chat: the coordinator's journal, newest last (docs/CHAT.md).

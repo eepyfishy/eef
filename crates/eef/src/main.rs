@@ -144,6 +144,17 @@ enum Command {
     },
     /// Request coordinator restart. Use diagnostics to verify completion.
     Restart,
+    /// Backup coordinator: show this coordinator's epoch, or take over by
+    /// hand when the other coordinator is down (docs/BACKUP-COORDINATOR.md).
+    Coordinator {
+        #[command(subcommand)]
+        command: CoordinatorCommand,
+    },
+    /// Node chat with the people at the other PCs (docs/CHAT.md).
+    Chat {
+        #[command(subcommand)]
+        command: ChatCommand,
+    },
     /// Manage exact, directional peer-discovery grants as the local eef owner.
     Discovery {
         #[command(subcommand)]
@@ -184,6 +195,37 @@ enum Command {
         /// Play no sound for this notice.
         #[arg(long)]
         no_sound: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CoordinatorCommand {
+    Status,
+    /// Become the active coordinator. eef nodes that connect here from now
+    /// on refuse the coordinator before it. Hand back by running this on the
+    /// main and then restarting this coordinator.
+    Takeover {
+        /// The epoch `status` showed for this coordinator.
+        #[arg(long)]
+        expected_epoch: u64,
+        /// Confirm: the other coordinator is down and is to be fenced off.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ChatCommand {
+    /// Send as this coordinator's PC, to everyone or one eef node.
+    Send {
+        text: String,
+        #[arg(long)]
+        to: Option<String>,
+    },
+    /// The newest messages.
+    List {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
     },
 }
 
@@ -3920,6 +3962,54 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             client
                 .post(format!("{base}/api/network/invite"))
                 .json(&json!({"address":address}))
+                .send()
+                .await?
+        }
+        Command::Coordinator {
+            command: CoordinatorCommand::Status,
+        } => {
+            client
+                .get(format!("{base}/api/coordinator/epoch"))
+                .send()
+                .await?
+        }
+        Command::Coordinator {
+            command: CoordinatorCommand::Takeover {
+                expected_epoch,
+                yes,
+            },
+        } => {
+            if !yes {
+                bail!(
+                    "taking over fences off the other coordinator on every eef node that connects here; run it only when that coordinator is down, and add --yes"
+                )
+            }
+            client
+                .post(format!("{base}/api/coordinator/epoch"))
+                .json(&json!({"schema_version":1,"expected_epoch":expected_epoch}))
+                .send()
+                .await?
+        }
+        Command::Chat {
+            command: ChatCommand::Send { text, to },
+        } => {
+            let post = eefn::chat::Post {
+                text: text.clone(),
+                to: to.clone(),
+            };
+            post.validate()?;
+            client
+                .post(format!("{base}/api/node-chat"))
+                .json(&post)
+                .send()
+                .await?
+        }
+        Command::Chat {
+            command: ChatCommand::List { limit },
+        } => {
+            client
+                .get(format!("{base}/api/node-chat"))
+                .query(&[("limit", limit.to_string())])
                 .send()
                 .await?
         }

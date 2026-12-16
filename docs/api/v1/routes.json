@@ -358,6 +358,22 @@
       "contract": "shape_only"
     },
     {
+      "operation": "coordinator_epoch",
+      "method": "GET",
+      "path": "/api/coordinator/epoch",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "coordinator_takeover",
+      "method": "POST",
+      "path": "/api/coordinator/epoch",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "node_chat_list",
       "method": "GET",
       "path": "/api/node-chat",

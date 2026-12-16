@@ -149,6 +149,10 @@ pub struct NodeClientConfig {
     pub gguf_models: u32,
     #[serde(default)]
     pub probe_ollama: bool,
+    /// The eef node's config file, beside which the coordinator epoch fence
+    /// is kept (crate::coordinator_epoch). None keeps no fence.
+    #[serde(default)]
+    pub epoch_fence: Option<PathBuf>,
 }
 
 fn default_heartbeat() -> f64 {
@@ -567,13 +571,16 @@ impl NodeClient {
         // One monotonic failure signal for every output on this connection.
         let (output_write_failed, mut output_write_failure) = tokio::sync::watch::channel(false);
 
-        write_session_frame(
-            &self.crypto,
-            &writer,
-            &output_write_failed,
-            &build_auth(&self.crypto, &self.config.node_id, crate::VERSION),
-        )
-        .await?;
+        let fence = match &self.config.epoch_fence {
+            Some(config) => Some(crate::coordinator_epoch::load(config)?),
+            None => None,
+        };
+        let mut auth = build_auth(&self.crypto, &self.config.node_id, crate::VERSION);
+        if let Some(fence) = &fence {
+            // Lets a fenced coordinator see that another took over.
+            auth["coordinator_epoch_seen"] = json!(fence.epoch);
+        }
+        write_session_frame(&self.crypto, &writer, &output_write_failed, &auth).await?;
         let reply = timeout(
             Duration::from_secs(10),
             read_message(&self.crypto, &mut reader),
@@ -583,6 +590,14 @@ impl NodeClient {
         .context("coordinator closed during auth")?;
         if reply.get("type").and_then(Value::as_str) != Some("ok") {
             bail!("coordinator denied auth: {reply}");
+        }
+        if let Some(config) = &self.config.epoch_fence {
+            // Before any registration or work: refuse a fenced coordinator.
+            let epoch = match &reply["coordinator_epoch"] {
+                Value::Null => 0,
+                value => value.as_u64().context("invalid coordinator epoch")?,
+            };
+            crate::coordinator_epoch::admit(config, reply["coordinator_id"].as_str(), epoch)?;
         }
         // Local interface observation only, not a peer route/reachability proof.
         // Configuration uses it only on a connected pinned-TLS control session.
@@ -2267,6 +2282,7 @@ mod tests {
                 llama_binary: None,
                 gguf_models: 0,
                 probe_ollama: false,
+                epoch_fence: None,
             },
             engine,
         )
