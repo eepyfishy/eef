@@ -884,14 +884,14 @@ const panelLink = (kind, id, text) => {
 function renderPanel() {
   const panel = $('panel');
   if (!state.panel) { panel.classList.remove('open'); panel.replaceChildren(); return; }
-  const scroll = panel.scrollTop;
   const close = element('button', 'close', 'close  esc');
   close.setAttribute('aria-label', 'Close details');
   close.addEventListener('click', closePanel);
   const body = state.panel.kind === 'node' ? nodePanel(state.panel.id) : jobPanel(state.panel.id);
-  panel.replaceChildren(close, ...body);
+  const fresh = element('aside');
+  fresh.append(close, ...body);
+  morphChildren(panel, fresh);
   panel.classList.add('open');
-  panel.scrollTop = scroll;
 }
 
 function nodePanel(id) {
@@ -1139,7 +1139,7 @@ function updateMap() {
   }
   // The activity feed, newest first.
   const lines = state.feed.slice(-40).reverse();
-  view.feed.replaceChildren(...(lines.length ? lines.map(([ms, text]) => {
+  fill(view.feed, ...(lines.length ? lines.map(([ms, text]) => {
     const li = element('li');
     li.append(num(new Date(ms).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false})), element('span', '', text));
     return li;
@@ -1326,6 +1326,7 @@ function nodesPage() {
 function groupsPanel(devices) {
   const wrap = element('div', 'form');
   const out = element('div');
+  out.dataset.async = '';
   const nameOf = id => devices.find(d => d.node_id === id)?.name || String(id).slice(0, 14);
   const show = async () => {
     out.textContent = 'reading…';
@@ -1475,6 +1476,7 @@ function configureForm(d) {
 // part once their owner enables eef.chat; this page writes as the
 // coordinator's PC.
 let chatTo = '';
+const chatSeen = new WeakSet();
 function chatLine(m, names) {
   const to = m.to ? ` → ${names[m.to] ?? m.to}` : '';
   return [new Date(m.at_ms).toLocaleTimeString(), `${m.from_name}${to}`, m.text];
@@ -1483,17 +1485,24 @@ function chatPage() {
   const page = element('div', 'page');
   const names = Object.fromEntries((state.status?.world?.devices ?? []).map(d => [d.node_id, d.name || d.node_id]));
   const log = element('div', 'chat-log');
+  log.id = 'chat-log';
+  log.dataset.async = '';
   log.append(missing('reading…'));
   get('/api/node-chat?limit=200').then(reply => {
     const messages = reply.messages ?? [];
-    log.replaceChildren(...(messages.length ? messages.map(m => {
+    const target = live(log);
+    // Follow new messages only when already at the bottom.
+    const atBottom = target.scrollHeight - target.scrollTop - target.clientHeight < 40;
+    fill(log, ...(messages.length ? messages.map(m => {
       const [time, who, text] = chatLine(m, names);
       const row = element('div', `chat-row${m.to ? ' direct' : ''}`);
+      row.dataset.key = `${m.at_ms}:${m.from ?? m.from_name}`;
       row.append(element('span', 'dim', time), element('span', 'title', who), element('span', 'chat-text', text));
       return row;
     }) : [empty('No messages yet. PCs join once their owner runs eefn modules enable eef.chat.')]));
-    log.scrollTop = log.scrollHeight;
-  }).catch(error => log.replaceChildren(missing(error.message)));
+    if (atBottom || !chatSeen.has(target)) target.scrollTop = target.scrollHeight;
+    chatSeen.add(target);
+  }).catch(error => fill(log, missing(error.message)));
   const form = element('form', 'form chat-form');
   const to = element('select');
   const everyone = element('option', '', 'everyone');
@@ -1976,15 +1985,100 @@ function icon(name) {
   return box;
 }
 
+// ---- updating in place --------------------------------------------------
+// A refresh builds the page again off-screen and then changes only what
+// differs in the one on screen: text, attributes and new or removed rows.
+// Elements stay where they are, so focus, the caret, a selection, scroll
+// positions, open details and anything typed survive every refresh. Never
+// touched: the focused field, a form being edited, a chart under the
+// pointer, and a part filled in on its own (`data-async`). Charts and
+// elements marked `data-replace` hold data in their handlers, so they are
+// swapped whole when not in use.
+const twins = new WeakMap();
+const touched = new WeakSet();
+addEventListener('input', event => touched.add(event.target), true);
+addEventListener('change', event => touched.add(event.target), true);
+// The element on screen that stands for `el` (built in a later refresh).
+const live = el => twins.get(el) ?? el;
+const keyOf = el => (el.nodeType === 1 ? el.dataset?.key || el.id || '' : '');
+const sameKind = (a, b) => a.nodeType === b.nodeType && a.nodeName === b.nodeName && keyOf(a) === keyOf(b);
+const FIELD = /^(INPUT|TEXTAREA|SELECT)$/;
+// UI state that the person changed on screen and a rebuild does not know.
+const KEPT_CLASSES = ['open', 'editing', 'gone', 'enter', 'selected-by-user'];
+function inUse(el) {
+  if (el === document.activeElement && FIELD.test(el.tagName)) return true;
+  if (el.matches?.('form.editing, .ichart:hover')) return true;
+  return false;
+}
+function syncAttributes(from, to) {
+  for (const {name} of [...from.attributes]) {
+    if (name === 'class' || (name === 'open' && from.tagName === 'DETAILS')) continue;
+    if (!to.hasAttribute(name)) from.removeAttribute(name);
+  }
+  for (const {name, value} of [...to.attributes]) {
+    if (name === 'class' || (name === 'open' && from.tagName === 'DETAILS')) continue;
+    if (from.getAttribute(name) !== value) from.setAttribute(name, value);
+  }
+  const kept = KEPT_CLASSES.filter(c => from.classList.contains(c) && !to.classList.contains(c));
+  const next = [to.getAttribute('class') ?? '', ...kept].join(' ').trim();
+  if ((from.getAttribute('class') ?? '') !== next) {
+    if (next) from.setAttribute('class', next); else from.removeAttribute('class');
+  }
+}
+function morph(from, to) {
+  if (from === to) return from;
+  if (!sameKind(from, to)) { from.replaceWith(to); return to; }
+  if (from.nodeType !== 1) { if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue; return from; }
+  if (inUse(from)) { twins.set(to, from); return from; }
+  if (to.hasAttribute('data-replace') || to.classList.contains('ichart')) { from.replaceWith(to); return to; }
+  twins.set(to, from);
+  syncAttributes(from, to);
+  if (!to.hasAttribute('data-async') || !from.hasChildNodes()) morphChildren(from, to);
+  if (FIELD.test(from.tagName) && !touched.has(from)) {
+    if (from.type === 'checkbox' || from.type === 'radio') from.checked = to.checked;
+    else if (from.value !== to.value) from.value = to.value;
+  }
+  if ('disabled' in from && from.disabled !== to.disabled) from.disabled = to.disabled;
+  if ('hidden' in from && from.hidden !== to.hidden) from.hidden = to.hidden;
+  return from;
+}
+function morphChildren(from, to) {
+  const olds = [...from.childNodes];
+  const keyed = new Map(olds.filter(keyOf).map(n => [keyOf(n), n]));
+  const used = new Set();
+  const result = [];
+  let cursor = 0;
+  for (const fresh of [...to.childNodes]) {
+    let match = null;
+    const key = keyOf(fresh);
+    if (key) {
+      const candidate = keyed.get(key);
+      if (candidate && !used.has(candidate) && candidate.nodeName === fresh.nodeName) match = candidate;
+    } else {
+      while (cursor < olds.length && (used.has(olds[cursor]) || keyOf(olds[cursor]))) cursor += 1;
+      if (cursor < olds.length && sameKind(olds[cursor], fresh)) { match = olds[cursor]; cursor += 1; }
+    }
+    if (match) { used.add(match); result.push(morph(match, fresh)); } else result.push(fresh);
+  }
+  for (const old of olds) if (!used.has(old) && !result.includes(old)) old.remove();
+  result.forEach((node, index) => {
+    if (from.childNodes[index] !== node) from.insertBefore(node, from.childNodes[index] ?? null);
+  });
+}
+// Fill a part of the page that loads on its own, in place.
+function fill(el, ...children) {
+  const target = live(el);
+  const fresh = document.createElement(target.tagName);
+  fresh.append(...children);
+  morphChildren(target, fresh);
+  return target;
+}
+
 // Pages with forms are built once (again when the first data arrives), so
 // typing is never lost; the others follow every refresh.
 const LIVE = new Set(['overview', 'network', 'nodes', 'jobs', 'models', 'chat', 'modules']);
 let builtPage = null, builtWithData = false;
 function render(force = true) {
-  // A chart being read or dragged is not rebuilt under the pointer; the next
-  // refresh after the pointer leaves catches up.
-  // Never rebuild under the pointer of a chart or a form being filled in.
-  if (!force && (document.querySelector('.ichart:hover') || document.querySelector('form.editing'))) { statusBar(); return; }
   const page = state.page;
   for (const link of document.querySelectorAll('#nav a')) {
     const on = link.dataset.page === page;
@@ -1997,9 +2091,15 @@ function render(force = true) {
   if (!force && builtPage === page && !LIVE.has(page) && builtWithData) { renderPanel(); return; }
   builtWithData = Boolean(state.status);
   const view = PAGES[page][2]();
-  if (builtPage !== page) view.classList.add('enter');
+  const current = $('view').firstChild;
+  if (builtPage !== page || !current) {
+    view.classList.add('enter');
+    $('view').replaceChildren(view);
+  } else if (current !== view) {
+    // The same page again: only what changed is updated.
+    morph(current, view);
+  }
   builtPage = page;
-  if ($('view').firstChild !== view) $('view').replaceChildren(view);
   renderPanel();
 }
 

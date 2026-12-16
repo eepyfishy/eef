@@ -96,6 +96,8 @@ jobs:
           node tools/test-dashboard-telemetry.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-dashboard-module.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/test-dashboard-refresh.mjs
           exit $LASTEXITCODE
       - name: Interpreter evaluation guards and grading (no model execution)
         run: |
