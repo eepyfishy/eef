@@ -10,14 +10,9 @@ use axum::{
 use std::sync::Arc;
 pub(crate) fn router() -> Router<Arc<Runtime>> {
     Router::new()
-        // / opens the chosen dashboard. The 0.4 page stays at
-        // /advanced/classic, unlinked, only until its fixtures move to the
-        // new dashboard; then it is removed.
+        // / opens the chosen dashboard. The 0.4 pages are gone; the
+        // dashboard module covers devices, configuration and settings.
         .route("/", get(open_root))
-        .route("/advanced/classic", get(root))
-        .route("/app.js", get(ui_script))
-        .route("/app.css", get(ui_style))
-        .route("/advanced/legacy", get(legacy))
         .route("/app", get(open_dashboard))
         .route("/app/", get(open_dashboard))
         .route("/app/recovery", get(dashboards))
@@ -85,25 +80,4 @@ async fn serve_module(runtime: &Runtime, id: &str, path: &str) -> Response {
             .into_response(),
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
-}
-async fn root() -> Html<&'static str> {
-    Html(include_str!("../../../dashboard/app.html"))
-}
-async fn legacy() -> Html<&'static str> {
-    Html(include_str!("../../../dashboard/index.html"))
-}
-async fn ui_script() -> impl IntoResponse {
-    (
-        [(
-            axum::http::header::CONTENT_TYPE,
-            "text/javascript; charset=utf-8",
-        )],
-        include_str!("../../../dashboard/app.js"),
-    )
-}
-async fn ui_style() -> impl IntoResponse {
-    (
-        [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!("../../../dashboard/app.css"),
-    )
 }

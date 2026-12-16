@@ -289,3 +289,7 @@ code.try{font:12px var(--mono);color:var(--dim);user-select:all;overflow:hidden;
 .along-note.enable i{color:var(--accent)}.along-note.disable i{color:var(--alarm)}
 .along-note a{color:var(--ink)}
 .pc .bar-fill.temp{stroke:#e8a35a}
+.configure,.job-storage{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end}
+.configure .fields{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end;width:100%}
+.field{display:grid;gap:4px;min-width:160px}
+.field input{background:var(--bg-2,#1b1d22);color:inherit;border:1px solid var(--line,#33363d);border-radius:6px;padding:6px 8px;font:inherit}

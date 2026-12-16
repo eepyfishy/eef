@@ -623,6 +623,60 @@ async function post(path, body) {
   if (!response.ok || value.success === false) throw new Error(value.error || value.message || `${path} answered ${response.status}`);
   return value;
 }
+async function putConfig(config) {
+  const response = await fetch('/api/config', {method: 'PUT', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify({config})});
+  const value = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(value.error || `/api/config answered ${response.status}`);
+  return value;
+}
+function jobStorageForm() {
+  const form = element('form', 'form job-storage');
+  const count = element('input'), size = element('input');
+  count.dataset.field = 'jobs.max_count';
+  size.dataset.field = 'jobs.max_bytes';
+  count.type = size.type = 'number';
+  count.min = size.min = '1';
+  const status = element('span', 'dim', 'reading…');
+  const save = element('button', 'chip on', 'save');
+  const restart = element('button', 'chip', 'restart the coordinator to apply');
+  save.type = 'submit';
+  restart.type = 'button';
+  restart.hidden = true;
+  const field = (label, control) => { const box = element('label', 'field'); box.append(element('span', 'k', label), control); return box; };
+  form.append(field('jobs kept', count), field('space (MiB)', size), save, restart, status);
+  let config = null;
+  get('/api/config').then(reply => {
+    config = reply.config ?? reply;
+    count.value = config.jobs?.max_count ?? '';
+    size.value = config.jobs?.max_bytes ? Math.round(config.jobs.max_bytes / 1048576) : '';
+    status.textContent = '';
+  }).catch(error => { status.textContent = error.message; save.disabled = true; });
+  for (const control of [count, size]) control.addEventListener('input', () => form.classList.add('editing'));
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!config) return;
+    save.disabled = true;
+    try {
+      const next = structuredClone(config);
+      next.jobs ??= {};
+      next.jobs.max_count = Number(count.value);
+      next.jobs.max_bytes = Number(size.value) * 1048576;
+      await putConfig(next);
+      config = next;
+      form.classList.remove('editing');
+      status.textContent = 'saved';
+      restart.hidden = false;
+    } catch (error) {
+      status.textContent = error.message;
+    }
+    save.disabled = false;
+  });
+  restart.addEventListener('click', async () => {
+    restart.disabled = true;
+    try { await post('/api/restart', {}); status.textContent = 'restarting…'; } catch (error) { status.textContent = error.message; restart.disabled = false; }
+  });
+  return form;
+}
 async function graphCommand(command) {
   const {runtime_id} = await get('/api/commands/graphs');
   return post('/api/commands/graphs', {schema_version: 1, expected_runtime_id: runtime_id, command});
@@ -1190,6 +1244,7 @@ function nodesPage() {
     const left = element('div'), right = element('div');
     left.append(grid);
     right.append(element('h3', '', 'last 10 minutes'), chart, element('h3', '', 'own use against busy limits'), limits, lists, open);
+    if (d.connected) left.append(element('h3', '', 'settings on this PC'), configureForm(d));
     body.append(left, right);
     item.append(summary, body);
     list.append(item);
@@ -1197,6 +1252,77 @@ function nodesPage() {
   page.append(box('your PCs', `${devices.filter(d => d.connected).length} of ${devices.length} online. Each row shows its hardware, limits, history and what it can do; click a name to fold it.`,
     devices.length ? [list] : [empty('No PC has joined yet. On another PC, install eefn and pair it with the code from eef invite.')]));
   return page;
+}
+
+// Change an eef node's own settings from here, through the coordinator
+// (POST /api/devices/{id}/manage). The node applies them only when it allows
+// remote management; a restart of that node applies them.
+const manage = (nodeId, action, params = {}) => post(`/api/devices/${encodeURIComponent(nodeId)}/manage`, {action, params});
+function configureForm(d) {
+  const form = element('form', 'form configure');
+  form.dataset.node = d.node_id;
+  const status = element('span', 'dim', 'Loads this PC\'s settings when opened.');
+  const fields = element('div', 'fields');
+  const load = element('button', 'chip', 'configure this PC');
+  load.type = 'button';
+  form.append(load, status, fields);
+  load.addEventListener('click', async () => {
+    load.disabled = true;
+    form.classList.add('editing');
+    status.textContent = 'asking the PC…';
+    try {
+      const reply = await manage(d.node_id, 'get');
+      const config = reply.config ?? reply;
+      const input = (label, field, value) => {
+        const box = element('label', 'field');
+        const control = element('input');
+        control.dataset.field = field;
+        control.value = value ?? '';
+        control.addEventListener('input', () => form.classList.add('editing'));
+        box.append(element('span', 'k', label), control);
+        fields.append(box);
+        return control;
+      };
+      fields.replaceChildren();
+      input('name', 'name', config.name);
+      input('area (comma separated)', 'metadata.area', (config.metadata?.area ?? []).join(', '));
+      (config.metadata?.resources ?? []).forEach((r, i) => input(`${r.capability ?? 'resource'} ${r.id ?? i + 1}`, `metadata.resources.${i}.name`, r.name));
+      const save = element('button', 'chip on', 'save on this PC');
+      const cancel = element('button', 'chip', 'cancel');
+      save.type = 'submit';
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => { form.classList.remove('editing'); render(true); });
+      fields.append(save, cancel);
+      form.onsubmit = async event => {
+        event.preventDefault();
+        save.disabled = true;
+        try {
+          const next = structuredClone(config);
+          for (const control of fields.querySelectorAll('input[data-field]')) {
+            const path = control.dataset.field.split('.');
+            let item = next;
+            for (const key of path.slice(0, -1)) item = item[key] ??= {};
+            const value = control.value.trim();
+            item[path.at(-1)] = path.join('.') === 'metadata.area' ? value.split(',').map(a => a.trim()).filter(Boolean) : value;
+          }
+          await manage(d.node_id, 'save', {config: next});
+          status.textContent = 'saved; restarting that eef node to apply…';
+          await manage(d.node_id, 'restart').catch(() => {});
+          form.classList.remove('editing');
+          toast(`Saved on ${d.name || d.node_id}.`);
+        } catch (error) {
+          status.textContent = error.message;
+          save.disabled = false;
+        }
+      };
+      status.textContent = 'Change and save; that PC restarts its eef node to apply.';
+    } catch (error) {
+      status.textContent = error.message;
+      load.disabled = false;
+      setTimeout(() => { form.classList.remove('editing'); render(true); }, 4000);
+    }
+  });
+  return form;
 }
 
 // Jobs: every job graph, filterable, with a timeline.
@@ -1556,6 +1682,7 @@ function settingsPage() {
     line('automatic grants', g.auto_grant?.enabled ? 'on' : 'off (default)'), line('safe classes', (g.auto_grant?.safe ?? []).join(', ').replaceAll('_', ' ') || '–'),
     line('never automatic', (g.never_automatic ?? []).slice(0, 3).join('; ') + ((g.never_automatic ?? []).length > 3 ? '…' : '')))).catch(() => grants.replaceChildren(missing('not available')));
   page.append(box('updates', 'Set on this PC with eef update.', [updates]), box('permissions', 'Set on this PC; eef nodes check every grant again themselves.', [grants]));
+  page.append(box('job storage', 'How many finished jobs each eef node keeps, and how much space they may use. Applied when the coordinator restarts.', [jobStorageForm()]));
   const node = element('select');
   for (const d of (state.status?.world?.devices ?? []).filter(d => d.connected)) {
     const option = element('option', '', d.name || d.node_id);
@@ -1631,7 +1758,8 @@ let builtPage = null, builtWithData = false;
 function render(force = true) {
   // A chart being read or dragged is not rebuilt under the pointer; the next
   // refresh after the pointer leaves catches up.
-  if (!force && document.querySelector('.ichart:hover')) { statusBar(); return; }
+  // Never rebuild under the pointer of a chart or a form being filled in.
+  if (!force && (document.querySelector('.ichart:hover') || document.querySelector('form.editing'))) { statusBar(); return; }
   const page = state.page;
   for (const link of document.querySelectorAll('#nav a')) {
     const on = link.dataset.page === page;
