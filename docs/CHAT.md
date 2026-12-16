@@ -40,7 +40,9 @@ Status: design. Nothing here is built yet; it follows test.4.
 
 ## Storage
 
-Chat history needs per-module storage, a core piece to build first:
+Chat history needs per-module storage, a core piece (built:
+`crates/eefn/src/module_storage.rs`, `module-data/<id>/` beside the config,
+64 MiB by default):
 
 - each module id gets its own data folder under the PC's data directory,
   with a size quota the owner can see and change;

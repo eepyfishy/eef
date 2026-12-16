@@ -59,6 +59,11 @@ pub struct Manifest {
     pub permissions: Vec<String>,
 }
 
+/// Whether `id` is a well-formed module id such as `eef.chat`.
+pub fn valid_module_id(id: &str) -> bool {
+    valid_id(id)
+}
+
 fn valid_id(id: &str) -> bool {
     let mut parts = id.split('.');
     let namespace = parts.next().unwrap_or_default();
