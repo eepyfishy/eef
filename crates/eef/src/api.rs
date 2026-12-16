@@ -354,7 +354,9 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         .route("/api/events", get(events))
         .route(
             "/api/node-chat",
-            get(node_chat_list).post(node_chat_send).layer(axum::extract::DefaultBodyLimit::max(8192)),
+            get(node_chat_list)
+                .post(node_chat_send)
+                .layer(axum::extract::DefaultBodyLimit::max(8192)),
         )
         .route("/api/capabilities", get(capabilities))
         .route("/api/assistant/status", get(assistant_status))
@@ -1461,8 +1463,10 @@ async fn node_chat_list(
     Query(query): Query<ChatQuery>,
 ) -> Json<Value> {
     let limit = query.limit.unwrap_or(100).min(crate::chat::MAX_JOURNAL);
-    Json(json!({"schema_version":1,"coordinator":runtime.coordinator_id,
-        "messages":runtime.chat.list(query.node.as_deref(), limit)}))
+    Json(
+        json!({"schema_version":1,"coordinator":runtime.coordinator_id,
+        "messages":runtime.chat.list(query.node.as_deref(), limit)}),
+    )
 }
 
 /// Post to node chat as the person at the coordinator's PC.

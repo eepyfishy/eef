@@ -132,7 +132,10 @@ impl Runtime {
         for message in self.chat.list(Some(node), 20) {
             let _ = self
                 .node_server
-                .send_to_node(node, json!({"type":"chat","message":message,"backlog":true}))
+                .send_to_node(
+                    node,
+                    json!({"type":"chat","message":message,"backlog":true}),
+                )
                 .await;
         }
     }

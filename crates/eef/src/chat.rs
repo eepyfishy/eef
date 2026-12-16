@@ -33,7 +33,13 @@ impl ChatLog {
     }
 
     /// Record a post from `from_node` (named `from_name`) at `now_ms`.
-    pub fn post(&self, from_node: &str, from_name: &str, post: Post, now_ms: u64) -> Result<Message> {
+    pub fn post(
+        &self,
+        from_node: &str,
+        from_name: &str,
+        post: Post,
+        now_ms: u64,
+    ) -> Result<Message> {
         post.validate()?;
         let message = Message {
             schema_version: 1,
@@ -97,13 +103,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("data/chat.json");
         let log = ChatLog::open(path.clone());
-        let a = log.post("gigabyte", "Gigabyte", post("hi all", None), 10).unwrap();
-        let b = log.post("ideapad", "IdeaPad", post("psst", Some("gigabyte")), 11).unwrap();
+        let a = log
+            .post("gigabyte", "Gigabyte", post("hi all", None), 10)
+            .unwrap();
+        let b = log
+            .post("ideapad", "IdeaPad", post("psst", Some("gigabyte")), 11)
+            .unwrap();
         assert_eq!(a.from_node, "gigabyte");
         assert!(log.post("x", "X", post("", None), 12).is_err());
         let reopened = ChatLog::open(path);
         assert_eq!(reopened.list(None, 10), vec![a.clone(), b.clone()]);
-        assert_eq!(reopened.list(Some("third"), 10), vec![a.clone()], "no one else's DMs");
+        assert_eq!(
+            reopened.list(Some("third"), 10),
+            vec![a.clone()],
+            "no one else's DMs"
+        );
         assert_eq!(reopened.list(None, 1), vec![b.clone()]);
         assert!(deliver_to(&a, "ideapad") && !deliver_to(&a, "gigabyte"));
         assert!(deliver_to(&b, "gigabyte") && !deliver_to(&b, "third"));

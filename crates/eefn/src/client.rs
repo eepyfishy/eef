@@ -982,7 +982,8 @@ impl NodeClient {
             }
             if message["type"] == "chat" {
                 // Only kept and shown while the owner has eef.chat enabled.
-                if let Ok(chat) = serde_json::from_value::<crate::chat::Message>(message["message"].clone())
+                if let Ok(chat) =
+                    serde_json::from_value::<crate::chat::Message>(message["message"].clone())
                     && let Err(error) = self.engine.chat_received(&chat, message["backlog"] == true)
                 {
                     warn!(%error, "chat message not kept");

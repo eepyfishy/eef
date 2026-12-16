@@ -177,7 +177,10 @@ mod tests {
             .is_err()
         );
         let forged = serde_json::json!({"text":"hi","from_node":"other"});
-        assert!(serde_json::from_value::<Post>(forged).is_err(), "no sender field");
+        assert!(
+            serde_json::from_value::<Post>(forged).is_err(),
+            "no sender field"
+        );
     }
 
     #[test]

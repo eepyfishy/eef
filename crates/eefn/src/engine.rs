@@ -1316,7 +1316,11 @@ impl NodeEngine {
     /// A chat message relayed by the coordinator: kept in this PC's eef.chat
     /// history and, unless it is backlog from before a reconnect, shown as a
     /// notice. Nothing when the owner has not enabled eef.chat.
-    pub(crate) fn chat_received(&self, message: &crate::chat::Message, backlog: bool) -> Result<()> {
+    pub(crate) fn chat_received(
+        &self,
+        message: &crate::chat::Message,
+        backlog: bool,
+    ) -> Result<()> {
         let Some(service) = self.service.as_ref() else {
             return Ok(());
         };
