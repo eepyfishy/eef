@@ -544,6 +544,94 @@ impl Client {
         .await
     }
 
+    /// GET /api/coordinator/epoch
+    pub async fn coordinator_epoch(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/coordinator/epoch".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/coordinator/epoch
+    pub async fn coordinator_takeover(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/coordinator/epoch".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
+    /// GET /api/coordinator/snapshot
+    pub async fn coordinator_snapshot(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/coordinator/snapshot".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// GET /api/coordinator/standby-copy
+    pub async fn standby_copy(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/coordinator/standby-copy".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/coordinator/standby-copy
+    pub async fn standby_copy_store(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/coordinator/standby-copy".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
+    /// POST /api/commands/node/modules
+    pub async fn node_modules(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/node/modules".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
+    /// GET /api/node-chat
+    pub async fn node_chat_list(&self, query: &[(&str, String)]) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/node-chat".to_owned(),
+            query,
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/node-chat
+    pub async fn node_chat_send(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/node-chat".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
     /// GET /api/events
     pub async fn events(&self, query: &[(&str, String)]) -> Result<Value, Error> {
         self.call(reqwest::Method::GET, "/api/events".to_owned(), query, None)

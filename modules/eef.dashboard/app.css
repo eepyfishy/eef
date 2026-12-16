@@ -293,3 +293,9 @@ code.try{font:12px var(--mono);color:var(--dim);user-select:all;overflow:hidden;
 .configure .fields{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end;width:100%}
 .field{display:grid;gap:4px;min-width:160px}
 .field input{background:var(--bg-2,#1b1d22);color:inherit;border:1px solid var(--line,#33363d);border-radius:6px;padding:6px 8px;font:inherit}
+.chat-log{max-height:52vh;overflow:auto;display:grid;gap:6px;padding:4px 2px}
+.chat-row{display:grid;grid-template-columns:70px minmax(90px,160px) 1fr;gap:10px;align-items:baseline}
+.chat-row.direct .title{color:var(--accent,#8ab4ff)}
+.chat-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-form{display:grid;grid-template-columns:160px 1fr auto;gap:8px;align-items:end;margin-top:10px}
+.chat-form textarea{background:var(--bg-2,#1b1d22);color:inherit;border:1px solid var(--line,#33363d);border-radius:6px;padding:6px 8px;font:inherit;resize:vertical}

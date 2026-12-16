@@ -57,6 +57,9 @@ pub struct Manifest {
     /// the owner before enabling. Enabling does not turn them on.
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// APIs it offers, named in its namespace (crate::module_apis).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apis: Vec<crate::module_apis::Api>,
 }
 
 /// Whether `id` is a well-formed module id such as `eef.chat`.
@@ -122,6 +125,7 @@ impl Manifest {
         if version_numbers(&self.version).is_none() || version_numbers(&self.min_engine).is_none() {
             bail!("module version and min_engine must look like 0.5.0")
         }
+        crate::module_apis::validate_all(&self.id, &self.apis)?;
         if self.description.chars().count() > MAX_TEXT {
             bail!("module description is too long")
         }
@@ -294,6 +298,17 @@ impl State {
             {
                 bail!("module {id} needs {missing} enabled first")
             }
+            let enabled = self
+                .modules
+                .iter()
+                .filter(|(_, m)| m.enabled)
+                .filter_map(|(other, _)| manifests.get(other))
+                .map(|m| (m.id.as_str(), m.apis.as_slice()));
+            if let Some((owner, api)) = crate::module_apis::clash(id, &manifest.apis, enabled) {
+                bail!(
+                    "module {id} offers {api}, which {owner} already offers at the same major version; disable {owner} first to use {id} instead"
+                )
+            }
         } else if let Some(user) = self.modules.iter().find(|(other, m)| {
             m.enabled
                 && manifests
@@ -322,6 +337,7 @@ pub fn catalogue() -> BTreeMap<String, Manifest> {
                 requires: requires.iter().map(|s| (*s).into()).collect(),
                 capabilities: caps.iter().map(|s| (*s).into()).collect(),
                 permissions: perms.iter().map(|s| (*s).into()).collect(),
+                apis: Vec::new(),
             };
             (id.to_owned(), manifest)
         };
@@ -353,6 +369,14 @@ pub fn catalogue() -> BTreeMap<String, Manifest> {
                 "media.screen_capture",
                 "media.tts",
             ],
+        ),
+        entry(
+            "eef.chat",
+            Kind::Capabilities,
+            "Text chat with the people at the other PCs of this network",
+            &[],
+            &["chat.message"],
+            &[],
         ),
         entry(
             "eef.llamacpp",
@@ -413,6 +437,14 @@ pub enum Action {
         #[arg(long)]
         sha256: Option<String>,
     },
+    /// List the modules the added module indexes offer (docs/MODULE-INDEX.md).
+    Available {},
+    /// The APIs the enabled modules offer (docs/MODULE-APIS.md).
+    Apis {},
+    /// Add a module index file. Nothing is downloaded.
+    AddIndex { file: PathBuf },
+    /// Stop using a module index file.
+    RemoveIndex { file: PathBuf },
 }
 
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
@@ -624,7 +656,18 @@ fn install(
     let ready = manifest
         .requires
         .iter()
-        .all(|need| state.permits(need, manifests));
+        .all(|need| state.permits(need, manifests))
+        && crate::module_apis::clash(
+            &manifest.id,
+            &manifest.apis,
+            state
+                .modules
+                .iter()
+                .filter(|(_, m)| m.enabled)
+                .filter_map(|(id, _)| manifests.get(id))
+                .map(|m| (m.id.as_str(), m.apis.as_slice())),
+        )
+        .is_none();
     state.modules.insert(
         manifest.id.clone(),
         Installed {
@@ -639,11 +682,74 @@ fn install(
 
 /// Run a module command against `modules.json` beside `config`. Only module
 /// state changes: the config file and its permissions are never touched.
+/// The bundled manifests, each replaced by the installed archive's own
+/// `module.json` where one is installed (it may declare APIs).
+pub fn known_manifests(config: &Path, state: &State) -> BTreeMap<String, Manifest> {
+    let mut manifests = catalogue();
+    for (id, installed) in &state.modules {
+        if installed.location.is_some() {
+            continue;
+        }
+        let file = files_dir(config)
+            .join(id)
+            .join(&installed.version)
+            .join("module.json");
+        let Ok(bytes) = std::fs::read(file) else {
+            continue;
+        };
+        if let Ok(manifest) = serde_json::from_slice::<Manifest>(&bytes)
+            && manifest.validate().is_ok()
+            && manifest.id == *id
+            && manifests
+                .get(id)
+                .is_some_and(|known| known.kind == manifest.kind)
+        {
+            manifests.insert(id.clone(), manifest);
+        }
+    }
+    manifests
+}
+
 pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_json::Value> {
     let path = State::path_for(config);
-    let manifests = catalogue();
     let mut state = State::load(&path)?;
+    let manifests = known_manifests(config, &state);
     let mut changed = false;
+    match action {
+        Action::Available {} => return crate::module_index::available(config),
+        Action::Apis {} => {
+            let enabled = state
+                .modules
+                .iter()
+                .filter(|(_, m)| m.enabled)
+                .filter_map(|(id, _)| manifests.get(id))
+                .map(|m| (m.id.as_str(), m.apis.as_slice()));
+            return Ok(
+                serde_json::json!({"schema_version":1,"report_type":"module_apis",
+                "apis":crate::module_apis::registry(enabled),
+                "note":"Offering an API grants nothing; calls still need permissions and grants."}),
+            );
+        }
+        Action::AddIndex { file } | Action::RemoveIndex { file } => {
+            if origin != Origin::Local {
+                bail!("module indexes are added only by the person at this PC")
+            }
+            if let Action::AddIndex { .. } = action {
+                let loaded = crate::module_index::add_source(config, file)?;
+                return Ok(
+                    serde_json::json!({"schema_version":1,"report_type":"module_index",
+                    "added":loaded.path,"name":loaded.body.name,"trust":loaded.trust,
+                    "modules":loaded.body.modules.len()}),
+                );
+            }
+            let removed = crate::module_index::remove_source(config, file)?;
+            return Ok(
+                serde_json::json!({"schema_version":1,"report_type":"module_index",
+                "removed":removed}),
+            );
+        }
+        _ => {}
+    }
     if let Action::Install { archive, sha256 } = action {
         if origin != Origin::Local {
             bail!("modules are installed only by the person at this PC")
@@ -786,6 +892,79 @@ mod tests {
         assert!(state.set_enabled("eef.media", false, &manifests).unwrap());
         assert!(state.set_enabled("eef.python", false, &manifests).unwrap());
         assert!(state.set_enabled("eef.camera", true, &manifests).is_err());
+    }
+
+    #[test]
+    fn enabling_a_module_whose_api_clashes_is_refused() {
+        let with_api = |id: &str, version: &str| {
+            let mut m = manifest(id, &[]);
+            m.apis = vec![
+                serde_json::from_value(json!({"name":"someone.forecast","version":version,
+                    "operations":[{"name":"get"}]}))
+                .unwrap(),
+            ];
+            m.validate().unwrap();
+            m
+        };
+        let manifests: BTreeMap<String, Manifest> = [
+            (
+                "someone.weather".to_owned(),
+                with_api("someone.weather", "1.0"),
+            ),
+            (
+                "someone.weather-fork".to_owned(),
+                with_api("someone.weather-fork", "1.2"),
+            ),
+            (
+                "someone.weather-next".to_owned(),
+                with_api("someone.weather-next", "2.0"),
+            ),
+        ]
+        .into();
+        let mut state = State::default();
+        for id in manifests.keys() {
+            state.modules.insert(
+                id.clone(),
+                Installed {
+                    version: "0.5.0".into(),
+                    kind: Kind::Capabilities,
+                    enabled: false,
+                    location: None,
+                },
+            );
+        }
+        assert!(
+            state
+                .set_enabled("someone.weather", true, &manifests)
+                .unwrap()
+        );
+        let error = state
+            .set_enabled("someone.weather-fork", true, &manifests)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("someone.weather already offers"), "{error}");
+        assert!(
+            state
+                .set_enabled("someone.weather-next", true, &manifests)
+                .unwrap()
+        );
+        assert!(
+            state
+                .set_enabled("someone.weather", false, &manifests)
+                .unwrap()
+        );
+        assert!(
+            state
+                .set_enabled("someone.weather-fork", true, &manifests)
+                .unwrap()
+        );
+        let mut bad = manifest("someone.weather", &[]);
+        bad.apis = vec![
+            serde_json::from_value(json!({"name":"eef.forecast","version":"1",
+                "operations":[{"name":"get"}]}))
+            .unwrap(),
+        ];
+        assert!(bad.validate().is_err(), "not its namespace");
     }
 
     #[test]

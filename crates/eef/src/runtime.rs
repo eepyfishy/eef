@@ -80,6 +80,9 @@ pub struct Runtime {
     pub pending_restart: AtomicBool,
     /// Installed dashboard modules (`data/ui-modules`), served at /app/<id>/.
     pub ui_modules: PathBuf,
+    /// Node chat: the bounded journal of messages relayed (docs/CHAT.md).
+    pub chat: Arc<crate::chat::ChatLog>,
+    pub epoch: Arc<crate::takeover::Epoch>,
     initialized: AtomicBool,
     node_event_loss_count: AtomicU64,
     node_state_reconciliation_count: AtomicU64,
@@ -87,6 +90,56 @@ pub struct Runtime {
     submissions: AsyncMutex<tokio::task::JoinSet<()>>,
     pub(crate) model_verification: AsyncMutex<()>,
     pub(crate) setup_model_checks: Arc<crate::setup_model_check::Manager>,
+}
+
+impl Runtime {
+    /// Relay a chat post: stamp it with its sender, keep it, forward it to
+    /// every connected eef node it is for, and tell dashboards.
+    pub async fn chat_post(
+        &self,
+        from_node: &str,
+        post: eefn::chat::Post,
+    ) -> anyhow::Result<eefn::chat::Message> {
+        let summary = self.world.summary().await;
+        let coordinator = (from_node == self.coordinator_id).then(eefn::setup::hostname);
+        let name = summary["devices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|d| d["node_id"] == from_node)
+            .and_then(|d| d["name"].as_str())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .or(coordinator)
+            .unwrap_or_else(|| from_node.to_owned());
+        let message = self
+            .chat
+            .post(from_node, &name, post, eefn::notifications::now_ms())?;
+        for node in self.node_server.connected_nodes().await.into_keys() {
+            if crate::chat::deliver_to(&message, &node) {
+                let _ = self
+                    .node_server
+                    .send_to_node(&node, json!({"type":"chat","message":message}))
+                    .await;
+            }
+        }
+        self.bus.publish("chat.message", json!(message)).await;
+        Ok(message)
+    }
+
+    /// What a reconnecting eef node missed: its recent messages, which it
+    /// keeps without showing them again.
+    async fn chat_backlog(&self, node: &str) {
+        for message in self.chat.list(Some(node), 20) {
+            let _ = self
+                .node_server
+                .send_to_node(
+                    node,
+                    json!({"type":"chat","message":message,"backlog":true}),
+                )
+                .await;
+        }
+    }
 }
 
 impl Runtime {
@@ -219,6 +272,18 @@ impl Runtime {
             Path::new("config/default_identity.yaml"),
             Path::new("data/ui-modules"),
         );
+        let chat = Arc::new(crate::chat::ChatLog::open(layout.default_data_directory(
+            config.source().unwrap_or_else(|| Path::new("")),
+            Path::new("config/default_identity.yaml"),
+            Path::new("data/chat.json"),
+        )));
+        // Backup coordinator: the epoch eef nodes fence on (crate::takeover).
+        let epoch = Arc::new(crate::takeover::Epoch::new(layout.default_data_directory(
+            config.source().unwrap_or_else(|| Path::new("")),
+            Path::new("config/default_identity.yaml"),
+            Path::new("data/coordinator-epoch.json"),
+        )));
+        node_server.set_coordinator_epoch(&coordinator_id, epoch.load()?.epoch);
         // Add shipped dashboards (eef.dashboard) as ordinary module folders.
         // A failure leaves dashboards as they were; /app/recovery still works.
         match crate::ui_modules::seed(&ui_modules, &layout.bundled_modules()) {
@@ -291,6 +356,8 @@ impl Runtime {
             restart: Arc::new(tokio::sync::Notify::new()),
             pending_restart: AtomicBool::new(false),
             ui_modules,
+            chat,
+            epoch,
             initialized: AtomicBool::new(false),
             node_event_loss_count: AtomicU64::new(0),
             node_state_reconciliation_count: AtomicU64::new(0),
@@ -914,6 +981,12 @@ impl Runtime {
             .await
             .push(self.automation_timers.start(self.clone())?);
         self.background.lock().await.push(self.start_link_monitor());
+        if self.config.bool("coordinator.auto_takeover.enabled", false) {
+            self.background
+                .lock()
+                .await
+                .push(self.start_auto_takeover());
+        }
         self.bus
             .publish(
                 "runtime.started",
@@ -922,6 +995,65 @@ impl Runtime {
             .await;
         info!(capabilities = ?self.registry.all_capabilities(), "eef runtime initialized");
         Ok(())
+    }
+
+    /// Backup coordinator: take over by itself when a majority of the owner's
+    /// named witnesses agree (crate::takeover::should_take_over).
+    fn start_auto_takeover(self: &Arc<Self>) -> JoinHandle<()> {
+        let runtime = Arc::downgrade(self);
+        let witnesses = self.config.strings("coordinator.auto_takeover.witnesses");
+        let delay_ms = self
+            .config
+            .u64("coordinator.auto_takeover.delay_seconds", 60)
+            .clamp(10, 3600)
+            * 1000;
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(5));
+            loop {
+                ticker.tick().await;
+                let Some(runtime) = runtime.upgrade() else {
+                    break;
+                };
+                let since = runtime
+                    .node_server
+                    .connected_nodes()
+                    .await
+                    .into_iter()
+                    .map(|(id, info)| (id, info.connected_since_ms))
+                    .collect();
+                let Ok(own) = runtime.epoch.load() else {
+                    continue;
+                };
+                let seen = runtime.node_server.coordinator_epoch_seen();
+                let now = eefn::notifications::now_ms();
+                if !crate::takeover::should_take_over(
+                    &witnesses, &since, own.epoch, seen, delay_ms, now,
+                ) {
+                    continue;
+                }
+                match runtime.epoch.take_over(own.epoch, seen, now) {
+                    Ok(record) => {
+                        runtime
+                            .node_server
+                            .set_coordinator_epoch(&runtime.coordinator_id, record.epoch);
+                        let told = runtime.node_server.announce_coordinator_epoch().await;
+                        warn!(
+                            epoch = record.epoch,
+                            told, "took over as the active coordinator"
+                        );
+                        runtime
+                            .bus
+                            .publish(
+                                "coordinator.takeover",
+                                json!({"coordinator_id":runtime.coordinator_id,
+                                    "epoch":record.epoch,"automatic":true}),
+                            )
+                            .await;
+                    }
+                    Err(error) => warn!(%error, "automatic takeover failed"),
+                }
+            }
+        })
     }
 
     /// Ping each registered eef node every link_quality::INTERVAL and keep the
@@ -985,6 +1117,11 @@ impl Runtime {
             loop {
                 match events.recv().await {
                     Ok(NodeEvent::Registered(message)) => {
+                        if let Some(id) = message["node_id"].as_str()
+                            && message["gateway_registration_refresh"] != json!(true)
+                        {
+                            runtime.chat_backlog(id).await;
+                        }
                         if let Some(id) = message["node_id"].as_str() {
                             // Same-session metadata/capacity refreshes update
                             // observers, not connection-triggered automation.
@@ -1693,6 +1830,15 @@ impl Runtime {
                     Err(_) => Err(anyhow::anyhow!("Invalid caller-supplied concrete request")),
                 }
             }
+            // Node chat from an eef node: its id is the authenticated one.
+            "chat.post" => {
+                let post: eefn::chat::Post = serde_json::from_value(message["payload"].clone())
+                    .context("Invalid chat post")?;
+                if node_id == self.coordinator_id {
+                    bail!("an eef node cannot post as the coordinator")
+                }
+                Ok(json!(self.chat_post(node_id, post).await?))
+            }
             "network.peers" => {
                 self.discovery
                     .view(
@@ -1928,6 +2074,8 @@ impl Runtime {
                 "state": if connected_nodes > 0 { "active" } else { "waiting_for_node" },
                 "connected_nodes": connected_nodes,
                 "pc": eefn::setup::hostname(),
+                "epoch": self.node_server.coordinator_epoch().map(|(_, epoch)| epoch),
+                "epoch_seen": self.node_server.coordinator_epoch_seen(),
             },
         })
     }

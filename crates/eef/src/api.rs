@@ -302,6 +302,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             post(node_busy).layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route(
+            "/api/commands/node/modules",
+            post(node_modules).layer(axum::extract::DefaultBodyLimit::max(8192)),
+        )
+        .route(
             "/api/commands/node/notification-settings",
             post(node_notification_settings).layer(axum::extract::DefaultBodyLimit::max(8192)),
         )
@@ -352,6 +356,25 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         .route("/api/jobs/{id}/{action}", post(jobs_control))
         .route("/api/logs", get(logs))
         .route("/api/events", get(events))
+        .route(
+            "/api/coordinator/epoch",
+            get(coordinator_epoch).post(coordinator_takeover),
+        )
+        .route("/api/coordinator/snapshot", get(coordinator_snapshot))
+        .route(
+            "/api/coordinator/standby-copy",
+            get(standby_copy)
+                .post(standby_copy_store)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::takeover::MAX_SNAPSHOT_BYTES,
+                )),
+        )
+        .route(
+            "/api/node-chat",
+            get(node_chat_list)
+                .post(node_chat_send)
+                .layer(axum::extract::DefaultBodyLimit::max(8192)),
+        )
         .route("/api/capabilities", get(capabilities))
         .route("/api/assistant/status", get(assistant_status))
         .route("/api/assistant/execute", post(assistant_execute))
@@ -734,6 +757,139 @@ async fn node_busy(
             .await;
     }
     Ok(Json(response?))
+}
+/// Plan, or plan and apply, module changes on an eef node (docs/MODULES.md).
+/// Applying sends nothing where that PC does not allow remote management;
+/// the plan then lists the commands to run at that PC. A failed step undoes
+/// the steps already done, newest first.
+async fn node_modules(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<crate::module_apply::Request>,
+) -> ApiResult<Value> {
+    use crate::module_apply::{Known, plan, undo};
+    if request.schema_version != 1 {
+        return Err(anyhow::anyhow!("Unsupported module change schema").into());
+    }
+    eefn::network::validate_remote_node_id(&request.node_id)?;
+    let timeout = std::time::Duration::from_secs(10);
+    let call = |command: eefn::modules::Action| {
+        let runtime = runtime.clone();
+        let node = request.node_id.clone();
+        async move {
+            let report = runtime
+                .node_server
+                .invoke_remote(
+                    &node,
+                    "node.configure",
+                    "modules",
+                    serde_json::to_value(&command)?,
+                    timeout,
+                )
+                .await?;
+            let data = report.get("data").cloned().unwrap_or(report.clone());
+            if report["success"] == false || data["success"] == false {
+                anyhow::bail!(
+                    "{}",
+                    report["error"]
+                        .as_str()
+                        .or(data["note"].as_str())
+                        .unwrap_or("the eef node refused the module change")
+                )
+            }
+            Ok::<Value, anyhow::Error>(data)
+        }
+    };
+    let listed = call(eefn::modules::Action::List {}).await?;
+    let steps = plan(
+        &Known::from_report(&listed)?,
+        &request.enable,
+        &request.disable,
+    )?;
+    let remote_allowed = listed["remote_allowed"] == true;
+    let mut report = serde_json::json!({"schema_version":1,"report_type":"node_module_change",
+    "node_id":request.node_id,"steps":steps,"remote_allowed":remote_allowed,
+    "applied":false,"note":if remote_allowed {
+        "Changes take effect at the eef node's next start."
+    } else {
+        "This PC does not allow changes from other PCs; run the local commands at that PC."
+    }});
+    if !request.apply || steps.is_empty() {
+        return Ok(Json(report));
+    }
+    if !remote_allowed {
+        return Err(anyhow::anyhow!(
+            "{} does not allow module changes from other PCs; run these at that PC: {}",
+            request.node_id,
+            steps
+                .iter()
+                .map(|s| s.local_command.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+        .into());
+    }
+    let mut results = Vec::new();
+    let mut done: Vec<&crate::module_apply::Step> = Vec::new();
+    let mut failure = None;
+    for (index, step) in steps.iter().enumerate() {
+        let id = step.module.clone();
+        let command = if step.enable {
+            eefn::modules::Action::Enable { id }
+        } else {
+            eefn::modules::Action::Disable { id }
+        };
+        let outcome = call(command).await;
+        runtime
+            .bus
+            .publish(
+                "node.modules_step",
+                serde_json::json!({"node_id":request.node_id,"step":index + 1,"of":steps.len(),
+                    "module":step.module,"enable":step.enable,"ok":outcome.is_ok()}),
+            )
+            .await;
+        match outcome {
+            Ok(_) => {
+                results.push(serde_json::json!({"module":step.module,"enable":step.enable,"state":"applied"}));
+                done.push(step);
+            }
+            Err(error) => {
+                results.push(
+                    serde_json::json!({"module":step.module,"enable":step.enable,
+                    "state":"failed","error":error.to_string()}),
+                );
+                failure = Some(error.to_string());
+                break;
+            }
+        }
+    }
+    let mut rolled_back = Vec::new();
+    if failure.is_some() {
+        for step in done.iter().rev() {
+            let back = undo(step);
+            let id = back.module.clone();
+            let command = if back.enable {
+                eefn::modules::Action::Enable { id }
+            } else {
+                eefn::modules::Action::Disable { id }
+            };
+            let ok = call(command).await.is_ok();
+            rolled_back
+                .push(serde_json::json!({"module":back.module,"enable":back.enable,"ok":ok}));
+        }
+    }
+    report["applied"] = serde_json::json!(failure.is_none());
+    report["results"] = serde_json::json!(results);
+    report["rolled_back"] = serde_json::json!(rolled_back);
+    report["error"] = serde_json::json!(failure);
+    runtime
+        .bus
+        .publish(
+            "node.modules_applied",
+            serde_json::json!({"node_id":request.node_id,"applied":failure.is_none(),
+                "steps":steps.len(),"rolled_back":rolled_back.len()}),
+        )
+        .await;
+    Ok(Json(report))
 }
 /// Show or change an eef node's notification settings. A change applies only
 /// where that PC allows remote management; it can never change that switch.
@@ -1442,6 +1598,127 @@ async fn device_manage(
         .into());
     }
     Ok(Json(response.get("data").cloned().unwrap_or(response)))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatQuery {
+    limit: Option<usize>,
+    node: Option<String>,
+}
+
+/// Backup coordinator: this coordinator's epoch and the highest eef nodes
+/// reported (docs/BACKUP-COORDINATOR.md).
+async fn coordinator_epoch(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    Ok(Json(crate::takeover::status(
+        &runtime.coordinator_id,
+        &runtime.epoch.load()?,
+        runtime.node_server.coordinator_epoch_seen(),
+    )))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TakeoverRequest {
+    schema_version: u32,
+    /// The epoch the owner was shown.
+    expected_epoch: u64,
+}
+
+/// Take over as the active coordinator, as the owner, by hand. eef nodes
+/// that connect here from now on refuse the coordinator before it.
+async fn coordinator_takeover(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<TakeoverRequest>,
+) -> ApiResult<Value> {
+    if request.schema_version != 1 {
+        return Err(anyhow::anyhow!("unsupported takeover request").into());
+    }
+    let seen = runtime.node_server.coordinator_epoch_seen();
+    let record =
+        runtime
+            .epoch
+            .take_over(request.expected_epoch, seen, eefn::notifications::now_ms())?;
+    runtime
+        .node_server
+        .set_coordinator_epoch(&runtime.coordinator_id, record.epoch);
+    runtime.node_server.announce_coordinator_epoch().await;
+    runtime
+        .bus
+        .publish(
+            "coordinator.takeover",
+            json!({"coordinator_id":runtime.coordinator_id,"epoch":record.epoch}),
+        )
+        .await;
+    Ok(Json(crate::takeover::status(
+        &runtime.coordinator_id,
+        &record,
+        seen,
+    )))
+}
+
+/// This coordinator's setup, read-only, for the owner to keep on a standby
+/// coordinator. No credentials (crate::takeover::SNAPSHOT_PARTS).
+async fn coordinator_snapshot(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let mut parts = serde_json::Map::new();
+    let Json(nodes) = nodes_status(State(runtime.clone())).await?;
+    parts.insert("nodes".into(), nodes);
+    let Json(principals) = principals_status(State(runtime.clone())).await?;
+    parts.insert("principals".into(), principals);
+    let Json(grants) = standing_grants_status(State(runtime.clone())).await?;
+    parts.insert("standing_grants".into(), grants);
+    parts.insert("scheduling".into(), runtime.scheduling_status()?);
+    parts.insert("discovery".into(), runtime.discovery_status()?);
+    let snapshot = crate::takeover::Snapshot {
+        schema_version: 1,
+        coordinator_id: runtime.coordinator_id.clone(),
+        epoch: runtime.epoch.load()?.epoch,
+        taken_at_ms: eefn::notifications::now_ms(),
+        parts,
+    };
+    snapshot.validate()?;
+    Ok(Json(json!(snapshot)))
+}
+
+/// The read-only copy of another coordinator's setup kept here, if any.
+async fn standby_copy(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let path = crate::takeover::snapshot_path(runtime.epoch.path());
+    Ok(Json(json!({"schema_version":1,
+        "copy":crate::takeover::Snapshot::load(&path)?,
+        "note":"Read-only: nothing in it is applied here. It shows what the other coordinator had, for the owner to set up the same by hand after a takeover."})))
+}
+
+async fn standby_copy_store(
+    State(runtime): State<Arc<Runtime>>,
+    Json(snapshot): Json<crate::takeover::Snapshot>,
+) -> ApiResult<Value> {
+    let path = crate::takeover::snapshot_path(runtime.epoch.path());
+    snapshot.store(&path, &runtime.coordinator_id)?;
+    Ok(Json(json!({"schema_version":1,"stored":true,
+        "coordinator_id":snapshot.coordinator_id,"taken_at_ms":snapshot.taken_at_ms})))
+}
+
+/// Node chat: the coordinator's journal, newest last (docs/CHAT.md).
+async fn node_chat_list(
+    State(runtime): State<Arc<Runtime>>,
+    Query(query): Query<ChatQuery>,
+) -> Json<Value> {
+    let limit = query.limit.unwrap_or(100).min(crate::chat::MAX_JOURNAL);
+    Json(
+        json!({"schema_version":1,"coordinator":runtime.coordinator_id,
+        "messages":runtime.chat.list(query.node.as_deref(), limit)}),
+    )
+}
+
+/// Post to node chat as the person at the coordinator's PC.
+async fn node_chat_send(
+    State(runtime): State<Arc<Runtime>>,
+    Json(post): Json<eefn::chat::Post>,
+) -> ApiResult<Value> {
+    let message = runtime
+        .chat_post(&runtime.coordinator_id.clone(), post)
+        .await?;
+    Ok(Json(json!({"schema_version":1,"message":message})))
 }
 
 async fn update_status(State(runtime): State<Arc<Runtime>>) -> Json<Value> {

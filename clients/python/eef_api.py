@@ -209,6 +209,38 @@ class EefClient:
         """POST /api/commands/standing-grants (shape only)."""
         return self._call("POST", "/api/commands/standing-grants", query=None, body=body)
 
+    def coordinator_epoch(self):
+        """GET /api/coordinator/epoch (shape only)."""
+        return self._call("GET", "/api/coordinator/epoch", query=None)
+
+    def coordinator_takeover(self, body):
+        """POST /api/coordinator/epoch (shape only)."""
+        return self._call("POST", "/api/coordinator/epoch", query=None, body=body)
+
+    def coordinator_snapshot(self):
+        """GET /api/coordinator/snapshot (shape only)."""
+        return self._call("GET", "/api/coordinator/snapshot", query=None)
+
+    def standby_copy(self):
+        """GET /api/coordinator/standby-copy (shape only)."""
+        return self._call("GET", "/api/coordinator/standby-copy", query=None)
+
+    def standby_copy_store(self, body):
+        """POST /api/coordinator/standby-copy (shape only)."""
+        return self._call("POST", "/api/coordinator/standby-copy", query=None, body=body)
+
+    def node_modules(self, body):
+        """POST /api/commands/node/modules (shape only)."""
+        return self._call("POST", "/api/commands/node/modules", query=None, body=body)
+
+    def node_chat_list(self, query=None):
+        """GET /api/node-chat (shape only)."""
+        return self._call("GET", "/api/node-chat", query=query)
+
+    def node_chat_send(self, body):
+        """POST /api/node-chat (shape only)."""
+        return self._call("POST", "/api/node-chat", query=None, body=body)
+
     def events(self, query=None):
         """GET /api/events (shape only)."""
         return self._call("GET", "/api/events", query=query)

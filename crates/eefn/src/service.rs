@@ -673,6 +673,9 @@ impl NodeService {
         ) {
             bail!("peer inspection requires the running node's eef connection")
         }
+        if matches!(request.command, crate::network::NetworkCommand::Chat { .. }) {
+            bail!("chat needs the running eef node's connection")
+        }
         let _guard = self.config_lock.lock().expect("config lock");
         let mut config = self.read_config()?;
         if config["node_id"].as_str() != Some(self.node_id.as_str()) {
@@ -941,6 +944,19 @@ impl NodeService {
                 .submissions
                 .request("network.peers", serde_json::to_value(query)?)
                 .await;
+        }
+        if let crate::network::NetworkCommand::Chat { post } = &request.command {
+            if !crate::chat::enabled(&self.config_path) {
+                bail!("chat is off on this PC; the owner can run eefn modules enable eef.chat")
+            }
+            post.validate()?;
+            let message: crate::chat::Message = serde_json::from_value(
+                self.submissions
+                    .request("chat.post", serde_json::to_value(post)?)
+                    .await?,
+            )?;
+            crate::chat::History::open(&self.config_path)?.add(&message)?;
+            return Ok(json!({"schema_version":1,"success":true,"message":message}));
         }
         self.network_command(request)
     }
@@ -1238,6 +1254,25 @@ impl NodeService {
                     "coordinator",
                     Origin::Remote(mode),
                 )
+            }
+            // Modules (docs/MODULES.md): listing is open to the coordinator;
+            // enabling or disabling follows this PC's remote-settings switch.
+            // Installing stays with the person at this PC.
+            "modules" => {
+                use crate::modules::{Action, Origin, RemoteMode};
+                let command: Action = serde_json::from_value(params)?;
+                if matches!(command, Action::Install { .. }) {
+                    bail!("modules are installed only by the person at this PC")
+                }
+                let mode = if allowed {
+                    RemoteMode::Always
+                } else {
+                    RemoteMode::Disabled
+                };
+                let mut report =
+                    crate::modules::execute(&self.config_path, &command, Origin::Remote(mode))?;
+                report["remote_allowed"] = json!(allowed);
+                Ok(report)
             }
             // Reading is open to the coordinator; changes follow this PC's
             // remote-settings switch, like notification settings.

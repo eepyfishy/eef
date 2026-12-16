@@ -13,6 +13,8 @@ pub(crate) mod web {
     pub(crate) fn router(enabled: Arc<AtomicBool>) -> Router<Arc<NodeService>> {
         Router::new()
             .route("/", get(index))
+            // Opened from the tray's Chat item; the page shows its chat view.
+            .route("/chat", get(index))
             .route("/app.js", get(script))
             .route("/app.css", get(style))
             .route("/advanced/legacy", get(legacy))

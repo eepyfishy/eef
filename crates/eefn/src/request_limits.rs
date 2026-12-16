@@ -98,6 +98,7 @@ impl RequestBudget {
                         | "workload_policy"
                         | "notification_settings"
                         | "busy"
+                        | "modules"
                 ));
         self.admit_class(control)
     }

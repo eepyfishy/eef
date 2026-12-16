@@ -77,6 +77,9 @@ assert.equal(down.badges[0][0], 'not answering');
 assert.equal(downRows.Unreachable, '3 tries since 15s ago');
 assert.equal(downRows['Last answer'], '30s ago');
 const none = coordinatorCard({}, {last_ok_ms: null, failures: 1, since_ms: now}, now);
+const fenced = coordinatorCard({coordinator: {id: 'eef-gigabyte', state: 'active', epoch: 0, epoch_seen: 1}}, {last_ok_ms: now - 1000, failures: 0, since_ms: null}, now);
+assert.ok(fenced.badges.some(([text]) => text === 'taken over by another coordinator'));
+assert.ok(fenced.rows.some(([k, v]) => k === 'Epoch' && v === '0 (eef nodes hold 1)'));
 assert.equal(Object.fromEntries(none.rows.map(([k, v]) => [k, v]))['Standby coordinator'], 'none');
 // History, charts, tiles, graph lanes, notices and the map layout.
 const history = remember({}, status, now);

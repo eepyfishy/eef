@@ -144,6 +144,22 @@ enum Command {
     },
     /// Request coordinator restart. Use diagnostics to verify completion.
     Restart,
+    /// Backup coordinator: show this coordinator's epoch, or take over by
+    /// hand when the other coordinator is down (docs/BACKUP-COORDINATOR.md).
+    Coordinator {
+        #[command(subcommand)]
+        command: CoordinatorCommand,
+    },
+    /// Plan or apply module changes on an eef node (docs/MODULES.md).
+    Modules {
+        #[command(subcommand)]
+        command: ModulesCommand,
+    },
+    /// Node chat with the people at the other PCs (docs/CHAT.md).
+    Chat {
+        #[command(subcommand)]
+        command: ChatCommand,
+    },
     /// Manage exact, directional peer-discovery grants as the local eef owner.
     Discovery {
         #[command(subcommand)]
@@ -184,6 +200,74 @@ enum Command {
         /// Play no sound for this notice.
         #[arg(long)]
         no_sound: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CoordinatorCommand {
+    Status,
+    /// Write this coordinator's setup (trust, principals, standing grants,
+    /// scheduling, discovery; no credentials) to a file for a standby.
+    Snapshot {
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Keep a snapshot from the main coordinator here, read-only.
+    KeepCopy {
+        file: std::path::PathBuf,
+    },
+    /// Show the read-only copy kept here.
+    Copy,
+    /// Become the active coordinator. eef nodes that connect here from now
+    /// on refuse the coordinator before it. Hand back by running this on the
+    /// main and then restarting this coordinator.
+    Takeover {
+        /// The epoch `status` showed for this coordinator.
+        #[arg(long)]
+        expected_epoch: u64,
+        /// Confirm: the other coordinator is down and is to be fenced off.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ModulesCommand {
+    /// Show the ordered steps, with the command to run at that PC for each.
+    Plan {
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        enable: Vec<String>,
+        #[arg(long)]
+        disable: Vec<String>,
+    },
+    /// Apply the plan where that PC allows changes from other PCs; a failed
+    /// step undoes the ones before it.
+    Apply {
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        enable: Vec<String>,
+        #[arg(long)]
+        disable: Vec<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ChatCommand {
+    /// Send as this coordinator's PC, to everyone or one eef node.
+    Send {
+        text: String,
+        #[arg(long)]
+        to: Option<String>,
+    },
+    /// The newest messages.
+    List {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
     },
 }
 
@@ -3920,6 +4004,122 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             client
                 .post(format!("{base}/api/network/invite"))
                 .json(&json!({"address":address}))
+                .send()
+                .await?
+        }
+        Command::Coordinator {
+            command: CoordinatorCommand::Status,
+        } => {
+            client
+                .get(format!("{base}/api/coordinator/epoch"))
+                .send()
+                .await?
+        }
+        Command::Coordinator {
+            command:
+                CoordinatorCommand::Takeover {
+                    expected_epoch,
+                    yes,
+                },
+        } => {
+            if !yes {
+                bail!(
+                    "taking over fences off the other coordinator on every eef node that connects here; run it only when that coordinator is down, and add --yes"
+                )
+            }
+            client
+                .post(format!("{base}/api/coordinator/epoch"))
+                .json(&json!({"schema_version":1,"expected_epoch":expected_epoch}))
+                .send()
+                .await?
+        }
+        Command::Coordinator {
+            command: CoordinatorCommand::Snapshot { out },
+        } => {
+            let response = client
+                .get(format!("{base}/api/coordinator/snapshot"))
+                .send()
+                .await?;
+            let snapshot = command_response(response).await?;
+            eefn::atomic_file::write(out, &serde_json::to_vec_pretty(&snapshot)?)?;
+            return Ok(json!({"schema_version":1,"written":out,
+                "coordinator_id":snapshot["coordinator_id"],
+                "note":"Holds no credentials. Keep it on the standby with: eef coordinator keep-copy <file>"}));
+        }
+        Command::Coordinator {
+            command: CoordinatorCommand::KeepCopy { file },
+        } => {
+            let bytes = std::fs::read(file)?;
+            if bytes.len() > eef::takeover::MAX_SNAPSHOT_BYTES {
+                bail!("coordinator snapshot is too large")
+            }
+            let snapshot: eef::takeover::Snapshot = serde_json::from_slice(&bytes)?;
+            snapshot.validate()?;
+            client
+                .post(format!("{base}/api/coordinator/standby-copy"))
+                .json(&snapshot)
+                .send()
+                .await?
+        }
+        Command::Coordinator {
+            command: CoordinatorCommand::Copy,
+        } => {
+            client
+                .get(format!("{base}/api/coordinator/standby-copy"))
+                .send()
+                .await?
+        }
+        Command::Modules { command } => {
+            let (node, enable, disable, apply) = match command {
+                ModulesCommand::Plan {
+                    node,
+                    enable,
+                    disable,
+                } => (node, enable, disable, false),
+                ModulesCommand::Apply {
+                    node,
+                    enable,
+                    disable,
+                    yes,
+                } => {
+                    if !yes {
+                        bail!("check the plan with eef modules plan first, then add --yes")
+                    }
+                    (node, enable, disable, true)
+                }
+            };
+            client
+                .post(format!("{base}/api/commands/node/modules"))
+                .json(&eef::module_apply::Request {
+                    schema_version: 1,
+                    node_id: node.clone(),
+                    enable: enable.clone(),
+                    disable: disable.clone(),
+                    apply,
+                })
+                .send()
+                .await?
+        }
+        Command::Chat {
+            command: ChatCommand::Send { text, to },
+        } => {
+            let post = eefn::chat::Post {
+                text: text.clone(),
+                to: to.clone(),
+            };
+            post.validate()?;
+            client
+                .post(format!("{base}/api/node-chat"))
+                .json(&post)
+                .send()
+                .await?
+        }
+        Command::Chat {
+            command: ChatCommand::List { limit },
+        } => {
+            client
+                .get(format!("{base}/api/node-chat"))
+                .query(&[("limit", limit.to_string())])
                 .send()
                 .await?
         }

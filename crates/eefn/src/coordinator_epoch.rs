@@ -1,0 +1,147 @@
+//! The coordinator epoch fence (docs/BACKUP-COORDINATOR.md).
+//!
+//! Authority to coordinate is an epoch that only grows. A coordinator sends
+//! its `(coordinator_id, epoch)` when it accepts an eef node's session; the
+//! node keeps the highest it has accepted, durably, and refuses a session
+//! from a coordinator with a lower epoch, or from another coordinator at the
+//! same epoch. Epoch 0 is how every coordinator starts and how 0.4
+//! coordinators (which send none) count: while a node has only seen epoch 0
+//! it accepts any of them, as before. Once an owner has taken over at a
+//! higher epoch, a main coordinator that comes back with its old epoch can
+//! no longer start a session, and so no work, on that node.
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+const FILE: &str = "coordinator-epoch.json";
+/// Far above any number of takeovers; keeps arithmetic and JSON exact.
+pub const MAX_EPOCH: u64 = 1 << 40;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fence {
+    pub schema_version: u32,
+    pub epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator_id: Option<String>,
+    #[serde(default)]
+    pub accepted_at_ms: u64,
+}
+
+pub fn path_for(config: &Path) -> PathBuf {
+    config.parent().unwrap_or_else(|| Path::new(".")).join(FILE)
+}
+
+/// The fence this eef node holds; none yet means epoch 0.
+pub fn load(config: &Path) -> Result<Fence> {
+    match std::fs::read(path_for(config)) {
+        Ok(bytes) => {
+            let fence: Fence =
+                serde_json::from_slice(&bytes).context("coordinator epoch record is unreadable")?;
+            if fence.schema_version != 1 || fence.epoch > MAX_EPOCH {
+                bail!("coordinator epoch record is not valid")
+            }
+            Ok(fence)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Fence {
+            schema_version: 1,
+            ..Fence::default()
+        }),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Whether a session from `coordinator_id` at `epoch` may start, given the
+/// node's fence. Pure, so the rule is testable on its own.
+pub fn decide(fence: &Fence, coordinator_id: Option<&str>, epoch: u64) -> Result<bool> {
+    if epoch > MAX_EPOCH {
+        bail!("coordinator epoch is out of range")
+    }
+    if epoch < fence.epoch {
+        bail!(
+            "coordinator {} is at epoch {epoch}, but {} took over at epoch {}; it is fenced off on this eef node",
+            coordinator_id.unwrap_or("(unnamed)"),
+            fence
+                .coordinator_id
+                .as_deref()
+                .unwrap_or("another coordinator"),
+            fence.epoch
+        )
+    }
+    if epoch == fence.epoch {
+        if epoch == 0 {
+            return Ok(false);
+        }
+        if fence.coordinator_id.as_deref() != coordinator_id {
+            bail!(
+                "coordinator {} claims epoch {epoch}, which {} already holds on this eef node",
+                coordinator_id.unwrap_or("(unnamed)"),
+                fence
+                    .coordinator_id
+                    .as_deref()
+                    .unwrap_or("another coordinator")
+            )
+        }
+        return Ok(false);
+    }
+    if epoch > 0 && coordinator_id.is_none() {
+        bail!("a coordinator above epoch 0 must name itself")
+    }
+    Ok(true)
+}
+
+/// Check a coordinator's session offer and record a higher epoch before
+/// the session is used. Errors refuse the session.
+pub fn admit(config: &Path, coordinator_id: Option<&str>, epoch: u64) -> Result<Fence> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let fence = load(config)?;
+    if !decide(&fence, coordinator_id, epoch)? {
+        return Ok(fence);
+    }
+    if let Some(id) = coordinator_id {
+        crate::network::validate_remote_node_id(id).context("invalid coordinator id")?;
+    }
+    let fence = Fence {
+        schema_version: 1,
+        epoch,
+        coordinator_id: coordinator_id.map(str::to_owned),
+        accepted_at_ms: crate::protocol::now_ms(),
+    };
+    crate::atomic_file::write(&path_for(config), &serde_json::to_vec_pretty(&fence)?)?;
+    Ok(fence)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn epoch_zero_behaves_like_before_and_a_takeover_fences_the_old_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        assert_eq!(load(&config).unwrap().epoch, 0);
+        // 0.4 coordinators send nothing; any of them is accepted at epoch 0.
+        admit(&config, None, 0).unwrap();
+        admit(&config, Some("gigabyte"), 0).unwrap();
+        admit(&config, Some("ideapad"), 0).unwrap();
+        assert!(!path_for(&config).exists(), "nothing recorded at epoch 0");
+        // The owner takes over on the standby.
+        let fence = admit(&config, Some("ideapad"), 1).unwrap();
+        assert_eq!(
+            (fence.epoch, fence.coordinator_id.as_deref()),
+            (1, Some("ideapad"))
+        );
+        admit(&config, Some("ideapad"), 1).unwrap();
+        // The main comes back with its old epoch: refused, durably.
+        for (id, epoch) in [(Some("gigabyte"), 0), (None, 0), (Some("gigabyte"), 1)] {
+            assert!(admit(&config, id, epoch).is_err(), "{id:?} {epoch}");
+        }
+        assert_eq!(load(&config).unwrap().epoch, 1);
+        // Handback is another takeover, on the main.
+        admit(&config, Some("gigabyte"), 2).unwrap();
+        assert!(admit(&config, Some("ideapad"), 1).is_err());
+        assert!(admit(&config, None, 3).is_err(), "unnamed above 0");
+        assert!(admit(&config, Some("x"), MAX_EPOCH + 1).is_err());
+    }
+}

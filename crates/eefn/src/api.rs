@@ -105,6 +105,12 @@ impl NodeService {
                 "/api/v1/settings/notifications",
                 get(notification_settings).put(notification_settings_set),
             )
+            .route(
+                "/api/v1/chat",
+                get(chat_history)
+                    .post(chat_send)
+                    .layer(axum::extract::DefaultBodyLimit::max(8192)),
+            )
             .route("/api/commands/notifications", post(notifications_command))
             .route("/api/commands/busy", post(busy_command))
             .route("/api/diagnostics", get(diagnostics))
@@ -375,6 +381,27 @@ async fn notifications_show(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     notify(&state, crate::notifications::Action::Show { id })
+}
+/// Node chat on this PC (crate::chat): its history in eef.chat's storage.
+async fn chat_history(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
+    let messages = crate::chat::History::open(&state.config_path)?.list()?;
+    Ok(Json(json!({"schema_version":1,"node_id":state.node_id,
+        "enabled":crate::chat::enabled(&state.config_path),"messages":messages})))
+}
+/// Send to node chat as the person at this PC, through the running eef node.
+async fn chat_send(
+    State(state): State<Arc<NodeService>>,
+    Json(post): Json<crate::chat::Post>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(
+        state
+            .execute_network_command(crate::network::CommandRequest {
+                schema_version: 1,
+                expected_node_id: state.node_id.clone(),
+                command: crate::network::NetworkCommand::Chat { post },
+            })
+            .await?,
+    ))
 }
 async fn notifications_respond(
     State(state): State<Arc<NodeService>>,

@@ -67,10 +67,12 @@ const ID_RESTART: usize = 14;
 const ID_LOGS: usize = 15;
 const ID_UPDATES: usize = 16;
 const ID_QUIT: usize = 17;
+const ID_CHAT: usize = 18;
 
 enum Request {
     Add(Launch),
     OpenDashboard(TrayRole),
+    OpenChat,
     SetPaused(bool),
     Restart,
     OpenLogs,
@@ -607,6 +609,8 @@ unsafe fn show_menu(window: HWND) {
             };
             let usable = available(open && line.running);
             append(menu, usable, ID_OPEN_NODE, label);
+            // Node chat: read and reply on this PC (docs/CHAT.md).
+            append(menu, usable, ID_CHAT, "Chat");
             if line.paused {
                 append(menu, usable, ID_RESUME, "Resume eef node");
             } else {
@@ -633,6 +637,7 @@ fn on_command(id: usize) {
     let request = match id {
         ID_OPEN_COORDINATOR => Request::OpenDashboard(TrayRole::Coordinator),
         ID_OPEN_NODE => Request::OpenDashboard(TrayRole::Node),
+        ID_CHAT => Request::OpenChat,
         ID_PAUSE => Request::SetPaused(true),
         ID_RESUME => Request::SetPaused(false),
         ID_RESTART => Request::Restart,
@@ -1050,6 +1055,16 @@ fn handle(supervisor: &mut Supervisor<WindowsHost>, request: Request, now: Insta
                 if let Some(spec) = supervisor.spec(role) {
                     open_dashboard(spec);
                 }
+            }
+        }
+        Request::OpenChat => {
+            if supervisor.is_running(TrayRole::Node)
+                && let Some(spec) = supervisor.spec(TrayRole::Node)
+                && let Some(address) = local_api::node_address(&spec.config())
+            {
+                let _ = Command::new("explorer.exe")
+                    .arg(format!("http://{address}/chat"))
+                    .spawn();
             }
         }
         Request::SetPaused(paused) => {

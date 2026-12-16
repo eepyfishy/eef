@@ -89,6 +89,11 @@ pub struct NodeServer {
 
 struct Inner {
     runtime_id: String,
+    /// This coordinator's id and epoch, sent to each eef node at session
+    /// start (crate::coordinator_epoch). None sends nothing, like 0.4.
+    epoch: std::sync::Mutex<Option<(String, u64)>>,
+    /// The highest epoch any eef node said it holds.
+    epoch_seen: std::sync::atomic::AtomicU64,
     host: String,
     port: AtomicU16,
     crypto: Option<NodeCrypto>,
@@ -211,6 +216,8 @@ impl NodeServer {
         Ok(Self {
             inner: Arc::new(Inner {
                 runtime_id: Uuid::new_v4().to_string(),
+                epoch: std::sync::Mutex::new(None),
+                epoch_seen: std::sync::atomic::AtomicU64::new(0),
                 host: host.into(),
                 port: AtomicU16::new(port),
                 crypto: if authentication.allow_legacy {
@@ -245,6 +252,33 @@ impl NodeServer {
     /// Fresh process authority epoch, shared with its coordinator runtime.
     pub fn runtime_id(&self) -> &str {
         &self.inner.runtime_id
+    }
+    /// Offer this coordinator's id and epoch to eef nodes from now on.
+    pub fn set_coordinator_epoch(&self, coordinator_id: &str, epoch: u64) {
+        *self.inner.epoch.lock().expect("epoch") = Some((coordinator_id.into(), epoch));
+    }
+    /// Tell every connected eef node this coordinator's current epoch, so
+    /// each records it at once rather than at its next session.
+    pub async fn announce_coordinator_epoch(&self) -> usize {
+        let Some((id, epoch)) = self.coordinator_epoch() else {
+            return 0;
+        };
+        let frame = json!({"type":"coordinator_epoch","coordinator_id":id,"epoch":epoch});
+        self.inner
+            .connections
+            .read()
+            .await
+            .values()
+            .filter(|connection| connection.sender.try_send(frame.clone()).is_ok())
+            .count()
+    }
+    pub fn coordinator_epoch(&self) -> Option<(String, u64)> {
+        self.inner.epoch.lock().expect("epoch").clone()
+    }
+    /// The highest coordinator epoch eef nodes reported holding: above this
+    /// coordinator's own, another coordinator took over.
+    pub fn coordinator_epoch_seen(&self) -> u64 {
+        self.inner.epoch_seen.load(Ordering::Relaxed)
     }
     pub fn authentication_policy(&self) -> &crate::authentication::AuthenticationPolicy {
         &self.inner.authentication
@@ -1581,16 +1615,22 @@ impl NodeServer {
             node_id: node_id.clone(),
         };
         let session_id = Uuid::new_v4();
-        write_message(
-            &crypto,
-            &mut writer,
-            &json!({"type": "ok", "protocol": PROTOCOL_VERSION,"grant_session_id":session_id.to_string(),
-                "coordinator_runtime_id":self.inner.runtime_id,
-                "model_admission_updates":{"schema_version":1},
-                "model_state_updates":{"schema_version":1},
-                "registration_receipts":{"schema_version":1}}),
-        )
-        .await?;
+        if let Some(seen) = auth["coordinator_epoch_seen"]
+            .as_u64()
+            .filter(|seen| *seen <= crate::coordinator_epoch::MAX_EPOCH)
+        {
+            self.inner.epoch_seen.fetch_max(seen, Ordering::Relaxed);
+        }
+        let mut accepted = json!({"type": "ok", "protocol": PROTOCOL_VERSION,"grant_session_id":session_id.to_string(),
+            "coordinator_runtime_id":self.inner.runtime_id,
+            "model_admission_updates":{"schema_version":1},
+            "model_state_updates":{"schema_version":1},
+            "registration_receipts":{"schema_version":1}});
+        if let Some((id, epoch)) = self.coordinator_epoch() {
+            accepted["coordinator_id"] = json!(id);
+            accepted["coordinator_epoch"] = json!(epoch);
+        }
+        write_message(&crypto, &mut writer, &accepted).await?;
 
         let (send, mut receive) = mpsc::channel::<Value>(64);
         let info = ConnectionInfo {

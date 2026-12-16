@@ -85,6 +85,9 @@ function coordinatorCard(status, link, now) {
   if (c.state === 'active') badges.push(['active', 'ok']);
   else if (c.state === 'waiting_for_node') badges.push(['waiting for an eef node', 'warn']);
   else if (c.state) badges.push([String(c.state).replaceAll('_', ' '), 'warn']);
+  // Backup coordinator: an eef node holds a higher epoch, so another
+  // coordinator took over and eef nodes that know it refuse this one.
+  if (Number.isFinite(c.epoch) && c.epoch_seen > c.epoch) badges.push(['taken over by another coordinator', 'off']);
   const standby = (status?.world?.devices ?? [])
     .filter(d => d?.network?.coordinator?.state === 'standby')
     .map(d => `${d.name || d.node_id} (${d.connected ? 'connected' : 'offline'})`);
@@ -98,6 +101,7 @@ function coordinatorCard(status, link, now) {
     ['Running for', Number.isFinite(uptime) ? ago(now - uptime * 1000, now)?.replace(' ago', '') ?? 'not reported' : 'not reported'],
     ['Last answer', ago(link.last_ok_ms, now) ?? 'none yet'],
     ['Standby coordinator', standby.length ? standby.join(', ') : 'none'],
+    ['Epoch', Number.isFinite(c.epoch) ? `${c.epoch}${c.epoch_seen > c.epoch ? ` (eef nodes hold ${c.epoch_seen})` : ''}` : 'not reported'],
   ];
   if (!reachable && link.failures > 0) {
     rows.splice(6, 0, ['Unreachable', `${link.failures} tr${link.failures === 1 ? 'y' : 'ies'} since ${ago(link.since_ms, now) ?? 'just now'}`]);
@@ -284,7 +288,7 @@ function modelsByNode(status) {
 }
 // Routes: #<page>, plus /node/<id> or /job/<id> when a panel is open, so
 // Back closes the panel and a link opens straight to it.
-const PAGE_IDS = ['overview', 'nodes', 'network', 'jobs', 'models', 'modules', 'notifications', 'settings'];
+const PAGE_IDS = ['overview', 'nodes', 'network', 'jobs', 'models', 'chat', 'modules', 'notifications', 'settings'];
 function parseRoute(hash) {
   const [page, kind, ...rest] = String(hash ?? '').replace(/^#\/?/, '').split('/');
   const id = rest.length ? decodeURIComponent(rest.join('/')) : '';
@@ -1290,7 +1294,7 @@ function configureForm(d) {
       };
       fields.replaceChildren();
       input('name', 'name', config.name);
-      input('area (comma separated)', 'metadata.area', (config.metadata?.area ?? []).join(', '));
+      input('area, outer first (Home / Study)', 'metadata.area', (config.metadata?.area ?? []).join(' / '));
       (config.metadata?.resources ?? []).forEach((r, i) => input(`${r.capability ?? 'resource'} ${r.id ?? i + 1}`, `metadata.resources.${i}.name`, r.name));
       const save = element('button', 'chip on', 'save on this PC');
       const cancel = element('button', 'chip', 'cancel');
@@ -1308,7 +1312,7 @@ function configureForm(d) {
             let item = next;
             for (const key of path.slice(0, -1)) item = item[key] ??= {};
             const value = control.value.trim();
-            item[path.at(-1)] = path.join('.') === 'metadata.area' ? value.split(',').map(a => a.trim()).filter(Boolean) : value;
+            item[path.at(-1)] = path.join('.') === 'metadata.area' ? value.split('/').map(a => a.trim()).filter(Boolean) : value;
           }
           await manage(d.node_id, 'save', {config: next});
           status.textContent = 'saved; restarting that eef node to apply…';
@@ -1328,6 +1332,66 @@ function configureForm(d) {
     }
   });
   return form;
+}
+
+// Node chat: text between the people at the PCs (docs/CHAT.md). PCs take
+// part once their owner enables eef.chat; this page writes as the
+// coordinator's PC.
+let chatTo = '';
+function chatLine(m, names) {
+  const to = m.to ? ` → ${names[m.to] ?? m.to}` : '';
+  return [new Date(m.at_ms).toLocaleTimeString(), `${m.from_name}${to}`, m.text];
+}
+function chatPage() {
+  const page = element('div', 'page');
+  const names = Object.fromEntries((state.status?.world?.devices ?? []).map(d => [d.node_id, d.name || d.node_id]));
+  const log = element('div', 'chat-log');
+  log.append(missing('reading…'));
+  get('/api/node-chat?limit=200').then(reply => {
+    const messages = reply.messages ?? [];
+    log.replaceChildren(...(messages.length ? messages.map(m => {
+      const [time, who, text] = chatLine(m, names);
+      const row = element('div', `chat-row${m.to ? ' direct' : ''}`);
+      row.append(element('span', 'dim', time), element('span', 'title', who), element('span', 'chat-text', text));
+      return row;
+    }) : [empty('No messages yet. PCs join once their owner runs eefn modules enable eef.chat.')]));
+    log.scrollTop = log.scrollHeight;
+  }).catch(error => log.replaceChildren(missing(error.message)));
+  const form = element('form', 'form chat-form');
+  const to = element('select');
+  const everyone = element('option', '', 'everyone');
+  everyone.value = '';
+  to.append(everyone);
+  for (const d of (state.status?.world?.devices ?? []).filter(d => d.connected)) {
+    const option = element('option', '', d.name || d.node_id);
+    option.value = d.node_id;
+    to.append(option);
+  }
+  to.value = chatTo;
+  to.addEventListener('change', () => { chatTo = to.value; });
+  const text = element('textarea');
+  text.rows = 2;
+  text.maxLength = 4096;
+  text.placeholder = 'message';
+  text.addEventListener('input', () => form.classList.toggle('editing', text.value !== ''));
+  const send = element('button', 'chip on', 'send');
+  send.type = 'submit';
+  form.append(to, text, send);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!text.value.trim()) return;
+    send.disabled = true;
+    try {
+      await post('/api/node-chat', chatTo ? {text: text.value, to: chatTo} : {text: text.value});
+      text.value = '';
+      form.classList.remove('editing');
+      render(true);
+    } catch (error) { toast(error.message, 'bad'); }
+    send.disabled = false;
+  });
+  text.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); } });
+  page.append(box('chat', 'Between the people at the PCs of this network. Shown on each PC that has eef.chat enabled.', [log, form]));
+  return page;
 }
 
 // Jobs: every job graph, filterable, with a timeline.
@@ -1737,6 +1801,7 @@ const ICONS = {
   overview: ['M3 12h4l3-7 4 14 3-7h4'],
   network: ['M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0', 'M5 5m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M19 19m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M19 5m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M6.5 6.5L9.8 9.8M14.2 14.2L17.5 17.5M14.2 9.8L17.5 6.5'],
   nodes: ['M3 5h18v11H3z', 'M8 20h8M12 16v4'],
+  chat: ['M4 5h16v11H9l-5 4z'],
   jobs: ['M4 6h10M4 12h16M4 18h7', 'M17 4l3 2-3 2'],
   models: ['M12 3l8 4.5v9L12 21l-8-4.5v-9z', 'M12 12l8-4.5M12 12v9M12 12L4 7.5'],
   notifications: ['M6 16V11a6 6 0 0 1 12 0v5l2 2H4z', 'M10 20a2 2 0 0 0 4 0'],
@@ -1747,6 +1812,7 @@ const PAGES = {
   overview: ['overview', 'your network', overviewPage], nodes: ['nodes', 'your network', nodesPage],
   network: ['network', 'your network', networkPage],
   jobs: ['jobs', 'work', jobsPage], models: ['models', 'work', modelsPage],
+  chat: ['chat', 'work', chatPage],
   modules: ['modules', 'modules', modulesPage],
   notifications: ['notices', 'setup', notificationsPage], settings: ['settings', 'setup', settingsPage],
 };
@@ -1758,7 +1824,7 @@ function icon(name) {
 
 // Pages with forms are built once (again when the first data arrives), so
 // typing is never lost; the others follow every refresh.
-const LIVE = new Set(['overview', 'network', 'nodes', 'jobs', 'models', 'modules']);
+const LIVE = new Set(['overview', 'network', 'nodes', 'jobs', 'models', 'chat', 'modules']);
 let builtPage = null, builtWithData = false;
 function render(force = true) {
   // A chart being read or dragged is not rebuilt under the pointer; the next

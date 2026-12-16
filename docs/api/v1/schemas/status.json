@@ -89,6 +89,16 @@
         "pc": {
           "description": "The computer name of the PC running this coordinator (0.5 and later).",
           "type": "string"
+        },
+        "epoch": {
+          "description": "This coordinator's epoch; eef nodes refuse a lower one (docs/BACKUP-COORDINATOR.md, 0.5 and later).",
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "epoch_seen": {
+          "description": "The highest epoch an eef node reported holding; above epoch, another coordinator took over.",
+          "type": "integer",
+          "minimum": 0
         }
       }
     }

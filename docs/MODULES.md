@@ -68,7 +68,26 @@ unticking queues a change for one PC; the review step shows the whole plan
 first (requirements enabled first, dependents disabled with what they need,
 the permissions an enabled module asks for) and the `eefn modules` command
 for each step. Each PC still changes its own modules: the page changes
-nothing itself. There is no module index to download from yet, so nothing is
-"available" beyond the bundled modules; versions and sizes are not reported by
+nothing itself. Module indexes (MODULE-INDEX.md) list installable modules on
+each eef node with `eefn modules available`; the page does not show them yet,
+so it lists the bundled modules; versions and sizes are not reported by
 eef nodes yet. Other installed dashboard modules add a link to themselves in
 the sidebar under modules.
+
+## Changing modules from the coordinator
+
+`eef modules plan --node <id> --enable <module> --disable <module>` asks the
+eef node what it has and shows the ordered steps: requirements are enabled
+first, and modules that need a disabled one are disabled before it. Each step
+names its reason and the `eefn modules` command to run at that PC.
+
+`eef modules apply ... --yes` (and `POST /api/commands/node/modules` with
+`apply`) runs the steps over the eef node's session, one at a time, and logs
+each as a `node.modules_step` event. If a step fails, the steps already done
+are undone, newest first, and the report lists them. Changes take effect at
+the eef node's next start, as locally.
+
+Each eef node decides through its own remote-settings switch
+(REMOTE-SETTINGS.md), Disabled by default: there nothing is sent, and apply
+returns the local commands instead. Installing a module is never done from
+another PC.

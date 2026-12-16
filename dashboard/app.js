@@ -62,6 +62,10 @@ async function api(path,options={}){
 }
 const act=(path,value={},method='POST')=>api(path,{method,body:JSON.stringify(value)});
 function notice(message,error=false){clearTimeout(noticeTimer);$('notice').hidden=false;$('notice').className=error?'error':'success';live('notice').textContent=message;if(!error)noticeTimer=setTimeout(()=>$('notice').hidden=true,6500);}
+// Node chat (docs/CHAT.md): this PC's history, and sending through its eef node.
+async function loadChat(){const value=await request('/api/v1/chat');live('chatState').textContent=value.enabled?'Text with the people at the other PCs of your network. New messages also show as notices.':'Chat is off on this PC. Turn it on with: eefn modules enable eef.chat';$('chatSend').disabled=!value.enabled;
+ live('chatLog').innerHTML=(value.messages||[]).slice(-200).map(m=>`<p class="chat-row${m.to?' direct':''}"><span class="muted">${esc(new Date(m.at_ms).toLocaleTimeString())}</span> <strong>${esc(m.from_name)}${m.to?' → '+esc(m.to===value.node_id?'you':m.to):''}</strong> <span class="chat-text">${esc(m.text)}</span></p>`).join('')||'<p class="muted">No messages yet.</p>';
+ const log=$('chatLog');log.scrollTop=log.scrollHeight;}
 function attempt(fn){return async event=>{event?.preventDefault();try{await fn(event);}catch(e){notice(e.message,true);}};}
 function changed(){dirty=JSON.stringify(config)!==JSON.stringify(saved);$('saveBar').hidden=!dirty;live('saveState').textContent='Unsaved changes';live('permissionState').textContent=dirty?'Unsaved — these changes are not active yet.':'Only applied settings are active. Saved changes may need a restart.';}
 const parseArea=value=>value.split('/').map(s=>s.trim()).filter(Boolean);
@@ -94,7 +98,7 @@ function renderResources(){
  };
 }
 function visibility(){document.querySelectorAll('.device-only').forEach(e=>e.hidden=!isDevice());document.querySelectorAll('.eef-only').forEach(e=>e.hidden=isDevice());$('autoApply').closest('label').hidden=!isDevice();$('startup').disabled=!!remote;document.querySelectorAll('[data-page=network] .device-only input,[data-page=network] .device-only textarea,[data-page=network] .device-only button').forEach(e=>e.disabled=!!remote);for(const id of ['checkUpdate','applyUpdate'])$(id).disabled=!!remote;live('updateStatus').textContent=remote?'Check and install updates in that PC’s node app.':'';if($('remoteAllowed'))$('remoteAllowed').disabled=!!remote;live('brandRole').textContent=isDevice()?'Node app':'Your eef network';live('appRole').textContent=remote?'MANAGING '+remote.name:(isDevice()?'THIS NODE':'YOUR NETWORK');}
-function page(){const name=location.hash.slice(1)||'home',valid=['home','devices','jobs','models','permissions','network','settings','advanced'];const target=valid.includes(name)?name:'home';document.querySelectorAll('[data-page]').forEach(e=>e.hidden=e.dataset.page!==target);document.querySelectorAll('nav a').forEach(a=>a.setAttribute('aria-current',a.hash==='#'+target?'page':'false'));live('pageTitle').textContent=target==='devices'?'Nodes':target[0].toUpperCase()+target.slice(1);if(target==='models')loadModels().catch(e=>notice(e.message,true));if(target==='jobs')loadJobs();if(target==='advanced')$('rawConfig').value=JSON.stringify(config,null,2);}
+function page(){const name=location.hash.slice(1)||'home',valid=['home','chat','devices','jobs','models','permissions','network','settings','advanced'];const target=valid.includes(name)?name:'home';document.querySelectorAll('[data-page]').forEach(e=>e.hidden=e.dataset.page!==target);document.querySelectorAll('nav a').forEach(a=>a.setAttribute('aria-current',a.hash==='#'+target?'page':'false'));live('pageTitle').textContent=target==='devices'?'Nodes':target[0].toUpperCase()+target.slice(1);if(target==='models')loadModels().catch(e=>notice(e.message,true));if(target==='jobs')loadJobs();if(target==='chat')loadChat().catch(e=>notice(e.message,true));if(target==='advanced')$('rawConfig').value=JSON.stringify(config,null,2);}
 const featureGrants={
  'filesystem.read':'filesystem.read','filesystem.write':'filesystem.write',
  'process.enabled':'process.exec','applications.enabled':'application.control',
@@ -236,10 +240,12 @@ async function loadJobs(){
  }catch(e){live('jobState').textContent='Job history could not refresh: '+e.message;}
  finally{jobsLoading=false;}
 }
-async function init(){const ui=await request('/api/ui');role=ui.role;buildPermissions();wireFields();live('nav').innerHTML=['Home','Nodes','Jobs','Models','Permissions','Network','Settings','Advanced'].map(s=>`<a href="#${s==='Nodes'?'devices':s.toLowerCase()}"><span class="nav-icon" aria-hidden="true">${({Home:"▤",Nodes:"⬡",Permissions:"☑",Settings:"⚙"})[s]||"◇"}</span>${s}</a>`).join('');
+async function init(){const ui=await request('/api/ui');role=ui.role;buildPermissions();wireFields();live('nav').innerHTML=['Home','Chat','Nodes','Jobs','Models','Permissions','Network','Settings','Advanced'].map(s=>`<a href="#${s==='Nodes'?'devices':s.toLowerCase()}"><span class="nav-icon" aria-hidden="true">${({Home:"▤",Nodes:"⬡",Permissions:"☑",Settings:"⚙"})[s]||"◇"}</span>${s}</a>`).join('');
  $('jobState').insertAdjacentHTML('afterend','<p id="jobStorage" class="muted"></p>');
  document.querySelector('[data-page=settings]').insertAdjacentHTML('afterbegin','<section class="panel eef-only"><h2>Saved job storage</h2><label>Maximum saved jobs<input data-field="jobs.max_count" data-number="true" type="number" min="1" max="1000000" step="1" required></label><label>Job storage budget (MiB)<input data-field="jobs.max_bytes" data-number="true" data-scale="1048576" type="number" min="0.0009765625" max="1048576" step="any" required></label><p>Includes recovery headroom, but not SQLite overhead or other app data. Existing history is kept if you lower the limits. New work needs room and is not queued automatically. Remove finished history on Jobs to free its budget. Save and restart to apply.</p></section>');
  $('refreshJobs').onclick=loadJobs;
+ $('nodeChatForm').onsubmit=attempt(async()=>{const text=$('chatText').value,to=$('chatTo').value.trim();if(!text.trim())return;await request('/api/v1/chat',{method:'POST',body:JSON.stringify(to?{text,to}:{text})});$('chatText').value='';await loadChat();});
+ if(location.pathname==='/chat'&&!location.hash)history.replaceState(null,'','/#chat');
  $('jobList').onclick=attempt(async event=>{
   const button=event.target.closest('[data-job-action]');if(!button||remote)return;
   const {jobId:id,jobAction:action}=button.dataset;
@@ -254,7 +260,7 @@ async function init(){const ui=await request('/api/ui');role=ui.role;buildPermis
    await loadJobs();
   }finally{button.disabled=false;}
  });
- setInterval(()=>{if(location.hash==='#jobs')loadJobs();},6000);
+ setInterval(()=>{if(location.hash==='#jobs')loadJobs();if(location.hash==='#chat')loadChat().catch(()=>{});},6000);
  $('content').insertAdjacentHTML('afterbegin','<div id="remoteBanner" class="banner" hidden><strong id="remoteName"></strong><button id="backToEEF" class="secondary">Back to eef</button></div><div id="proposalBanner" class="banner" hidden><strong>eef has requested changes to this node.</strong><button id="reviewProposal">Review changes</button><button id="rejectProposal" class="secondary">Reject</button></div>');
  $('backToEEF').onclick=attempt(async()=>{if(dirty&&!confirm('Discard unsaved edits?'))return;remote=null;$('remoteBanner').hidden=true;await loadConfig();visibility();await poll();location.hash='devices';});
  $('reviewProposal').onclick=attempt(async()=>{if(dirty&&!confirm('Replace unsaved edits with the proposed settings?'))return;config=(await request('/api/proposal')).config;reviewing=true;syncFields();location.hash='permissions';notice('Review the proposed permissions, models, and settings. Save only if you approve.');});$('rejectProposal').onclick=attempt(async()=>{await request('/api/proposal',{method:'DELETE'});reviewing=false;await poll();});

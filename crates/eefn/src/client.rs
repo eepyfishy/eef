@@ -149,6 +149,10 @@ pub struct NodeClientConfig {
     pub gguf_models: u32,
     #[serde(default)]
     pub probe_ollama: bool,
+    /// The eef node's config file, beside which the coordinator epoch fence
+    /// is kept (crate::coordinator_epoch). None keeps no fence.
+    #[serde(default)]
+    pub epoch_fence: Option<PathBuf>,
 }
 
 fn default_heartbeat() -> f64 {
@@ -567,13 +571,16 @@ impl NodeClient {
         // One monotonic failure signal for every output on this connection.
         let (output_write_failed, mut output_write_failure) = tokio::sync::watch::channel(false);
 
-        write_session_frame(
-            &self.crypto,
-            &writer,
-            &output_write_failed,
-            &build_auth(&self.crypto, &self.config.node_id, crate::VERSION),
-        )
-        .await?;
+        let fence = match &self.config.epoch_fence {
+            Some(config) => Some(crate::coordinator_epoch::load(config)?),
+            None => None,
+        };
+        let mut auth = build_auth(&self.crypto, &self.config.node_id, crate::VERSION);
+        if let Some(fence) = &fence {
+            // Lets a fenced coordinator see that another took over.
+            auth["coordinator_epoch_seen"] = json!(fence.epoch);
+        }
+        write_session_frame(&self.crypto, &writer, &output_write_failed, &auth).await?;
         let reply = timeout(
             Duration::from_secs(10),
             read_message(&self.crypto, &mut reader),
@@ -583,6 +590,14 @@ impl NodeClient {
         .context("coordinator closed during auth")?;
         if reply.get("type").and_then(Value::as_str) != Some("ok") {
             bail!("coordinator denied auth: {reply}");
+        }
+        if let Some(config) = &self.config.epoch_fence {
+            // Before any registration or work: refuse a fenced coordinator.
+            let epoch = match &reply["coordinator_epoch"] {
+                Value::Null => 0,
+                value => value.as_u64().context("invalid coordinator epoch")?,
+            };
+            crate::coordinator_epoch::admit(config, reply["coordinator_id"].as_str(), epoch)?;
         }
         // Local interface observation only, not a peer route/reachability proof.
         // Configuration uses it only on a connected pinned-TLS control session.
@@ -978,6 +993,31 @@ impl NodeClient {
                     workload_requests.clone(),
                 ))
                 .await?;
+                continue;
+            }
+            if message["type"] == "coordinator_epoch" {
+                // A takeover by the coordinator of this session: record it
+                // now, so a reconnect cannot go back to the one before.
+                if let Some(config) = &self.config.epoch_fence
+                    && let Some(epoch) = message["epoch"].as_u64()
+                    && let Err(error) = crate::coordinator_epoch::admit(
+                        config,
+                        message["coordinator_id"].as_str(),
+                        epoch,
+                    )
+                {
+                    warn!(%error, "coordinator epoch not recorded");
+                }
+                continue;
+            }
+            if message["type"] == "chat" {
+                // Only kept and shown while the owner has eef.chat enabled.
+                if let Ok(chat) =
+                    serde_json::from_value::<crate::chat::Message>(message["message"].clone())
+                    && let Err(error) = self.engine.chat_received(&chat, message["backlog"] == true)
+                {
+                    warn!(%error, "chat message not kept");
+                }
                 continue;
             }
             if message["type"] == "submission_result" {
@@ -1822,6 +1862,57 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn a_taken_over_coordinator_is_fenced_off_at_session_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let fenced = |endpoint: String| {
+            let mut client = probe_client(endpoint);
+            client.config.epoch_fence = Some(config.clone());
+            Arc::new(client)
+        };
+        // The backup took over at epoch 1: the eef node accepts and records it.
+        let backup = crate::NodeServer::new("test-secret", "127.0.0.1", 0).unwrap();
+        backup.set_coordinator_epoch("ideapad", 1);
+        backup.start().await.unwrap();
+        let client = fenced(format!("127.0.0.1:{}", backup.port()));
+        let runner = client.clone();
+        let task = tokio::spawn(async move { runner.connect_once().await });
+        timeout(Duration::from_secs(5), async {
+            while crate::coordinator_epoch::load(&config).unwrap().epoch != 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        backup.stop().await;
+        let _ = timeout(Duration::from_secs(5), task).await.unwrap();
+        // The main comes back at epoch 0: refused before registration, and
+        // it sees that an eef node holds epoch 1.
+        let main = crate::NodeServer::new("test-secret", "127.0.0.1", 0).unwrap();
+        main.set_coordinator_epoch("gigabyte", 0);
+        let mut events = main.subscribe();
+        main.start().await.unwrap();
+        let error = timeout(
+            Duration::from_secs(5),
+            fenced(format!("127.0.0.1:{}", main.port())).connect_once(),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("fenced"), "{error:#}");
+        assert_eq!(main.coordinator_epoch_seen(), 1);
+        // Refused before registering: no registration ever reaches the main.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        while let Ok(event) = events.try_recv() {
+            assert!(
+                !matches!(event, crate::server::NodeEvent::Registered(_)),
+                "the fenced coordinator never got a registration"
+            );
+        }
+        main.stop().await;
+    }
+
+    #[tokio::test]
     async fn registration_receipt_observation_clears_on_clean_socket_close() {
         let server = crate::NodeServer::new("test-secret", "127.0.0.1", 0).unwrap();
         server.start().await.unwrap();
@@ -2257,6 +2348,7 @@ mod tests {
                 llama_binary: None,
                 gguf_models: 0,
                 probe_ollama: false,
+                epoch_fence: None,
             },
             engine,
         )
