@@ -64,10 +64,11 @@ fn storage(directory: &std::path::Path, backend: &str) -> Value {
 }
 
 pub(crate) fn catalog(config: &Value) -> Value {
-    config.get("model_catalog").cloned().unwrap_or_else(|| {
+    let curated = config.get("model_catalog").cloned().unwrap_or_else(|| {
         serde_json::from_str(include_str!("../../../config/model-catalog.json"))
             .expect("model catalog")
-    })
+    });
+    crate::custom_models::merge(curated, config)
 }
 fn base(config: &Value) -> String {
     config
@@ -696,6 +697,71 @@ fn ensure_space(available: u64, required: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A PC without Ollama: an owner-added GGUF resolves to llama.cpp, is
+    /// downloaded with its size and hash checked, and answers a prompt.
+    /// Runs where CI provides llama-server (Windows headless); fetches the
+    /// 1 MiB stories260K model from its pinned address.
+    #[tokio::test]
+    async fn without_ollama_an_added_gguf_downloads_and_runs_on_llama_cpp() {
+        let Some(binary) = std::env::var_os("EEF_TEST_LLAMA_SERVER") else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("node.json");
+        std::fs::write(
+            &config_path,
+            serde_json::to_vec(&json!({"node_id":"node","models":{"provider":"auto",
+                "ollama":{"base_url":"http://127.0.0.1:9","selected":[]},
+                "llamacpp":{"slots":[]}}}))
+            .unwrap(),
+        )
+        .unwrap();
+        let state = NodeService::new(config_path.clone(), "node".into());
+        let config = state.read_config().unwrap();
+        crate::custom_models::add(&config_path, &catalog(&config), json!({
+            "id":"tiny-stories","name":"stories260K",
+            "url":"https://huggingface.co/ggml-org/models-moved/resolve/main/tinyllamas/stories260K.gguf",
+            "sha256":"270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d",
+            "bytes":1185376}))
+        .unwrap();
+        let config = state.read_config().unwrap();
+        let (backend, entry, ollama) = resolve_install(&config, "tiny-stories").await.unwrap();
+        assert_eq!((backend, ollama), ("llamacpp", Some(false)));
+        assert_eq!(entry["custom"], true);
+        download(&state, &entry).await.unwrap();
+        let installed = installed_index(&state.model_directory()).unwrap();
+        let path = std::path::PathBuf::from(installed[0]["path"].as_str().unwrap());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 1185376);
+
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let slot: crate::model_server::ModelSlot = serde_json::from_value(json!({
+            "model_id": "tiny-stories", "port": port, "model_path": path, "context": 256
+        }))
+        .unwrap();
+        let server =
+            crate::model_server::ModelServer::new(std::path::PathBuf::from(binary), vec![slot]);
+        server.start(Duration::from_secs(120)).await.unwrap();
+        let reply: Value = reqwest::Client::new()
+            .post(format!(
+                "{}/completion",
+                server.base_url(Some("tiny-stories")).unwrap()
+            ))
+            .json(&json!({"prompt": "Once upon a time", "n_predict": 8}))
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(reply["content"].as_str().is_some_and(|text| !text.is_empty()), "{reply}");
+        server.stop().await.unwrap();
+    }
 
     #[test]
     fn preflight_never_assumes_unknown_storage_or_verifies_cache_by_name() {

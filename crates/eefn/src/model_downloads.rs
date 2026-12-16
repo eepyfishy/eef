@@ -43,6 +43,70 @@ pub enum NodeModelsAction {
         #[arg(long)]
         id: String,
     },
+    /// Add a GGUF by https URL with its pinned SHA-256 and size; downloads
+    /// nothing. Install it afterwards with `install --model ID`.
+    AddGguf {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        sha256: String,
+        #[arg(long)]
+        bytes: u64,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        license: Option<String>,
+        /// Memory it needs to run, shown when choosing a model.
+        #[arg(long)]
+        ram_gb: Option<u64>,
+    },
+    /// Forget an added GGUF; files already downloaded are kept.
+    ForgetGguf {
+        #[arg(long)]
+        id: String,
+    },
+}
+
+impl NodeModelsAction {
+    pub fn changes_custom_models(&self) -> bool {
+        matches!(self, Self::AddGguf { .. } | Self::ForgetGguf { .. })
+    }
+
+    /// The owner-added catalog change this action makes, if it is one.
+    pub fn custom_change(&self, config: &std::path::Path) -> Option<Result<Value>> {
+        match self {
+            Self::AddGguf {
+                id,
+                url,
+                sha256,
+                bytes,
+                name,
+                license,
+                ram_gb,
+            } => {
+                let mut entry = json!({"id":id,"url":url,"sha256":sha256.to_ascii_lowercase(),
+                    "bytes":bytes,"name":name.clone().unwrap_or_else(|| id.clone())});
+                if let Some(license) = license {
+                    entry["license"] = json!(license);
+                }
+                if let Some(gb) = ram_gb {
+                    entry["recommended_ram_gb"] = json!(gb);
+                }
+                Some(std::fs::read(config).map_err(Into::into).and_then(|bytes| {
+                    let current: Value = serde_json::from_slice(&bytes)?;
+                    crate::custom_models::add(
+                        config,
+                        &crate::model_manager::catalog(&current),
+                        entry,
+                    )
+                }))
+            }
+            Self::ForgetGguf { id } => Some(crate::custom_models::forget(config, id)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -105,6 +169,7 @@ impl NodeModelsAction {
             Self::CancelDownload { id } => DownloadCommand::Cancel {
                 operation_id: id.clone(),
             },
+            Self::AddGguf { .. } | Self::ForgetGguf { .. } => return None,
         })
     }
 }

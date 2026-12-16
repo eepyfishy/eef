@@ -3195,6 +3195,11 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
             eefn::model_downloads::NodeModelsAction::Selection(action) => {
                 execute_model_command(args, action).await
             }
+            action if action.changes_custom_models() => {
+                action
+                    .custom_change(&args.config)
+                    .expect("custom model change")
+            }
             action => {
                 execute_download_command(args, action.download_command().expect("download action"))
                     .await
