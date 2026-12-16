@@ -124,6 +124,11 @@ assert.deepEqual(backendRows(be).map(r => r[2]), [true, false]);
 assert.equal(backendText({schema_version: 1, llamacpp: {installed: false, models: 0}, ollama: {installed: true, running: true, version: '0.9.0', models: 1}}),
   'llama.cpp: not installed · Ollama: running 0.9.0 · 1 model');
 assert.equal(backendText(null), null);
+// The Gigabyte on test.4: llama.cpp installed with no GGUF, so Ollama is used.
+const fell = {schema_version: 1, active: 'ollama', llamacpp: {installed: true, version: 'b0', models: 0}, ollama: {installed: true, running: true, models: 3}};
+assert.equal(backendText(fell),
+  'llama.cpp: b0 · 0 GGUF models · not in use: no GGUF model · Ollama: running · 3 models · in use instead of llama.cpp: no GGUF model is set up for llama.cpp');
+assert.deepEqual(backendRows(fell).map(r => r[2]), [false, true]);
 assert.equal(gpuText({gpus: []}), null);
 const gh = remember({}, {world: {devices: [{node_id: 'g', connected: true, telemetry: {cpu: 0.1, gpus: nv}}]}}, 5);
 assert.deepEqual(gh.g.gpu, [[5, 8]]);

@@ -475,9 +475,13 @@ function cudaText(gpus) {
 function backendRows(b) {
   if (b?.schema_version !== 1) return null;
   const l = b.llamacpp ?? {}, o = b.ollama ?? {};
-  const use = name => b.active === name ? ' · in use' : '';
+  // Ollama in use means llama.cpp, the default, could not be: say why.
+  const fallback = b.active === 'ollama'
+    ? (!l.installed ? 'llama.cpp is not installed' : !l.models ? 'no GGUF model is set up for llama.cpp' : 'llama.cpp is not usable') : null;
+  const use = name => b.active === name ? (fallback ? ` · in use instead of llama.cpp: ${fallback}` : ' · in use') : '';
+  const unused = fallback && l.installed ? ' · not in use: no GGUF model' : '';
   return [
-    ['llama.cpp', l.installed ? `${l.version ?? 'version not reported'} · ${l.models} GGUF model${l.models === 1 ? '' : 's'}${use('llamacpp')}` : 'not installed', !!l.installed],
+    ['llama.cpp', l.installed ? `${l.version ?? 'version not reported'} · ${l.models} GGUF model${l.models === 1 ? '' : 's'}${use('llamacpp')}${unused}` : 'not installed', !!l.installed && !fallback],
     ['Ollama', o.running ? `running${o.version ? ` ${o.version}` : ''} · ${o.models ?? 0} model${o.models === 1 ? '' : 's'}${use('ollama')}`
       : o.installed ? 'installed, not running' : 'not installed', !!o.running],
   ];

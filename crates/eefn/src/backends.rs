@@ -59,12 +59,24 @@ pub fn from_value(value: &serde_json::Value) -> Option<Backends> {
     .then_some(backends)
 }
 
-/// The version in `llama-server --version` output, such as "b4567" from
-/// "version: 4567 (abc1234)".
+/// The build in `llama-server --version` output, such as "b4567" from
+/// "version: 4567 (abc1234)" or "b10621" from newer builds' "version:
+/// 0.3.0-dev (build 10621, commit c1d0e7a00)".
 pub fn parse_llama_version(text: &str) -> Option<String> {
     let rest = text.split("version:").nth(1)?.trim_start();
-    let number: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    (!number.is_empty() && number.len() <= 12).then(|| format!("b{number}"))
+    let digits = |text: &str| -> Option<String> {
+        let number: String = text.chars().take_while(char::is_ascii_digit).collect();
+        (!number.is_empty() && number.len() <= 12).then(|| format!("b{number}"))
+    };
+    let line = rest.lines().next().unwrap_or_default();
+    if let Some(build) = line.split("(build ").nth(1) {
+        return digits(build);
+    }
+    let first = line.split_whitespace().next().unwrap_or_default();
+    if first.contains('.') {
+        return None;
+    }
+    digits(rest)
 }
 
 pub struct Detector {
@@ -199,6 +211,14 @@ mod tests {
             parse_llama_version("version: 4567 (abc1234)\nbuilt with MSVC").as_deref(),
             Some("b4567")
         );
+        assert_eq!(
+            parse_llama_version(
+                "version: 0.3.0-dev (build 10621, commit c1d0e7a00)\nbuilt with Clang 20.1.8"
+            )
+            .as_deref(),
+            Some("b10621")
+        );
+        assert_eq!(parse_llama_version("version: 0.3.0-dev (abc)"), None);
         assert_eq!(parse_llama_version("no version here"), None);
         assert_eq!(parse_llama_version("version: (abc)"), None);
     }
