@@ -379,6 +379,11 @@ enum GroupsCommand {
         #[arg(long)]
         node: Option<String>,
     },
+    /// Apply presets to each eef node when it connects (on), or stop (off).
+    OnConnect {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -4438,6 +4443,9 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     Some(json!({"preset":{"target":target,"preset":preset}}))
                 }
                 GroupsCommand::Apply { .. } => None,
+                GroupsCommand::OnConnect { state } => {
+                    Some(json!({"apply_on_connect":{"enabled":state == "on"}}))
+                }
             };
             if let GroupsCommand::Apply { node } = command {
                 client

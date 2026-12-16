@@ -1290,6 +1290,16 @@ impl Runtime {
                                 if let Err(error) = runtime.share_network_sound(&id).await {
                                     tracing::debug!(%error, node = %id, "network sound not shared");
                                 }
+                                // Presets on connect, only when the owner turned it on.
+                                let apply = runtime
+                                    .node_groups
+                                    .load()
+                                    .is_ok_and(|groups| groups.apply_on_connect);
+                                if apply {
+                                    if let Err(error) = runtime.apply_node_groups(Some(&id)).await {
+                                        tracing::debug!(%error, node = %id, "presets not applied");
+                                    }
+                                }
                             });
                         }
                         if let Some(id) = message["node_id"].as_str() {

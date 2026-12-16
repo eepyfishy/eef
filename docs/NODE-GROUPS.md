@@ -47,11 +47,12 @@ connected eef node its resolved preset as ordinary `node.configure`
 requests. Each PC's remote settings mode decides (REMOTE-SETTINGS.md):
 Always applies, Prompt asks the person there, Disabled refuses. The report
 lists the outcome per request; nothing is retried and an offline eef node is
-reported as not connected. Applying is never automatic yet.
+reported as not connected. `eef groups on-connect on` (off by default) also
+applies each eef node's resolved preset when it connects.
 
 ## Not yet
 
-- Applying when an eef node connects or a preset changes (opt-in).
+- Applying when a preset changes.
 - Placing job parts by group. (The dashboard's Nodes page lists groups,
   creates them, adds and removes PCs and applies presets.)
 - Capability groups formed by eef.

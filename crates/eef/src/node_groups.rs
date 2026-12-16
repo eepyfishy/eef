@@ -117,6 +117,10 @@ pub struct Groups {
     pub network: Preset,
     #[serde(default)]
     pub groups: Vec<Group>,
+    /// Send an eef node its resolved preset each time it connects. Off by
+    /// default; each PC's remote settings mode still decides.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apply_on_connect: bool,
     /// Per-node overrides, over every group.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub nodes: BTreeMap<String, Preset>,
@@ -225,6 +229,10 @@ pub enum Change {
         target: String,
         preset: Preset,
     },
+    /// Apply presets to each eef node when it connects, or stop.
+    ApplyOnConnect {
+        enabled: bool,
+    },
 }
 
 pub struct Store {
@@ -299,6 +307,7 @@ impl Store {
                     groups.groups[i].members.remove(node);
                 }
             }
+            Change::ApplyOnConnect { enabled } => groups.apply_on_connect = *enabled,
             Change::Preset { target, preset } => {
                 if target == "network" {
                     groups.network = preset.clone();
