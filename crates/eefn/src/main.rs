@@ -4597,6 +4597,12 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
         None
     };
     startup_phase("api_started");
+    if dashboard_task.is_some()
+        && let Some(path) = eefn::local_commands::node_advertisement_path()
+        && let Err(error) = eefn::local_commands::advertise_node(&path, &args.config)
+    {
+        warn!(%error, "could not tell the tray where this eef node's settings are");
+    }
     if args.open_dashboard
         && !args.no_ui
         && dashboard_config.ui_enabled

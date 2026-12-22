@@ -105,6 +105,9 @@ fn poll(window: HWND, shown: Receiver<String>) {
             continue;
         }
         next = Instant::now() + POLL;
+        // After an install or restart no eef node tray hands over: ask the
+        // eef node this PC advertises too.
+        add_node_configs(crate::local_api::advertised_node_config());
         let configs = NODE_CONFIGS.lock().unwrap().clone();
         for config in &configs {
             let Some(address) = local_api::node_address(config) else {

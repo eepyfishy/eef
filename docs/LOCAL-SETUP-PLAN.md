@@ -21,6 +21,11 @@ file, using `EEF_DISCOVERY_DIR` when configured or the existing per-user default
 Its exact schema contains only `schema_version`, loopback `owner_address`,
 loopback `node_address`, and a canonical coordinator `runtime_id`. It contains no
 PSK, node credentials, invitation, certificate private key, permission or model.
+When its local API starts, the eef node publishes `local-eefn.json` in the same
+place with only `schema_version` and the absolute path of its settings file, so
+this PC's tray asks it for notices even when no eef node tray handed over (after
+an install or restart). The tray accepts it only if that settings file has a
+published loopback API next to it.
 Legacy `local-eef.json` behavior is separate and unchanged; private setup never
 reads or falls back to its shared key. Discovery remains available when legacy
 authentication is disabled. Publication failure is advisory, not a reason to
