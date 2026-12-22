@@ -2299,7 +2299,9 @@ function morph(from, to) {
   if (from.nodeType !== 1) { if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue; return from; }
   // A field in use keeps its text, but one that may no longer be used is shut.
   if (inUse(from)) { if (to.disabled && !from.disabled) from.disabled = true; twins.set(to, from); return from; }
-  if (to.hasAttribute('data-replace') || to.classList.contains('ichart')) { from.replaceWith(to); return to; }
+  // A plain button with another label does something else, so its action goes too.
+  const relabelled = to.nodeName === 'BUTTON' && !to.children.length && from.textContent !== to.textContent;
+  if (relabelled || to.hasAttribute('data-replace') || to.classList.contains('ichart')) { from.replaceWith(to); return to; }
   twins.set(to, from);
   syncAttributes(from, to);
   if (!to.hasAttribute('data-async') || !from.hasChildNodes()) morphChildren(from, to);
