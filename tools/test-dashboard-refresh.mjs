@@ -21,7 +21,7 @@ if (!browserPath) {
 }
 
 const moduleDir = new URL('../modules/eef.dashboard/', import.meta.url);
-const types = {js: 'text/javascript', css: 'text/css', html: 'text/html'};
+const types = {js: 'text/javascript', css: 'text/css', html: 'text/html', svg: 'image/svg+xml'};
 let statusCalls = 0;
 const device = (id, name) => ({node_id: id, name, connected: true, last_seen_ms: Date.now(), capabilities: ['system.info'],
   telemetry: {cpu: 0.2, ram_total_bytes: 8e9, ram_used_bytes: 4e9}});
@@ -60,7 +60,7 @@ function serve(prefix, routes) {
     const url = new URL(request.url, 'http://x');
     // The eef node also answers /chat (the tray's Chat item) with the page.
     const path = prefix === '/' && url.pathname === '/chat' ? '/' : url.pathname;
-    const file = path.startsWith(prefix) && path.slice(prefix.length).match(/^(|index\.html|app\.js|app\.css)$/);
+    const file = path.startsWith(prefix) && path.slice(prefix.length).match(/^(|index\.html|app\.js|app\.css|icon\.svg)$/);
     if (file) {
       const name = file[1] || 'index.html';
       response.writeHead(200, {'content-type': types[name.split('.').pop()] ?? 'text/plain'});
@@ -124,6 +124,11 @@ try {
   };
   const noErrors = () => assert.deepEqual(errors, [], 'no script errors on the page');
   let {cdp, run, socket} = await open(`${base}/app/eef.dashboard/#chat`);
+  // The tab icon the page names is served and is a picture the browser can draw.
+  const iconLoads = () => run(`(async () => { const i = new Image(); i.src = document.querySelector('link[rel=icon]').href;
+    try { await i.decode(); return i.naturalWidth > 0; } catch { return false; } })()`);
+  await until(() => run(`document.querySelector('link[rel=icon]') !== null`), 'the page icon');
+  assert(await iconLoads(), 'the coordinator dashboard icon loads');
   async function typeAndWait(selector, text, caret, calls = () => statusCalls) {
     await until(() => run(`Boolean(document.querySelector(${JSON.stringify(selector)}))`), selector);
     await run(`(() => { const f = document.querySelector(${JSON.stringify(selector)}); f.__probe = true; f.focus(); })()`);
@@ -156,6 +161,7 @@ try {
   ({cdp, run, socket} = await open(`${nodeBase}/chat`));
   try { await until(() => run(`document.querySelector('#view .chat-log')?.textContent.includes('hi') === true`), 'the eef node chat page'); }
   finally { noErrors(); }
+  assert(await iconLoads(), 'the eef node page icon loads');
   assert.equal(await run('location.pathname + location.hash'), '/#chat', '/chat opens the chat page');
   const pages = await run(`[...document.querySelectorAll('#nav a')].map(a => a.dataset.page)`);
   assert.deepEqual(pages, ['pc', 'chat', 'models', 'jobs', 'permissions', 'requests', 'network', 'settings', 'advanced']);

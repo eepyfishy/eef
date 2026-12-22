@@ -141,7 +141,9 @@ pub fn recovery_page(modules: &[Manifest]) -> String {
     };
     format!(
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <title>eef dashboards</title></head><body><h1>eef dashboards</h1>{list}\
+         <title>eef dashboards</title>\
+         <link rel=\"icon\" type=\"image/svg+xml\" href=\"/app/{DEFAULT}/icon.svg\">\
+         </head><body><h1>eef dashboards</h1>{list}\
          <p>Choose one with <code>eef ui use &lt;id&gt;</code>. The previous dashboard is \
          still at <a href=\"/\">/</a>.</p></body></html>"
     )

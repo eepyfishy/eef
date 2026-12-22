@@ -21,6 +21,10 @@ for (const [name, body] of [['index.html', html], ['app.js', js], ['app.css', cs
   // The SVG namespace is a name, not an address; nothing else may look like one.
   assert(!/https?:\/\//.test(body.replaceAll("'http://www.w3.org/2000/svg'", '')), `${name} must not reach another host`);
 }
+// The browser tab's icon ships with the module.
+assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="icon\.svg">/);
+assert(files.includes('icon.svg'), 'icon.svg');
+assert(!/<script|<image|\son[a-z]+=|href=/i.test(text('icon.svg')), 'the icon is drawing only');
 assert(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), 'no inline scripts');
 assert(!/\son[a-z]+=/i.test(html), 'no inline event handlers');
 assert(!/\sstyle=/i.test(html), 'no inline style attributes');

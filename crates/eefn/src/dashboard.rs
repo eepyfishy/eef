@@ -15,6 +15,7 @@ pub(crate) mod web {
     const INDEX: &str = include_str!("../../../modules/eef.dashboard/index.html");
     const SCRIPT: &str = include_str!("../../../modules/eef.dashboard/app.js");
     const STYLE: &str = include_str!("../../../modules/eef.dashboard/app.css");
+    const ICON: &str = include_str!("../../../modules/eef.dashboard/icon.svg");
     const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
         style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; \
         frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
@@ -26,6 +27,7 @@ pub(crate) mod web {
             .route("/chat", get(index))
             .route("/app.js", get(script))
             .route("/app.css", get(style))
+            .route("/icon.svg", get(icon))
             // Addresses of the old pages lead to the dashboard.
             .route("/advanced/legacy", get(to_dashboard))
             .route("/app", get(to_dashboard))
@@ -65,6 +67,9 @@ pub(crate) mod web {
     }
     async fn style() -> axum::response::Response {
         page("text/css; charset=utf-8", STYLE)
+    }
+    async fn icon() -> axum::response::Response {
+        page("image/svg+xml", ICON)
     }
     async fn to_dashboard() -> axum::response::Redirect {
         axum::response::Redirect::to("/")
