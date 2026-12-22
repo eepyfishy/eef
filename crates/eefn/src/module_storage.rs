@@ -102,6 +102,7 @@ impl ModuleStorage {
             .file_name()
             .context("module id")?
             .to_string_lossy();
+        crate::module_sandbox::forget(&id);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();

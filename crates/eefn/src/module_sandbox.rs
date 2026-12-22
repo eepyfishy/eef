@@ -24,6 +24,27 @@ pub(crate) const PROCESSES: u32 = 2;
 /// The launcher's exit code when the program could not be started.
 const NOT_STARTED: i32 = 125;
 
+/// How a program gets going in the sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// Closed from its first moment.
+    Closed,
+    /// Python loads only when it can read Windows' settings, which hold the
+    /// person's as well. Its first thread may do that until it gives it up;
+    /// `eef_plugin_host.py` does so before it reads the plugin.
+    Python,
+}
+impl Start {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Python => "python",
+        }
+    }
+}
+/// Set for a program that has something to give up.
+const GIVE_UP: &str = "EEF_SANDBOX_GIVE_UP";
+
 /// Whether this PC has the sandbox. Without it a sandboxed module does not
 /// run: it is never run unprotected instead.
 pub fn available() -> bool {
@@ -42,6 +63,7 @@ fn identity(module: &str) -> String {
 pub fn prepare(module: &str, read: &[&Path], write: &[&Path]) -> Result<()> {
     #[cfg(windows)]
     {
+        windows::register(module, &identity(module))?;
         let sid = windows::Identity::new(&identity(module))?;
         for path in read {
             windows::allow(path, &sid, windows::READ)?;
@@ -56,6 +78,15 @@ pub fn prepare(module: &str, read: &[&Path], write: &[&Path]) -> Result<()> {
         let _ = (module, read, write);
         bail!("sandboxed modules need Windows")
     }
+}
+
+/// Remove what Windows keeps for a module that is gone. While its program
+/// still runs, or when nothing was kept, nothing happens.
+pub fn forget(module: &str) {
+    #[cfg(windows)]
+    windows::unregister(&identity(module));
+    #[cfg(not(windows))]
+    let _ = module;
 }
 
 /// Let every sandboxed module read a runtime they share.
@@ -79,7 +110,7 @@ pub fn prepare_runtime(folder: &Path) -> Result<()> {
 /// environment: only what Windows programs need, with `folder` as the place
 /// for temporary and personal files. Start it with
 /// `process_lifetime::spawn_sandboxed`.
-pub fn command(module: &str, program: &Path, folder: &Path) -> Result<Command> {
+pub fn command(module: &str, start: Start, program: &Path, folder: &Path) -> Result<Command> {
     if !available() {
         bail!("sandboxed modules need Windows")
     }
@@ -92,6 +123,7 @@ pub fn command(module: &str, program: &Path, folder: &Path) -> Result<Command> {
         &std::env::current_exe()?,
         &arguments,
         module,
+        start,
         program,
         folder,
     ))
@@ -101,6 +133,7 @@ fn command_with(
     launcher: &Path,
     arguments: &[&str],
     module: &str,
+    start: Start,
     program: &Path,
     folder: &Path,
 ) -> Command {
@@ -108,6 +141,7 @@ fn command_with(
     command
         .args(arguments)
         .arg(identity(module))
+        .arg(start.name())
         .arg(program)
         .current_dir(folder)
         .env_clear();
@@ -127,6 +161,9 @@ fn command_with(
     for name in ["TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USERPROFILE"] {
         command.env(name, folder);
     }
+    if start == Start::Python {
+        command.env(GIVE_UP, "1");
+    }
     command
 }
 
@@ -142,11 +179,19 @@ pub fn launcher(arguments: impl IntoIterator<Item = OsString>) -> Option<i32> {
 /// `strict` also closes what Windows opens to every packaged app; only tests
 /// compare without it.
 fn run_launcher(mut arguments: impl Iterator<Item = OsString>, strict: bool) -> i32 {
-    let (Some(identity), Some(program)) = (arguments.next(), arguments.next()) else {
+    let (Some(identity), Some(start), Some(program)) =
+        (arguments.next(), arguments.next(), arguments.next())
+    else {
         return NOT_STARTED;
     };
+    let start = if start == Start::Python.name() {
+        Start::Python
+    } else {
+        Start::Closed
+    };
     let arguments = arguments.collect::<Vec<_>>();
-    match launch(&identity.to_string_lossy(), &program, &arguments, strict) {
+    let identity = identity.to_string_lossy();
+    match launch(&identity, start, &program, &arguments, strict) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("the module's program could not be started in the sandbox: {error:#}");
@@ -156,7 +201,7 @@ fn run_launcher(mut arguments: impl Iterator<Item = OsString>, strict: bool) -> 
 }
 
 #[cfg(not(windows))]
-fn launch(_: &str, _: &OsStr, _: &[OsString], _: bool) -> Result<i32> {
+fn launch(_: &str, _: Start, _: &OsStr, _: &[OsString], _: bool) -> Result<i32> {
     bail!("sandboxed modules need Windows")
 }
 #[cfg(windows)]
@@ -171,8 +216,8 @@ mod windows {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{
-        ERROR_SUCCESS, GENERIC_ALL, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree,
-        SetHandleInformation, WAIT_OBJECT_0,
+        ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_ALL, HANDLE, HANDLE_FLAG_INHERIT,
+        INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -180,13 +225,17 @@ mod windows {
         SDDL_REVISION_1, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID,
         TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
     };
-    use windows_sys::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
+    use windows_sys::Win32::Security::Isolation::{
+        CreateAppContainerProfile, DeleteAppContainerProfile,
+        DeriveAppContainerSidFromAppContainerName,
+    };
     use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION,
-        DeriveCapabilitySidsFromName, EqualSid, FreeSid, GetAce, INHERIT_ONLY_ACE,
-        LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-        SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-        SetUserObjectSecurity,
+        DeriveCapabilitySidsFromName, DuplicateTokenEx, EqualSid, FreeSid, GetAce,
+        INHERIT_ONLY_ACE, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+        SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT, SecurityImpersonation, SetUserObjectSecurity,
+        TOKEN_ALL_ACCESS, TOKEN_IMPERSONATE, TOKEN_QUERY, TokenImpersonation,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
@@ -200,12 +249,14 @@ mod windows {
         SetProcessWindowStation, UOI_NAME,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
-        EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
-        InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+        CREATE_SUSPENDED, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
+        EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, INFINITE,
+        InitializeProcThreadAttributeList, OpenProcessToken,
+        PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
         PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-        PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
-        STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+        PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
+        STARTF_USESTDHANDLES, STARTUPINFOEXW, SetThreadToken, TerminateProcess,
+        UpdateProcThreadAttribute, WaitForSingleObject,
     };
 
     use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
@@ -224,6 +275,62 @@ mod windows {
     }
     fn last_error(operation: &'static str) -> anyhow::Error {
         anyhow::Error::from(std::io::Error::last_os_error()).context(operation)
+    }
+
+    /// Windows starts programs only as identities it has on record. With the
+    /// record comes a small folder and registry branch of the module's own.
+    pub fn register(module: &str, name: &str) -> Result<()> {
+        let (name, title) = (wide(name), wide(format!("eef module {module}")));
+        let mut sid: PSID = null_mut();
+        // SAFETY: terminated strings, no permissions, and an output freed
+        // by the wrapper when Windows set it.
+        let result = unsafe {
+            CreateAppContainerProfile(
+                name.as_ptr(),
+                title.as_ptr(),
+                title.as_ptr(),
+                null(),
+                0,
+                &mut sid,
+            )
+        };
+        if !sid.is_null() {
+            drop(Sid(sid));
+        }
+        // HRESULT_FROM_WIN32.
+        if result < 0 && result as u32 != 0x8007_0000 | ERROR_ALREADY_EXISTS {
+            bail!("Windows did not record the sandbox identity ({result:#x})")
+        }
+        Ok(())
+    }
+    pub fn unregister(name: &str) {
+        // SAFETY: a terminated string.
+        unsafe { DeleteAppContainerProfile(wide(name).as_ptr()) };
+    }
+
+    /// Windows points the program's TEMP and LOCALAPPDATA below the
+    /// launcher's LOCALAPPDATA, but makes no folders there.
+    fn personal_folders(name: &str) -> Result<()> {
+        let Some(mut folder) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+        else {
+            return Ok(());
+        };
+        for part in ["Packages", name, "AC", "Temp"] {
+            folder.push(part);
+            // The module can change this folder: follow no link it left.
+            match std::fs::symlink_metadata(&folder) {
+                Ok(found)
+                    if !found.is_dir()
+                        || found.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 =>
+                {
+                    bail!("{} is not a folder", folder.display())
+                }
+                Ok(_) => {}
+                Err(_) => std::fs::create_dir(&folder)
+                    .with_context(|| format!("make {}", folder.display()))?,
+            }
+        }
+        Ok(())
     }
 
     /// A module's identity; Windows derives the same one from the same name.
@@ -561,11 +668,13 @@ mod windows {
 
     pub fn launch(
         name: &str,
+        start: Start,
         program: &OsStr,
         arguments: &[OsString],
         strict: bool,
     ) -> Result<i32> {
         let identity = Identity::new(name)?;
+        personal_folders(name)?;
         let desktop = empty_desktop(&identity)?;
         let mut desktop = wide(desktop);
         // SAFETY: reads this process's own handles.
@@ -635,7 +744,7 @@ mod windows {
                 null(),
                 null(),
                 i32::from(!passed.is_empty()),
-                EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS,
+                EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_SUSPENDED,
                 null(),
                 null(),
                 &startup.StartupInfo,
@@ -646,12 +755,27 @@ mod windows {
             return Err(last_error("start the program"));
         }
         // SAFETY: both handles are new and ours.
-        let (process, _thread) = unsafe {
+        let (process, thread) = unsafe {
             (
                 OwnedHandle::from_raw_handle(started.hProcess),
                 OwnedHandle::from_raw_handle(started.hThread),
             )
         };
+        let ready = match start {
+            Start::Closed => Ok(()),
+            Start::Python => ease_start(&identity, &runtime, &thread),
+        };
+        // SAFETY: live handles; a program that did not run yet is ended.
+        let ready = ready.and_then(|()| unsafe {
+            if ResumeThread(thread.as_raw_handle()) == u32::MAX {
+                return Err(last_error("let the program run"));
+            }
+            Ok(())
+        });
+        if let Err(error) = ready {
+            unsafe { TerminateProcess(process.as_raw_handle(), NOT_STARTED as u32) };
+            return Err(error);
+        }
         let mut code = 0;
         // SAFETY: a live process handle and an output.
         unsafe {
@@ -662,6 +786,75 @@ mod windows {
             }
         }
         Ok(code as i32)
+    }
+
+    #[link(name = "kernelbase", kind = "raw-dylib")]
+    unsafe extern "system" {
+        /// Not in windows-sys.
+        fn CreateAppContainerToken(
+            token: HANDLE,
+            capabilities: *const SECURITY_CAPABILITIES,
+            made: *mut HANDLE,
+        ) -> i32;
+    }
+
+    /// Let a program's first thread, which has not run yet, read Windows'
+    /// settings until it calls RevertToSelf. It is the same identity with
+    /// one permission more; the program and its other threads never have it.
+    fn ease_start(identity: &Identity, runtime: &Identity, thread: &OwnedHandle) -> Result<()> {
+        let settings = Identity::capability("registryRead")?;
+        let mut permissions = [runtime, &settings].map(|permission| SID_AND_ATTRIBUTES {
+            Sid: permission.sid(),
+            Attributes: SE_GROUP_ENABLED as u32,
+        });
+        let security = SECURITY_CAPABILITIES {
+            AppContainerSid: identity.sid(),
+            Capabilities: permissions.as_mut_ptr(),
+            CapabilityCount: permissions.len() as u32,
+            Reserved: 0,
+        };
+        // Windows' loader hands it to its helper threads while the program
+        // loads, so the program must be able to open it.
+        let anyone_here = descriptor(&format!(
+            "D:(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;{})S:(ML;;NW;;;LW)",
+            identity.text()?
+        ))?;
+        let open = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: anyone_here.0,
+            bInheritHandle: 0,
+        };
+        // SAFETY: live identities, and outputs that are owned at once.
+        unsafe {
+            let owned = |handle| OwnedHandle::from_raw_handle(handle);
+            let mut own = null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own) == 0 {
+                return Err(last_error("read eefn's own identity"));
+            }
+            let own = owned(own);
+            let mut made = null_mut();
+            if CreateAppContainerToken(own.as_raw_handle(), &security, &mut made) == 0 {
+                return Err(last_error("make the starting identity"));
+            }
+            let made = owned(made);
+            let mut starting = null_mut();
+            if DuplicateTokenEx(
+                made.as_raw_handle(),
+                TOKEN_QUERY | TOKEN_IMPERSONATE,
+                &open,
+                SecurityImpersonation,
+                TokenImpersonation,
+                &mut starting,
+            ) == 0
+            {
+                return Err(last_error("copy the starting identity"));
+            }
+            let starting = owned(starting);
+            if SetThreadToken(&thread.as_raw_handle(), starting.as_raw_handle()) == 0 {
+                return Err(last_error("hand over the starting identity"));
+            }
+        }
+        Ok(())
     }
 
     /// One command line that Windows programs split back into these.

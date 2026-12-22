@@ -76,7 +76,9 @@ that has none of the person's rights:
 
 - **Files.** It reads its own module folder and settings, and changes only
   `module-data/<id>/files/`. Other files, other modules' included, are closed,
-  apart from the parts of Windows every program needs.
+  apart from the parts of Windows every program needs. Windows also keeps a
+  small folder and registry branch for each identity, which go when the
+  module's data is removed.
 - **Network.** None: not the internet, not the home network, not this PC's
   own ports. So it cannot offer a coordinator endpoint either.
 - **Programs.** It cannot start others, and cannot open eefn or the person's
@@ -89,6 +91,13 @@ It stops together with eefn and counts against the same limits as other
 helpers. If the sandbox cannot be set up the program does not run; it is never
 started without it. Other systems than Windows have no sandbox yet, so
 sandboxed modules do not run there.
+
+### What programs notice
+
+The sandbox also closes Windows' own settings, the person's included. Some
+programs need those to start: one that opens a network socket, or that loads a
+library with an embedded manifest, stops at once. A module like that has to ask
+for full access.
 
 ### What it does not stop
 
@@ -108,7 +117,16 @@ camera, several files or other programs, gets full access by its file name:
 eefn modules allow C:\plugins\sensor.py
 ```
 
-That counts for the file as it is now; a changed file goes back to the
+Python itself needs Windows' settings to load. eef lets it read them while it
+starts and closes them before any of the plugin's code runs. For a plugin that
+means:
+
+- Packages it imports are loaded beforehand, wherever in the file the `import`
+  is. A native package loaded by a name put together at run time fails.
+- One event loop works, `asyncio.run` included. A second one in the same call
+  fails, and so does any other socket.
+
+Full access counts for the file as it is now; a changed file goes back to the
 sandbox. It takes effect at the next start of the eef node. The plugins that
 come with eef (media and input) are part of eef and run as before. On other
 systems than Windows plugins run without a sandbox.

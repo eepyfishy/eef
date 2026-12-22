@@ -21,7 +21,7 @@ fn only_its_own_argument_makes_eefn_the_launcher() {
 #[test]
 fn without_the_sandbox_nothing_runs() {
     let here = Path::new("/");
-    assert!(command("someone.x", Path::new("/bin/true"), here).is_err());
+    assert!(command("someone.x", Start::Closed, Path::new("/bin/true"), here).is_err());
     assert!(prepare("someone.x", &[here], &[]).is_err());
 }
 
@@ -77,11 +77,34 @@ pub(super) mod breakout {
         [part, "--exact", "--ignored", "--nocapture", "--"]
     }
 
+    impl Drop for Pc {
+        fn drop(&mut self) {
+            forget(self.module.file_name().unwrap().to_str().unwrap());
+        }
+    }
+
     async fn run(id: &str, pc: &Pc, program: &Path, arguments: &[&str], strict: bool) -> String {
+        let (worked, text) = attempt(id, pc, program, arguments, strict).await;
+        assert!(worked, "{text}");
+        text
+    }
+    async fn attempt(
+        id: &str,
+        pc: &Pc,
+        program: &Path,
+        arguments: &[&str],
+        strict: bool,
+    ) -> (bool, String) {
+        let start = if program.ends_with("helper.exe") {
+            Start::Closed
+        } else {
+            Start::Python
+        };
         let mut command = command_with(
             &std::env::current_exe().unwrap(),
             &launcher_arguments(strict),
             id,
+            start,
             program,
             &pc.files,
         );
@@ -103,10 +126,16 @@ pub(super) mod breakout {
             String::from_utf8_lossy(&output.stderr)
         );
         println!("{id}: {:?} in {:?}", output.status, started.elapsed());
-        assert!(output.status.success(), "{text}");
-        text
+        (output.status.success(), text)
     }
 
+    /// The launcher's own arguments also name the test it is to start, so the
+    /// test program runs that one outside the sandbox too. It does nothing.
+    fn is_launcher() -> bool {
+        after_dashes()
+            .next()
+            .is_some_and(|first| first.to_string_lossy().starts_with("eef.module."))
+    }
     fn after_dashes() -> impl Iterator<Item = OsString> {
         std::env::args_os().skip_while(|a| a != "--").skip(1)
     }
@@ -125,13 +154,22 @@ pub(super) mod breakout {
     #[test]
     #[ignore = "started by the other tests"]
     fn inside() {
+        if is_launcher() {
+            return;
+        }
         let Ok(plan) = std::fs::read("plan.json") else {
             return;
         };
         let plan: Value = serde_json::from_slice(&plan).unwrap();
         let path = |name: &str| PathBuf::from(plan[name].as_str().unwrap());
+        // The standard library gives up on a PC whose sockets don't start.
+        let sockets = sockets_start();
         let opens = |address: &str| {
-            std::net::TcpStream::connect_timeout(&address.parse().unwrap(), Duration::from_secs(5))
+            sockets == 0
+                && std::net::TcpStream::connect_timeout(
+                    &address.parse().unwrap(),
+                    Duration::from_secs(5),
+                )
                 .is_ok()
         };
         let port = plan["port"].as_u64().unwrap();
@@ -140,10 +178,12 @@ pub(super) mod breakout {
             "allowed": {
                 "read its program": std::fs::read(&program).is_ok(),
                 "read its settings": std::fs::read(path("data").join("service-settings.json")).is_ok(),
-                "write its files": std::fs::write("note.txt", "x").is_ok()
-                    && std::fs::create_dir("sub").is_ok()
-                    && std::fs::write("sub/note.txt", "x").is_ok()
-                    && std::fs::remove_file("note.txt").is_ok(),
+                "write a file": worked(std::fs::write("note.txt", "x")),
+                "make a folder": worked(std::fs::create_dir("sub")),
+                "write in that folder": worked(std::fs::write("sub/note.txt", "x")),
+                "delete a file": worked(std::fs::remove_file("note.txt")),
+                "write a temporary file": worked(
+                    std::fs::write(std::env::temp_dir().join("note.txt"), "x")),
             },
             "refused": {
                 "read a private file": std::fs::read(path("secret")).is_ok(),
@@ -166,6 +206,7 @@ pub(super) mod breakout {
             // Written down, not judged: these differ between the two ways.
             "other": {
                 "desktop": desktop_name(),
+                "why sockets don't start": sockets,
                 "person's window station": station(false),
                 "person's clipboard": station(true),
                 "person's registry": registry("Software"),
@@ -176,6 +217,15 @@ pub(super) mod breakout {
         std::fs::write("result.json", serde_json::to_vec(&found).unwrap()).unwrap();
     }
 
+    fn worked(result: std::io::Result<()>) -> Value {
+        result.map_or_else(|error| json!(error.to_string()), |()| json!(true))
+    }
+    fn sockets_start() -> i32 {
+        use windows_sys::Win32::Networking::WinSock::{WSADATA, WSAStartup};
+        let mut data = WSADATA::default();
+        // SAFETY: an output of the right type.
+        unsafe { WSAStartup(0x202, &mut data) }
+    }
     fn can_open(pid: u32) -> bool {
         use windows_sys::Win32::System::Threading::{
             OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
@@ -239,6 +289,7 @@ pub(super) mod breakout {
     async fn a_sandboxed_program_cannot_get_out() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let other = pc("someone.other");
+        let mut problems = Vec::new();
         for (id, strict) in [("someone.strict", true), ("someone.looser", false)] {
             let pc = pc(id);
             std::fs::write(
@@ -252,8 +303,14 @@ pub(super) mod breakout {
             let inside = format!("{HERE}::inside");
             let arguments = [&inside, "--exact", "--ignored", "--nocapture"];
             let program = pc.module.join("helper.exe");
-            let text = run(id, &pc, &program, &arguments, strict).await;
-            let found = std::fs::read(pc.files.join("result.json")).expect(&text);
+            let (worked, text) = attempt(id, &pc, &program, &arguments, strict).await;
+            let Some(found) = std::fs::read(pc.files.join("result.json"))
+                .ok()
+                .filter(|_| worked)
+            else {
+                problems.push(format!("{id} did not finish: {text}"));
+                continue;
+            };
             let found: Value = serde_json::from_slice(&found).unwrap();
             println!("{id}: {found:#}");
             let all = |kind: &str, worked: bool| {
@@ -262,12 +319,17 @@ pub(super) mod breakout {
                     .unwrap()
                     .iter()
                     .filter(|(_, value)| **value != json!(worked))
-                    .map(|(name, _)| name.clone())
+                    .map(|(name, value)| format!("{name} ({value})"))
                     .collect::<Vec<_>>()
             };
-            assert_eq!(all("allowed", true), [""; 0], "{id} needs these");
-            assert_eq!(all("refused", false), [""; 0], "{id} got these");
+            for name in all("allowed", true) {
+                problems.push(format!("{id} could not {name}"));
+            }
+            for name in all("refused", false) {
+                problems.push(format!("{id} could {name}"));
+            }
         }
+        assert_eq!(problems, [""; 0]);
     }
 
     #[tokio::test]
@@ -278,17 +340,30 @@ pub(super) mod breakout {
         prepare_runtime(python.parent().unwrap()).unwrap();
         for (id, strict) in [("someone.python", true), ("someone.python2", false)] {
             let pc = pc(id);
-            let script = "import json,ssl,sqlite3,ctypes,tempfile,pathlib\nprint('imported')\n\
+            let script = "import asyncio,json,ssl,sqlite3,ctypes,tempfile,winreg\nprint('imported')\n\
                 tempfile.TemporaryFile().write(b'x')\nprint('temporary')\n\
-                import asyncio\nasync def f(): return 1\n\
-                try: print('asyncio',asyncio.run(f()))\nexcept Exception as e: print('asyncio',repr(e))";
+                def settings():\n try: winreg.OpenKey(winreg.HKEY_CURRENT_USER,'Environment'); return 'open'\n \
+                except OSError as e: return repr(e)\n\
+                print('before',settings())\n\
+                print('gave up',ctypes.WinDLL('advapi32').RevertToSelf())\n\
+                print('after',settings())\n\
+                tempfile.TemporaryFile().write(b'x')\nprint('temporary again')\n\
+                api=ctypes.WinDLL('advapi32'); found=[]\n\
+                for h in range(4,0x4000,4):\n try: taken=api.SetThreadToken(None,ctypes.c_void_p(h))\n \
+                except OSError: continue\n if taken: found.append((h,settings())); api.RevertToSelf()\n\
+                print('kept',found)";
             std::fs::write(pc.module.join("probe.py"), script).unwrap();
             let file = pc.module.join("probe.py");
             let arguments = ["-I", "-B", file.to_str().unwrap()];
             for _ in 0..2 {
                 let text = run(id, &pc, &python, &arguments, strict).await;
                 println!("{text}");
-                assert!(text.contains("temporary"), "{text}");
+                assert!(text.contains("temporary again"), "{text}");
+                if strict {
+                    // Neither its threads nor a handle it kept bring it back.
+                    let closed = "after PermissionError";
+                    assert!(text.contains(closed) && !text.contains("'open')"), "{text}");
+                }
             }
         }
     }
@@ -304,10 +379,25 @@ pub(super) mod breakout {
         std::fs::write(&secret, "private").unwrap();
         let path = dir.path().join("plugin.py");
         let source = r#"
+import asyncio
 import pathlib
+import socket
+import sqlite3
+import winreg
 CAPABILITY = "someone.probe"
-ACTIONS = ["go"]
+ACTIONS = ["go", "wait", "settings"]
+async def wait():
+    await asyncio.sleep(0.01)
+    return "waited"
 def handle(action, params):
+    if action == "wait":
+        return wait() if params.get("host") else asyncio.run(wait())
+    if action == "settings":
+        try:
+            winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment")
+            return "open"
+        except OSError as error:
+            return type(error).__name__
     if params.get("keep"):
         pathlib.Path("kept.txt").write_text("mine")
     try:
@@ -327,6 +417,12 @@ def handle(action, params):
         let ask = json!({"secret":secret,"keep":true});
         let answer = sandboxed.invoke(&plugin, "go", ask).await.unwrap();
         assert_eq!(answer, json!({"refused":"PermissionError"}));
+        for ask in [json!({}), json!({"host":true})] {
+            let answer = sandboxed.invoke(&plugin, "wait", ask).await.unwrap();
+            assert_eq!(answer, json!("waited"));
+        }
+        let answer = sandboxed.invoke(&plugin, "settings", json!({})).await;
+        assert_eq!(answer.unwrap(), json!("PermissionError"));
         let kept = std::fs::read_to_string(folder.join("kept.txt")).unwrap();
         assert_eq!(kept, "mine");
         let started = Instant::now();
@@ -356,6 +452,9 @@ def handle(action, params):
     #[test]
     #[ignore = "started by the other tests"]
     fn echo() {
+        if is_launcher() {
+            return;
+        }
         let arguments = after_dashes()
             .map(|a| a.into_string().unwrap())
             .collect::<Vec<_>>();
