@@ -175,9 +175,10 @@ impl Runtime {
                     "node":node,"file":want.file,"piece":want.piece}});
                 let sender = want.node.clone();
                 let answer = match self.chat.fetch(node, want)? {
+                    // A removed PC does not come back, so nobody waits for it.
+                    _ if !trusted(&sender) => eefn::chat::Fetched::Gone,
                     Some(fetching)
-                        if trusted(&sender)
-                            && self.node_server.send_to_node(&sender, push).await.is_ok() =>
+                        if self.node_server.send_to_node(&sender, push).await.is_ok() =>
                     {
                         fetching.answer().await
                     }

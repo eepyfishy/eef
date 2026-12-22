@@ -239,7 +239,7 @@ try {
     await chat(mika, {operation: 'send', conversation: `pc:${ploy.id}`, text: 'meet at nine again', client_id: id});
   await until(async () => (await readFile(join(await relayFolder(), 'chat-relay.json'), 'utf8')).includes(ploy.id), 'waiting at the coordinator');
   ploy.process = launch('eefn', ['--config', ploy.config, '--no-ui']);
-  await until(async () => (await texts(ploy, `pc:${mika.id}`)).length === 2, 'delivered after a restart, once');
+  await until(async () => (await texts(ploy, `pc:${mika.id}`)).filter(text => text === 'meet at nine again').length === 1, 'delivered after a restart, once');
 
   // Turning chat off withdraws the PC. A failure says which side did not follow.
   const chatNow = async () => JSON.stringify({ploy: await state(ploy), mika: {problem: (await state(mika)).problem},
@@ -261,8 +261,9 @@ try {
   const unfinished = join(scratch, 'unfinished');
   await mkdir(unfinished, {recursive: true});
   await chat(mika, {operation: 'settings', changes: {files_to: unfinished}});
-  const {file: lastFile} = await upload(base, big);
-  const lastId = (await through({operation: 'send', conversation: `pc:${mika.id}`, text: '', file: lastFile, file_name: 'last.bin'})).message.id;
+  // Straight to desk: the coordinator's page now uses ploy, started last.
+  const {file: lastFile} = await upload(desk.api, big);
+  const lastId = (await chat(desk, {operation: 'send', conversation: `pc:${mika.id}`, text: '', file: lastFile, file_name: 'last.bin'})).message.id;
   const lastOne = () => file(mika, `pc:${desk.id}`, lastId);
   await until(async () => (await lastOne())?.state === 'offered', 'last file offered');
   await chat(mika, {operation: 'file_save', message: lastId});
