@@ -880,8 +880,10 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
             );
             let settings: serde_json::Value = serde_json::from_slice(&bytes)?;
             crate::module_services::set_settings(config, id, &settings)?;
-            return Ok(serde_json::json!({"schema_version":1,"module_id":id,"changed":true,
-                "note":"The helper restarts with these settings within a few seconds."}));
+            return Ok(
+                serde_json::json!({"schema_version":1,"module_id":id,"changed":true,
+                "note":"The helper restarts with these settings within a few seconds."}),
+            );
         }
         Action::Apis {} => {
             let enabled = state

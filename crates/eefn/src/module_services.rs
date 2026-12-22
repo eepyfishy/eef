@@ -149,10 +149,7 @@ pub fn module_endpoints(config: &Path) -> Vec<(String, std::net::SocketAddr)> {
 /// Replace a helper's settings: a JSON object, written whole. The helper
 /// reads them when it starts; changing them restarts it.
 pub fn set_settings(config: &Path, id: &str, settings: &Value) -> Result<()> {
-    ensure!(
-        crate::modules::valid_module_id(id),
-        "not a module id: {id}"
-    );
+    ensure!(crate::modules::valid_module_id(id), "not a module id: {id}");
     ensure!(settings.is_object(), "service settings are a JSON object");
     let bytes = serde_json::to_vec_pretty(settings)?;
     ensure!(
@@ -389,7 +386,10 @@ fn start(
     settings: &Path,
 ) -> Result<(tokio::process::Child, crate::process_lifetime::ProcessTree)> {
     let Some(program) = program(root, service) else {
-        bail!("its program {} is not in the module's folder", service.command)
+        bail!(
+            "its program {} is not in the module's folder",
+            service.command
+        )
     };
     let data = data_dir(config, id);
     std::fs::create_dir_all(&data)?;
@@ -444,8 +444,10 @@ pub fn report(config: &Path) -> Value {
     std::fs::read(status_path(config))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_else(|| json!({"schema_version": 1, "services": [],
-            "note": "eefn has not reported module helpers yet"}))
+        .unwrap_or_else(|| {
+            json!({"schema_version": 1, "services": [],
+            "note": "eefn has not reported module helpers yet"})
+        })
 }
 
 #[cfg(test)]
@@ -464,7 +466,13 @@ mod tests {
     #[test]
     fn the_program_is_inside_the_module() {
         service("bin/helper.exe").validate().unwrap();
-        for bad in ["", "../helper.exe", "/bin/helper", "C:/helper.exe", "bin\\helper.exe"] {
+        for bad in [
+            "",
+            "../helper.exe",
+            "/bin/helper",
+            "C:/helper.exe",
+            "bin\\helper.exe",
+        ] {
             assert!(service(bad).validate().is_err(), "{bad}");
         }
         let mut control = service("helper");
