@@ -56,3 +56,11 @@ strip = "symbols"
 # SQLite is about half as large when built for size (docs/FOOTPRINT.md).
 [profile.release.package.libsqlite3-sys]
 opt-level = "s"
+
+# eef's and eefn's own code is built for size too; their dependencies keep
+# full optimization (docs/FOOTPRINT.md).
+[profile.release.package.eef]
+opt-level = "s"
+
+[profile.release.package.eefn]
+opt-level = "s"

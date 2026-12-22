@@ -87,6 +87,23 @@ full-text search, R-trees, `dbstat` and `soundex`, which nothing here uses
 link-time optimization, this made each program 1.18 MB smaller. To use one of
 those parts, take it out of `LIBSQLITE3_FLAGS`.
 
+Measured in Windows CI with full link-time optimization (run 51052629436),
+the SQLite change made `eef.exe` 922,112 bytes and `eefn.exe` 926,208 bytes
+smaller, after node chat had taken both past their budgets.
+
+## eef's and eefn's own code
+
+The `eef` and `eefn` crates are built for size (`opt-level = "s"` in
+`Cargo.toml`); their dependencies, such as `ring`, `rustls`, `aes-gcm`,
+`hyper` and `tokio`, keep full optimization. Measured in Windows CI on
+2026-12-22 (run 51054219089), this made `eef.exe` 1,195,520 bytes and
+`eefn.exe` 630,272 bytes smaller. Run 51054517748 timed the native
+fixtures that depend on timing (coordinator loss, chat, stored results with a
+job graph, event stream, invites, principals, node output and process
+lifetime) three times each against release builds with and without it: all
+passed, and none was slower. `opt-level = "z"` would save about 2.3 MB more
+on each, at more cost in speed, so it is not used.
+
 ## Model backends
 
 The eef node bundles llama-server for the default llama.cpp backend; Ollama
