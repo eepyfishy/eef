@@ -450,7 +450,15 @@ fn start(
         let files = files_dir(config, id);
         std::fs::create_dir_all(&files)?;
         crate::module_sandbox::prepare(id, &[&wanted.root, &data], &[&files])?;
-        (crate::module_sandbox::command(id, &program, &files)?, files)
+        (
+            crate::module_sandbox::command(
+                id,
+                crate::module_sandbox::Start::Closed,
+                &program,
+                &files,
+            )?,
+            files,
+        )
     } else {
         let mut command = tokio::process::Command::new(&program);
         command.current_dir(&data);

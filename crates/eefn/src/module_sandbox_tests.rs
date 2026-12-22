@@ -21,7 +21,7 @@ fn only_its_own_argument_makes_eefn_the_launcher() {
 #[test]
 fn without_the_sandbox_nothing_runs() {
     let here = Path::new("/");
-    assert!(command("someone.x", Path::new("/bin/true"), here).is_err());
+    assert!(command("someone.x", Start::Closed, Path::new("/bin/true"), here).is_err());
     assert!(prepare("someone.x", &[here], &[]).is_err());
 }
 
@@ -95,10 +95,16 @@ pub(super) mod breakout {
         arguments: &[&str],
         strict: bool,
     ) -> (bool, String) {
+        let start = if program.ends_with("helper.exe") {
+            Start::Closed
+        } else {
+            Start::Python
+        };
         let mut command = command_with(
             &std::env::current_exe().unwrap(),
             &launcher_arguments(strict),
             id,
+            start,
             program,
             &pc.files,
         );
@@ -123,6 +129,13 @@ pub(super) mod breakout {
         (output.status.success(), text)
     }
 
+    /// The launcher's own arguments also name the test it is to start, so the
+    /// test program runs that one outside the sandbox too. It does nothing.
+    fn is_launcher() -> bool {
+        after_dashes()
+            .next()
+            .is_some_and(|first| first.to_string_lossy().starts_with("eef.module."))
+    }
     fn after_dashes() -> impl Iterator<Item = OsString> {
         std::env::args_os().skip_while(|a| a != "--").skip(1)
     }
@@ -141,6 +154,9 @@ pub(super) mod breakout {
     #[test]
     #[ignore = "started by the other tests"]
     fn inside() {
+        if is_launcher() {
+            return;
+        }
         let Ok(plan) = std::fs::read("plan.json") else {
             return;
         };
@@ -324,17 +340,22 @@ pub(super) mod breakout {
         prepare_runtime(python.parent().unwrap()).unwrap();
         for (id, strict) in [("someone.python", true), ("someone.python2", false)] {
             let pc = pc(id);
-            let script = "import json,ssl,sqlite3,ctypes,tempfile,pathlib\nprint('imported')\n\
+            let script = "import asyncio,json,ssl,sqlite3,ctypes,tempfile,winreg\nprint('imported')\n\
                 tempfile.TemporaryFile().write(b'x')\nprint('temporary')\n\
-                import asyncio\nasync def f(): return 1\n\
-                try: print('asyncio',asyncio.run(f()))\nexcept Exception as e: print('asyncio',repr(e))";
+                def settings():\n try: winreg.OpenKey(winreg.HKEY_CURRENT_USER,'Environment'); return 'open'\n \
+                except OSError as e: return repr(e)\n\
+                print('before',settings())\n\
+                print('gave up',ctypes.WinDLL('advapi32').RevertToSelf())\n\
+                print('after',settings())\n\
+                tempfile.TemporaryFile().write(b'x')\nprint('temporary again')";
             std::fs::write(pc.module.join("probe.py"), script).unwrap();
             let file = pc.module.join("probe.py");
             let arguments = ["-I", "-B", file.to_str().unwrap()];
             for _ in 0..2 {
                 let text = run(id, &pc, &python, &arguments, strict).await;
                 println!("{text}");
-                assert!(text.contains("temporary"), "{text}");
+                assert!(text.contains("temporary again"), "{text}");
+                assert!(!strict || !text.contains("after open"), "{text}");
             }
         }
     }
@@ -350,10 +371,24 @@ pub(super) mod breakout {
         std::fs::write(&secret, "private").unwrap();
         let path = dir.path().join("plugin.py");
         let source = r#"
+import asyncio
 import pathlib
+import socket
+import winreg
 CAPABILITY = "someone.probe"
-ACTIONS = ["go"]
+ACTIONS = ["go", "wait", "settings"]
+async def wait():
+    await asyncio.sleep(0.01)
+    return "waited"
 def handle(action, params):
+    if action == "wait":
+        return wait() if params.get("host") else asyncio.run(wait())
+    if action == "settings":
+        try:
+            winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment")
+            return "open"
+        except OSError as error:
+            return type(error).__name__
     if params.get("keep"):
         pathlib.Path("kept.txt").write_text("mine")
     try:
@@ -373,6 +408,12 @@ def handle(action, params):
         let ask = json!({"secret":secret,"keep":true});
         let answer = sandboxed.invoke(&plugin, "go", ask).await.unwrap();
         assert_eq!(answer, json!({"refused":"PermissionError"}));
+        for ask in [json!({}), json!({"host":true})] {
+            let answer = sandboxed.invoke(&plugin, "wait", ask).await.unwrap();
+            assert_eq!(answer, json!("waited"));
+        }
+        let answer = sandboxed.invoke(&plugin, "settings", json!({})).await;
+        assert_eq!(answer.unwrap(), json!("PermissionError"));
         let kept = std::fs::read_to_string(folder.join("kept.txt")).unwrap();
         assert_eq!(kept, "mine");
         let started = Instant::now();
@@ -402,6 +443,9 @@ def handle(action, params):
     #[test]
     #[ignore = "started by the other tests"]
     fn echo() {
+        if is_launcher() {
+            return;
+        }
         let arguments = after_dashes()
             .map(|a| a.into_string().unwrap())
             .collect::<Vec<_>>();

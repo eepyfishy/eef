@@ -12,6 +12,7 @@ import contextlib
 import importlib.util
 import inspect
 import json
+import os
 import pathlib
 import sys
 import traceback
@@ -31,7 +32,24 @@ def run_awaitable(value):
     return asyncio.run(value) if inspect.isawaitable(value) else value
 
 
+def close_sandbox():
+    """Give up what only starting Python needed (module_sandbox.rs, `Start`).
+
+    An event loop needs a socket to itself, which can't be made afterwards, so
+    the first one is made here.
+    """
+    import ctypes
+
+    first = [asyncio.new_event_loop()]
+    make = asyncio.events.new_event_loop
+    asyncio.events.new_event_loop = lambda: first.pop() if first else make()
+    if not ctypes.WinDLL("advapi32").RevertToSelf():
+        raise OSError("the sandbox could not be closed")
+
+
 def main():
+    if os.environ.pop("EEF_SANDBOX_GIVE_UP", None):
+        close_sandbox()
     path = pathlib.Path(sys.argv[1]).resolve()
     request = json.load(sys.stdin)
     module = load(path)

@@ -24,6 +24,27 @@ pub(crate) const PROCESSES: u32 = 2;
 /// The launcher's exit code when the program could not be started.
 const NOT_STARTED: i32 = 125;
 
+/// How a program gets going in the sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// Closed from its first moment.
+    Closed,
+    /// Python loads only when it can read Windows' settings, which hold the
+    /// person's as well. Its first thread may do that until it gives it up;
+    /// `eef_plugin_host.py` does so before it reads the plugin.
+    Python,
+}
+impl Start {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Python => "python",
+        }
+    }
+}
+/// Set for a program that has something to give up.
+const GIVE_UP: &str = "EEF_SANDBOX_GIVE_UP";
+
 /// Whether this PC has the sandbox. Without it a sandboxed module does not
 /// run: it is never run unprotected instead.
 pub fn available() -> bool {
@@ -89,7 +110,7 @@ pub fn prepare_runtime(folder: &Path) -> Result<()> {
 /// environment: only what Windows programs need, with `folder` as the place
 /// for temporary and personal files. Start it with
 /// `process_lifetime::spawn_sandboxed`.
-pub fn command(module: &str, program: &Path, folder: &Path) -> Result<Command> {
+pub fn command(module: &str, start: Start, program: &Path, folder: &Path) -> Result<Command> {
     if !available() {
         bail!("sandboxed modules need Windows")
     }
@@ -102,6 +123,7 @@ pub fn command(module: &str, program: &Path, folder: &Path) -> Result<Command> {
         &std::env::current_exe()?,
         &arguments,
         module,
+        start,
         program,
         folder,
     ))
@@ -111,6 +133,7 @@ fn command_with(
     launcher: &Path,
     arguments: &[&str],
     module: &str,
+    start: Start,
     program: &Path,
     folder: &Path,
 ) -> Command {
@@ -118,6 +141,7 @@ fn command_with(
     command
         .args(arguments)
         .arg(identity(module))
+        .arg(start.name())
         .arg(program)
         .current_dir(folder)
         .env_clear();
@@ -137,6 +161,9 @@ fn command_with(
     for name in ["TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USERPROFILE"] {
         command.env(name, folder);
     }
+    if start == Start::Python {
+        command.env(GIVE_UP, "1");
+    }
     command
 }
 
@@ -152,11 +179,19 @@ pub fn launcher(arguments: impl IntoIterator<Item = OsString>) -> Option<i32> {
 /// `strict` also closes what Windows opens to every packaged app; only tests
 /// compare without it.
 fn run_launcher(mut arguments: impl Iterator<Item = OsString>, strict: bool) -> i32 {
-    let (Some(identity), Some(program)) = (arguments.next(), arguments.next()) else {
+    let (Some(identity), Some(start), Some(program)) =
+        (arguments.next(), arguments.next(), arguments.next())
+    else {
         return NOT_STARTED;
     };
+    let start = if start == Start::Python.name() {
+        Start::Python
+    } else {
+        Start::Closed
+    };
     let arguments = arguments.collect::<Vec<_>>();
-    match launch(&identity.to_string_lossy(), &program, &arguments, strict) {
+    let identity = identity.to_string_lossy();
+    match launch(&identity, start, &program, &arguments, strict) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("the module's program could not be started in the sandbox: {error:#}");
@@ -166,7 +201,7 @@ fn run_launcher(mut arguments: impl Iterator<Item = OsString>, strict: bool) -> 
 }
 
 #[cfg(not(windows))]
-fn launch(_: &str, _: &OsStr, _: &[OsString], _: bool) -> Result<i32> {
+fn launch(_: &str, _: Start, _: &OsStr, _: &[OsString], _: bool) -> Result<i32> {
     bail!("sandboxed modules need Windows")
 }
 #[cfg(windows)]
@@ -196,10 +231,11 @@ mod windows {
     };
     use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION,
-        DeriveCapabilitySidsFromName, EqualSid, FreeSid, GetAce, INHERIT_ONLY_ACE,
-        LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-        SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-        SetUserObjectSecurity,
+        DeriveCapabilitySidsFromName, DuplicateTokenEx, EqualSid, FreeSid, GetAce,
+        INHERIT_ONLY_ACE, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+        SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT, SecurityImpersonation, SetUserObjectSecurity,
+        TOKEN_ALL_ACCESS, TOKEN_IMPERSONATE, TOKEN_QUERY, TokenImpersonation,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
@@ -213,12 +249,14 @@ mod windows {
         SetProcessWindowStation, UOI_NAME,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
-        EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
-        InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+        CREATE_SUSPENDED, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
+        EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, INFINITE,
+        InitializeProcThreadAttributeList, OpenProcessToken,
+        PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
         PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-        PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
-        STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+        PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
+        STARTF_USESTDHANDLES, STARTUPINFOEXW, SetThreadToken, TerminateProcess,
+        UpdateProcThreadAttribute, WaitForSingleObject,
     };
 
     use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
@@ -630,6 +668,7 @@ mod windows {
 
     pub fn launch(
         name: &str,
+        start: Start,
         program: &OsStr,
         arguments: &[OsString],
         strict: bool,
@@ -705,7 +744,7 @@ mod windows {
                 null(),
                 null(),
                 i32::from(!passed.is_empty()),
-                EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS,
+                EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_SUSPENDED,
                 null(),
                 null(),
                 &startup.StartupInfo,
@@ -716,12 +755,27 @@ mod windows {
             return Err(last_error("start the program"));
         }
         // SAFETY: both handles are new and ours.
-        let (process, _thread) = unsafe {
+        let (process, thread) = unsafe {
             (
                 OwnedHandle::from_raw_handle(started.hProcess),
                 OwnedHandle::from_raw_handle(started.hThread),
             )
         };
+        let ready = match start {
+            Start::Closed => Ok(()),
+            Start::Python => ease_start(&identity, &runtime, &thread),
+        };
+        // SAFETY: live handles; a program that did not run yet is ended.
+        let ready = ready.and_then(|()| unsafe {
+            if ResumeThread(thread.as_raw_handle()) == u32::MAX {
+                return Err(last_error("let the program run"));
+            }
+            Ok(())
+        });
+        if let Err(error) = ready {
+            unsafe { TerminateProcess(process.as_raw_handle(), NOT_STARTED as u32) };
+            return Err(error);
+        }
         let mut code = 0;
         // SAFETY: a live process handle and an output.
         unsafe {
@@ -732,6 +786,64 @@ mod windows {
             }
         }
         Ok(code as i32)
+    }
+
+    #[link(name = "kernelbase", kind = "raw-dylib")]
+    unsafe extern "system" {
+        /// Not in windows-sys.
+        fn CreateAppContainerToken(
+            token: HANDLE,
+            capabilities: *const SECURITY_CAPABILITIES,
+            made: *mut HANDLE,
+        ) -> i32;
+    }
+
+    /// Let a program's first thread, which has not run yet, read Windows'
+    /// settings until it calls RevertToSelf. It is the same identity with
+    /// one permission more; the program and its other threads never have it.
+    fn ease_start(identity: &Identity, runtime: &Identity, thread: &OwnedHandle) -> Result<()> {
+        let settings = Identity::capability("registryRead")?;
+        let mut permissions = [runtime, &settings].map(|permission| SID_AND_ATTRIBUTES {
+            Sid: permission.sid(),
+            Attributes: SE_GROUP_ENABLED as u32,
+        });
+        let security = SECURITY_CAPABILITIES {
+            AppContainerSid: identity.sid(),
+            Capabilities: permissions.as_mut_ptr(),
+            CapabilityCount: permissions.len() as u32,
+            Reserved: 0,
+        };
+        // SAFETY: live identities, and outputs that are owned at once.
+        unsafe {
+            let owned = |handle| OwnedHandle::from_raw_handle(handle);
+            let mut own = null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own) == 0 {
+                return Err(last_error("read eefn's own identity"));
+            }
+            let own = owned(own);
+            let mut made = null_mut();
+            if CreateAppContainerToken(own.as_raw_handle(), &security, &mut made) == 0 {
+                return Err(last_error("make the starting identity"));
+            }
+            let made = owned(made);
+            let mut starting = null_mut();
+            if DuplicateTokenEx(
+                made.as_raw_handle(),
+                TOKEN_QUERY | TOKEN_IMPERSONATE,
+                null(),
+                SecurityImpersonation,
+                TokenImpersonation,
+                &mut starting,
+            ) == 0
+            {
+                return Err(last_error("copy the starting identity"));
+            }
+            let starting = owned(starting);
+            if SetThreadToken(&thread.as_raw_handle(), starting.as_raw_handle()) == 0 {
+                return Err(last_error("hand over the starting identity"));
+            }
+        }
+        Ok(())
     }
 
     /// One command line that Windows programs split back into these.

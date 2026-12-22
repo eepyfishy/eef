@@ -309,8 +309,12 @@ impl PythonRuntime {
         let Some(sandbox) = &self.sandbox else {
             return Ok(self.command());
         };
-        let mut command =
-            crate::module_sandbox::command(&sandbox.module, &self.executable, &sandbox.folder)?;
+        let mut command = crate::module_sandbox::command(
+            &sandbox.module,
+            crate::module_sandbox::Start::Python,
+            &self.executable,
+            &sandbox.folder,
+        )?;
         command.args(INTERPRETER_ARGUMENTS);
         Ok(command)
     }
