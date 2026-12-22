@@ -7,6 +7,7 @@
     "automation_policy_command": "automation-policies",
     "automation_schedule_command": "automation-schedules",
     "request_stored_result": "requests stored-result",
+    "chat_file": "chat send",
     "device_manage": "node",
     "ui_info": "ui"
   },

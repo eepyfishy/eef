@@ -598,7 +598,8 @@ async fn execute_chat(args: &Args, command: &eefn::chat::Command) -> Result<serd
         local.port,
         local.enabled,
     )?;
-    eefn::chat::ask(address, command).await
+    let command = eefn::chat::upload_first(&format!("http://{address}"), command).await?;
+    eefn::chat::ask(address, &command).await
 }
 
 async fn execute_remote(

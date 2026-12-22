@@ -459,6 +459,7 @@ fn text(text: &str) -> Action {
         text: text.into(),
         reply_to: None,
         show: false,
+        file: None,
     }
 }
 
@@ -591,6 +592,8 @@ fn v1_history_moves_into_the_encrypted_store() {
             reply_to: None,
             show: false,
             client_id: None,
+            file: None,
+            file_name: None,
         },
         11,
     );
@@ -892,4 +895,119 @@ fn a_late_message_after_removal_asks_nothing_again() {
         assert_eq!(asked[&id].question, first);
         assert!(net.queue.is_empty());
     }
+}
+
+fn upload(pc: &Chat, content: &[u8], now: u64) -> String {
+    let mut incoming = pc.kept().unwrap().start(content.len() as u64).unwrap();
+    incoming.write(content).unwrap();
+    pc.uploaded(incoming.finish().unwrap(), now)
+}
+
+fn send_file(conversation: &str, text: &str, file: &str) -> Command {
+    Command::Send {
+        conversation: conversation.into(),
+        text: text.into(),
+        reply_to: None,
+        show: true,
+        client_id: None,
+        file: Some(file.into()),
+        file_name: Some("..\\plan: v2.txt".into()),
+    }
+}
+
+#[test]
+fn a_file_goes_only_to_those_it_was_sent_to_until_it_is_deleted() {
+    let mut net = Net::new(&["a", "b", "c"]);
+    let content = vec![7; 300_000];
+    let id = upload(&net.pcs["a"].chat, &content, net.now);
+    // A send that fails leaves the upload for another try.
+    let command = send_file("pc:nobody", "", &id);
+    assert!(net.pcs["a"].chat.execute(&command, net.now).is_err());
+    let command = send_file("pc:b", "", &id);
+    let sent = net.pcs["a"].chat.execute(&command, net.now).unwrap().0;
+    assert!(
+        net.pcs["a"].chat.execute(&command, net.now).is_err(),
+        "once"
+    );
+    let message = sent["message"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(sent["message"]["file"]["state"], "sent");
+    net.settle();
+    assert!(!net.seen.contains("plan"), "the coordinator sees no name");
+    let (a, b) = (&net.pcs["a"].chat, &net.pcs["b"].chat);
+    let notice = b.text(&message).unwrap().unwrap();
+    assert_eq!(notice, "Sent a file: .._plan_ v2.txt");
+    let file =
+        |pc: &Chat, with: &str| pc.messages(with, None, 10).unwrap()["messages"][0]["file"].clone();
+    assert_eq!(
+        file(b, "pc:a"),
+        json!({"name":".._plan_ v2.txt","bytes":300_000,"state":"offered"})
+    );
+
+    let target = tempfile::tempdir().unwrap();
+    let folder = |folder: Option<&str>| {
+        serde_json::from_value(json!({"operation":"settings","changes":{"files_to":folder}}))
+            .unwrap()
+    };
+    assert!(b.execute(&folder(Some("somewhere")), net.now).is_err());
+    let set = folder(Some(target.path().to_str().unwrap()));
+    b.execute(&set, net.now).unwrap();
+    let save = Command::FileSave {
+        message: message.clone(),
+    };
+    assert!(a.execute(&save, net.now).is_err(), "its own file");
+    let reply = b.execute(&save, net.now).unwrap().0;
+    assert_eq!(reply["message"]["file"]["state"], "saving");
+    assert!(b.execute(&save, net.now).is_err(), "already");
+    let first = b.saving(&message).unwrap();
+    let cancel = Command::FileCancel {
+        message: message.clone(),
+    };
+    b.execute(&cancel, net.now).unwrap();
+    assert_eq!(b.saving(&message), None);
+    b.execute(&save, net.now).unwrap();
+    assert_ne!(b.saving(&message), Some(first), "another download");
+    let download = b.download(&message, net.now).unwrap();
+    let mut saving = super::super::files::Saving::start(&download.folder, &download.info).unwrap();
+    while saving.next < download.info.pieces() {
+        let piece = a.piece("b", &id, saving.next, net.now).unwrap().unwrap();
+        saving.write(&piece).unwrap();
+    }
+    let path = saving.finish().unwrap();
+    b.saved(&message, &path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), content);
+    assert_eq!(file(b, "pc:a")["state"], "saved");
+    assert_eq!(file(b, "pc:a")["path"], path.display().to_string());
+    b.execute(&folder(None), net.now).unwrap();
+
+    // Nobody else, not after its time, and not to a PC that was replaced.
+    assert!(a.piece("c", &id, 0, net.now).unwrap().is_none());
+    let late = net.now + MAX_WAIT_MS + 1;
+    assert!(a.piece("b", &id, 0, late).unwrap().is_none());
+    assert!(b.download(&message, late).is_err());
+    net.pcs.remove("b");
+    net.join("b");
+    net.settle();
+    let a = &net.pcs["a"].chat;
+    assert!(a.piece("b", &id, 0, net.now).is_err(), "another key");
+
+    let delete = Command::Delete { message };
+    a.execute(&delete, net.now).unwrap();
+    assert_eq!(a.kept().unwrap().used(), 0);
+}
+
+#[test]
+fn files_never_sent_are_dropped_after_an_hour() {
+    let net = Net::new(&["a", "b"]);
+    let a = &net.pcs["a"].chat;
+    let id = upload(a, b"draft", net.now);
+    a.maintain(net.now + UPLOAD_MS).unwrap();
+    assert!(a.kept().unwrap().has(&id));
+    a.maintain(net.now + UPLOAD_MS + 1).unwrap();
+    assert!(!a.kept().unwrap().has(&id));
+    let late = a.execute(&send_file("everyone", "", &id), net.now);
+    assert!(late.unwrap_err().to_string().contains("add it again"));
+    for _ in 0..MAX_UPLOADS {
+        upload(a, b"draft", net.now);
+    }
+    assert!(a.kept().is_err());
 }

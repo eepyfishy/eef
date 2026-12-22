@@ -404,6 +404,7 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             "/api/commands/chat",
             post(chat_command).layer(axum::extract::DefaultBodyLimit::max(32 * 1024)),
         )
+        .route("/api/commands/chat/file", post(chat_file))
         .route("/api/capabilities", get(capabilities))
         .route("/api/assistant/status", get(assistant_status))
         .route("/api/assistant/execute", post(assistant_execute))
@@ -2058,6 +2059,28 @@ async fn chat_command(
     } else {
         StatusCode::CONFLICT
     };
+    Ok((status, Json(value)).into_response())
+}
+
+/// A file to send in chat, passed to this PC's own eef node as it arrives.
+async fn chat_file(
+    connection: axum::extract::ConnectInfo<std::net::SocketAddr>,
+    port: Option<Extension<eefn::local_peer::OwnPort>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> std::result::Result<Response, ApiError> {
+    let port = port.context("chat could not check which program is asking")?;
+    eefn::chat::check_caller(connection.0, port.0.0)?;
+    let bytes = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse().ok())
+        .context("the size of the file is missing")?;
+    let address = eefn::local_commands::advertised_node()
+        .context("no eef node runs on this PC; chat is between eef nodes")?;
+    eefn::chat::check_own(address)?;
+    let body = reqwest::Body::wrap_stream(body.into_data_stream());
+    let url = format!("http://{address}{}", eefn::chat::FILE_PATH);
+    let (status, value) = eefn::chat::send_upload(url, bytes, body).await?;
     Ok((status, Json(value)).into_response())
 }
 

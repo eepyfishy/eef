@@ -643,6 +643,17 @@ impl Client {
         .await
     }
 
+    /// POST /api/commands/chat/file
+    pub async fn chat_file(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/chat/file".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
     /// GET /api/events
     pub async fn events(&self, query: &[(&str, String)]) -> Result<Value, Error> {
         self.call(reqwest::Method::GET, "/api/events".to_owned(), query, None)

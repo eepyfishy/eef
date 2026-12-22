@@ -3,8 +3,7 @@
 Text chat between the people at the PCs of one eef network: a channel for
 everyone, direct messages and rooms. It is people-to-people only; talking to a
 model is eve's. Chat is the optional module `eef.chat`, off until a PC's owner
-enables it. This page describes v2. Everything here is built except
-[files](#files).
+enables it. This page describes v2.
 
 v1 (0.5 test builds up to test.7) let the coordinator read and store every
 message as plain text, direct messages included. v2 replaces it.
@@ -21,7 +20,7 @@ is too old, is shown as "off" and gets nothing.
 | --- | --- |
 | PCs in the conversation | The messages sent while they were in it |
 | Other PCs in the network | Nothing |
-| The coordinator, its owner, its backups and snapshots | Which PC sent something to which PCs, when, and its rounded size. Never the text, the room's name, a like, or a file's name |
+| The coordinator, its owner, its backups and snapshots | Which PC sent something to which PCs, when, and its rounded size; for a [file](#files), its size and which PC saves it. Never the text, the room's name, a like, or a file's name or content |
 | Someone listening on the network | Encrypted traffic |
 | eve, a model, or a client with a grant | Nothing. There is no chat grant, so no chat request can be made with one |
 | A Python module, or the active dashboard | **They can read chat today.** A Python module runs as the same Windows user, and the dashboard is the page that shows chat. This stays true until modules run in a sandbox, so install only ones you trust |
@@ -190,12 +189,42 @@ can still cross: a message sent in that instant may reach the PC being removed.
 
 ## Files
 
-Not built yet. The key and SHA-256 of a file travel inside the sealed
-message; its encrypted pieces are pulled through the coordinator, which never
-stores them. Nothing downloads until the recipient presses Save, nothing opens
-by itself, and saved files carry the Windows "from another computer" mark.
-100 MB per file. The sender's encrypted copy is removed once everyone has it,
-on delete, or after 7 days.
+One file per message, from 1 byte to 100 MB, with or without text.
+
+- **Sending.** The sender's eef node keeps a copy, encrypted with a key made
+  for this file alone. The key, name, size and SHA-256 travel inside the
+  sealed message. Recipients see that a file is offered; nothing downloads
+  until one of them presses Save.
+- **Saving.** The recipient's eef node asks for one piece of 128 KiB after the
+  other. The coordinator passes each request to the sender and the sealed piece
+  back. It holds pieces in memory only, at most 48 requests at once and 4 for
+  one PC, gives up on one after 20 seconds, and discards a piece that nobody
+  asked that sender for. While the sender's PC is off the download waits and
+  then continues by itself. Restarting the recipient's eef node ends a
+  download; press Save again.
+- **Who gets it.** The sender's eef node decides: only PCs that the message was
+  sealed for and that were not skipped, only while their key is the accepted
+  one, and only until the message is deleted or 7 days old. A PC that was
+  removed gets nothing at once. A replaced PC never has the file's key.
+- **Where it goes.** The folder in `files_to`, else this account's Downloads
+  folder. Only the person at this PC can set it or start a download, through
+  the same caller check as the rest of chat. The file has a `.part` name until its
+  size and SHA-256 are checked and it has the Windows "from another computer"
+  mark. (A FAT drive cannot hold the mark; the file is kept without it.)
+  Then it gets its name. An existing file is never replaced: the new one
+  becomes `name (2)`. Nothing opens by itself.
+- **Names.** Folders, drives, streams, control characters, characters that
+  reorder text, reserved names such as `CON`, and dots or spaces at the end are
+  removed by the sender, and a recipient refuses a message whose file name still
+  has any.
+- **Space.** Sent copies take at most 500 MB on a PC, at most 3 files are saved
+  at once, and neither starts when it would leave less than 1 GB free. A file
+  that was added but not sent is dropped after an hour.
+- **Deleting** the message deletes the sender's copy and stops downloads. It does not
+  remove a file someone already saved.
+
+A PC with an eef node from before files refuses a message that carries one, and
+shows nothing. Update every PC in the conversation first.
 
 ## Using it
 
@@ -215,19 +244,31 @@ coordinator passes the same path to the eef node on its own PC. The CLI is
 | --- | --- | --- |
 | `state` | | People, conversations with unread counts and a `revision` that grows with every change, settings, features, `problem` |
 | `messages` | `conversation`, `before?`, `limit?` | One conversation, oldest first |
-| `send` | `conversation`, `text`, `reply_to?`, `show?`, `client_id?` | At most 4,096 bytes. A `client_id` (a UUID) makes sending again safe |
+| `send` | `conversation`, `text`, `reply_to?`, `show?`, `client_id?`, `file?`, `file_name?` | At most 4,096 bytes; may be empty with a file. `file` is the id of an upload. A `client_id` (a UUID) makes sending again safe |
 | `like` | `message`, `on` | |
 | `delete` | `message` | Own messages only |
+| `file_save` | `message` | Download its file to this PC |
+| `file_cancel` | `message` | Stop that |
 | `read` | `conversation`, `message` | Marks read up to it |
 | `room_create` | `name`, `members` | |
 | `room_set` | `conversation`, `name?`, `members?` | Owner only |
 | `room_leave` | `conversation` | |
 | `accept_key` | `node`, `safety_code` | After a key change |
 | `verify` | `node`, `safety_code`, `verified?` | After comparing codes |
-| `settings` | `changes`: `notices`, `show_text`, `seen`, `keep_days` | `keep_days` of 0 or null sets no limit in days |
+| `settings` | `changes`: `notices`, `show_text`, `seen`, `keep_days`, `files_to` | `keep_days` of 0 or null sets no limit in days. `files_to` is an existing folder; empty or null is Downloads |
 | `clear` | `conversation` | This PC only |
 | `reset_identity` | | A new identity key |
 | `reset` | | Moves this PC's chat data aside |
+
+To send a file, first post its bytes to `/api/commands/chat/file` as
+`application/octet-stream` with a `Content-Length`. The answer's `file` is the
+id for `send`, and stays valid until a send succeeds, for up to an hour. On the
+command line, `chat send <conversation> [text] --file <path>` does both.
+
+A message with a file has `file`: `name`, `bytes` and `state`. For the sender
+the state is `sent`, or `gone` when it is no longer kept. For the others it is
+`offered`, `saving` or `waiting` (the sender's PC is not answering) with
+`received`, `saved` with `path`, `failed` with `error`, or `gone`.
 
 A conversation id is `everyone`, `pc:<node id>` or `room:<uuid>`.
 

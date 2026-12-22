@@ -7,7 +7,7 @@ import {mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises
 import {resolve, join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:net';
-import {randomUUID} from 'node:crypto';
+import {randomBytes, randomUUID} from 'node:crypto';
 
 const root = resolve(import.meta.dirname, '..');
 await mkdir(join(root, '.validation'), {recursive: true});
@@ -17,7 +17,7 @@ const suffix = process.platform === 'win32' ? '.exe' : '';
 const env = {...process.env, EEF_NODE_PSK: '', APPDATA: join(scratch, 'appdata'),
   EEF_DISCOVERY_DIR: join(scratch, 'discovery')};
 const children = [];
-const SECRETS = ['meet at nine', 'hello everyone', 'secret plan', 'Friday surprise', 'after ploy left'];
+const SECRETS = ['meet at nine', 'hello everyone', 'secret plan', 'Friday surprise', 'after ploy left', 'holiday-photo'];
 
 function launch(name, args, extra = {}) {
   const child = spawn(join(bin, name + suffix), args, {cwd: scratch, windowsHide: true, env: {...env, ...extra}, stdio: ['ignore', 'pipe', 'pipe']});
@@ -112,7 +112,7 @@ try {
   const chat = (node, command, status) => post(node.api + '/api/commands/chat', command, status);
   const state = node => chat(node, {operation: 'state'});
   const texts = async (node, conversation) => (await chat(node, {operation: 'messages', conversation}))
-    .messages.filter(m => m.kind === 'text').map(m => m.text);
+    .messages.filter(m => m.kind === 'text' && !m.deleted).map(m => m.text);
   const ready = (reply, count) => reply.people.filter(p => p.chat === 'ready' && p.online).length === count;
   for (const node of Object.values(nodes))
     await until(async () => ready(await state(node), 2), 'everyone sees everyone');
@@ -145,6 +145,63 @@ try {
   assert(!(await texts(ploy, room)).includes('after ploy left'));
   const refused = await chat(ploy, {operation: 'send', conversation: room, text: 'x'}, 409);
   assert.equal(refused.code, 'not_member');
+
+  // Files: from the command line, and from the coordinator's page.
+  const plain = Buffer.concat(Array(60000).fill(Buffer.from('holiday-photo '))), received = join(scratch, 'received');
+  await mkdir(received);
+  const source = join(scratch, 'source.jpg');
+  await writeFile(source, plain);
+  assert((await state(ploy)).features.includes('files'));
+  await chat(ploy, {operation: 'settings', changes: {files_to: received}});
+  const file = async (node, conversation, message) => (await chat(node, {operation: 'messages', conversation}))
+    .messages.find(m => m.id === message)?.file;
+  const withFile = (await cli('eefn', mika.config, ['chat', 'send', `pc:${ploy.id}`, '--file', source, '--file-name', 'beach.jpg'])).message.id;
+  await until(async () => (await file(ploy, `pc:${mika.id}`, withFile))?.state === 'offered', 'file offered');
+  await cli('eefn', ploy.config, ['chat', 'file-save', withFile]);
+  await until(async () => (await file(ploy, `pc:${mika.id}`, withFile)).state === 'saved', 'file saved');
+  const saved = await file(ploy, `pc:${mika.id}`, withFile);
+  assert.deepEqual([saved.name, saved.bytes, saved.path], ['beach.jpg', plain.length, join(received, 'beach.jpg')]);
+  assert((await readFile(saved.path)).equals(plain));
+  const upload = async (url, body, status = 200, headers = {}) => {
+    const response = await fetch(url + '/api/commands/chat/file', {method: 'POST', body, signal: AbortSignal.timeout(60000),
+      headers: {'Content-Type': 'application/octet-stream', ...headers}});
+    assert.equal(response.status, status, `upload to ${url}`);
+    return status === 403 ? null : response.json();
+  };
+  await upload(mika.api, plain, 403, {Origin: 'https://untrusted.example'});
+  await upload(base, plain, 403, {Origin: 'https://untrusted.example'});
+  assert((await upload(base, Buffer.alloc(0), 400)).error);
+  assert((await upload(base, Buffer.alloc(100 * 1024 * 1024 + 1), 400)).error);
+  // A large file. Its sender goes away in the middle and comes back.
+  const big = randomBytes(16 * 1024 * 1024);
+  const {file: bigFile} = await upload(base, big);
+  const bigId = (await through({operation: 'send', conversation: `pc:${ploy.id}`, text: '', file: bigFile, file_name: 'beach.jpg'})).message.id;
+  const bigOne = () => file(ploy, `pc:${desk.id}`, bigId);
+  await until(async () => (await bigOne())?.state === 'offered', 'large file offered');
+  await chat(ploy, {operation: 'file_save', message: bigId});
+  await until(async () => (await bigOne()).received > 0, 'large file under way');
+  desk.process.kill();
+  await desk.process.result;
+  await until(async () => (await bigOne()).state === 'waiting', 'waits for the sender');
+  assert.equal((await bigOne()).received < big.length, true);
+  // Nothing half-finished has the file's name, and a cancel removes it.
+  await chat(ploy, {operation: 'file_cancel', message: bigId});
+  await until(async () => (await readdir(received)).length === 1, 'cancelled');
+  assert.equal((await bigOne()).state, 'offered');
+  await chat(ploy, {operation: 'file_save', message: bigId});
+  await until(async () => (await bigOne()).state === 'waiting', 'waits again');
+  desk.process = launch('eefn', ['--config', desk.config, '--no-ui']);
+  await until(async () => (await bigOne()).state === 'saved', 'large file continues by itself');
+  assert.equal((await bigOne()).path, join(received, 'beach (2).jpg'));
+  assert((await readFile(join(received, 'beach (2).jpg'))).equals(big));
+  await until(async () => ready(await state(desk), 2), 'desk is back');
+  // Deleting the message deletes the sender's copy.
+  const kept = async node => (await files(node.folder)).filter(path => /module-data.eef\.chat.files/.test(path)).length;
+  assert.equal(await kept(mika), 1);
+  await chat(mika, {operation: 'delete', message: withFile});
+  assert.equal(await kept(mika), 0);
+  await rm(received, {recursive: true});
+  await rm(source);
 
   // Notices: only eef's own overlay gets the text; the stored list never has it.
   const notices = JSON.stringify(await get(ploy.api + '/api/v1/notifications'));

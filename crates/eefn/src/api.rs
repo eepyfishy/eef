@@ -111,6 +111,7 @@ impl NodeService {
                 crate::chat::COMMAND_PATH,
                 post(chat_command).layer(axum::extract::DefaultBodyLimit::max(32 * 1024)),
             )
+            .route(crate::chat::FILE_PATH, post(chat_file))
             .route("/api/commands/notifications", post(notifications_command))
             .route("/api/commands/busy", post(busy_command))
             .route("/api/commands/remote", post(remote_command))
@@ -414,6 +415,33 @@ async fn notifications_show(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     notify(&state, crate::notifications::Action::Show { id })
+}
+/// Take in a file to send in chat. The body is the file; its size is known
+/// before the first byte.
+async fn chat_file(
+    State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> Result<Json<Value>, ApiError> {
+    use futures_util::StreamExt;
+    crate::chat::check_caller(peer, port)?;
+    let bytes = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("the size of the file is missing"))?;
+    let mut incoming = state.chat.upload(&state, bytes)?;
+    let mut body = body.into_data_stream();
+    let idle = std::time::Duration::from_secs(60);
+    while let Some(chunk) = tokio::time::timeout(idle, body.next())
+        .await
+        .map_err(|_| anyhow::anyhow!("the file stopped arriving"))?
+    {
+        let chunk = chunk.map_err(|_| anyhow::anyhow!("the file did not arrive completely"))?;
+        incoming.write(&chunk)?;
+    }
+    Ok(Json(state.chat.uploaded(&state, incoming)?))
 }
 /// Node chat on this PC (crate::chat), for this Windows account only.
 async fn chat_command(

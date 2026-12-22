@@ -3,9 +3,10 @@
 //! them, keeps each only until its recipient has it, and publishes no event.
 use anyhow::{Context, Result, ensure};
 use eefn::chat::keys::{SealedKey, valid_id};
-use eefn::chat::{Card, Delivery, Envelope, MAX_WAIT_MS, SendReply, SyncRequest};
+use eefn::chat::{Card, Delivery, Envelope, Fetched, MAX_WAIT_MS, Piece, SendReply};
+use eefn::chat::{SyncRequest, Want};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -19,6 +20,11 @@ const MAX_FINISHED_PER_SENDER: usize = 200;
 /// One answer to an eef node.
 const MAX_PAGE: usize = 20;
 const MAX_PAGE_BYTES: usize = 1 << 20;
+/// Pieces of files asked for and not yet given: by one eef node, and by all.
+const MAX_WANTS_PER_NODE: usize = 4;
+const MAX_WANTS: usize = 48;
+/// How long a file's sender has to answer.
+pub const GIVE_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[derive(Default, Serialize, Deserialize)]
 struct State {
@@ -72,9 +78,41 @@ pub struct Synced {
     pub wake: BTreeSet<String>,
 }
 
+/// Who asks whom for which piece.
+type Asking = (String, Want);
+
 pub struct Relay {
     path: PathBuf,
     state: Mutex<State>,
+    /// Pieces pass through memory only.
+    wants: Mutex<HashMap<Asking, tokio::sync::oneshot::Sender<Fetched>>>,
+}
+
+/// A fetch waiting for its answer. Forgotten when dropped.
+pub struct Fetching<'a> {
+    relay: &'a Relay,
+    asking: Asking,
+    answer: tokio::sync::oneshot::Receiver<Fetched>,
+}
+
+impl Fetching<'_> {
+    pub async fn answer(mut self) -> Fetched {
+        match tokio::time::timeout(GIVE_WITHIN, &mut self.answer).await {
+            Ok(Ok(answer)) => answer,
+            _ => Fetched::Offline,
+        }
+    }
+}
+
+impl Drop for Fetching<'_> {
+    fn drop(&mut self) {
+        self.answer.close();
+        let mut wants = self.relay.wants();
+        // A newer fetch of the same piece may have taken its place.
+        if wants.get(&self.asking).is_some_and(|w| w.is_closed()) {
+            wants.remove(&self.asking);
+        }
+    }
 }
 
 impl Relay {
@@ -102,6 +140,7 @@ impl Relay {
         let relay = Self {
             path,
             state: Mutex::new(state),
+            wants: Mutex::default(),
         };
         relay.expire(now_ms);
         relay
@@ -326,6 +365,70 @@ impl Relay {
         })
     }
 
+    fn wants(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<Asking, tokio::sync::oneshot::Sender<Fetched>>> {
+        self.wants
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// `node` asks for a piece of a file. Whether it may have it is for the
+    /// file's sender to say. None when that one is not in chat, or when too much
+    /// is asked for at once: the eef node tries again later.
+    pub fn fetch(&self, node: &str, want: Want) -> Result<Option<Fetching<'_>>> {
+        ensure!(valid_id(&want.file), "not a chat file");
+        {
+            let cards = self.cards();
+            ensure!(
+                cards.contains_key(node) && want.node != node,
+                "this eef node has not joined chat"
+            );
+            if !cards.contains_key(&want.node) {
+                return Ok(None);
+            }
+        }
+        let mut wants = self.wants();
+        wants.retain(|_, answer| !answer.is_closed());
+        let mine = wants.keys().filter(|(asks, _)| asks == node).count();
+        if mine >= MAX_WANTS_PER_NODE || wants.len() >= MAX_WANTS {
+            return Ok(None);
+        }
+        let (give, answer) = tokio::sync::oneshot::channel();
+        let asking = (node.to_owned(), want);
+        wants.insert(asking.clone(), give);
+        drop(wants);
+        Ok(Some(Fetching {
+            relay: self,
+            asking,
+            answer,
+        }))
+    }
+
+    /// `from` gives a piece, or says it has none for that eef node.
+    pub fn give(&self, from: &str, piece: Piece) {
+        let Want {
+            node: to,
+            file,
+            piece: number,
+        } = piece.want;
+        let asking = (
+            to,
+            Want {
+                node: from.into(),
+                file,
+                piece: number,
+            },
+        );
+        // Nobody waits any more, or nobody asked: it goes nowhere.
+        if let Some(waiting) = self.wants().remove(&asking) {
+            let _ = waiting.send(match piece.data {
+                Some(data) => Fetched::Piece { data },
+                None => Fetched::Gone,
+            });
+        }
+    }
+
     /// The sender deleted a message: it goes to nobody else.
     pub fn drop_message(&self, from: &str, id: &str) -> Result<()> {
         ensure!(valid_id(id), "not a chat message id");
@@ -374,6 +477,7 @@ mod tests {
                 text: "for their eyes".into(),
                 reply_to: None,
                 show: false,
+                file: None,
             },
         };
         let cards: Vec<Card> = to
@@ -537,5 +641,44 @@ mod tests {
         let state = relay.state.lock().unwrap();
         let finished = state.items.iter().filter(|i| i.body.is_none()).count();
         assert_eq!(finished, MAX_FINISHED_PER_SENDER);
+    }
+    #[tokio::test]
+    async fn pieces_go_only_from_the_one_asked_to_the_one_who_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let relay = Relay::open(dir.path().join("chat-relay.json"), |_| true, 1);
+        let want = |node: &str, piece| Want {
+            node: node.into(),
+            file: "6f9619ff-8b86-4011-b42d-00c04fc964ff".into(),
+            piece,
+        };
+        assert!(relay.fetch("b", want("a", 0)).is_err(), "not in chat");
+        for node in ["a", "b", "c"] {
+            join(&relay, &Keyring::generate(1).unwrap(), node);
+        }
+        assert!(relay.fetch("b", want("off", 0)).unwrap().is_none());
+        assert!(relay.fetch("b", want("b", 0)).is_err());
+        let fetching = relay.fetch("b", want("a", 0)).unwrap().unwrap();
+        let give = |from: &str, to: &str, data: Option<&str>| {
+            let piece = Piece {
+                want: want(to, 0),
+                data: data.map(str::to_owned),
+            };
+            relay.give(from, piece);
+        };
+        give("c", "b", Some("false"));
+        give("a", "c", Some("astray"));
+        give("a", "b", Some("sealed"));
+        assert!(matches!(fetching.answer().await, Fetched::Piece { data } if data == "sealed"));
+        let fetching = relay.fetch("b", want("a", 0)).unwrap().unwrap();
+        give("a", "b", None);
+        assert!(matches!(fetching.answer().await, Fetched::Gone));
+        // Bounded for each eef node, and freed when nobody waits any more.
+        let open: Vec<_> = (0..MAX_WANTS_PER_NODE as u64)
+            .map(|n| relay.fetch("b", want("a", n)).unwrap().unwrap())
+            .collect();
+        assert!(relay.fetch("b", want("a", 9)).unwrap().is_none());
+        assert!(relay.fetch("c", want("a", 9)).unwrap().is_some());
+        drop(open);
+        assert!(relay.fetch("b", want("a", 9)).unwrap().is_some());
     }
 }

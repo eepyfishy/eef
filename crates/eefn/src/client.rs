@@ -538,6 +538,8 @@ impl NodeClient {
         let (host, port) = parse_endpoint(&endpoint.address)?;
         let stream = timeout(Duration::from_secs(5), async {
             let mut stream = TcpStream::connect((host.as_str(), port)).await?;
+            // Small answers must not wait for the network's acknowledgement.
+            let _ = stream.set_nodelay(true);
             let local_ip = stream.local_addr()?.ip();
             let stream: crate::tls::NodeStream = if let Some(config) = &self.tls_config {
                 crate::authentication::write_selector(&mut stream, &self.config.node_id).await?;
@@ -1042,6 +1044,12 @@ impl NodeClient {
                     )
                 {
                     warn!(%error, "coordinator epoch not recorded");
+                }
+                continue;
+            }
+            if message["type"] == crate::chat::WANT {
+                if let Ok(want) = serde_json::from_value(message["want"].clone()) {
+                    self.engine.chat_want(want);
                 }
                 continue;
             }

@@ -420,9 +420,12 @@ mod protect {
     }
 }
 
-/// Move the whole folder aside; the next use starts with new keys.
+/// Move the whole folder aside; the next use starts with new keys. Copies of
+/// sent files are deleted: they would only take space there.
 pub fn reset(config: &Path) -> Result<bool> {
-    Ok(super::storage(config)?.remove()?.is_some())
+    let storage = super::storage(config)?;
+    super::files::Kept::new(storage.root()).sweep(|_| false);
+    Ok(storage.remove()?.is_some())
 }
 
 #[cfg(test)]

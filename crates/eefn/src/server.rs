@@ -469,6 +469,8 @@ impl NodeServer {
                                 tracing::debug!(%peer, "too many connections waiting to sign in");
                                 continue;
                             };
+                            // As on the eef node's side: no waiting to send.
+                            let _ = stream.set_nodelay(true);
                             let server = server.clone();
                             sessions.spawn(async move {
                                 if let Err(error) = server.handle_connection(stream, peer, entry, turn).await {

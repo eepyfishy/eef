@@ -7,12 +7,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod driver;
+pub mod files;
 pub mod keys;
 mod state;
 mod store;
 mod v1;
 
-pub use driver::{Driver, ask, check_caller};
+pub use driver::{Driver, ask, check_caller, check_own, send_upload, upload_first};
 pub use keys::{Card, Delivery, Envelope};
 pub use state::{Command, Refused, SettingsChange, Shown};
 
@@ -24,12 +25,19 @@ pub const MAX_ROOM_NAME: usize = 64;
 pub const MAX_WAIT_MS: u64 = 7 * 24 * 3600 * 1000;
 /// The local owner command, the same path on the eef node and coordinator.
 pub const COMMAND_PATH: &str = "/api/commands/chat";
+/// Takes a file's raw bytes from this PC's person, before it is sent.
+pub const FILE_PATH: &str = "/api/commands/chat/file";
 /// What an eef node submits to the coordinator.
 pub const SYNC: &str = "chat.sync";
 pub const SEND: &str = "chat.send";
 pub const DROP: &str = "chat.drop";
+/// A recipient asks for a piece of a file, and its sender gives it.
+pub const FETCH: &str = "chat.fetch";
+pub const PIECE: &str = "chat.piece";
 /// What the coordinator pushes: "ask me again". It carries nothing else.
 pub const WAKE: &str = "chat_wake";
+/// And to a file's sender: someone asks for this piece.
+pub const WANT: &str = "chat_want";
 
 /// Which conversation a message belongs to, as its recipients see it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +67,8 @@ pub enum Action {
         /// The sender asked for it to be shown on screen.
         #[serde(default)]
         show: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<files::FileInfo>,
     },
     Like {
         message: String,
@@ -123,8 +133,18 @@ impl Payload {
             );
         }
         match &self.action {
-            Action::Text { text, reply_to, .. } => {
-                validate_text(text)?;
+            Action::Text {
+                text,
+                reply_to,
+                file,
+                ..
+            } => {
+                if let Some(file) = file {
+                    file.validate()?;
+                }
+                if file.is_none() || !text.is_empty() {
+                    validate_text(text)?;
+                }
                 ensure!(
                     reply_to.as_deref().is_none_or(keys::valid_id),
                     "not a chat message id"
@@ -264,6 +284,37 @@ pub struct SendReply {
     /// Recipients the coordinator does not serve now; nothing was kept for them.
     #[serde(default)]
     pub refused: Vec<String>,
+}
+
+/// One piece of a file. To the coordinator `node` is the other PC: the sender
+/// in a fetch, the one who asked in a piece.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Want {
+    pub node: String,
+    pub file: String,
+    pub piece: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Piece {
+    pub want: Want,
+    /// Sealed, base64. None when the sender does not have it for that PC.
+    pub data: Option<String>,
+}
+
+/// The coordinator's answer to a fetch.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Fetched {
+    Piece {
+        data: String,
+    },
+    /// The sender said no: deleted, too old, or never sent to this PC.
+    Gone,
+    /// The sender did not answer.
+    Offline,
 }
 
 /// Whether the owner has enabled eef.chat on the eef node with this config.

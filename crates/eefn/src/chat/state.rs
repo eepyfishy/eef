@@ -4,9 +4,11 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use super::files::{FileInfo, Kept};
 use super::keys::{self, Card, Delivery, Envelope, Keyring};
 use super::store::{Row, Store};
 use super::{Action, MAX_WAIT_MS, Payload, Person, Received, SendReply, SyncReply, Where};
@@ -29,6 +31,11 @@ const MAX_ASKED: usize = 50;
 const MAX_ASKED_PER_SENDER: usize = 5;
 /// Replaced identity keys remembered for each PC.
 const MAX_REPLACED: usize = 32;
+/// Files downloaded at once.
+const MAX_SAVING: usize = 3;
+/// Files taken in and not yet sent, and how long they are kept.
+const MAX_UPLOADS: usize = 8;
+const UPLOAD_MS: u64 = 3600 * 1000;
 
 /// `eefn chat ...` and `POST /api/commands/chat` on this PC.
 #[derive(Clone, Debug, PartialEq, Eq, clap::Subcommand, Serialize, Deserialize)]
@@ -50,6 +57,9 @@ pub enum Command {
     /// Send a message.
     Send {
         conversation: String,
+        /// May be empty when a file is sent.
+        #[arg(default_value = "")]
+        #[serde(default)]
         text: String,
         /// The message this answers.
         #[arg(long)]
@@ -64,7 +74,19 @@ pub enum Command {
         #[arg(long)]
         #[serde(default)]
         client_id: Option<String>,
+        /// A file to send with it. In the API, the id an upload returned.
+        #[arg(long, value_name = "PATH")]
+        #[serde(default)]
+        file: Option<String>,
+        /// Another name for the file.
+        #[arg(long)]
+        #[serde(default)]
+        file_name: Option<String>,
     },
+    /// Download the file sent with a message to this PC.
+    FileSave { message: String },
+    /// Stop downloading a file.
+    FileCancel { message: String },
     /// Like a message, or take the like back.
     Like {
         message: String,
@@ -156,6 +178,15 @@ pub struct SettingsChange {
     #[arg(long)]
     #[serde(default, deserialize_with = "days")]
     pub keep_days: Option<u32>,
+    /// The folder for received files; empty means the Downloads folder.
+    #[arg(long, value_name = "FOLDER")]
+    #[serde(default, deserialize_with = "folder")]
+    pub files_to: Option<String>,
+}
+
+/// In a change, `null` means the Downloads folder, like an empty text.
+fn folder<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(value).map(|folder| Some(folder.unwrap_or_default()))
 }
 
 /// In a change, `null` means no limit in days, like 0. A missing field means
@@ -165,11 +196,13 @@ fn days<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<u32>, D::Er
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 struct Settings {
     notices: Notices,
     show_text: bool,
     seen: bool,
     keep_days: u32,
+    files_to: String,
 }
 
 impl Default for Settings {
@@ -179,6 +212,7 @@ impl Default for Settings {
             show_text: true,
             seen: true,
             keep_days: 0,
+            files_to: String::new(),
         }
     }
 }
@@ -273,6 +307,43 @@ struct Msg {
     /// Every PC it was ever sealed to, so a later delete reaches the same.
     sent_to: BTreeSet<String>,
     failed: bool,
+    #[serde(default)]
+    file: Option<FileInfo>,
+    /// Where this PC saved the file.
+    #[serde(default)]
+    saved: Option<String>,
+}
+
+impl Msg {
+    /// The time in which its file can be had is over.
+    fn file_expired(&self, now_ms: u64) -> bool {
+        self.at_ms.saturating_add(MAX_WAIT_MS) < now_ms
+    }
+}
+
+/// A file being downloaded, or why it was not. Not kept over a restart.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Progress {
+    pub state: &'static str,
+    pub received: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Which download this is: a cancelled one must not go on as the next.
+    #[serde(skip)]
+    pub download: u64,
+}
+
+impl Progress {
+    fn active(&self) -> bool {
+        self.state != "failed"
+    }
+}
+
+/// What a download needs.
+pub struct Download {
+    pub from: String,
+    pub info: FileInfo,
+    pub folder: std::path::PathBuf,
 }
 
 /// An own action not yet handed to the coordinator.
@@ -318,6 +389,12 @@ pub struct Chat {
     me: String,
     /// The coordinator's certificate fingerprint; none before pairing.
     network: Option<String>,
+    kept: Kept,
+    /// Taken in and not yet sent, by id.
+    uploads: RefCell<BTreeMap<String, (FileInfo, u64)>>,
+    /// Downloads, by message.
+    progress: RefCell<BTreeMap<String, Progress>>,
+    downloads: Cell<u64>,
 }
 
 /// A refusal with a fixed code, for a page to act on.
@@ -332,7 +409,7 @@ fn refuse(code: &'static str, text: &'static str) -> anyhow::Error {
     Refused { code, text }.into()
 }
 
-fn new_id() -> String {
+pub(super) fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
@@ -344,11 +421,19 @@ impl Chat {
     pub fn open(config: &Path, me: &str, network: Option<String>, now_ms: u64) -> Result<Self> {
         let storage = super::storage(config)?;
         let old = super::v1::read(&storage)?;
+        let kept = Kept::new(storage.root());
         let chat = Self {
             store: Store::open(storage)?,
             me: me.into(),
             network,
+            kept,
+            uploads: RefCell::default(),
+            progress: RefCell::default(),
+            downloads: Cell::default(),
         };
+        // Uploads of an earlier run that were never sent.
+        let sent = chat.files()?;
+        chat.kept.sweep(|id| sent.contains_key(id));
         if chat.store.fact::<Keyring>("keys")?.is_none() {
             chat.store.set_fact("keys", &Keyring::generate(now_ms)?)?;
         }
@@ -462,6 +547,7 @@ impl Chat {
         let days = u64::from(self.settings()?.keep_days);
         let oldest = (days > 0).then(|| now_ms.saturating_sub(days * 24 * 3600 * 1000));
         self.store.trim(KEEP, oldest, now_ms)?;
+        self.drop_files(now_ms)?;
         let mut waiting = self.waiting()?;
         let before = waiting.len();
         for item in &waiting {
@@ -585,6 +671,9 @@ impl Chat {
         msg.text.clear();
         msg.reply_to = None;
         msg.likes.clear();
+        msg.file = None;
+        msg.saved = None;
+        self.progress.borrow_mut().remove(&msg.id);
         msg.deleted = true;
         self.put(Some(false), &msg)
     }
@@ -751,6 +840,8 @@ impl Chat {
                 reply_to,
                 show,
                 client_id,
+                file,
+                file_name,
             } => {
                 let nonce = client_id.clone().unwrap_or_else(new_id);
                 ensure!(keys::valid_id(&nonce), "client_id is not a UUID");
@@ -761,7 +852,13 @@ impl Chat {
                     return Ok((value, false));
                 }
                 let text = super::clean_text(text);
-                super::validate_text(&text)?;
+                let file = file
+                    .as_ref()
+                    .map(|id| self.uploaded_file(id, file_name.as_deref()))
+                    .transpose()?;
+                if file.is_none() || !text.is_empty() {
+                    super::validate_text(&text)?;
+                }
                 self.network()?;
                 if let Some(target) = reply_to {
                     ensure!(
@@ -791,6 +888,7 @@ impl Chat {
                         text: text.clone(),
                         reply_to: reply_to.clone(),
                         waiting_for: audience.clone(),
+                        file: file.clone(),
                         ..Msg::default()
                     },
                 )?;
@@ -798,11 +896,30 @@ impl Chat {
                     text,
                     reply_to: reply_to.clone(),
                     show: *show,
+                    file: file.clone(),
                 };
+                if let Some(file) = &file {
+                    let mut files = self.files()?;
+                    files.insert(file.id.clone(), id.clone());
+                    self.save("files", &files)?;
+                }
                 self.queue(nonce, conversation, action, audience, now_ms)?;
                 let mut value = done;
                 value["message"] = self.shown_message(&id)?;
                 (value, true)
+            }
+            Command::FileSave { message } => {
+                self.start_saving(message, now_ms)?;
+                let mut value = done;
+                value["message"] = self.shown_message(message)?;
+                (value, false)
+            }
+            Command::FileCancel { message } => {
+                self.progress.borrow_mut().remove(message);
+                self.touch_message(message)?;
+                let mut value = done;
+                value["message"] = self.shown_message(message)?;
+                (value, false)
             }
             Command::Like { message, on } => {
                 let (_, mut msg) = self
@@ -850,6 +967,7 @@ impl Chat {
                     }
                 }
                 self.erase(msg)?;
+                self.drop_files(now_ms)?;
                 (done, told)
             }
             Command::Read {
@@ -1028,6 +1146,14 @@ impl Chat {
                     ensure!(value <= 3650, "keep_days is at most 3650");
                     settings.keep_days = value;
                 }
+                if let Some(folder) = &changes.files_to {
+                    let path = Path::new(folder);
+                    ensure!(
+                        folder.is_empty() || (path.is_absolute() && path.is_dir()),
+                        "files_to is the full path of an existing folder"
+                    );
+                    settings.files_to = folder.clone();
+                }
                 self.save("settings", &settings)?;
                 let mut value = done;
                 value["settings"] = json!(settings);
@@ -1037,6 +1163,7 @@ impl Chat {
                 let mut value = done;
                 value["removed"] = json!(self.store.clear(conversation)?);
                 self.touch(conversation)?;
+                self.drop_files(now_ms)?;
                 (value, false)
             }
             Command::ResetIdentity {} => {
@@ -1501,6 +1628,7 @@ impl Chat {
                 text,
                 reply_to,
                 show,
+                file,
             } => {
                 let reply_to = match reply_to {
                     Some(id) if self.target(&id, &conversation)?.is_some() => Some(id),
@@ -1515,6 +1643,7 @@ impl Chat {
                         conversation: conversation.clone(),
                         text,
                         reply_to,
+                        file,
                         ..Msg::default()
                     },
                 )?;
@@ -1792,6 +1921,180 @@ impl Chat {
         self.save("rooms", &rooms)
     }
 
+    // ---- Files
+
+    /// Sent files this PC keeps, with their messages.
+    fn files(&self) -> Result<BTreeMap<String, String>> {
+        self.load("files")
+    }
+
+    /// Where a file being taken in goes.
+    pub fn kept(&self) -> Result<Kept> {
+        ensure!(
+            self.uploads.borrow().len() < MAX_UPLOADS,
+            "too many files were added and not sent; try again in an hour"
+        );
+        Ok(self.kept.clone())
+    }
+
+    pub fn uploaded(&self, info: FileInfo, now_ms: u64) -> String {
+        let id = info.id.clone();
+        self.uploads.borrow_mut().insert(id.clone(), (info, now_ms));
+        id
+    }
+
+    /// It stays an upload until the message is stored, so sending can be
+    /// tried again.
+    fn uploaded_file(&self, id: &str, name: Option<&str>) -> Result<FileInfo> {
+        let uploads = self.uploads.borrow();
+        let (info, _) = uploads
+            .get(id)
+            .filter(|_| self.kept.has(id))
+            .context("that file is not here any more; add it again")?;
+        ensure!(
+            !self.files()?.contains_key(id),
+            "that file was already sent; add it again"
+        );
+        Ok(FileInfo {
+            name: super::files::clean_file_name(name.unwrap_or("file")),
+            ..info.clone()
+        })
+    }
+
+    /// Forget sent files whose message or time is gone, and old uploads.
+    fn drop_files(&self, now_ms: u64) -> Result<()> {
+        let files = self.files()?;
+        let mut left = files.clone();
+        for (file, message) in &files {
+            let wanted = self.store.get::<Msg>(message)?.is_some_and(|(_, m)| {
+                m.file.as_ref().is_some_and(|f| f.id == *file) && !m.file_expired(now_ms)
+            });
+            if !wanted {
+                left.remove(file);
+            }
+        }
+        if left.len() != files.len() {
+            self.save("files", &left)?;
+        }
+        for file in files.keys().filter(|id| !left.contains_key(*id)) {
+            self.kept.remove(file);
+        }
+        self.uploads.borrow_mut().retain(|id, (_, at_ms)| {
+            let sent = left.contains_key(id);
+            let keep = !sent && at_ms.saturating_add(UPLOAD_MS) >= now_ms;
+            if !keep && !sent {
+                self.kept.remove(id);
+            }
+            keep
+        });
+        Ok(())
+    }
+
+    /// A sealed piece of a file, when it was sent to `to` and still counts.
+    /// Fails while `to` is not known with an accepted key, as after a PC was
+    /// removed or replaced: it gets no answer then and may ask later.
+    pub fn piece(&self, to: &str, file: &str, piece: u64, now_ms: u64) -> Result<Option<Vec<u8>>> {
+        ensure!(
+            self.contacts()?
+                .get(to)
+                .is_some_and(|c| c.usable().is_some()),
+            "that PC is not in chat now, or its key changed"
+        );
+        let files = self.files()?;
+        let Some(message) = files.get(file) else {
+            return Ok(None);
+        };
+        let found = self.store.get::<Msg>(message)?.map(|(_, m)| m);
+        let Some(msg) = found.filter(|m| {
+            m.sent_to.contains(to) && !m.skipped.contains(to) && !m.file_expired(now_ms)
+        }) else {
+            return Ok(None);
+        };
+        match msg.file {
+            Some(info) if info.id == file => Ok(self
+                .kept
+                .piece(&info, piece)
+                .inspect_err(|error| tracing::warn!(%error, "a sent chat file cannot be read"))
+                .ok()),
+            _ => Ok(None),
+        }
+    }
+
+    fn start_saving(&self, message: &str, now_ms: u64) -> Result<()> {
+        self.download(message, now_ms)?;
+        let mut progress = self.progress.borrow_mut();
+        ensure!(
+            !progress.get(message).is_some_and(Progress::active),
+            "that file is already being saved"
+        );
+        ensure!(
+            progress.values().filter(|p| p.active()).count() < MAX_SAVING,
+            "{MAX_SAVING} files are being saved; wait until one is done"
+        );
+        self.downloads.set(self.downloads.get() + 1);
+        let start = Progress {
+            state: "saving",
+            download: self.downloads.get(),
+            ..Progress::default()
+        };
+        progress.insert(message.into(), start);
+        drop(progress);
+        self.touch_message(message)
+    }
+
+    /// What to fetch for a message's file. Fails once it was deleted.
+    pub fn download(&self, message: &str, now_ms: u64) -> Result<Download> {
+        let (_, msg) = self
+            .store
+            .get::<Msg>(message)?
+            .filter(|(_, m)| !m.deleted)
+            .context("the message is not on this PC")?;
+        ensure!(msg.from_node != self.me, "this PC sent that file");
+        ensure!(
+            !msg.file_expired(now_ms),
+            "the file can no longer be had; ask for it again"
+        );
+        let folder = self.settings()?.files_to;
+        Ok(Download {
+            from: msg.from_node.clone(),
+            info: msg.file.context("the message has no file")?,
+            folder: if folder.is_empty() {
+                super::files::downloads()?
+            } else {
+                folder.into()
+            },
+        })
+    }
+
+    /// The download of this message's file that runs now.
+    pub fn saving(&self, message: &str) -> Option<u64> {
+        let progress = self.progress.borrow();
+        let now = progress.get(message).filter(|p| p.active());
+        now.map(|p| p.download)
+    }
+
+    /// Nothing happens when that download was stopped.
+    pub fn progressed(&self, message: &str, now: Progress) -> Result<()> {
+        if self.saving(message) != Some(now.download) {
+            return Ok(());
+        }
+        self.progress.borrow_mut().insert(message.into(), now);
+        self.touch_message(message)
+    }
+
+    pub fn saved(&self, message: &str, path: &Path) -> Result<()> {
+        self.progress.borrow_mut().remove(message);
+        self.change(message, |m| m.saved = Some(path.display().to_string()))?;
+        self.touch_message(message)
+    }
+
+    fn touch_message(&self, message: &str) -> Result<()> {
+        match self.store.get::<Msg>(message)? {
+            Some((_, msg)) => self.touch(&msg.conversation),
+            None => Ok(()),
+        }
+    }
+
     // ---- Showing
 
     /// A received message's text, unless it is gone.
@@ -1800,7 +2103,11 @@ impl Chat {
             .store
             .get::<Msg>(id)?
             .filter(|(_, m)| !m.deleted)
-            .map(|(_, m)| m.text))
+            .map(|(_, m)| match m.file {
+                Some(file) if m.text.is_empty() => format!("Sent a file: {}", file.name),
+                Some(file) => format!("{}\n(with a file: {})", m.text, file.name),
+                None => m.text,
+            }))
     }
 
     fn message_view(
@@ -1819,6 +2126,24 @@ impl Chat {
         });
         if let Some(id) = &msg.reply_to {
             value["reply_to"] = json!(id);
+        }
+        if let Some(file) = &msg.file {
+            let progress = self.progress.borrow().get(&msg.id).cloned();
+            let gone = msg.file_expired(crate::notifications::now_ms());
+            value["file"] = match progress {
+                Some(progress) => json!(progress),
+                None => json!({"state":match (own, &msg.saved) {
+                    (false, Some(_)) => "saved",
+                    _ if gone => "gone",
+                    (true, _) => "sent",
+                    (false, None) => "offered",
+                }}),
+            };
+            value["file"]["name"] = json!(file.name);
+            value["file"]["bytes"] = json!(file.bytes);
+            if let Some(path) = &msg.saved {
+                value["file"]["path"] = json!(path);
+            }
         }
         if let (true, Some(node)) = (own, msg.conversation.strip_prefix("pc:")) {
             value["to"] = json!(node);
@@ -1935,7 +2260,7 @@ impl Chat {
             .collect::<Result<Vec<_>>>()?;
         Ok(
             json!({"schema_version":2,"available":true,"enabled":true,"node_id":self.me,
-            "features":["rooms","replies","likes","delete","seen","people"],
+            "features":["rooms","replies","likes","delete","seen","people","files"],
             "people":people,"conversations":conversations,"settings":self.settings()?}),
         )
     }
