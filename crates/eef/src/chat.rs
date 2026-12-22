@@ -420,9 +420,11 @@ impl Relay {
                 piece: number,
             },
         );
+        // Every sealed piece has the same size; anything else is no piece.
+        let fits = |data: &String| data.len() == eefn::chat::files::SEALED.div_ceil(3) * 4;
         // Nobody waits any more, or nobody asked: it goes nowhere.
         if let Some(waiting) = self.wants().remove(&asking) {
-            let _ = waiting.send(match piece.data {
+            let _ = waiting.send(match piece.data.filter(fits) {
                 Some(data) => Fetched::Piece { data },
                 None => Fetched::Gone,
             });
@@ -658,6 +660,7 @@ mod tests {
         assert!(relay.fetch("b", want("off", 0)).unwrap().is_none());
         assert!(relay.fetch("b", want("b", 0)).is_err());
         let fetching = relay.fetch("b", want("a", 0)).unwrap().unwrap();
+        let sealed = "s".repeat(eefn::chat::files::SEALED.div_ceil(3) * 4);
         let give = |from: &str, to: &str, data: Option<&str>| {
             let piece = Piece {
                 want: want(to, 0),
@@ -667,8 +670,11 @@ mod tests {
         };
         give("c", "b", Some("false"));
         give("a", "c", Some("astray"));
-        give("a", "b", Some("sealed"));
-        assert!(matches!(fetching.answer().await, Fetched::Piece { data } if data == "sealed"));
+        give("a", "b", Some(&sealed));
+        assert!(matches!(fetching.answer().await, Fetched::Piece { data } if data == sealed));
+        let fetching = relay.fetch("b", want("a", 0)).unwrap().unwrap();
+        give("a", "b", Some("not a piece"));
+        assert!(matches!(fetching.answer().await, Fetched::Gone));
         let fetching = relay.fetch("b", want("a", 0)).unwrap().unwrap();
         give("a", "b", None);
         assert!(matches!(fetching.answer().await, Fetched::Gone));

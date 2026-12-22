@@ -20,7 +20,7 @@ is too old, is shown as "off" and gets nothing.
 | --- | --- |
 | PCs in the conversation | The messages sent while they were in it |
 | Other PCs in the network | Nothing |
-| The coordinator, its owner, its backups and snapshots | Which PC sent something to which PCs, when, and its rounded size; for a [file](#files), its size and which PC saves it. Never the text, the room's name, a like, or a file's name or content |
+| The coordinator, its owner, its backups and snapshots | Which PC sent something to which PCs, when, and its rounded size; for a [file](#files), its size to the next 128 KiB and which PC saves it. Never the text, the room's name, a like, or a file's name or content |
 | Someone listening on the network | Encrypted traffic |
 | eve, a model, or a client with a grant | Nothing. There is no chat grant, so no chat request can be made with one |
 | A Python module, or the active dashboard | **They can read chat today.** A Python module runs as the same Windows user, and the dashboard is the page that shows chat. This stays true until modules run in a sandbox, so install only ones you trust |
@@ -199,7 +199,7 @@ One file per message, from 1 byte to 100 MB, with or without text.
   other. The coordinator passes each request to the sender and the sealed piece
   back. It holds pieces in memory only, at most 48 requests at once and 4 for
   one PC, gives up on one after 20 seconds, and discards a piece that nobody
-  asked that sender for. While the sender's PC is off the download waits and
+  asked that sender for. Every piece is filled up to the same size. While the sender's PC is off the download waits and
   then continues by itself. Restarting the recipient's eef node ends a
   download; press Save again.
 - **Who gets it.** The sender's eef node decides: only PCs that the message was
@@ -216,7 +216,8 @@ One file per message, from 1 byte to 100 MB, with or without text.
 - **Names.** Folders, drives, streams, control characters, characters that
   reorder text, reserved names such as `CON`, and dots or spaces at the end are
   removed by the sender, and a recipient refuses a message whose file name still
-  has any.
+  has any. A name that Windows acts on by merely showing the folder, such as
+  `.lnk`, `.url` or `desktop.ini`, gets `.download` added, as in browsers.
 - **Space.** Sent copies take at most 500 MB on a PC, at most 3 files are saved
   at once, and neither starts when it would leave less than 1 GB free. A file
   that was added but not sent is dropped after an hour.

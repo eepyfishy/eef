@@ -487,7 +487,7 @@ pub fn check_own(address: std::net::SocketAddr) -> Result<()> {
     ensure!(
         address.ip().is_loopback()
             && crate::local_peer::listening(address).is_some_and(|program| program.same_user),
-        "this PC's eef node is not running for this Windows account"
+        "eef is not running on this PC for this Windows account"
     );
     Ok(())
 }
@@ -537,9 +537,11 @@ pub async fn send_upload(
     Ok((status, crate::model_manager::bounded_json(response).await?))
 }
 
-/// On the command line `send --file` names a path. Hand that file to `base`
-/// first, and return the command with the upload's id.
-pub async fn upload_first(base: &str, command: &Command) -> Result<Command> {
+/// On the command line `send --file` names a path. Hand that file to `address`
+/// first, and return the command with the upload's id. The program there must
+/// belong to this Windows account, or another one could take the message.
+pub async fn upload_first(address: std::net::SocketAddr, command: &Command) -> Result<Command> {
+    check_own(address)?;
     let mut command = command.clone();
     if let Command::Send {
         file: Some(file),
@@ -570,7 +572,7 @@ pub async fn upload_first(base: &str, command: &Command) -> Result<Command> {
             Ok::<_, std::io::Error>((length > 0).then_some((chunk, opened)))
         });
         let body = reqwest::Body::wrap_stream(stream);
-        let url = format!("{base}{}", super::FILE_PATH);
+        let url = format!("http://{address}{}", super::FILE_PATH);
         let (status, value) = send_upload(url, meta.len(), body).await?;
         *file = value["file"]
             .as_str()

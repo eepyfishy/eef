@@ -4504,7 +4504,8 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .await?
         }
         Command::Chat { command } => {
-            let command = &eefn::chat::upload_first(&base, command).await?;
+            let command =
+                &eefn::chat::upload_first(std::net::SocketAddr::new(host, port), command).await?;
             client
                 .post(format!("{base}/api/commands/chat"))
                 .json(command)

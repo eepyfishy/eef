@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use super::keys;
 
 pub const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
-/// Plain bytes of one piece. The last one may be shorter.
+/// Plain bytes of one piece. The last one is filled up with zeros, so that the
+/// coordinator learns a file's size only roughly.
 pub const PIECE: usize = 128 * 1024;
 const TAG: usize = 16;
+pub const SEALED: usize = PIECE + TAG;
 const MAX_FILE_NAME: usize = 150;
 /// Copies of sent files on this PC, together.
 const MAX_KEPT_BYTES: u64 = 500 * 1024 * 1024;
@@ -53,26 +55,71 @@ impl FileInfo {
         self.bytes.div_ceil(PIECE as u64)
     }
 
-    /// Plain bytes in piece `n`.
+    /// Bytes of the file in piece `n`.
     fn length(&self, n: u64) -> usize {
         (self.bytes - n * PIECE as u64).min(PIECE as u64) as usize
     }
 }
 
+/// Endings that Windows acts on when it merely shows the folder, for instance
+/// by fetching an icon from an address inside the file. Browsers rename them
+/// in the same way.
+const SHOWN_ENDINGS: [&str; 8] = [
+    "lnk",
+    "url",
+    "scf",
+    "local",
+    "library-ms",
+    "search-ms",
+    "searchconnector-ms",
+    "settingcontent-ms",
+];
+
+fn acts_when_shown(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let ending = name.rsplit_once('.').map_or("", |(_, ending)| ending);
+    name == "desktop.ini"
+        || SHOWN_ENDINGS.contains(&ending)
+        // A Windows component's id: the file would be shown as that component.
+        || (ending.starts_with('{') && ending.ends_with('}'))
+}
+
 /// A name that is safe to create in a folder on any Windows PC: no path, no
-/// device name, nothing that hides the real ending.
+/// device name, nothing that hides the real ending or acts by being shown.
 pub fn clean_file_name(name: &str) -> String {
+    let mut name = clean_once(name);
+    // Shortening a name can give it a new ending. A recipient takes only names
+    // that stay as they are.
+    for _ in 0..8 {
+        let next = clean_once(&name);
+        if next == name {
+            return name;
+        }
+        name = next;
+    }
+    "file".into()
+}
+
+fn clean_once(name: &str) -> String {
     let clean: String = super::clean_text(name)
         .chars()
         .map(|c| {
             if "<>:\"/\\|?*\n\t".contains(c) {
                 '_'
+            } else if "\u{200b}\u{115f}\u{1160}\u{2800}\u{3164}\u{ffa0}".contains(c) {
+                ' ' // Letters that look like nothing.
             } else {
                 c
             }
         })
         .collect();
-    let clean = clean.trim().trim_end_matches(['.', ' ']);
+    // A long gap would push the real ending out of sight.
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut clean = clean.trim_end_matches(['.', ' ']).to_owned();
+    if acts_when_shown(&clean) {
+        clean.push_str(".download");
+    }
+    let clean = clean.as_str();
     let (stem, ending) = match clean.rsplit_once('.') {
         Some((stem, ending)) if !stem.is_empty() && ending.len() <= 20 => {
             (stem, format!(".{ending}"))
@@ -123,11 +170,13 @@ fn close(info: &FileInfo, n: u64, plain: &[u8]) -> Result<Vec<u8>> {
 
 fn open(info: &FileInfo, n: u64, sealed: &[u8]) -> Result<Vec<u8>> {
     ensure!(
-        n < info.pieces() && sealed.len() == info.length(n) + TAG,
+        n < info.pieces() && sealed.len() == SEALED,
         "a piece of the file has the wrong size"
     );
     let (cipher, nonce, aad) = cipher(info, n)?;
-    keys::open_with(&cipher, &nonce, &aad, sealed)
+    let mut plain = keys::open_with(&cipher, &nonce, &aad, sealed)?;
+    plain.truncate(info.length(n));
+    Ok(plain)
 }
 
 /// This PC's encrypted copies of files it sent.
@@ -192,8 +241,8 @@ impl Kept {
     pub fn piece(&self, info: &FileInfo, n: u64) -> Result<Vec<u8>> {
         ensure!(n < info.pieces(), "the file has no such piece");
         let mut file = std::fs::File::open(self.path(&info.id)?)?;
-        file.seek(SeekFrom::Start(n * (PIECE + TAG) as u64))?;
-        let mut sealed = vec![0; info.length(n) + TAG];
+        file.seek(SeekFrom::Start(n * SEALED as u64))?;
+        let mut sealed = vec![0; SEALED];
         file.read_exact(&mut sealed)?;
         Ok(sealed)
     }
@@ -249,6 +298,7 @@ impl Incoming {
             self.next < self.info.pieces() && self.rest.len() == self.info.length(self.next),
             "the file did not have the announced size"
         );
+        self.rest.resize(PIECE, 0);
         let sealed = close(&self.info, self.next, &self.rest)?;
         self.file
             .as_mut()
@@ -457,6 +507,7 @@ mod tests {
             let mut saving = Saving::start(target.path(), &info).unwrap();
             for n in 0..info.pieces() {
                 let sealed = kept.piece(&info, n).unwrap();
+                assert_eq!(sealed.len(), SEALED, "says nothing about the size");
                 assert!(length < 100 || !sealed.windows(64).any(|w| w == &content[..64]));
                 saving.write(&sealed).unwrap();
             }
@@ -526,6 +577,15 @@ mod tests {
             ("nul.tar.gz", "_nul.tar.gz"),
             ("invoice\u{202e}fdp.exe", "invoicefdp.exe"),
             ("trailing. . ", "trailing"),
+            ("Report.LNK", "Report.LNK.download"),
+            ("a.url. .", "a.url.download"),
+            ("Desktop.ini", "Desktop.ini.download"),
+            ("x.library-ms", "x.library-ms.download"),
+            (
+                "x.{ED7BA470-8E54-465E-825C-99712043E01C}",
+                "x.{ED7BA470-8E54-465E-825C-99712043E01C}.download",
+            ),
+            ("cv.pdf          \u{2800}\u{2003}  .exe", "cv.pdf .exe"),
             ("..", "file"),
             ("", "file"),
         ] {
@@ -535,6 +595,15 @@ mod tests {
         assert!(long.len() <= MAX_FILE_NAME && long.ends_with(".docx"));
         for name in [long.as_str(), "_con.txt", "file"] {
             assert_eq!(clean_file_name(name), name, "stable");
+        }
+        // Cut in the middle of a long ending, wherever the cut falls.
+        for length in 100..200 {
+            for rest in [".lnk", " . . ", ".{a}", "."] {
+                let name = format!("{}{rest}{}", "a".repeat(length), "b".repeat(60));
+                let clean = clean_file_name(&name);
+                assert!(!acts_when_shown(&clean), "{clean}");
+                assert_eq!(clean_file_name(&clean), clean, "stable");
+            }
         }
     }
 }
