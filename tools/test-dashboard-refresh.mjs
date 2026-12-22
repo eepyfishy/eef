@@ -51,14 +51,36 @@ const api = {
     {graph_id: 'backup-docs', status: 'proposed', created_ms: T0 - 60e3, updated_ms: T0 - 60e3, parts: [part('copy', 'node-a', 'waiting', 0, 0)]}]}),
   '/api/commands/ui': () => ({active: 'eef.dashboard', dashboards: [{id: 'eef.dashboard', version: '0.5.0'}, {id: 'someone.dark', version: '1.0.0', description: 'A dark one'}, {id: 'lights', version: '1.0.0'}], pages: [{module_id: 'lights', id: 'main', title: 'Lights', path: 'index.html'}], blocks: [{module_id: 'lights', id: 'now', title: 'Lights now', path: 'now.html'}]}),
   '/api/events': after => ({events: after ? [] : [{topic: 'node.local_activity', timestamp_ms: T0 - 200e3, data: {node_id: 'node-a', busy: true, reasons: ['gpu_in_use']}}], latest_seq: 1, next_after: 1}),
-  '/api/node-chat': () => ({coordinator: 'coordinator', messages: [
-    {id: '1', at_ms: T0 - 50e3, from_node: 'node-b', from_name: 'Desk', text: 'hi'}, {id: '2', at_ms: T0 - 40e3, from_node: 'node-a', from_name: 'Laptop', text: 'hello everyone'},
-    {id: '3', at_ms: T0 - 30e3, from_node: 'node-a', from_name: 'Laptop', to: 'node-b', text: 'only for you'}, {id: '4', at_ms: T0 - 20e3, from_node: 'node-a', from_name: 'Laptop', to: 'node-c', text: 'not yours'}]}),
-  '/api/commands/module-status': () => ({running: true, version: '0.5.0-test', eef_nodes: 3, eef_nodes_online: 2, time_ms: Date.now()}),
   '/api/commands/node-groups': () => ({schema_version: 1, groups, nodes: []}),
   '/api/commands/node-ratings': () => ({schema_version: 1, nodes: [{node_id: 'node-b', tier: 'high', score: 74, auto_score: 74, source: 'eef', reasons: ['vram_mb:6144', 'ram_mb:32768'], missing: []},
     {node_id: 'node-a', tier: 'low', score: 21, auto_score: 21, source: 'eef', reasons: ['ram_mb:8192', 'no_gpu_reported'], missing: ['gpu']}]}),
 };
+// Chat as the eef node on this PC answers it (docs/CHAT.md).
+const code = '123456789012345678901234567890098765432109876543210987654321';
+const person = (node_id, chat = 'ready', online = true) => ({node_id, name: names[node_id], online, borrowed: node_id === 'node-c', chat, verified: false, safety_code: code});
+const said = (id, ago, from_node, conversation, text, more = {}) => ({id, at_ms: T0 - ago * 1000, from_node, from_name: names[from_node], conversation, kind: 'text', text, likes: [], seen_by: [], deleted: false, ...more});
+const film = 'room:11111111-1111-4111-8111-111111111111';
+const talk = {key: 'ready', messages: [
+  said('m1', 5000, 'node-a', 'everyone', 'hi all'), said('m2', 4000, 'node-b', 'everyone', 'hello', {state: 'delivered', skipped: ['node-c'], likes: ['node-a']}),
+  said('m3', 300, 'node-a', 'pc:node-a', 'only for you'), said('m4', 200, 'node-b', 'pc:node-a', 'thanks', {state: 'delivered', seen_by: ['node-a'], reply_to: 'm3'}),
+  said('m5', 100, 'node-a', film, 'eight tonight?'), said('m6', 90, 'node-a', film, '', {deleted: true}), {...said('m7', 80, 'node-a', film, 'Laptop joined the room'), kind: 'room'}]};
+const rooms = [{id: film, kind: 'room', name: 'Film night', owner: 'node-b', members: ['node-a', 'node-b'], left: false}];
+let revision = 1;
+function chatReply(body) {
+  posts.push(['chat', body]);
+  const inside = id => talk.messages.filter(m => m.conversation === id), at = talk.messages.find(m => m.id === body.message);
+  const row = c => ({unread: 0, revision, last: inside(c.id).at(-1) ?? null, ...c});
+  if (body.operation !== 'state' && body.operation !== 'messages') revision += 1;
+  if (body.operation === 'messages') return {messages: structuredClone(inside(body.conversation)), more: false};
+  if (body.operation === 'send') { const m = said(`n${revision}`, 0, 'node-b', body.conversation, body.text, {at_ms: Date.now(), state: 'waiting', waiting_for: ['node-a'], reply_to: body.reply_to}); talk.messages.push(m); return {message: m}; }
+  if (body.operation === 'like') at.likes = body.on ? [...at.likes, 'node-b'] : at.likes.filter(n => n !== 'node-b');
+  if (body.operation === 'delete') Object.assign(at, {deleted: true, text: ''});
+  if (body.operation === 'accept_key') talk.key = 'ready';
+  if (body.operation === 'room_create') rooms.push({id: `room:22222222-2222-4222-8222-22222222222${rooms.length}`, kind: 'room', name: body.name, owner: 'node-b', members: ['node-b', ...body.members], left: false});
+  return {available: true, node_id: 'node-b', enabled: true, problem: null, features: ['rooms', 'replies', 'likes', 'delete', 'seen', 'people'],
+    people: [person('node-a', talk.key), person('node-b'), person('node-c', 'needs_update', false)], conversations: [row({id: 'everyone', kind: 'everyone', name: 'Everyone'}), row({id: 'pc:node-a', kind: 'pc', name: 'Laptop'}), ...rooms.map(row)],
+    settings: {notices: 'all', show_text: true, seen: true, keep_days: null}};
+}
 const replies = {
   '/api/commands/node-names': body => { names[body.node_id] = body.name; return {ok: true}; },
   '/api/commands/node-groups': body => {
@@ -67,7 +89,7 @@ const replies = {
     return {groups};
   },
   '/api/commands/ui/module-token': () => ({token: 'page-token', expires_ms: Date.now() + 600e3, principal_id: 'p', header: 'x-eef-module-token'}),
-  '/api/node-chat': () => ({ok: true}), '/api/v1/chat': () => ({ok: true}),
+  '/api/commands/chat': chatReply,
 };
 // This PC's eef node (eefn on port 51336) serves the same module at /.
 let nodeCalls = 0;
@@ -79,7 +101,6 @@ const nodeApi = {
     hardware: {cpu_name: `CPU ${nodeCalls}`, ram_mb: 8192}, models: [], permissions: {filesystem: {read: true}}}; },
   '/api/config': () => ({config: nodeConfig}),
   '/api/startup': () => ({supported: true, enabled: false}),
-  '/api/v1/chat': () => ({enabled: true, node_id: 'n1', messages: [{at_ms: 1, from_node: 'n2', from_name: 'Desk', text: 'hi'}]}),
   '/api/v1/settings/remote': () => ({mode: 'prompt', disruptive_mode: 'prompt', waiting: [], recent_changes: []}),
   '/api/jobs': () => ({jobs: [], storage: {count: 0, max_count: 100}}),
   '/api/models': () => ({backend: 'llamacpp', installed: [], catalog: [{id: 'm', name: 'Small', description: 'test', bytes: 1e9, recommended_ram_gb: 4}]}),
@@ -102,7 +123,7 @@ function serve(prefix, routes) {
       let text = '';
       request.on('data', chunk => { text += chunk; }).on('end', () => {
         const body = JSON.parse(text || '{}');
-        posts.push([url.pathname, body]);
+        if (url.pathname !== '/api/commands/chat') posts.push([url.pathname, body]);
         response.writeHead(200, {'content-type': 'application/json'});
         response.end(JSON.stringify(replies[url.pathname](body)));
       });
@@ -130,7 +151,9 @@ const nodeBase = `http://127.0.0.1:${nodeServer.address().port}`;
 
 const profile = mkdtempSync(join(tmpdir(), 'eef-dashboard-test-'));
 const chrome = spawn(browserPath, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
-  '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--no-sandbox', 'about:blank'], {stdio: 'ignore'});
+  '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--no-sandbox',
+  // A mouse, as on a PC; headless Chrome reports none.
+  '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4', 'about:blank'], {stdio: 'ignore'});
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(check, what, ms = 20_000) {
   const end = Date.now() + ms;
@@ -191,16 +214,68 @@ try {
       return {probe: f.__probe === true, value: f.value, caret: f.selectionStart}; })()`);
   }
   // Chat: a message being written.
-  const chat = await typeAndWait('#view .chat-form textarea', 'hello world', 5);
+  const chat = await typeAndWait('#view .chat-form textarea:enabled', 'hello world', 5);
   assert.deepEqual(chat, {probe: true, value: 'hello world', caret: 5}, 'chat message survives refreshes');
-  // Direct messages: this side's own, not what two other PCs say to each other.
   const click = selector => run(`document.querySelector(${JSON.stringify(selector)}).click()`);
-  await click('#view .conv[data-id="node-a"]');
-  await until(() => run(`document.querySelector('.chat-log').textContent.includes('only for you')`), 'the direct messages');
-  assert(!await run(`document.querySelector('.chat').textContent.includes('not yours')`), 'messages between two other PCs stay theirs');
-  await cdp('Input.insertText', {text: 'x'});
-  await run(`(() => { const f = document.querySelector('.chat-form textarea'); f.value = 'hi Laptop'; f.dispatchEvent(new Event('input', {bubbles: true})); f.form.requestSubmit(); })()`);
-  await until(() => posts.some(([path, body]) => path === '/api/node-chat' && body.to === 'node-a' && body.text === 'hi Laptop'), 'the direct message to be sent');
+  const asked = (operation, check = () => true) => until(() => posts.some(([path, b]) => path === 'chat' && b.operation === operation && check(b)), `chat to be asked to ${operation}`);
+  const shown = (text, where = '#shell') => until(() => run(`document.querySelector('${where}').textContent.includes(${JSON.stringify(text)})`), `"${text}"`);
+  const fill = (selector, text) => run(`(() => { const f = document.querySelector('${selector}'); f.value = ${JSON.stringify(text)}; f.dispatchEvent(new Event('input', {bubbles: true})); f.dispatchEvent(new Event('change', {bubbles: true})); })()`);
+  const shots = process.env.EEF_TEST_SHOTS;
+  const shoot = async (name, width = 1400, height = 900) => {
+    if (!shots) return;
+    await cdp('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
+    await sleep(500);
+    const shot = await cdp('Page.captureScreenshot', {format: 'png'});
+    writeFileSync(join(shots, `${name}.png`), Buffer.from(shot.result.data, 'base64'));
+  };
+  // A direct message: what was said, a reply, a like and a deleted message.
+  await click('.conv[data-id="pc:node-a"]');
+  await shown('only for you', '.chat-log');
+  await shown('Seen', '.chat-log');
+  await click('[data-key="m3"] [data-do="reply"]');
+  await fill('.chat-form textarea', 'hi Laptop');
+  await run(`document.querySelector('.chat-form').requestSubmit()`);
+  await asked('send', b => b.conversation === 'pc:node-a' && b.text === 'hi Laptop' && b.reply_to === 'm3' && /^[0-9a-f-]{36}$/.test(b.client_id));
+  await shown('Waiting for Laptop', '.chat-log');
+  assert.equal(await run(`document.querySelector('.chat-form textarea').value`), '', 'the box is empty after sending');
+  await click('[data-key="m3"] [data-do="like"]');
+  await until(() => run(`document.querySelector('[data-key="m3"] [data-do="like"]').getAttribute('aria-pressed') === 'true'`), 'the like');
+  await run(`window.confirm = () => true`);
+  await click('[data-key="m4"] [data-do="unsay"]');
+  await until(() => run(`document.querySelector('[data-key="m4"] p').textContent === 'Message deleted'`), 'the message to be deleted');
+  await shoot('chat-direct');
+  // A changed key stops sending until the person accepts exactly the code shown.
+  talk.key = 'key_changed'; revision += 1;
+  await until(() => run(`document.querySelector('.chat-form textarea').disabled`), 'sending to stop');
+  await shoot('chat-key-changed');
+  await click('[data-do="accept-key"]');
+  await asked('accept_key', b => b.node === 'node-a' && b.safety_code === code);
+  await until(() => run(`!document.querySelector('.chat-form textarea').disabled`), 'sending to work again');
+  // Rooms: a new one from a group, and the panel of one.
+  await click('.people [data-do="open"][data-id="new"]');
+  await shown('Make the room', '#panel');
+  await click('.room-form [type=checkbox][data-id="node-a"]');
+  await fill('.room-form [name=name]', 'Garden');
+  await sleep(2300);
+  assert.equal(await run(`document.querySelector('.room-form [name=name]').value + document.querySelector('.room-form [data-id="node-a"]').checked`), 'Gardentrue', 'a room being made survives refreshes');
+  assert.equal(await run(`document.querySelector('.room-form [data-id="node-c"]').disabled`), true, 'a PC that cannot chat cannot be added');
+  await shoot('chat-new-room');
+  await run(`document.querySelector('.room-form').requestSubmit()`);
+  await asked('room_create', b => b.name === 'Garden' && b.members.join() === 'node-a');
+  await shown('Garden', '.room header');
+  for (const [id, text] of [[film, 'only you can change who is in it'], ['pc:node-a', '12345 67890'], ['everyone', 'only as private as the network'], ['settings', 'Keep messages']]) {
+    await run(`location.hash = '#chat/talk/${encodeURIComponent(id)}'`);
+    await shown(text, '#panel');
+    await shoot(`chat-panel-${id.split(':')[0]}`);
+    noErrors();
+  }
+  await fill('#panel [name=notices]', 'direct');
+  await asked('settings', b => b.changes.notices === 'direct');
+  await click(`.conv[data-id="${film}"]`);
+  await shown('eight tonight?', '.chat-log');
+  await shoot('chat-room');
+  await run(`document.querySelector('.msg [data-do=reply]').focus()`);
+  await shoot('chat-room-hover');
   // PCs: a name being typed among data that changes on every refresh.
   await run(`location.hash = '#pcs'`);
   await until(() => run(`document.querySelector('#view')?.textContent.includes('Laptop')`), 'the PCs page');
@@ -223,14 +298,6 @@ try {
   assert.notEqual(width, '', 'bars have a width');
   await until(async () => await barWidth() !== width, 'a bar to move');
   // Every page builds, in every official layout and theme.
-  const shots = process.env.EEF_TEST_SHOTS;
-  const shoot = async (name, width = 1400, height = 900) => {
-    if (!shots) return;
-    await cdp('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
-    await sleep(500);
-    const shot = await cdp('Page.captureScreenshot', {format: 'png'});
-    writeFileSync(join(shots, `${name}.png`), Buffer.from(shot.result.data, 'base64'));
-  };
   const menuPages = await run(`[...document.querySelectorAll('#nav a')].map(a => a.dataset.page)`);
   assert.deepEqual(menuPages.slice(0, 9), ['home', 'pcs', 'network', 'jobs', 'models', 'modules', 'chat', 'notices', 'settings']);
   for (const page of [...menuPages.slice(0, 9), 'x/lights/main', 'pcs/node/node-a', 'pcs/add/pc', 'jobs/job/movie-night', 'modules/module/eef.media']) {
@@ -266,7 +333,8 @@ try {
   // This PC's eef node: every page builds, and a settings field being typed
   // in keeps its text and caret while the page around it refreshes.
   ({cdp, run, socket} = await open(`${nodeBase}/chat`));
-  try { await until(() => run(`document.querySelector('#view .chat-log')?.textContent.includes('hi') === true`), 'the eef node chat page'); }
+  await cdp('Emulation.setDeviceMetricsOverride', {width: 1400, height: 900, deviceScaleFactor: 1, mobile: false});
+  try { await until(() => run(`document.querySelector('#view .chat-log')?.textContent.includes('hi all') === true`), 'the eef node chat page'); }
   finally { noErrors(); }
   assert(await iconLoads(), 'the eef node page icon loads');
   assert.equal(await run('location.pathname + location.hash'), '/#chat', '/chat opens the chat page');

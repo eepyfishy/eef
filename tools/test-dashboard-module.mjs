@@ -37,8 +37,8 @@ for (const [, path] of js.matchAll(/get\('([^']+)'\)/g)) {
 // View functions.
 const block = js.slice(js.indexOf('// view:begin'), js.indexOf('// view:end'));
 assert(block.length > 200, 'view markers are missing');
-const {coordinatorCard, remember, linePath, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, conversations, presetWith, usualValue, matchItems} = new Function(
-  `${block};return {coordinatorCard, remember, linePath, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, conversations, presetWith, usualValue, matchItems};`)();
+const {coordinatorCard, remember, linePath, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, presetWith, usualValue, matchItems} = new Function(
+  `${block};return {coordinatorCard, remember, linePath, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, presetWith, usualValue, matchItems};`)();
 const now = 1_000_000;
 const status = {version: '0.5.0', coordinator: {id: 'eef-pc', connected_nodes: 1}, world: {devices: [
   {node_id: 'b', name: 'Laptop', connected: true, last_seen_ms: now - 2000,
@@ -211,12 +211,16 @@ assert.equal(pcSections('all', pcs)[0].list.length, 2);
 assert.deepEqual(ratingText({tier: 'high', score: 71.6, reasons: ['vram_mb:6144', 'threads:16'], missing: ['memory']}),
   ['Strong, rated 72 of 100', '6 GB graphics memory, 16 threads, memory not measured']);
 assert.equal(ratingText(null)[0], 'not rated yet');
-// Chat: everyone, one conversation per PC, and never what two others say to each other.
-const talks = conversations([
-  {at_ms: 1, from_node: 'b', from_name: 'Laptop', text: 'all'}, {at_ms: 2, from_node: 'b', from_name: 'Laptop', to: 'me', text: 'you'},
-  {at_ms: 3, from_node: 'me', to: 'b', text: 'back'}, {at_ms: 4, from_node: 'b', to: 'c', text: 'private'}],
-  ['me', 'hub'], [{id: 'me', name: 'Here'}, {id: 'b', name: 'Laptop'}, {id: 'c', name: 'Phone'}], {'': 1});
-assert.deepEqual(talks.map(t => [t.name, t.list.map(m => m.text), t.unread]), [['Everyone', ['all'], 0], ['Laptop', ['you', 'back'], 1], ['Phone', [], 0]]);
+// Chat: everyone, the rooms, then one conversation per PC, the latest first.
+const listedChat = chatList({node_id: 'me', people: [{node_id: 'me', name: 'Here'}, {node_id: 'b', name: 'Laptop', online: true, chat: 'ready'}, {node_id: 'c', name: 'Phone', online: false, chat: 'off'}, {node_id: 'd', name: 'Attic', online: true, chat: 'off'}],
+  conversations: [{id: 'pc:z', kind: 'pc', name: 'Old', last: {at_ms: 9}}, {id: 'room:1', kind: 'room', name: 'Film'}, {id: 'everyone', kind: 'everyone'}]});
+assert.deepEqual(listedChat.map(c => c.name), ['Everyone', 'Film', 'Old', 'Attic', 'Laptop'], 'this PC and an offline one without chat are left out');
+assert.deepEqual(chatList(null).map(c => c.id), ['everyone']);
+const who = id => ({b: 'Laptop', c: 'Phone'})[id];
+assert.equal(deliveryText({conversation: 'pc:b', state: 'delivered', seen_by: ['b']}, who), 'Seen');
+assert.equal(deliveryText({conversation: 'room:1', state: 'waiting', seen_by: ['b'], waiting_for: ['c']}, who), 'Seen by Laptop, waiting for Phone');
+assert.equal(deliveryText({conversation: 'everyone', state: 'delivered', skipped: ['c']}, who), 'Delivered, not sent to Phone');
+assert.equal(deliveryText({state: 'failed'}, who), 'Not delivered');
 // Settings of a group or PC, and what it gets when it sets nothing.
 assert.deepEqual(presetWith({notices: {volume: 50}}, 'busy', 'cpu_percent', 70), {notices: {volume: 50}, busy: {cpu_percent: 70}});
 assert.deepEqual(presetWith({notices: {volume: 50}}, 'notices', 'volume', undefined), {notices: {}, busy: {}});
