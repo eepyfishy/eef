@@ -1723,9 +1723,8 @@ async fn node_groups_list(State(runtime): State<Arc<Runtime>>) -> ApiResult<Valu
         .map(|node| crate::node_groups::plan(&groups, node))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let world = runtime.world.summary().await;
-    let formed = crate::node_groups::capability_groups(
-        world["devices"].as_array().into_iter().flatten(),
-    );
+    let formed =
+        crate::node_groups::capability_groups(world["devices"].as_array().into_iter().flatten());
     Ok(Json(
         json!({"schema_version":1,"groups":groups,"capability_groups":formed,"nodes":plans,
         "note":"Presets hold notice settings and busy limits only; they never grant permissions. Applying follows each PC's remote settings mode."}),

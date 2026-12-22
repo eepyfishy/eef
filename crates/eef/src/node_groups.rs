@@ -359,7 +359,10 @@ pub fn capability_groups<'a>(nodes: impl IntoIterator<Item = &'a Value>) -> Vec<
                 found.entry(group).or_default().insert(id.to_owned());
             }
         };
-        if telemetry["gpus"]["gpus"].as_array().is_some_and(|gpus| !gpus.is_empty()) {
+        if telemetry["gpus"]["gpus"]
+            .as_array()
+            .is_some_and(|gpus| !gpus.is_empty())
+        {
             add("cap-nvidia".into());
         }
         if telemetry["gpus"]["cuda_driver"].is_string() {
@@ -472,7 +475,12 @@ mod tests {
             json!({"capabilities":["system.ping"]}),
         ];
         let groups = capability_groups(&nodes);
-        let of = |id: &str| groups.iter().find(|g| g["id"] == id).map(|g| g["members"].clone());
+        let of = |id: &str| {
+            groups
+                .iter()
+                .find(|g| g["id"] == id)
+                .map(|g| g["members"].clone())
+        };
         assert_eq!(of("cap-nvidia"), Some(json!(["gigabyte"])));
         assert_eq!(of("cap-cuda"), Some(json!(["gigabyte"])));
         assert_eq!(of("cap-ollama"), Some(json!(["gigabyte"])));
