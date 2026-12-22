@@ -1138,8 +1138,10 @@ async fn module_status(State(runtime): State<Arc<Runtime>>) -> Json<Value> {
         .flatten()
         .filter(|d| d["connected"] == true)
         .count();
-    Json(json!({"schema_version":1,"running":true,"version":eefn::VERSION,
-        "eef_nodes":devices,"eef_nodes_online":online,"time_ms":eefn::protocol::now_ms()}))
+    Json(
+        json!({"schema_version":1,"running":true,"version":eefn::VERSION,
+        "eef_nodes":devices,"eef_nodes_online":online,"time_ms":eefn::protocol::now_ms()}),
+    )
 }
 
 /// Calls made for a module's page carry its token: they go through only on
@@ -2338,8 +2340,12 @@ mod module_page_tests {
         ))));
         assert!(!referred_here(&headers(None)));
         assert!(!referred_here(&headers(Some("http://evil.example/"))));
-        assert!(!referred_here(&headers(Some("http://127.0.0.1:51334.evil/"))));
+        assert!(!referred_here(&headers(Some(
+            "http://127.0.0.1:51334.evil/"
+        ))));
         assert!(!referred_here(&headers(Some("http://127.0.0.1:513345/"))));
-        assert!(!referred_here(&headers(Some("http://127.0.0.1:51334/api/x"))));
+        assert!(!referred_here(&headers(Some(
+            "http://127.0.0.1:51334/api/x"
+        ))));
     }
 }

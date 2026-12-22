@@ -403,7 +403,10 @@ mod tests {
         assert!(sandboxed(root, "someone.dark") && sandboxed(root, "someone.camera"));
         set_active(root, Some("someone.dark")).unwrap();
         assert!(!sandboxed(root, "someone.dark"));
-        assert!(sandboxed(root, "someone.camera"), "no pages, still sandboxed");
+        assert!(
+            sandboxed(root, "someone.camera"),
+            "no pages, still sandboxed"
+        );
         assert!(PAGE_MODULE_POLICY.contains("sandbox allow-scripts"));
         assert!(PAGE_MODULE_POLICY.contains("connect-src 'none'"));
         assert!(!PAGE_MODULE_POLICY.contains("allow-same-origin"));
