@@ -89,12 +89,33 @@ pub fn discovery_path() -> Option<PathBuf> {
         })
 }
 
-pub fn publish_local(port: u16, dashboard_port: u16, name: &str, psk: &str) -> Result<()> {
+/// `certificate` is the fingerprint of the one eef shows to eef nodes, once
+/// it has one.
+pub fn publish_local(
+    port: u16,
+    dashboard_port: u16,
+    name: &str,
+    psk: &str,
+    certificate: Option<&str>,
+) -> Result<()> {
     if let Some(path) = discovery_path() {
         write_json(
             &path,
-            &json!({"address":format!("127.0.0.1:{port}"),"dashboard_port":dashboard_port,"name":name,"psk":psk}),
+            &json!({"address":format!("127.0.0.1:{port}"),"dashboard_port":dashboard_port,"name":name,"psk":psk,"certificate":certificate}),
         )?;
+    }
+    Ok(())
+}
+
+/// Add the certificate that eef on `port` has now to what it published.
+pub fn publish_local_certificate(port: u16, certificate: &str) -> Result<()> {
+    let Some(path) = discovery_path().filter(|path| path.exists()) else {
+        return Ok(());
+    };
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    if value["address"] == format!("127.0.0.1:{port}") && value["certificate"] != certificate {
+        value["certificate"] = json!(certificate);
+        write_json(&path, &value)?;
     }
     Ok(())
 }

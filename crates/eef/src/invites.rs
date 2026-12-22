@@ -423,6 +423,14 @@ impl crate::Runtime {
             .node_server
             .apply_authentication(policy.clone())
             .await?;
+        if let Some(identity) = &policy.tls
+            && let Err(error) = eefn::setup::publish_local_certificate(
+                self.node_server.port(),
+                &identity.fingerprint()?,
+            )
+        {
+            tracing::warn!(%error, "this PC's own eef node cannot check who this is");
+        }
         if !ended.is_empty() {
             tracing::info!(nodes = ?ended, "ended sessions whose sign-in was removed or replaced");
         }

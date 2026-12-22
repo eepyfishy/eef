@@ -44,11 +44,20 @@ fn same_account(address: SocketAddr) -> bool {
     crate::local_peer::listening(address).is_some_and(|program| program.same_user)
 }
 
+/// What eef wrote for this account: the certificate that it shows to eef
+/// nodes. An older eef writes nothing about it, a new one null at first.
+fn published_certificate() -> Option<Value> {
+    crate::setup::local_connection()?
+        .get("certificate")
+        .cloned()
+}
+
 impl crate::NodeService {
     /// Runs until this eef node has a credential, or stops trying.
     pub async fn join_on_this_pc(&self) {
         let mut wait = FIRST_TRY;
         let mut tries = 0;
+        let mut told = false;
         while tries < TRIES {
             tokio::time::sleep(wait).await;
             let Ok(config) = self.read_config() else {
@@ -61,7 +70,16 @@ impl crate::NodeService {
             let Some(here) = local.and_then(|local| coordinator_here(&config, &local)) else {
                 continue;
             };
-            match self.join_here(&here, &config, same_account).await {
+            if published_certificate().is_none() {
+                if !std::mem::replace(&mut told, true) {
+                    tracing::warn!(
+                        "eef on this PC is older than eefn, so this PC gets no credential of its own; update eef"
+                    );
+                }
+                continue;
+            }
+            let joined = self.join_here(&here, &config, same_account, published_certificate);
+            match joined.await {
                 Ok(()) => {
                     tracing::info!("this PC now has a credential of its own at its coordinator");
                     return;
@@ -82,6 +100,7 @@ impl crate::NodeService {
         here: &Here,
         config: &Value,
         ours: impl Fn(SocketAddr) -> bool,
+        certificate: impl Fn() -> Option<Value>,
     ) -> Result<()> {
         ensure!(
             ours(here.api) && ours(here.gateway),
@@ -118,15 +137,30 @@ impl crate::NodeService {
             "label":"This PC","node":self.node_id,"owned":true}),
         )
         .await?;
-        let code = created["code"].as_str().context("no invite was made")?;
-        let command = crate::invites::JoinCommand {
-            schema_version: 1,
-            expected_node_id: self.node_id.clone(),
-            code: code.into(),
-            replace: false,
-        };
-        let expected = crate::enrollment::connection_snapshot(config);
-        let joined = self.join(command, Some(&expected)).await;
+        let joined = async {
+            let code = created["code"].as_str().context("no invite was made")?;
+            let invitation = crate::invites::Invitation::parse(code)?;
+            // The port may have changed hands since the check above. Only eef
+            // of this account can say in its own file which certificate it has;
+            // it makes one with its first invite.
+            let fingerprint =
+                crate::tls::certificate_fingerprint(&invitation.coordinator_certificate)?;
+            ensure!(
+                certificate().is_some_and(|published| published == fingerprint)
+                    && invitation.addresses == [here.gateway.to_string()]
+                    && invitation.connect.is_none(),
+                "the invite is not from this account's coordinator"
+            );
+            let command = crate::invites::JoinCommand {
+                schema_version: 1,
+                expected_node_id: self.node_id.clone(),
+                code: code.into(),
+                replace: false,
+            };
+            let expected = crate::enrollment::connection_snapshot(config);
+            self.join(command, Some(&expected)).await
+        }
+        .await;
         if joined.is_err() {
             // One that was used already stays used.
             let id = &created["created"]["invite_id"];
@@ -181,7 +215,7 @@ mod tests {
         };
         let config = paired(&here.gateway.to_string());
         for strange in [here.api, here.gateway] {
-            let tried = service.join_here(&here, &config, |address| address != strange);
+            let tried = service.join_here(&here, &config, |address| address != strange, || None);
             assert!(tried.await.is_err());
         }
         for listener in [&api, &gateway] {
@@ -189,5 +223,65 @@ mod tests {
             assert!(waited.is_err(), "nobody even connected");
         }
         assert!(same_account(here.api), "this test's own port");
+    }
+
+    #[tokio::test]
+    async fn an_invite_from_another_coordinator_changes_nothing() {
+        use axum::{Json, Router, routing::get};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let service = crate::NodeService::new(path.clone(), "desk".into());
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let here = Here {
+            gateway: gateway.local_addr().unwrap(),
+            api: api.local_addr().unwrap(),
+        };
+        let theirs = crate::tls::CoordinatorIdentity::generate().unwrap();
+        let ours = crate::tls::CoordinatorIdentity::generate().unwrap();
+        let invite = |address: String| {
+            crate::invites::Invitation {
+                schema_version: crate::invites::SCHEMA_VERSION,
+                invite_id: uuid::Uuid::new_v4().to_string(),
+                secret: crate::invites::generate_secret(),
+                addresses: vec![address],
+                coordinator_certificate: theirs.certificate.clone(),
+                expires_ms: crate::protocol::now_ms() + 300_000,
+                node_id: Some("desk".into()),
+                connect: None,
+            }
+            .encode()
+            .unwrap()
+        };
+        let code = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let answers = code.clone();
+        let app = Router::new().route(
+            "/api/commands/invites",
+            get(|| async { Json(json!({"runtime_id":"r"})) }).post(move || async move {
+                Json(json!({"code":*answers.lock().unwrap(),"created":{"invite_id":"i"}}))
+            }),
+        );
+        tokio::spawn(async move { axum::serve(api, app).await });
+        let config = paired(&here.gateway.to_string());
+        let before = serde_json::to_vec(&config).unwrap();
+        std::fs::write(&path, &before).unwrap();
+        let theirs_published = json!(theirs.fingerprint().unwrap());
+        let own_published = json!(ours.fingerprint().unwrap());
+        let (right, other) = (here.gateway.to_string(), "10.0.0.9:51335".to_owned());
+        for (address, published) in [
+            (&right, Some(own_published)),
+            (&right, Some(Value::Null)),
+            (&right, None),
+            // The right certificate does not make another address right.
+            (&other, Some(theirs_published)),
+        ] {
+            *code.lock().unwrap() = invite(address.clone());
+            let tried = service.join_here(&here, &config, |_| true, || published.clone());
+            let error = tried.await.unwrap_err().to_string();
+            assert!(error.contains("not from this account"), "{error}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let waited = tokio::time::timeout(Duration::from_millis(200), gateway.accept()).await;
+        assert!(waited.is_err(), "nobody connected to join");
     }
 }

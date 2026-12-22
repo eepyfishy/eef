@@ -5417,6 +5417,13 @@ async fn run_application(
             port,
             &format!("eef on {}", eefn::setup::hostname()),
             &local_secret,
+            runtime
+                .node_server
+                .authentication_policy()
+                .tls
+                .map(|identity| identity.fingerprint())
+                .transpose()?
+                .as_deref(),
         )?;
         let restart_requested = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let requested = restart_requested.clone();

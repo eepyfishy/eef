@@ -55,7 +55,9 @@ for an invite in its own name, and joins with it. The PC counts as the owner's
 own unless it was marked otherwise before. eefn's runtime restarts once for it.
 
 This happens only while the eef node is paired by itself with a coordinator on
-this PC and same account. A PC that was removed is refused as above. If the
+this PC and same account. eef writes the fingerprint of its certificate to a
+file in this account's folder, and eefn joins only with an invite that has that
+certificate and this PC's address. A PC that was removed is refused as above. If the
 coordinator later gets another port, its own PC follows it, and the pinned
 certificate still has to match.
 
