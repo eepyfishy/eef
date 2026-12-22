@@ -7,7 +7,7 @@
 //! Installing or enabling a module grants nothing: its capabilities are
 //! advertisements, and the node's permissions and coordinator grants still
 //! decide every call. See docs/V0.5-SLICE3-CHECK.md.
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -69,6 +69,10 @@ pub struct Manifest {
     /// Coordinator API routes its pages call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub api_routes: Vec<crate::module_pages::Route>,
+    /// A helper program eefn keeps running while the module is enabled
+    /// (crate::module_services).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<crate::module_services::Service>,
 }
 
 /// Whether `id` is a well-formed module id such as `eef.chat`.
@@ -171,6 +175,12 @@ impl Manifest {
             bail!("a UI module advertises no capabilities")
         }
         crate::module_pages::validate(&self.pages, &self.blocks, &self.api_routes)?;
+        if let Some(service) = &self.service {
+            if matches!(self.kind, Kind::Dashboard | Kind::NotificationRenderer) {
+                bail!("a UI module runs no helper program")
+            }
+            service.validate()?;
+        }
         if self.kind != Kind::Dashboard
             && !(self.pages.is_empty() && self.blocks.is_empty() && self.api_routes.is_empty())
         {
@@ -356,6 +366,7 @@ pub fn catalogue() -> BTreeMap<String, Manifest> {
                 pages: Vec::new(),
                 blocks: Vec::new(),
                 api_routes: Vec::new(),
+                service: None,
             };
             (id.to_owned(), manifest)
         };
@@ -493,6 +504,12 @@ pub enum Action {
     SuggestLlama {},
     /// The APIs the enabled modules offer (docs/MODULE-APIS.md).
     Apis {},
+    /// The helper programs of enabled modules: running or not, restarts,
+    /// last exit and log (docs/MODULE-SERVICES.md).
+    Services {},
+    /// Give a module's helper its settings: a JSON object file, such as the
+    /// keys it accepts. The helper is restarted with them. Only on this PC.
+    ServiceSettings { id: String, file: PathBuf },
     /// Add a module index file. Nothing is downloaded.
     AddIndex { file: PathBuf },
     /// Stop using a module index file.
@@ -845,6 +862,28 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
             let mut report = suggest_llama_build(gpus.as_ref());
             report["in_use"] = serde_json::json!(installed_llama_server(config).map(|s| s.module));
             return Ok(report);
+        }
+        Action::Services {} => return Ok(crate::module_services::report(config)),
+        Action::ServiceSettings { id, file } => {
+            if origin != Origin::Local {
+                bail!("a module helper's settings are given only at this PC")
+            }
+            ensure!(
+                manifests.get(id).is_some_and(|m| m.service.is_some()),
+                "{id} has no helper program"
+            );
+            let bytes = std::fs::read(file)?;
+            ensure!(
+                bytes.len() <= crate::module_services::MAX_SETTINGS_BYTES,
+                "service settings are at most {} bytes",
+                crate::module_services::MAX_SETTINGS_BYTES
+            );
+            let settings: serde_json::Value = serde_json::from_slice(&bytes)?;
+            crate::module_services::set_settings(config, id, &settings)?;
+            return Ok(
+                serde_json::json!({"schema_version":1,"module_id":id,"changed":true,
+                "note":"The helper restarts with these settings within a few seconds."}),
+            );
         }
         Action::Apis {} => {
             let enabled = state

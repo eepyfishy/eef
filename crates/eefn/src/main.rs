@@ -4597,6 +4597,8 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
         None
     };
     startup_phase("api_started");
+    // Helper programs of enabled modules run while eefn runs.
+    let _module_services = tokio::spawn(eefn::module_services::run(args.config.clone()));
     if dashboard_task.is_some()
         && let Some(path) = eefn::local_commands::node_advertisement_path()
         && let Err(error) = eefn::local_commands::advertise_node(&path, &args.config)
@@ -5286,7 +5288,8 @@ async fn run_node(
             .with_grants(&eefn::grants::journal_path(&args.config), file.grants)
             .with_status(dashboard.live.clone())
             .with_registration_runtime(&runtime_id)?
-            .with_submissions(dashboard.submissions.clone()),
+            .with_submissions(dashboard.submissions.clone())
+            .with_module_endpoints(&args.config),
         )
     };
     let client = match (client, peer_runtime) {

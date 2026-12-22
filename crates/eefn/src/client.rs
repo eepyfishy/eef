@@ -184,6 +184,9 @@ pub struct NodeClient {
     engine: Arc<NodeEngine>,
     http: reqwest::Client,
     status: Arc<std::sync::Mutex<Value>>,
+    /// Where enabled modules' helpers offer extra endpoints
+    /// (crate::module_services), tried after the configured ones.
+    module_endpoints: Option<std::path::PathBuf>,
     submissions: Arc<crate::submission::SubmissionMailbox>,
 }
 
@@ -250,7 +253,32 @@ impl NodeClient {
             http: reqwest::Client::new(),
             status: Arc::new(std::sync::Mutex::new(json!({}))),
             submissions: Arc::new(crate::submission::SubmissionMailbox::default()),
+            module_endpoints: None,
         })
+    }
+
+    /// Also try endpoints that enabled modules' helpers offer, after the
+    /// configured ones.
+    pub fn with_module_endpoints(mut self, config: &std::path::Path) -> Self {
+        self.module_endpoints = Some(config.to_owned());
+        self
+    }
+
+    fn endpoints(&self) -> Vec<CoordinatorEndpoint> {
+        let mut endpoints = self.config.endpoints.clone();
+        if let Some(config) = &self.module_endpoints {
+            for (module, address) in crate::module_services::module_endpoints(config) {
+                let address = address.to_string();
+                if endpoints.iter().all(|e| e.address != address) {
+                    info!(%module, %address, "trying a module's coordinator endpoint");
+                    endpoints.push(CoordinatorEndpoint::new(
+                        address,
+                        crate::module_services::ENDPOINT_PRIORITY,
+                    ));
+                }
+            }
+        }
+        endpoints
     }
 
     pub fn with_status(mut self, status: Arc<std::sync::Mutex<Value>>) -> Self {
@@ -408,7 +436,7 @@ impl NodeClient {
 
     pub async fn connect_once(&self) -> Result<()> {
         let mut last = None;
-        for endpoint in &self.config.endpoints {
+        for endpoint in &self.endpoints() {
             self.connection_status("checking", &endpoint.address, None, 0.0);
             // Keep the session's large protocol state out of caller/main-thread
             // future frames as optional control handlers grow.
