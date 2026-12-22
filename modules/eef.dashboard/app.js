@@ -221,7 +221,7 @@ function parseRoute(hash) {
   let id = '';
   try { id = decodeURIComponent(ids.join('/')); } catch { /* not a link of ours */ }
   return {page: PAGE_IDS.includes(page) || page.startsWith('x/') ? page : PAGE_IDS[0],
-    panel: ['node', 'job', 'module', 'add'].includes(kind) && id ? {kind, id} : null};
+    panel: ['node', 'job', 'module', 'add', 'talk'].includes(kind) && id ? {kind, id} : null};
 }
 function routeHash(page, panel) {
   return `#${page}${panel ? `/${panel.kind}/${encodeURIComponent(panel.id)}` : ''}`;
@@ -532,24 +532,26 @@ function pcSections(by, devices, groups, ratings) {
   }
   return [{id: 'all', flat: true, list: devices}];
 }
-// Chat as conversations: everyone, and one with each PC. `self` holds the
-// ids that are this side (the coordinator and the PC it runs on). Direct
-// messages between two other PCs are theirs, so they are not shown here.
-function conversations(messages, self, people, read = {}) {
-  const talks = new Map([['', {id: '', name: 'Everyone', list: [], unread: 0}]]);
-  for (const p of people ?? []) if (!self.includes(p.id)) talks.set(p.id, {...p, list: [], unread: 0});
-  for (const m of messages ?? []) {
-    const mine = self.includes(m.from_node);
-    if (m.to && !mine && !self.includes(m.to)) continue;
-    const id = m.to ? (mine ? m.to : m.from_node) : '';
-    if (self.includes(id)) continue;
-    if (!talks.has(id)) talks.set(id, {id, name: mine ? id : m.from_name || id, list: [], unread: 0});
-    const talk = talks.get(id);
-    talk.list.push({...m, mine});
-    if (!mine && m.at_ms > (read[id] ?? 0)) talk.unread += 1;
+// Chat's conversations in the order they are listed: everyone, the rooms, then
+// one per PC, the latest first. A PC nobody wrote with yet has one too.
+function chatList(chat) {
+  const list = [...(chat?.conversations ?? [])], late = c => c.last?.at_ms ?? 0, order = {everyone: 0, room: 1, pc: 2};
+  if (!list.some(c => c.kind === 'everyone')) list.push({id: 'everyone', kind: 'everyone', name: 'Everyone', unread: 0});
+  for (const p of chat?.people ?? []) {
+    if (p.node_id === chat.node_id || p.chat === 'off' && !p.online || list.some(c => c.id === `pc:${p.node_id}`)) continue;
+    list.push({id: `pc:${p.node_id}`, kind: 'pc', name: p.name, unread: 0});
   }
-  const [all, ...direct] = talks.values();
-  return [all, ...direct.sort((a, b) => (b.list.at(-1)?.at_ms ?? 0) - (a.list.at(-1)?.at_ms ?? 0) || a.name.localeCompare(b.name))];
+  const named = c => c.kind === 'everyone' ? 'Everyone' : (chat?.people ?? []).find(p => c.id === `pc:${p.node_id}`)?.name ?? c.name ?? c.id;
+  return list.map(c => ({...c, name: named(c)})).sort((a, b) => order[a.kind] - order[b.kind] || late(b) - late(a) || a.name.localeCompare(b.name));
+}
+const CHAT_WORDS = {off: 'chat is off there', needs_update: 'needs an update to chat', pair_again: 'pair it again to chat', key_changed: 'has a new key'};
+// What became of a message this PC sent.
+function deliveryText(m, name) {
+  if (m.state === 'failed') return 'Not delivered';
+  const seen = m.seen_by ?? [], waiting = m.waiting_for ?? [], skipped = m.skipped ?? [];
+  const text = [seen.length ? `Seen${m.conversation?.startsWith('pc:') ? '' : ` by ${listed(seen.map(name))}`}` : m.state === 'delivered' ? 'Delivered' : '',
+    waiting.length ? `waiting for ${listed(waiting.map(name))}` : '', skipped.length ? `not sent to ${listed(skipped.map(name))}` : ''].filter(Boolean).join(', ') || 'Sending…';
+  return text[0].toUpperCase() + text.slice(1);
 }
 // A preset with one value set, or cleared when `value` is undefined.
 function presetWith(preset, section, key, value) {
@@ -966,7 +968,7 @@ addEventListener('click', event => acted(event, 'do'));
 addEventListener('change', event => acted(event, 'on'));
 
 // ---- the look ------------------------------------------------------------
-const LOOK_KEY = 'eef.look.v1', COLOUR_KEY = 'eef.pc-colours.v1', READ_KEY = 'eef.chat-read.v1';
+const LOOK_KEY = 'eef.look.v1', COLOUR_KEY = 'eef.pc-colours.v1';
 const stored = (key, otherwise) => { try { return JSON.parse(localStorage.getItem(key)) ?? otherwise; } catch { return otherwise; } };
 const store = (key, v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* kept for this visit only */ } };
 let look = readLook(stored(LOOK_KEY, null));
@@ -1117,7 +1119,7 @@ const closePanel = () => { location.hash = routeHash(state.page, null); };
 ACT.open = el => openPanel(el.dataset.kind, el.dataset.id);
 ACT.close = () => { if (lookOpen) { lookOpen = false; render(); } else closePanel(); };
 const panelLink = (kind, id, text) => h('a', {class: 'jump', href: routeHash(state.page, {kind, id})}, text);
-const PANELS = {node: pcPanel, job: jobPanel, module: modulePanel, add: addPanel};
+const PANELS = {node: pcPanel, job: jobPanel, module: modulePanel, add: addPanel, talk: talkPanel};
 function renderPanel() {
   const panel = $('panel');
   const content = lookOpen ? ['Look', lookPanel()] : state.panel ? PANELS[state.panel.kind](state.panel.id) : null;
@@ -1138,7 +1140,7 @@ function findItems() {
     const name = d.name || d.node_id;
     out.push({label: name, hint: 'PC', run: go(routeHash('pcs', {kind: 'node', id: d.node_id}))},
       {label: `Rename ${name}`, hint: `eef nodes rename ${d.node_id} "…"`, run: () => { location.hash = '#pcs'; setTimeout(() => startRename('node', d.node_id, name), 50); }},
-      {label: `Message ${name}`, hint: `eef chat send --to ${d.node_id} "…"`, run: () => { chat.with = d.node_id; location.hash = '#chat'; render(); }});
+      {label: `Message ${name}`, hint: `eef chat send --to ${d.node_id} "…"`, run: () => goTalk(`pc:${d.node_id}`)});
   }
   for (const g of state.graphs.filter(g => !isNotice(g))) out.push({label: g.graph_id, hint: `job, ${words(g.status)}`, run: go(routeHash('jobs', {kind: 'job', id: g.graph_id}))});
   for (const id of new Set((state.status?.models ?? []).map(m => m.model_id))) out.push({label: id, hint: `eef models run ${id} "…"`, run: go('#models')});
@@ -1495,7 +1497,6 @@ ACT.busy = async el => {
   toast(on ? 'eef decides again whether this PC is free.' : 'Its work moves to a free PC. eef keeps work off it until you give it back.');
   refresh();
 };
-ACT.message = el => { chat.with = el.dataset.id; location.hash = '#chat'; render(); };
 ACT.tier = async el => {
   const id = el.dataset.id;
   await post('/api/commands/node-ratings', el.value ? {set: {node_id: id, tier: el.value}} : {clear: {node_id: id}});
@@ -1719,68 +1720,143 @@ function modulePanel(id) {
 }
 
 // ---- Chat --------------------------------------------------------------------------------
-// The same page here and on each PC: everyone, and one conversation per PC.
-const chat = {with: '', drafts: {}, messages: null, error: null, read: stored(READ_KEY, {})};
+// The same page here and on each PC, through the eef node on this PC: only the
+// PCs in a conversation can read it (docs/CHAT.md). That eef node keeps the
+// history, the unread counts and the keys; the page keeps drafts, until it closes.
+const chat = {open: 'everyone', state: null, error: null, lists: {}, drafts: {}, replies: {}, ids: {}, show: false, room: {name: '', members: new Set()}};
+const chatDo = (operation, fields = {}) => post('/api/commands/chat', {operation, ...fields});
 async function readChat() {
-  try { chat.messages = (await get('/api/node-chat?limit=200')).messages ?? []; chat.error = null; } catch (error) { chat.error = error.message; }
+  try {
+    chat.state = await chatDo('state');
+    chat.error = null;
+    state.unread = chatList(chat.state).reduce((n, c) => n + (c.unread ?? 0), 0);
+    if (state.page === 'chat') await readTalk();
+  } catch (error) { chat.error = error.message; }
 }
-// The name a PC has now, else the one it had when it wrote.
-const senderOf = m => (NODE.on ? null : names()[m.from_node]) || m.from_name || m.from_node;
-function chatSide() {
-  if (NODE.on) return {self: [NODE.chat?.node_id], people: [], messages: NODE.chat?.messages, off: NODE.chat && !NODE.chat.enabled};
-  return {self: [state.status?.coordinator?.id, ...devicesNow().filter(isHub).map(d => d.node_id)].filter(Boolean),
-    people: devicesNow().map(d => ({id: d.node_id, name: d.name || d.node_id, connected: d.connected})), messages: chat.messages};
-}
-function talks() {
-  const side = chatSide();
-  const list = conversations(side.messages, side.self, side.people, chat.read);
-  if (state.page === 'chat') {
-    const open = list.find(t => t.id === chat.with), last = open?.list.at(-1)?.at_ms;
-    if (last && last > (chat.read[open.id] ?? 0)) { chat.read[open.id] = last; store(READ_KEY, chat.read); }
-    if (open) open.unread = 0;
+// The open conversation, read again only when its revision moved.
+async function readTalk() {
+  const id = chat.open, talk = chatList(chat.state).find(c => c.id === id), held = chat.lists[id];
+  if (!talk || talk.revision === undefined) return;
+  if (held?.revision !== talk.revision) {
+    const {messages, more} = await chatDo('messages', {conversation: id, limit: Math.max(100, Math.min(500, held?.messages.length ?? 0))});
+    chat.lists[id] = {revision: talk.revision, messages, more};
   }
-  state.unread = list.reduce((n, t) => n + t.unread, 0);
-  return list;
+  const last = chat.lists[id].messages.at(-1);
+  if (talk.unread && last && document.visibilityState === 'visible') { await chatDo('read', {conversation: id, message: last.id}); state.unread -= talk.unread; talk.unread = 0; }
 }
-ACT.talk = el => { chat.with = el.dataset.id; render(); document.querySelector('.chat-form textarea')?.focus(); };
-ACT['new-talk'] = el => { const id = el.value.trim(); if (id) { chat.with = id; el.value = ''; render(); } };
+// Do something in chat, say what went wrong, and show the result at once.
+async function chatAct(operation, fields, done) {
+  try {
+    const reply = await chatDo(operation, fields);
+    if (done) toast(done);
+    return reply;
+  } catch (error) { toast(error.message, 'bad'); return null; } finally { await readChat(); render(); }
+}
+const chatPeople = () => chat.state?.people ?? [];
+const chatPerson = id => chatPeople().find(p => p.node_id === id);
+const chatCan = feature => (chat.state?.features ?? []).includes(feature);
+const chatName = id => id === chat.state?.node_id ? 'You' : chatPerson(id)?.name ?? (NODE.on ? null : names()[id]) ?? id;
+const senderOf = m => chatPerson(m.from_node)?.name ?? m.from_name ?? m.from_node;
+const pcOf = talk => talk?.id.startsWith('pc:') ? talk.id.slice(3) : '';
+const openTalk = () => chatList(chat.state).find(c => c.id === chat.open);
+function goTalk(id) {
+  chat.open = id;
+  location.hash = '#chat';
+  render();
+  document.querySelector('.chat-form textarea')?.focus();
+  readChat().then(() => render());
+}
+ACT.talk = el => goTalk(el.dataset.id);
+ACT.message = el => goTalk(`pc:${el.dataset.id}`);
+ACT.reply = el => { chat.replies[chat.open] = el.dataset.id; render(); document.querySelector('.chat-form textarea')?.focus(); };
+ACT['no-reply'] = () => { delete chat.replies[chat.open]; render(); };
+ACT.like = el => chatAct('like', {message: el.dataset.id, on: el.dataset.on_ !== 'true'});
+ACT.unsay = el => { if (confirm('Delete this message? The other PCs are asked to delete it too. A PC that is offline does so when it is back, and eef cannot undo a copy someone made.')) chatAct('delete', {message: el.dataset.id}); };
+ACT.earlier = async () => {
+  const id = chat.open, held = chat.lists[id];
+  try {
+    const {messages, more} = await chatDo('messages', {conversation: id, before: held.messages[0]?.id, limit: 100});
+    const log = document.querySelector('.chat-log'), fromEnd = log.scrollHeight - log.scrollTop;
+    held.messages = [...messages, ...held.messages];
+    held.more = more;
+    render();
+    log.scrollTop = log.scrollHeight - fromEnd;
+  } catch (error) { toast(error.message, 'bad'); }
+};
+// A picture of the message being answered, shortened.
+const quote = (m, tag = 'q') => h(tag, {class: 'quote'}, h('b', null, m ? chatName(m.from_node) : ''), ' ', !m ? 'an earlier message' : m.deleted ? 'message deleted' : m.text);
+function messageRow(m, fresh, list, isLast) {
+  const mine = m.from_node === chat.state.node_id, likes = m.likes ?? [], liked = likes.includes(chat.state.node_id);
+  if (m.kind === 'room') return h('li', {class: 'day', 'data-key': m.id}, m.text);
+  const said = mine && (isLast || m.state === 'failed') ? deliveryText(m, chatName) : null;
+  return h('li', {class: `msg${mine ? ' me' : ''}${fresh ? ' fresh' : ''}${m.deleted ? ' dim' : ''}`, 'data-key': m.id, vars: mine ? {} : pcVars(m.from_node)},
+    fresh ? h('b', null, mine ? '' : senderOf(m), h('span', null, clock(m.at_ms))) : null,
+    m.reply_to && !m.deleted ? quote(list.find(x => x.id === m.reply_to)) : null,
+    h('p', null, m.deleted ? 'Message deleted' : m.text),
+    m.deleted ? null : h('div', {class: `msg-acts${likes.length ? ' some' : ''}`},
+      chatCan('likes') ? h('button', {type: 'button', 'data-do': 'like', 'data-id': m.id, 'data-on_': String(liked), 'aria-pressed': String(liked), title: likes.length ? `Liked by ${listed(likes.map(chatName))}` : 'Like'}, `♥${likes.length ? ` ${likes.length}` : ''}`) : null,
+      chatCan('replies') ? btn('Reply', 'reply', {'data-id': m.id}, '') : null,
+      mine && chatCan('delete') ? btn('Delete', 'unsay', {'data-id': m.id}, '') : null),
+    said ? h('small', {class: m.state === 'failed' ? 'warn' : 'dim'}, said) : null);
+}
+// Why nothing can be written here right now, or null.
+function chatStop(talk) {
+  if (chat.error) return chat.error;
+  const s = chat.state;
+  if (!s) return 'Reading…';
+  if (s.available === false) return s.reason ?? 'Chat needs an eef node on the coordinator’s PC.';
+  if (!s.enabled) return 'Chat is off on this PC. Turn it on with: eefn modules enable eef.chat';
+  if (s.problem === 'pair_again') return 'This PC still uses the old shared network key, so chat could not be private. Pair it again to use chat.';
+  if (s.problem === 'needs_update') return 'The coordinator needs an update before chat works.';
+  if (talk?.left) return 'You are no longer in this room. What you already received stays here.';
+  return {pair_again: 'That PC still uses the old shared network key. Pair it again to chat with it.', needs_update: 'That PC needs an eef update before it can chat.',
+    key_changed: 'Sending is paused until you accept that PC’s new key.'}[chatPerson(pcOf(talk))?.chat] ?? null;
+}
 const bottom = new WeakSet();
 function chatPage() {
-  const side = chatSide(), list = talks();
-  let open = list.find(t => t.id === chat.with);
-  if (!open) { open = {id: chat.with, name: names()[chat.with] ?? chat.with, list: [], unread: 0}; list.push(open); }
-  const item = t => {
-    const last = t.list.at(-1);
-    return h('button', {type: 'button', class: 'conv', 'data-key': t.id || 'all', 'data-do': 'talk', 'data-id': t.id, 'aria-current': t.id === open.id ? 'true' : null, vars: t.id ? pcVars(t.id) : {}},
-      h('i', {class: t.id ? (t.connected ? 'on' : '') : 'many'}), h('b', null, t.name), t.unread ? h('span', {class: 'n'}, String(t.unread)) : h('span'),
-      h('small', null, last ? `${last.mine ? 'You: ' : t.id ? '' : `${senderOf(last)}: `}${last.text}` : 'No messages yet'));
+  const list = chatList(chat.state), talk = list.find(c => c.id === chat.open) ?? list[0], person = chatPerson(pcOf(talk)), stop = chatStop(talk);
+  const held = chat.lists[talk.id], messages = held?.messages ?? [];
+  const item = c => {
+    const last = c.last, who = chatPerson(pcOf(c));
+    return h('button', {type: 'button', class: 'conv', 'data-key': c.id, 'data-do': 'talk', 'data-id': c.id, 'aria-current': c.id === talk.id ? 'true' : null, vars: who ? pcVars(who.node_id) : {}},
+      h('i', {class: who ? (who.online ? 'on' : '') : 'many'}), h('b', null, c.name), c.unread ? h('span', {class: 'n'}, String(c.unread)) : h('span'),
+      h('small', null, last ? `${last.kind === 'room' ? '' : last.from_node === chat.state.node_id ? 'You: ' : who ? '' : `${senderOf(last)}: `}${last.deleted ? 'message deleted' : last.text}` : who && CHAT_WORDS[who.chat] || 'No messages yet'));
   };
-  const log = h('ol', {class: 'chat-log', 'data-key': `log-${open.id}`});
+  const group = (title, kind, extra) => { const some = list.filter(c => c.kind === kind); return some.length || extra ? [h('div', {class: 'head', 'data-key': `h-${kind}`}, h('h3', null, title), extra), some.map(item)] : null; };
+  const log = h('ol', {class: 'chat-log', 'data-key': `log-${talk.id}`});
+  if (held?.more) log.append(h('li', {class: 'day', 'data-key': 'earlier'}, btn('Show earlier messages', 'earlier', {}, 'mini-btn')));
   let day = null, before = null;
-  for (const m of open.list) {
+  for (const m of messages) {
     const today = new Date(m.at_ms).toDateString();
     if (today !== day) { day = today; before = null; log.append(h('li', {class: 'day', 'data-key': `day-${today}`}, today === new Date().toDateString() ? 'Today' : new Date(m.at_ms).toLocaleDateString([], {weekday: 'long', day: 'numeric', month: 'long'}))); }
-    const fresh = before?.from_node !== m.from_node || m.at_ms - before.at_ms > 300000;
-    log.append(h('li', {class: `msg${m.mine ? ' me' : ''}${fresh ? ' fresh' : ''}`, 'data-key': m.id ?? `${m.at_ms}`, vars: m.mine ? {} : pcVars(m.from_node)},
-      fresh ? h('b', null, m.mine ? '' : senderOf(m), h('span', null, clock(m.at_ms))) : null, h('p', null, m.text)));
+    log.append(messageRow(m, before?.kind === 'room' || before?.from_node !== m.from_node || m.at_ms - before.at_ms > 300000 || Boolean(m.reply_to), messages, m === messages.at(-1)));
     before = m;
   }
-  if (!open.list.length) log.append(h('li', {class: 'day'}, chat.error ?? (side.messages ? 'No messages yet.' : 'Reading…')));
-  const text = h('textarea', {rows: 1, maxlength: 4096, 'data-key': `say-${open.id}`, placeholder: `Message ${open.name}`, 'aria-label': `Message ${open.name}`, value: chat.drafts[open.id] ?? '', disabled: side.off});
-  const device = deviceOf(open.id);
+  if (!messages.length) log.append(h('li', {class: 'day'}, stop ? '' : 'No messages yet.'));
+  const shut = Boolean(stop), hint = `Message ${talk.name}`, answered = messages.find(m => m.id === chat.replies[talk.id]);
   queueMicrotask(() => {
     const shown = document.querySelector('.chat-log');
-    if (shown && !bottom.has(shown)) { shown.scrollTop = shown.scrollHeight; bottom.add(shown); }
+    if (shown && !bottom.has(shown) && messages.length) { shown.scrollTop = shown.scrollHeight; bottom.add(shown); }
   });
-  return h('div', {class: 'page chat'}, h('nav', {class: 'people', 'aria-label': 'Conversations'}, item(list[0]), h('h3', {'data-key': 'direct'}, 'Direct messages'), list.slice(1).map(item),
-      NODE.on ? h('input', {class: 'filter', 'data-key': 'new-talk', 'data-on': 'new-talk', placeholder: 'Write to an eef node id', maxlength: 128, 'aria-label': 'Write to an eef node id'}) : list.length < 2 ? h('p', {class: 'dim small', 'data-key': 'none'}, 'Other PCs show up here once they join.') : null),
-    h('section', {class: 'room'}, h('header', {vars: open.id ? pcVars(open.id) : {}}, h('div', null, h('h2', null, open.name), h('p', {class: 'dim'}, side.off ? 'Chat is off on this PC. Turn it on with: eefn modules enable eef.chat'
-      : !open.id ? 'Everyone in this network with chat turned on' : device ? (device.connected ? 'online' : 'offline, gets it when it is back') : 'direct messages')), device ? btn('Open this PC', 'open', {'data-kind': 'node', 'data-id': open.id}) : null),
-    log, h('form', {class: 'chat-form', 'data-key': 'say'}, text, h('button', {type: 'submit', class: 'btn main', disabled: side.off}, 'Send'))));
+  const about = talk.kind === 'everyone' ? 'Every PC the network’s owner adds can read this' : talk.kind === 'room' ? listed([...(talk.members ?? []).filter(id => id !== chat.state?.node_id).map(chatName), ...(talk.left ? [] : ['you'])])
+    : [person?.online ? 'online' : 'offline, gets it when it is back within 7 days', person?.verified ? 'code compared' : '', CHAT_WORDS[person?.chat]].filter(Boolean).join(', ');
+  return h('div', {class: 'page chat'}, h('nav', {class: 'people', 'aria-label': 'Conversations'}, item(list[0]),
+      group('Rooms', 'room', chatCan('rooms') ? btn('New room', 'open', {'data-kind': 'talk', 'data-id': 'new'}, 'mini-btn') : null), group('Direct messages', 'pc'),
+      list.length < 2 && !stop ? h('p', {class: 'dim small', 'data-key': 'none'}, 'Other PCs show up here once chat is on there.') : null,
+      chat.state?.enabled ? btn('Chat settings', 'open', {'data-kind': 'talk', 'data-id': 'settings', 'data-key': 'chat-settings'}, 'mini-btn') : null),
+    h('section', {class: 'room'}, h('header', {vars: person ? pcVars(person.node_id) : {}}, h('div', null, h('h2', null, talk.name), h('p', {class: 'dim'}, about)),
+        chat.state?.enabled ? btn('Details', 'open', {'data-kind': 'talk', 'data-id': talk.id}) : null),
+      stop ? h('div', {class: 'note-box', 'data-key': 'stop'}, h('p', null, stop), person?.chat === 'key_changed' ? keyChanged(person) : null) : null,
+      log, h('form', {class: 'chat-form', 'data-key': 'say'},
+        chat.replies[talk.id] ? h('div', {class: 'replying', 'data-key': 'replying'}, quote(answered, 'span'), btn('×', 'no-reply', {'aria-label': 'Do not reply to it'}, 'x')) : null,
+        h('textarea', {rows: 1, maxlength: 4096, 'data-key': `say-${talk.id}`, placeholder: hint, 'aria-label': hint, value: chat.drafts[talk.id] ?? '', disabled: shut}),
+        h('button', {type: 'submit', class: 'btn main', disabled: shut}, 'Send'),
+        h('label', {class: 'tick small dim'}, h('input', {type: 'checkbox', 'data-on': 'chat-show', checked: chat.show, disabled: shut}), 'Also show it on their screen'))));
 }
+ACT['chat-show'] = el => { chat.show = el.checked; };
 addEventListener('input', event => {
   if (!event.target.matches?.('.chat-form textarea')) return;
-  chat.drafts[chat.with] = event.target.value;
+  chat.drafts[chat.open] = event.target.value;
   event.target.style.height = 'auto';
   event.target.style.height = `${Math.min(130, event.target.scrollHeight + 2)}px`;
 });
@@ -1790,20 +1866,94 @@ addEventListener('keydown', event => {
 addEventListener('submit', async event => {
   if (!event.target.matches?.('.chat-form')) return;
   event.preventDefault();
-  const field = event.target.querySelector('textarea'), text = field.value, to = chat.with, button = event.target.querySelector('button');
+  const field = event.target.querySelector('textarea'), text = field.value, id = chat.open, button = event.target.querySelector('[type=submit]');
   if (!text.trim() || button.disabled) return;
   button.disabled = true;
+  // The same id until it went through, so trying again cannot send it twice.
+  const held = chat.ids[id]?.text === text ? chat.ids[id] : (chat.ids[id] = {text, client_id: crypto.randomUUID()});
   try {
-    await post(NODE.on ? '/api/v1/chat' : '/api/node-chat', to ? {text, to} : {text});
-    delete chat.drafts[to];
-    field.value = '';
-    field.style.height = '';
-    if (NODE.on) NODE.chat = await local('/api/v1/chat'); else await readChat();
-    bottom.delete(document.querySelector('.chat-log'));
+    await chatDo('send', {conversation: id, text, client_id: held.client_id, ...(chat.replies[id] ? {reply_to: chat.replies[id]} : {}), ...(chat.show ? {show: true} : {})});
+    delete chat.drafts[id]; delete chat.replies[id]; delete chat.ids[id];
+    chat.show = false;
+    if (chat.open === id) { field.value = ''; field.style.height = ''; bottom.delete(document.querySelector('.chat-log')); }
   } catch (error) { toast(error.message, 'bad'); }
   button.disabled = false;
+  await readChat();
   render();
 });
+
+// ---- Chat's side panel: a conversation, a new room, the settings ---------------
+const codeText = code => h('code', {class: 'safety'}, String(code ?? '').replace(/(\d{5})(?=\d)/g, '$1 '));
+const keyChanged = p => [h('p', null, `${p.name} has a new key. That happens when eef is installed again there, but it could also be someone in between. Read this code to the person at ${p.name}; theirs must be the same.`),
+  codeText(p.safety_code), h('div', {class: 'acts'}, btn('The codes match, accept it', 'accept-key', {'data-id': p.node_id, 'data-code': p.safety_code}, 'btn main'))];
+ACT['accept-key'] = el => chatAct('accept_key', {node: el.dataset.id, safety_code: el.dataset.code}, 'Accepted. You can write again.');
+ACT.verify = el => chatAct('verify', {node: el.dataset.id, verified: el.dataset.to === 'true', safety_code: el.dataset.code});
+ACT['clear-talk'] = el => { if (confirm('Clear this conversation on this PC? The others keep theirs.')) chatAct('clear', {conversation: el.dataset.id}, 'Cleared on this PC.'); };
+ACT['leave-room'] = el => { if (confirm('Leave this room? You keep what you already received and get nothing new.')) chatAct('room_leave', {conversation: el.dataset.id}, 'You left the room.'); };
+const personRow = (p, tail) => h('li', {'data-key': p.node_id, vars: pcVars(p.node_id), class: p.online || p.node_id === chat.state.node_id ? '' : 'away'}, ring(),
+  h('div', null, chatName(p.node_id), h('small', null, [p.borrowed ? 'borrowed PC' : '', CHAT_WORDS[p.chat]].filter(Boolean).join(', '))), tail);
+const roomTicks = (members, on, owner = true) => h('ul', {class: 'list'}, chatPeople().filter(p => p.node_id !== chat.state.node_id && (owner || members.has(p.node_id)))
+  .map(p => personRow(p, owner ? h('input', {type: 'checkbox', 'aria-label': p.name, 'data-on': on, 'data-id': p.node_id, checked: members.has(p.node_id), disabled: !members.has(p.node_id) && p.chat !== 'ready'}) : null)));
+function talkPanel(id) {
+  if (!chat.state?.enabled) return ['Chat', h('p', null, chatStop())];
+  if (id === 'new') return ['New room', newRoom()];
+  if (id === 'settings') return ['Chat settings', chatSettings()];
+  const talk = chatList(chat.state).find(c => c.id === id), p = chatPerson(pcOf(talk));
+  if (!talk) return ['Chat', h('p', null, 'This conversation is gone.')];
+  const clear = h('div', {class: 'acts'}, btn('Clear on this PC', 'clear-talk', {'data-id': id}));
+  if (p) return [p.name, [h('p', {class: 'dim'}, 'Only your two PCs can read this.'), h('h3', null, 'Is it really them?'),
+    p.chat === 'key_changed' ? keyChanged(p) : p.safety_code ? [h('p', null, p.verified ? 'You compared this code. eef warns you if it ever changes.' : `Read this code to the person at ${p.name}, by voice or side by side. Theirs must be the same.`), codeText(p.safety_code),
+      h('div', {class: 'acts'}, btn(p.verified ? 'Forget that we compared' : 'The codes match', 'verify', {'data-id': p.node_id, 'data-code': p.safety_code, 'data-to': String(!p.verified)}))]
+      : h('p', {class: 'dim'}, `${CHAT_WORDS[p.chat] ?? 'No key from this PC yet'}.`), clear], pcVars(p.node_id)];
+  if (talk.kind === 'everyone') return ['Everyone', [h('p', null, 'The network’s owner decides which PCs are in it, so it is only as private as the network. A PC that joins later sees nothing from before.'),
+    h('h3', null, 'Who reads this'), h('ul', {class: 'list'}, chatPeople().map(x => personRow(x))), clear]];
+  const mine = talk.owner === chat.state.node_id && !talk.left, members = new Set(talk.members ?? []);
+  return [mine ? h('input', {class: 'title', 'data-on': 'room-name', 'data-id': id, value: talk.name, maxlength: 64, 'aria-label': 'Name of the room'}) : talk.name,
+    [h('p', {class: 'dim'}, `Only the PCs in it can read this. ${mine ? 'You made this room, so only you can change who is in it.' : `${chatName(talk.owner)} decides who is in it.`} Someone you add sees nothing from before.`),
+      h('h3', null, 'In this room'), roomTicks(members, 'room-member', mine), h('div', {class: 'acts'}, talk.left ? null : btn('Leave', 'leave-room', {'data-id': id}), btn('Clear on this PC', 'clear-talk', {'data-id': id}))]];
+}
+ACT['room-name'] = el => { if (el.value.trim()) chatAct('room_set', {conversation: el.dataset.id, name: el.value.trim()}, 'Renamed.'); };
+ACT['room-member'] = el => {
+  const talk = chatList(chat.state).find(c => c.id === state.panel?.id), members = new Set(talk.members);
+  if (el.checked) members.add(el.dataset.id); else members.delete(el.dataset.id);
+  return chatAct('room_set', {conversation: talk.id, members: [...members]});
+};
+function newRoom() {
+  const groups = NODE.on ? [] : groupList(), {name, members} = chat.room;
+  return h('form', {class: 'form room-form'}, h('input', {name: 'name', 'data-on': 'new-room-name', value: name, maxlength: 64, placeholder: 'Name of the room', 'aria-label': 'Name of the room'}),
+    groups.length ? h('select', {'data-on': 'new-room-group', 'aria-label': 'Start from a group'}, options([['', 'Start from a group…'], ...groups.map(g => [g.id, g.name])], '')) : null,
+    roomTicks(members, 'new-room-member'), h('p', {class: 'dim small'}, 'Only these PCs can read the room, not even the coordinator. Changing a group later does not change the room.'),
+    h('button', {type: 'submit', class: 'btn main'}, 'Make the room'));
+}
+ACT['new-room-name'] = el => { chat.room.name = el.value; };
+ACT['new-room-member'] = el => { if (el.checked) chat.room.members.add(el.dataset.id); else chat.room.members.delete(el.dataset.id); };
+ACT['new-room-group'] = el => {
+  const group = groupList().find(g => g.id === el.value);
+  if (!group) return;
+  chat.room.members = new Set((group.members ?? []).filter(id => id !== chat.state.node_id && chatPerson(id)?.chat === 'ready'));
+  for (const box of document.querySelectorAll('.room-form [type=checkbox]')) box.checked = chat.room.members.has(box.dataset.id);
+  chat.room.name ||= group.name;
+  el.form.elements.name.value = chat.room.name;
+};
+addEventListener('submit', async event => {
+  if (!event.target.matches?.('.room-form')) return;
+  event.preventDefault();
+  const name = event.target.elements.name.value.trim(), members = [...chat.room.members];
+  if (!name || !members.length) { toast(name ? 'Tick at least one PC.' : 'Give the room a name.', 'bad'); return; }
+  const before = new Set(chatList(chat.state).map(c => c.id));
+  if (!await chatAct('room_create', {name, members})) return;
+  chat.room = {name: '', members: new Set()};
+  goTalk(chatList(chat.state).find(c => c.kind === 'room' && !before.has(c.id))?.id ?? chat.open);
+});
+function chatSettings() {
+  const s = chat.state.settings ?? {}, tick = (key, label, about) => h('label', {class: 'switch'}, h('input', {type: 'checkbox', 'data-on': 'chat-set', name: key, checked: s[key]}), h('span', null, h('b', null, label), h('small', {class: 'dim'}, about)));
+  return h('div', {class: 'form'}, h('label', {class: 'field'}, h('span', null, 'Show new messages on this screen'), h('select', {name: 'notices', 'data-on': 'chat-set'},
+      options([['all', 'all of them'], ['direct', 'direct messages and rooms'], ['asked', 'only those sent to my screen'], ['none', 'none']], s.notices))),
+    tick('show_text', 'Show the text', 'Off shows only who wrote.'), tick('seen', 'Say when I have read a message', 'In direct messages and rooms. Off also hides it from you.'),
+    h('label', {class: 'field'}, h('span', null, 'Keep messages for this many days'), h('input', {type: 'number', name: 'keep_days', min: 1, max: 3650, value: s.keep_days ?? '', placeholder: 'the newest 5,000', 'data-on': 'chat-set'})),
+    h('p', {class: 'dim small'}, 'These are for this PC only. History is kept encrypted on this PC.'));
+}
+ACT['chat-set'] = el => chatAct('settings', {changes: {[el.name]: el.type === 'checkbox' ? el.checked : el.type === 'number' ? (el.value === '' ? null : Number(el.value)) : el.value}}, 'Saved.');
 
 // ---- Notices --------------------------------------------------------------------------------
 async function sendNotice(nodes, title, body) {
@@ -2096,7 +2246,8 @@ function morph(from, to) {
   if (from === to) return from;
   if (!sameKind(from, to)) { from.replaceWith(to); return to; }
   if (from.nodeType !== 1) { if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue; return from; }
-  if (inUse(from)) { twins.set(to, from); return from; }
+  // A field in use keeps its text, but one that may no longer be used is shut.
+  if (inUse(from)) { if (to.disabled && !from.disabled) from.disabled = true; twins.set(to, from); return from; }
   if (to.hasAttribute('data-replace') || to.classList.contains('ichart')) { from.replaceWith(to); return to; }
   twins.set(to, from);
   syncAttributes(from, to);
@@ -2235,7 +2386,6 @@ async function refresh() {
     remember(state.history, status, Date.now());
     saveHistory();
     state.link = {last_ok_ms: Date.now(), failures: 0, since_ms: null};
-    talks();
     answering('');
   } catch {
     state.link.failures += 1;
@@ -2931,7 +3081,7 @@ async function nodeRefresh() {
     if (NODE.startup === null) NODE.startup = await local('/api/startup').catch(() => ({supported: false}));
     const page = state.page;
     const loads = [];
-    if (page === 'chat') loads.push(local('/api/v1/chat').then(c => { NODE.chat = c; }));
+    if (page === 'chat' || slow) loads.push(readChat());
     if (page === 'requests' || (page === 'pc' && slow)) loads.push(local('/api/v1/settings/remote').then(r => { NODE.remote = r; }));
     if (page === 'jobs' && slow) loads.push(nodeLoadJobs());
     if (page === 'models' && (slow || !NODE.models)) loads.push(local('/api/models').then(m => { NODE.models = m; }));
@@ -2970,7 +3120,7 @@ async function start() {
     const {page, panel} = parseRoute(location.hash);
     const changed = page !== state.page;
     state.page = page;
-    state.panel = NODE.on ? null : panel;
+    state.panel = NODE.on && panel?.kind !== 'talk' ? null : panel;
     if (panel || changed) lookOpen = false;
     render(changed);
     // This PC's pages read what they show when opened, not at the next tick.
