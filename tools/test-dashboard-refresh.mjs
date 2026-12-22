@@ -41,6 +41,7 @@ function status() {
 const groups = {network: {}, groups: [{id: 'games', name: 'Games', members: ['node-b'], preset: {}}], nodes: {}, apply_on_connect: false};
 // One-use invites (docs/INVITES.md); the old PC used one of them.
 let trustC = 'borrowed';
+const signIn = {allow_legacy: true};
 const invites = [{invite_id: 'i-used', label: 'for Sam', state: 'used', used_by: 'node-c', used_ms: T0 - 60e3, expires_ms: T0 + 60e3}];
 const invited = extra => ({schema_version: 1, success: true, runtime_id: 'r', invites, ...extra});
 function inviteReply({schema_version, expected_runtime_id, command}) {
@@ -54,6 +55,7 @@ const inviteCode = btoa(JSON.stringify({schema_version: 3, invite_id: 'i-1', sec
 const api = {
   '/api/status': status,
   '/api/commands/invites': () => invited({}),
+  '/api/commands/credentials': () => ({applied_policy: signIn}),
   '/api/commands/nodes': () => ({schema_version: 1, runtime_id: 'r', nodes: [
     {node_id: 'node-a', trust: 'owner_controlled', busy: true, busy_reasons: ['gpu_in_use'], link: {grade: 'good', rtt_ms: 12, jitter_ms: 2, loss_percent: 0}},
     {node_id: 'node-b', trust: 'owner_controlled', busy: false, link: {grade: 'good', rtt_ms: 1, jitter_ms: 0, loss_percent: 0}}, {node_id: 'node-c', trust: trustC, busy: false}]}),
@@ -353,6 +355,15 @@ try {
   // Adding a PC: a one-use invite, one cancelled, and the PC that joined.
   await run(`location.hash = '#pcs/add/pc'`);
   await shown('for Sam', '#panel');
+  // The older code is there only where the coordinator still accepts it.
+  const oldCode = () => run(`Boolean(document.querySelector('#panel [data-key="old"]'))`);
+  await until(oldCode, 'the older code');
+  signIn.legacy_this_pc_only = true;
+  await run(`location.hash = '#pcs'`);
+  await until(() => run(`!document.querySelector('#panel .invite-form')`), 'the panel to close');
+  await run(`location.hash = '#pcs/add/pc'`);
+  await shown('for Sam', '#panel');
+  await until(async () => !await oldCode(), 'the older code to be gone');
   await fill('.invite-form [name=label]', 'for Kim');
   await fill('.invite-form [name=minutes]', '1440');
   await sleep(2300);

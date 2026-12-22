@@ -1508,6 +1508,9 @@ function pcPanel(id) {
   ], pcVars(id)];
 }
 async function readInvites() {
+  // The older code is refused where the shared key only works on this PC.
+  const applied = (await get('/api/commands/credentials').catch(() => null))?.applied_policy;
+  state.oldCode = applied?.allow_legacy === true && applied.legacy_this_pc_only !== true;
   try { state.invites = await get('/api/commands/invites'); } catch (error) { state.invites = {error: error.message}; }
 }
 const inviteDo = async command => {
@@ -1560,8 +1563,8 @@ function addPanel() {
     used.length ? [h('h3', null, 'Joined'), h('ul', {class: 'list'}, used.map(i => h('li', {'data-key': i.invite_id, vars: pcVars(i.used_by)}, ring(), h('div', null, panelLink('node', i.used_by, names()[i.used_by] ?? i.used_by), h('small', null, [i.label, ago(i.used_ms, Date.now())].filter(Boolean).join(', '))),
       trustOf(i.used_by).trust === 'borrowed' ? btn('It is mine', 'mine', {'data-id': i.used_by}, 'mini-btn') : null)))] : null,
     h('p', {class: 'dim small'}, 'A new PC starts as borrowed: it gets work only when a job names it. In a terminal: eef invites create'),
-    h('details', {'data-key': 'old'}, h('summary', null, 'The other PC still has eef 0.4'), h('p', {class: 'dim small'}, 'It needs the older code, which holds your network’s shared key. Anyone who has the code can join, any number of times. Updating that PC first is safer.'),
-      state.oldInvite ? codeBox(state.oldInvite, 'Older connection code') : btn('Show the older code', 'old-invite'))]];
+    state.oldCode ? h('details', {'data-key': 'old'}, h('summary', null, 'The other PC still has eef 0.4'), h('p', {class: 'dim small'}, 'It needs the older code, which holds your network’s shared key. Anyone who has the code can join, any number of times. Updating that PC first is safer.'),
+      state.oldInvite ? codeBox(state.oldInvite, 'Older connection code') : btn('Show the older code', 'old-invite')) : null]];
 }
 ACT.another = () => { state.invite = null; render(); };
 
