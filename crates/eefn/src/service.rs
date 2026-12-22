@@ -41,6 +41,8 @@ pub struct NodeService {
     pub(crate) model_runtime:
         Arc<std::sync::Mutex<Option<Arc<crate::model_lifecycle::ModelRuntime>>>>,
     config_lock: Arc<std::sync::Mutex<()>>,
+    /// Node chat (crate::chat); idle unless its module is on.
+    pub chat: Arc<crate::chat::Driver>,
     pub(crate) local_enrollment: Arc<tokio::sync::Mutex<()>>,
     pub(crate) installed_selection: Arc<tokio::sync::Mutex<()>>,
     pub(crate) download_receipts: Arc<std::sync::Mutex<crate::download_receipts::Journal>>,
@@ -151,6 +153,7 @@ impl NodeService {
             submissions: Arc::new(crate::submission::SubmissionMailbox::default()),
             preview: Arc::new(crate::request_preview::PreviewRuntime::default()),
             config_lock: Arc::new(std::sync::Mutex::new(())),
+            chat: Default::default(),
             local_enrollment: Arc::new(tokio::sync::Mutex::new(())),
             installed_selection: Arc::new(tokio::sync::Mutex::new(())),
             download_receipts: Arc::new(std::sync::Mutex::new(download_receipts)),
@@ -673,9 +676,6 @@ impl NodeService {
         ) {
             bail!("peer inspection requires the running node's eef connection")
         }
-        if matches!(request.command, crate::network::NetworkCommand::Chat { .. }) {
-            bail!("chat needs the running eef node's connection")
-        }
         let _guard = self.config_lock.lock().expect("config lock");
         let mut config = self.read_config()?;
         if config["node_id"].as_str() != Some(self.node_id.as_str()) {
@@ -944,19 +944,6 @@ impl NodeService {
                 .submissions
                 .request("network.peers", serde_json::to_value(query)?)
                 .await;
-        }
-        if let crate::network::NetworkCommand::Chat { post } = &request.command {
-            if !crate::chat::enabled(&self.config_path) {
-                bail!("chat is off on this PC; the owner can run eefn modules enable eef.chat")
-            }
-            post.validate()?;
-            let message: crate::chat::Message = serde_json::from_value(
-                self.submissions
-                    .request("chat.post", serde_json::to_value(post)?)
-                    .await?,
-            )?;
-            crate::chat::History::open(&self.config_path)?.add(&message)?;
-            return Ok(json!({"schema_version":1,"success":true,"message":message}));
         }
         self.network_command(request)
     }

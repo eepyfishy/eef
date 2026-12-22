@@ -166,6 +166,12 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::local_activity::Command,
     },
+    /// Chat with the people at the other PCs of this network (needs the
+    /// eef.chat module). Only the PCs in a conversation can read it.
+    Chat {
+        #[command(subcommand)]
+        command: eefn::chat::Command,
+    },
     /// Look for eef coordinators on the local network that have discovery
     /// turned on. Finding one grants nothing; pair with its owner's invite.
     Discover {
@@ -576,6 +582,23 @@ async fn execute_busy(
         )
     }
     Ok(value)
+}
+
+/// `eefn chat`: sent to the running eef node, which holds the chat store.
+async fn execute_chat(args: &Args, command: &eefn::chat::Command) -> Result<serde_json::Value> {
+    if eefn::setup::instance_lock(&args.config)?.is_some() {
+        bail!("chat needs the running eef node; start it first")
+    }
+    let file = load_file(&args.config)?;
+    let local = file.dashboard.unwrap_or_default();
+    let address = eefn::local_commands::endpoint(
+        &args.config,
+        &file.node_id,
+        &local.host,
+        local.port,
+        local.enabled,
+    )?;
+    eefn::chat::ask(address, command).await
 }
 
 async fn execute_remote(
@@ -2152,18 +2175,6 @@ async fn execute_restart(args: &Args, wait_seconds: u64) -> Result<serde_json::V
 #[derive(Debug, Subcommand)]
 enum NetworkAction {
     Show,
-    /// Send a chat message to the people at the other PCs (needs eef.chat).
-    Chat {
-        text: String,
-        /// Only to this eef node.
-        #[arg(long)]
-        to: Option<String>,
-    },
-    /// Show this PC's chat history.
-    ChatHistory {
-        #[arg(long, default_value_t = 50)]
-        limit: usize,
-    },
     /// Export a minimal connection report; does not upload anything.
     Diagnose,
     /// Inspect only peers disclosed by eef's owner; does not authorize access.
@@ -3159,6 +3170,9 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     if let Commands::Busy { command } = command {
         return execute_busy(args, command).await;
     }
+    if let Commands::Chat { command } = command {
+        return execute_chat(args, command).await;
+    }
     if let Commands::Discover { wait_ms } = command {
         let found =
             eefn::lan_discovery::discover(Duration::from_millis((*wait_ms).clamp(200, 10_000)))
@@ -3810,24 +3824,8 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     let Commands::Network { command } = command else {
         unreachable!()
     };
-    if let NetworkAction::ChatHistory { limit } = command {
-        let messages = eefn::chat::History::open(&args.config)?.list()?;
-        let skip = messages.len().saturating_sub(*limit);
-        return Ok(serde_json::json!({"schema_version":1,
-            "enabled":eefn::chat::enabled(&args.config),
-            "messages":messages[skip..]}));
-    }
     let command = match command {
         NetworkAction::Show => NetworkCommand::Show,
-        NetworkAction::ChatHistory { .. } => unreachable!(),
-        NetworkAction::Chat { text, to } => {
-            let post = eefn::chat::Post {
-                text: text.clone(),
-                to: to.clone(),
-            };
-            post.validate()?;
-            NetworkCommand::Chat { post }
-        }
         NetworkAction::Diagnose => NetworkCommand::Diagnose,
         NetworkAction::Peers { node, after, limit } => {
             let query = eefn::network::PeerQuery {
@@ -4582,6 +4580,10 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
         initial["node_id"].as_str().unwrap().into(),
     );
     let interactive = args.is_service();
+    if interactive {
+        let service = dashboard.clone();
+        tokio::spawn(async move { service.chat.run(&service).await });
+    }
     startup_phase("api_start");
     let mut dashboard_task = if dashboard_config.enabled && interactive {
         Some(

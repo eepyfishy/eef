@@ -209,7 +209,7 @@ enum Command {
     /// Node chat with the people at the other PCs (docs/CHAT.md).
     Chat {
         #[command(subcommand)]
-        command: ChatCommand,
+        command: eefn::chat::Command,
     },
     /// Manage exact, directional peer-discovery grants as the local eef owner.
     Discovery {
@@ -418,21 +418,6 @@ enum NetworkSoundCommand {
     },
     /// Remove the network sound; each PC uses its own setting again.
     Clear,
-}
-
-#[derive(Debug, Subcommand)]
-enum ChatCommand {
-    /// Send as this coordinator's PC, to everyone or one eef node.
-    Send {
-        text: String,
-        #[arg(long)]
-        to: Option<String>,
-    },
-    /// The newest messages.
-    List {
-        #[arg(long, default_value_t = 50)]
-        limit: usize,
-    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -4483,17 +4468,10 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .send()
                 .await?
         }
-        Command::Chat {
-            command: ChatCommand::Send { text, to },
-        } => {
-            let post = eefn::chat::Post {
-                text: text.clone(),
-                to: to.clone(),
-            };
-            post.validate()?;
+        Command::Chat { command } => {
             client
-                .post(format!("{base}/api/node-chat"))
-                .json(&post)
+                .post(format!("{base}/api/commands/chat"))
+                .json(command)
                 .send()
                 .await?
         }
@@ -4642,15 +4620,6 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 }
                 NetworkSoundCommand::Clear => client.delete(url).send().await?,
             }
-        }
-        Command::Chat {
-            command: ChatCommand::List { limit },
-        } => {
-            client
-                .get(format!("{base}/api/node-chat"))
-                .query(&[("limit", limit.to_string())])
-                .send()
-                .await?
         }
     };
     command_response(response).await
@@ -5395,6 +5364,7 @@ async fn run_application(
         let restart = runtime.restart.clone();
         let shutdown_runtime = runtime.clone();
         let result = axum::serve(listener, eef::api::router_with_ui(runtime.clone(), !args.no_ui && runtime.config.bool("web.ui_enabled", true))
+            .layer(axum::Extension(eefn::local_peer::OwnPort(port)))
             .into_make_service_with_connect_info::<std::net::SocketAddr>())
         .with_graceful_shutdown(async move {
             tokio::select! { _=eefn::console::interruption()=>{}, _=restart.notified()=>{requested.store(true,std::sync::atomic::Ordering::Relaxed);} }

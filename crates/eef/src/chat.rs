@@ -1,139 +1,464 @@
-//! The coordinator's side of node chat (docs/CHAT.md): it stamps each post
-//! with its authenticated sender, keeps a bounded journal, and forwards it
-//! to the eef nodes it is for over their sessions. A PC that is offline
-//! gets what it missed from the journal when it reconnects.
-use anyhow::Result;
-use eefn::chat::{Message, Post};
+//! The coordinator's side of node chat (docs/CHAT.md): it keeps the cards of
+//! the PCs that take part, and passes sealed messages on. It cannot open
+//! them, keeps each only until its recipient has it, and publishes no event.
+use anyhow::{Context, Result, ensure};
+use eefn::chat::keys::{SealedKey, valid_id};
+use eefn::chat::{Card, Delivery, Envelope, MAX_WAIT_MS, SendReply, SyncRequest};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// Messages kept in the coordinator's journal.
-pub const MAX_JOURNAL: usize = 500;
-/// And none older than this.
-pub const MAX_AGE_MS: u64 = 7 * 24 * 3600 * 1000;
+/// Waiting messages of one sender. More are refused; nobody's are pushed out.
+const MAX_PER_SENDER: usize = 200;
+const MAX_BYTES_PER_SENDER: usize = 2 << 20;
+const MAX_BYTES: usize = 16 << 20;
+/// Delivered messages remembered (without their content), to answer a repeat.
+const MAX_DELIVERED: usize = 2000;
+/// One answer to an eef node.
+const MAX_PAGE: usize = 20;
+const MAX_PAGE_BYTES: usize = 1 << 20;
 
-pub struct ChatLog {
+#[derive(Default, Serialize, Deserialize)]
+struct State {
+    cards: BTreeMap<String, Card>,
+    items: Vec<Item>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Item {
+    from: String,
+    id: String,
+    at_ms: u64,
+    /// Gone once every recipient has it.
+    body: Option<String>,
+    /// Who still waits, each with their own sealed key.
+    keys: BTreeMap<String, SealedKey>,
+    refused: Vec<String>,
+}
+
+impl Item {
+    fn bytes(&self) -> usize {
+        self.body
+            .as_ref()
+            .map_or(0, |body| body.len() + 256 * self.keys.len())
+    }
+
+    fn finish(&mut self) {
+        if self.keys.is_empty() {
+            self.body = None;
+        }
+    }
+}
+
+/// What a sync answers, and which eef nodes should be told to ask again.
+#[derive(Default)]
+pub struct Synced {
+    pub messages: Vec<Delivery>,
+    pub more: bool,
+    pub waiting: BTreeMap<String, Vec<String>>,
+    pub wake: BTreeSet<String>,
+}
+
+pub struct Relay {
     path: PathBuf,
-    messages: Mutex<Vec<Message>>,
+    state: Mutex<State>,
 }
 
-impl ChatLog {
-    pub fn open(path: PathBuf) -> Self {
-        let messages = std::fs::read(&path)
+impl Relay {
+    /// `trusted` says which eef nodes still have a credential of their own.
+    pub fn open(path: PathBuf, trusted: impl Fn(&str) -> bool, now_ms: u64) -> Self {
+        // The plain-text journal of 0.5 test builds up to test.7.
+        let old = path.with_file_name("chat.json");
+        if old.exists()
+            && let Err(error) = std::fs::remove_file(&old)
+        {
+            tracing::warn!(%error, "the old plain-text chat journal could not be deleted");
+        }
+        let mut state: State = std::fs::read(&path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<Vec<Message>>(&bytes).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|m| m.validate().is_ok())
-            .collect();
-        Self {
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        state.cards.retain(|node, _| trusted(node));
+        for item in &mut state.items {
+            item.keys.retain(|node, _| trusted(node));
+            item.finish();
+        }
+        state.items.retain(|item| trusted(&item.from));
+        let relay = Self {
             path,
-            messages: Mutex::new(messages),
-        }
-    }
-
-    /// Record a post from `from_node` (named `from_name`) at `now_ms`.
-    pub fn post(
-        &self,
-        from_node: &str,
-        from_name: &str,
-        post: Post,
-        now_ms: u64,
-    ) -> Result<Message> {
-        post.validate()?;
-        let message = Message {
-            schema_version: 1,
-            id: uuid::Uuid::new_v4().to_string(),
-            at_ms: now_ms,
-            from_node: from_node.into(),
-            from_name: from_name.chars().take(128).collect(),
-            to: post.to,
-            text: post.text,
+            state: Mutex::new(state),
         };
-        message.validate()?;
-        let mut messages = self.messages.lock().expect("chat log");
-        messages.push(message.clone());
-        let cutoff = now_ms.saturating_sub(MAX_AGE_MS);
-        messages.retain(|m| m.at_ms >= cutoff);
-        let excess = messages.len().saturating_sub(MAX_JOURNAL);
-        messages.drain(..excess);
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
+        relay.expire(now_ms);
+        relay
+    }
+
+    /// Change the state and save it, or change nothing.
+    fn change<T>(&self, change: impl FnOnce(&mut State) -> Result<(T, bool)>) -> Result<T> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let (value, changed) = change(&mut state)?;
+        if changed {
+            if let Some(parent) = self.path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            eefn::atomic_file::write(&self.path, &serde_json::to_vec(&*state)?)
+                .context("chat messages could not be saved")?;
         }
-        eefn::atomic_file::write(&self.path, &serde_json::to_vec(&*messages)?)?;
-        Ok(message)
+        Ok(value)
     }
 
-    /// The newest `limit` messages, oldest first; with `node`, only those that
-    /// eef node sees (the channel and its own direct messages).
-    pub fn list(&self, node: Option<&str>, limit: usize) -> Vec<Message> {
-        let messages = self.messages.lock().expect("chat log");
-        let seen: Vec<&Message> = messages
-            .iter()
-            .filter(|m| node.is_none_or(|n| visible_to(m, n)))
-            .collect();
-        let skip = seen.len().saturating_sub(limit);
-        seen.into_iter().skip(skip).cloned().collect()
+    /// Drop what waited too long. Runs on a timer.
+    pub fn expire(&self, now_ms: u64) {
+        let result = self.change(|state| {
+            let before = state.items.len();
+            state
+                .items
+                .retain(|item| item.at_ms + MAX_WAIT_MS >= now_ms);
+            let mut extra = state
+                .items
+                .iter()
+                .filter(|item| item.body.is_none())
+                .count()
+                .saturating_sub(MAX_DELIVERED);
+            state.items.retain(|item| {
+                let drop = extra > 0 && item.body.is_none();
+                extra -= usize::from(drop);
+                !drop
+            });
+            Ok(((), state.items.len() != before))
+        });
+        if let Err(error) = result {
+            tracing::warn!(%error, "old chat messages not removed");
+        }
     }
-}
 
-/// The network channel reaches everyone; a direct message only its two ends.
-pub fn visible_to(message: &Message, node: &str) -> bool {
-    message.to.as_deref().is_none_or(|to| to == node) || message.from_node == node
-}
+    pub fn cards(&self) -> BTreeMap<String, Card> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .cards
+            .clone()
+    }
 
-/// Whether to deliver to `node`: everyone who sees it except the sender.
-pub fn deliver_to(message: &Message, node: &str) -> bool {
-    node != message.from_node && visible_to(message, node)
+    /// `node` publishes or withdraws its card, confirms what it stored, and
+    /// gets what waits for it.
+    pub fn sync(&self, node: &str, network: &str, request: SyncRequest) -> Result<Synced> {
+        if let Some(card) = &request.card {
+            card.validate()?;
+            ensure!(
+                card.node_id == node && card.network == network,
+                "that chat card is not this eef node's"
+            );
+        }
+        self.change(|state| {
+            let mut synced = Synced::default();
+            let mut changed = false;
+            let known = state.cards.get(node);
+            if known != request.card.as_ref() {
+                changed = true;
+                synced.wake.extend(state.cards.keys().cloned());
+                match request.card {
+                    Some(card) => {
+                        state.cards.insert(node.into(), card);
+                    }
+                    None => {
+                        state.cards.remove(node);
+                    }
+                }
+            }
+            let received: BTreeSet<_> = request.received.into_iter().collect();
+            let takes_part = state.cards.contains_key(node);
+            for item in &mut state.items {
+                let got = received
+                    .iter()
+                    .any(|r| r.id == item.id && r.from == item.from);
+                if (got || !takes_part) && item.keys.remove(node).is_some() {
+                    changed = true;
+                    item.finish();
+                    synced.wake.insert(item.from.clone());
+                }
+            }
+            let mut bytes = 0;
+            for item in &state.items {
+                let (Some(body), Some(key)) = (&item.body, item.keys.get(node)) else {
+                    continue;
+                };
+                if synced.messages.len() >= MAX_PAGE || bytes > MAX_PAGE_BYTES {
+                    synced.more = true;
+                    break;
+                }
+                bytes += body.len();
+                synced.messages.push(Delivery {
+                    schema_version: 2,
+                    id: item.id.clone(),
+                    from_node: item.from.clone(),
+                    at_ms: item.at_ms,
+                    body: body.clone(),
+                    key: key.clone(),
+                });
+            }
+            for id in request.ask.iter().take(500) {
+                let item = state.items.iter().find(|i| i.from == node && i.id == *id);
+                if let Some(item) = item {
+                    let waiting = item.keys.keys().cloned().collect();
+                    synced.waiting.insert(id.clone(), waiting);
+                }
+            }
+            synced.wake.remove(node);
+            Ok((synced, changed))
+        })
+    }
+
+    /// Take a sealed message from `from`. The same id again changes nothing.
+    /// Returns whom to wake.
+    pub fn send(
+        &self,
+        from: &str,
+        envelope: Envelope,
+        now_ms: u64,
+    ) -> Result<(SendReply, Vec<String>)> {
+        envelope.validate()?;
+        self.change(|state| {
+            ensure!(
+                state.cards.contains_key(from),
+                "this eef node has not joined chat"
+            );
+            if let Some(item) = state
+                .items
+                .iter()
+                .find(|item| item.from == from && item.id == envelope.id)
+            {
+                let reply = SendReply {
+                    at_ms: item.at_ms,
+                    refused: item.refused.clone(),
+                };
+                return Ok(((reply, vec![]), false));
+            }
+            let (keys, refused): (Vec<_>, Vec<_>) = envelope
+                .keys
+                .into_iter()
+                .partition(|key| key.to != from && state.cards.contains_key(&key.to));
+            let refused: Vec<String> = refused.into_iter().map(|key| key.to).collect();
+            let mut item = Item {
+                from: from.into(),
+                id: envelope.id,
+                at_ms: now_ms,
+                body: Some(envelope.body),
+                keys: keys.into_iter().map(|key| (key.to.clone(), key)).collect(),
+                refused: refused.clone(),
+            };
+            item.finish();
+            let mine: Vec<usize> = state
+                .items
+                .iter()
+                .filter(|other| other.from == from && other.body.is_some())
+                .map(Item::bytes)
+                .collect();
+            let all: usize = state.items.iter().map(Item::bytes).sum();
+            // The sender keeps it and tries again after "too many".
+            ensure!(
+                mine.len() < MAX_PER_SENDER
+                    && mine.iter().sum::<usize>() + item.bytes() <= MAX_BYTES_PER_SENDER
+                    && all + item.bytes() <= MAX_BYTES,
+                "too many chat messages are waiting for PCs that are offline"
+            );
+            let wake = item.keys.keys().cloned().collect();
+            state.items.push(item);
+            Ok((
+                (
+                    SendReply {
+                        at_ms: now_ms,
+                        refused,
+                    },
+                    wake,
+                ),
+                true,
+            ))
+        })
+    }
+
+    /// The sender deleted a message: it goes to nobody else.
+    pub fn drop_message(&self, from: &str, id: &str) -> Result<()> {
+        ensure!(valid_id(id), "not a chat message id");
+        self.change(|state| {
+            let mut changed = false;
+            for item in &mut state.items {
+                if item.from == from && item.id == id && !item.keys.is_empty() {
+                    item.keys.clear();
+                    item.finish();
+                    changed = true;
+                }
+            }
+            Ok(((), changed))
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eefn::chat::keys::{Keyring, message_id, seal};
+    use eefn::chat::{Action, Payload, Received, Where};
 
-    fn post(text: &str, to: Option<&str>) -> Post {
-        Post {
-            text: text.into(),
-            to: to.map(str::to_owned),
-        }
+    const NET: &str = "net";
+
+    fn join(relay: &Relay, ring: &Keyring, node: &str) -> Synced {
+        let request = SyncRequest {
+            card: Some(ring.card(node, NET).unwrap()),
+            ..Default::default()
+        };
+        relay.sync(node, NET, request).unwrap()
+    }
+
+    fn message(ring: &Keyring, from: &str, to: &[(&Keyring, &str)]) -> Envelope {
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let payload = Payload {
+            v: 2,
+            from: from.into(),
+            nonce: nonce.clone(),
+            network: NET.into(),
+            recipients: to.iter().map(|(_, node)| (*node).into()).collect(),
+            sent_ms: 1,
+            sign_key: ring.sign_key().unwrap(),
+            conversation: Where::Everyone {},
+            action: Action::Text {
+                text: "for their eyes".into(),
+                reply_to: None,
+                show: false,
+            },
+        };
+        let cards: Vec<Card> = to
+            .iter()
+            .map(|(ring, node)| ring.card(node, NET).unwrap())
+            .collect();
+        seal(ring, &message_id(from, &nonce), &payload, &cards).unwrap()
     }
 
     #[test]
-    fn posts_are_stamped_kept_and_survive_a_restart() {
+    fn keeps_sealed_messages_only_until_each_recipient_has_them() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("data/chat.json");
-        let log = ChatLog::open(path.clone());
-        let a = log
-            .post("gigabyte", "Gigabyte", post("hi all", None), 10)
-            .unwrap();
-        let b = log
-            .post("ideapad", "IdeaPad", post("psst", Some("gigabyte")), 11)
-            .unwrap();
-        assert_eq!(a.from_node, "gigabyte");
-        assert!(log.post("x", "X", post("", None), 12).is_err());
-        let reopened = ChatLog::open(path);
-        assert_eq!(reopened.list(None, 10), vec![a.clone(), b.clone()]);
-        assert_eq!(
-            reopened.list(Some("third"), 10),
-            vec![a.clone()],
-            "no one else's DMs"
+        std::fs::write(dir.path().join("chat.json"), "[\"old plain text\"]").unwrap();
+        let path = dir.path().join("chat-relay.json");
+        let relay = Relay::open(path.clone(), |_| true, 1);
+        assert!(!dir.path().join("chat.json").exists());
+        let (a, b, c) = (
+            Keyring::generate(1).unwrap(),
+            Keyring::generate(1).unwrap(),
+            Keyring::generate(1).unwrap(),
         );
-        assert_eq!(reopened.list(None, 1), vec![b.clone()]);
-        assert!(deliver_to(&a, "ideapad") && !deliver_to(&a, "gigabyte"));
-        assert!(deliver_to(&b, "gigabyte") && !deliver_to(&b, "third"));
+        let sealed = message(&a, "a", &[(&b, "b"), (&c, "c")]);
+        assert!(
+            relay.send("a", sealed.clone(), 1).is_err(),
+            "a has not joined"
+        );
+        join(&relay, &a, "a");
+        assert!(join(&relay, &b, "b").wake.contains("a"));
+        let (reply, wake) = relay.send("a", sealed.clone(), 5).unwrap();
+        assert_eq!((reply.refused, wake), (vec!["c".into()], vec!["b".into()]));
+        assert_eq!(
+            relay.send("a", sealed.clone(), 9).unwrap().0.at_ms,
+            5,
+            "once"
+        );
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("eyes"));
+
+        // It survives a restart, and is b's alone.
+        let relay = Relay::open(path.clone(), |_| true, 6);
+        assert!(join(&relay, &a, "a").messages.is_empty());
+        let waiting = join(&relay, &b, "b").messages;
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(
+            (waiting[0].from_node.as_str(), waiting[0].key.to.as_str()),
+            ("a", "b")
+        );
+        let request = SyncRequest {
+            card: Some(b.card("b", NET).unwrap()),
+            received: vec![Received {
+                from: "a".into(),
+                id: sealed.id.clone(),
+            }],
+            ask: vec![],
+        };
+        let synced = relay.sync("b", NET, request).unwrap();
+        assert!(synced.messages.is_empty() && synced.wake.contains("a"));
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains(&sealed.body)
+        );
+        let request = SyncRequest {
+            card: Some(a.card("a", NET).unwrap()),
+            received: vec![],
+            ask: vec![sealed.id.clone()],
+        };
+        let answer = relay.sync("a", NET, request).unwrap();
+        assert_eq!(
+            answer.waiting[&sealed.id],
+            Vec::<String>::new(),
+            "delivered"
+        );
     }
 
     #[test]
-    fn the_journal_is_bounded_by_count_and_age() {
+    fn leaving_removal_age_and_delete_all_drop_what_waits() {
         let dir = tempfile::tempdir().unwrap();
-        let log = ChatLog::open(dir.path().join("chat.json"));
-        log.post("a", "A", post("old", None), 1).unwrap();
-        for n in 0..MAX_JOURNAL {
-            log.post("a", "A", post("new", None), MAX_AGE_MS + 10 + n as u64)
-                .unwrap();
+        let path = dir.path().join("chat-relay.json");
+        let relay = Relay::open(path.clone(), |_| true, 1);
+        let (a, b) = (Keyring::generate(1).unwrap(), Keyring::generate(1).unwrap());
+        join(&relay, &a, "a");
+        join(&relay, &b, "b");
+        let send = |relay: &Relay| {
+            let sealed = message(&a, "a", &[(&b, "b")]);
+            relay.send("a", sealed.clone(), 5).unwrap();
+            sealed
+        };
+        send(&relay);
+        relay.sync("b", NET, SyncRequest::default()).unwrap();
+        assert!(
+            join(&relay, &b, "b").messages.is_empty(),
+            "chat was turned off"
+        );
+        let sealed = send(&relay);
+        relay.drop_message("b", &sealed.id).unwrap();
+        assert_eq!(join(&relay, &b, "b").messages.len(), 1, "not b's to delete");
+        relay.drop_message("a", &sealed.id).unwrap();
+        assert!(join(&relay, &b, "b").messages.is_empty());
+        send(&relay);
+        relay.expire(5 + MAX_WAIT_MS + 1);
+        assert!(join(&relay, &b, "b").messages.is_empty());
+        send(&relay);
+        let relay = Relay::open(path, |node| node != "b", 6);
+        assert!(!relay.cards().contains_key("b"), "revoked");
+        assert!(join(&relay, &b, "b").messages.is_empty());
+        let stolen = SyncRequest {
+            card: Some(b.card("b", NET).unwrap()),
+            ..Default::default()
+        };
+        assert!(relay.sync("a", NET, stolen).is_err(), "another PC's card");
+    }
+
+    #[test]
+    fn a_flooder_is_refused_and_nobody_elses_messages_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let relay = Relay::open(dir.path().join("chat-relay.json"), |_| true, 1);
+        let rings: Vec<Keyring> = (0..3).map(|_| Keyring::generate(1).unwrap()).collect();
+        for (ring, node) in rings.iter().zip(["a", "b", "c"]) {
+            join(&relay, ring, node);
         }
-        let kept = log.list(None, usize::MAX);
-        assert_eq!(kept.len(), MAX_JOURNAL);
-        assert!(kept.iter().all(|m| m.text == "new"));
+        let quiet = message(&rings[2], "c", &[(&rings[1], "b")]);
+        relay.send("c", quiet.clone(), 2).unwrap();
+        let mut refused = None;
+        for _ in 0..=MAX_PER_SENDER {
+            let sealed = message(&rings[0], "a", &[(&rings[1], "b")]);
+            refused = relay.send("a", sealed, 3).err();
+        }
+        assert!(refused.unwrap().to_string().contains("too many"));
+        assert_eq!(join(&relay, &rings[1], "b").messages[0].id, quiet.id);
+        let more = message(&rings[2], "c", &[(&rings[1], "b")]);
+        relay.send("c", more, 4).unwrap();
     }
 }

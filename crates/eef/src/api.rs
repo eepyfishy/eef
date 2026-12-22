@@ -6,7 +6,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::trace::TraceLayer;
@@ -397,10 +397,8 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
                 )),
         )
         .route(
-            "/api/node-chat",
-            get(node_chat_list)
-                .post(node_chat_send)
-                .layer(axum::extract::DefaultBodyLimit::max(8192)),
+            "/api/commands/chat",
+            post(chat_command).layer(axum::extract::DefaultBodyLimit::max(32 * 1024)),
         )
         .route("/api/capabilities", get(capabilities))
         .route("/api/assistant/status", get(assistant_status))
@@ -1804,13 +1802,6 @@ async fn device_manage(
     Ok(Json(response.get("data").cloned().unwrap_or(response)))
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChatQuery {
-    limit: Option<usize>,
-    node: Option<String>,
-}
-
 /// Backup coordinator: this coordinator's epoch and the highest eef nodes
 /// reported (docs/BACKUP-COORDINATOR.md).
 async fn coordinator_epoch(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
@@ -2027,27 +2018,29 @@ async fn network_sound_clear(State(runtime): State<Arc<Runtime>>) -> ApiResult<V
     Ok(Json(runtime.set_network_sound(None).await?))
 }
 
-/// Node chat: the coordinator's journal, newest last (docs/CHAT.md).
-async fn node_chat_list(
-    State(runtime): State<Arc<Runtime>>,
-    Query(query): Query<ChatQuery>,
-) -> Json<Value> {
-    let limit = query.limit.unwrap_or(100).min(crate::chat::MAX_JOURNAL);
-    Json(
-        json!({"schema_version":1,"coordinator":runtime.coordinator_id,
-        "messages":runtime.chat.list(query.node.as_deref(), limit)}),
-    )
-}
-
-/// Post to node chat as the person at the coordinator's PC.
-async fn node_chat_send(
-    State(runtime): State<Arc<Runtime>>,
-    Json(post): Json<eefn::chat::Post>,
-) -> ApiResult<Value> {
-    let message = runtime
-        .chat_post(&runtime.coordinator_id.clone(), post)
-        .await?;
-    Ok(Json(json!({"schema_version":1,"message":message})))
+/// Node chat as the person at this PC: passed to this PC's own eef node,
+/// which holds the keys. The coordinator itself can read nothing.
+async fn chat_command(
+    connection: axum::extract::ConnectInfo<std::net::SocketAddr>,
+    port: Option<Extension<eefn::local_peer::OwnPort>>,
+    Json(command): Json<eefn::chat::Command>,
+) -> std::result::Result<Response, ApiError> {
+    let Some(Extension(port)) = port else {
+        return Err(anyhow::anyhow!("chat could not check which program is asking").into());
+    };
+    eefn::chat::check_caller(connection.0, port.0)?;
+    let Some(address) = eefn::local_commands::advertised_node() else {
+        return Ok(Json(json!({"schema_version":2,"available":false,
+            "reason":"no eef node runs on this PC; chat is between eef nodes"}))
+        .into_response());
+    };
+    let value = eefn::chat::ask(address, &command).await?;
+    let status = if value["code"].is_null() {
+        StatusCode::OK
+    } else {
+        StatusCode::CONFLICT
+    };
+    Ok((status, Json(value)).into_response())
 }
 
 async fn update_status(State(runtime): State<Arc<Runtime>>) -> Json<Value> {
