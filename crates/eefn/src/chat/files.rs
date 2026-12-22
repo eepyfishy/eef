@@ -363,6 +363,10 @@ impl Saving {
         })
     }
 
+    pub fn part(&self) -> &Path {
+        &self.part
+    }
+
     pub fn received(&self) -> u64 {
         (self.next * PIECE as u64).min(self.info.bytes)
     }

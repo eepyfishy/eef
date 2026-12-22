@@ -1,7 +1,10 @@
 //! Carries node chat between this PC's store and the coordinator while the
 //! eef node runs, and answers the owner's chat commands.
 use anyhow::{Context, Result, bail, ensure};
-use futures_util::{StreamExt, stream::FuturesUnordered};
+use futures_util::{
+    StreamExt,
+    stream::{FuturesOrdered, FuturesUnordered},
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
@@ -23,8 +26,11 @@ const CHECK: Duration = Duration::from_secs(5);
 const MAX_NOTICES: usize = 64;
 const HIDDEN: &str = "New message";
 /// Work on files done at once, and requests of others kept waiting.
-const MAX_FILE_JOBS: usize = 8;
+const MAX_FILE_JOBS: usize = 16;
 const MAX_WANTS: usize = 32;
+/// Pieces of one download asked for at once, so that a long way to the sender
+/// does not make it slow.
+const PIECES_TOGETHER: usize = 4;
 /// How long before a file's sender is tried again.
 const TRY_AGAIN: Duration = Duration::from_secs(10);
 
@@ -312,18 +318,44 @@ impl Driver {
             })?
             .map(|sealed| super::keys::text(&sealed));
         let piece = json!(Piece { want, data });
-        for _ in 0..20 {
-            match service.submissions.request(PIECE, piece.clone()).await {
-                // Other messages fill the queue to the coordinator.
+        self.ask_coordinator(service, PIECE, piece).await.map(drop)
+    }
+
+    /// Pieces of files can fill the queue to the coordinator for a moment.
+    async fn ask_coordinator(
+        &self,
+        service: &NodeService,
+        kind: &str,
+        payload: Value,
+    ) -> Result<Value> {
+        let mut tries = 0;
+        loop {
+            let result = service.submissions.request(kind, payload.clone()).await;
+            match &result {
                 Err(error)
-                    if matches!(error.downcast_ref(), Some(SubmissionFailure::NotSent(_))) =>
+                    if tries < 20
+                        && matches!(error.downcast_ref(), Some(SubmissionFailure::NotSent(_))) =>
                 {
+                    tries += 1;
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                result => return result.map(drop),
+                _ => return result,
             }
         }
-        bail!("the connection to the coordinator is busy")
+    }
+
+    async fn fetch(&self, service: &NodeService, want: Want) -> Result<Fetched> {
+        match self.ask_coordinator(service, FETCH, json!(want)).await {
+            Ok(reply) => {
+                serde_json::from_value(reply).context("the coordinator's answer is malformed")
+            }
+            Err(error) => match error.downcast_ref() {
+                Some(SubmissionFailure::Rejected(reason)) => {
+                    bail!("the coordinator refused: {reason}")
+                }
+                _ => Ok(Fetched::Offline),
+            },
+        }
     }
 
     /// Fetch, check and store one file. Ends quietly when it was cancelled.
@@ -342,34 +374,43 @@ impl Driver {
         };
         let info = &download.info;
         let mut saving = Saving::start(&download.folder, info)?;
+        self.with_chat_on(service, |chat| chat.part_started(saving.part()))?;
         let mut told: Option<tokio::time::Instant> = None;
+        // Asked for together, written in order.
+        let mut pieces = FuturesOrdered::new();
+        let (mut asked, mut together) = (0, 1);
         let mut waiting = false;
         while saving.next < info.pieces() {
             // Deleted, cancelled, turned off or too old: checked every time.
             if look()?.is_none() {
                 return Ok(());
             }
-            let want = Want {
-                node: download.from.clone(),
-                file: info.id.clone(),
-                piece: saving.next,
-            };
-            let reply = match service.submissions.request(FETCH, json!(want)).await {
-                Ok(reply) => serde_json::from_value(reply)
-                    .map_err(|_| anyhow::anyhow!("the coordinator's answer is malformed"))?,
-                Err(error) => match error.downcast_ref() {
-                    Some(SubmissionFailure::Rejected(reason)) => {
-                        bail!("the coordinator refused: {reason}")
-                    }
-                    _ => Fetched::Offline,
-                },
+            while pieces.len() < together && asked < info.pieces() {
+                let want = Want {
+                    node: download.from.clone(),
+                    file: info.id.clone(),
+                    piece: asked,
+                };
+                pieces.push_back(self.fetch(service, want));
+                asked += 1;
+            }
+            let Some(reply) = pieces.next().await else {
+                break;
             };
             let was_waiting = waiting;
             waiting = false;
-            match reply {
-                Fetched::Piece { data } => saving.write(&super::keys::bytes(&data)?)?,
+            match reply? {
+                Fetched::Piece { data } => {
+                    saving.write(&super::keys::bytes(&data)?)?;
+                    together = (together + 1).min(PIECES_TOGETHER);
+                }
                 Fetched::Gone => bail!("its sender no longer offers the file"),
-                Fetched::Offline => waiting = true,
+                Fetched::Offline => {
+                    // Perhaps the connection is too slow for several at once.
+                    waiting = true;
+                    pieces = FuturesOrdered::new();
+                    (asked, together) = (saving.next, 1);
+                }
             }
             if waiting != was_waiting
                 || told.is_none_or(|told| told.elapsed() >= Duration::from_secs(1))

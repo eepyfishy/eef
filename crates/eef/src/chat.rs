@@ -21,7 +21,7 @@ const MAX_FINISHED_PER_SENDER: usize = 200;
 const MAX_PAGE: usize = 20;
 const MAX_PAGE_BYTES: usize = 1 << 20;
 /// Pieces of files asked for and not yet given: by one eef node, and by all.
-const MAX_WANTS_PER_NODE: usize = 4;
+const MAX_WANTS_PER_NODE: usize = 12;
 const MAX_WANTS: usize = 48;
 /// How long a file's sender has to answer.
 pub const GIVE_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
@@ -391,11 +391,13 @@ impl Relay {
         let mut wants = self.wants();
         wants.retain(|_, answer| !answer.is_closed());
         let mine = wants.keys().filter(|(asks, _)| asks == node).count();
-        if mine >= MAX_WANTS_PER_NODE || wants.len() >= MAX_WANTS {
+        let asking = (node.to_owned(), want);
+        // Asking for the same piece again takes no more room.
+        if !wants.contains_key(&asking) && (mine >= MAX_WANTS_PER_NODE || wants.len() >= MAX_WANTS)
+        {
             return Ok(None);
         }
         let (give, answer) = tokio::sync::oneshot::channel();
-        let asking = (node.to_owned(), want);
         wants.insert(asking.clone(), give);
         drop(wants);
         Ok(Some(Fetching {
@@ -682,7 +684,7 @@ mod tests {
         let open: Vec<_> = (0..MAX_WANTS_PER_NODE as u64)
             .map(|n| relay.fetch("b", want("a", n)).unwrap().unwrap())
             .collect();
-        assert!(relay.fetch("b", want("a", 9)).unwrap().is_none());
+        assert!(relay.fetch("b", want("a", 99)).unwrap().is_none());
         assert!(relay.fetch("c", want("a", 9)).unwrap().is_some());
         drop(open);
         assert!(relay.fetch("b", want("a", 9)).unwrap().is_some());

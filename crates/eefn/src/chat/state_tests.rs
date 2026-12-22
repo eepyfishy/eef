@@ -1011,3 +1011,19 @@ fn files_never_sent_are_dropped_after_an_hour() {
     }
     assert!(a.kept().is_err());
 }
+
+#[test]
+fn a_crash_leaves_no_half_saved_file() {
+    let (home, target) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let config = home.path().join("config.json");
+    let open = || Chat::open(&config, "me", Some(NET.into()), 10).unwrap();
+    let (part, other) = (target.path().join("a.part"), target.path().join("b.part"));
+    let chat = open();
+    for path in [&part, &other] {
+        std::fs::write(path, "half").unwrap();
+    }
+    chat.part_started(&part).unwrap();
+    drop(chat);
+    open();
+    assert!(!part.exists() && other.exists(), "only its own");
+}

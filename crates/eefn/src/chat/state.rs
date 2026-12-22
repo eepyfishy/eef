@@ -434,6 +434,11 @@ impl Chat {
         // Uploads of an earlier run that were never sent.
         let sent = chat.files()?;
         chat.kept.sweep(|id| sent.contains_key(id));
+        // Downloads that a crash or a power cut ended.
+        for part in chat.load::<Vec<std::path::PathBuf>>("parts")? {
+            let _ = std::fs::remove_file(part);
+        }
+        chat.save("parts", &Vec::<std::path::PathBuf>::new())?;
         if chat.store.fact::<Keyring>("keys")?.is_none() {
             chat.store.set_fact("keys", &Keyring::generate(now_ms)?)?;
         }
@@ -2064,6 +2069,14 @@ impl Chat {
                 folder.into()
             },
         })
+    }
+
+    /// Remember an unfinished file, to remove it if eefn ends before it does.
+    pub fn part_started(&self, part: &Path) -> Result<()> {
+        let mut parts: Vec<std::path::PathBuf> = self.load("parts")?;
+        parts.retain(|part| part.exists());
+        parts.push(part.into());
+        self.save("parts", &parts)
     }
 
     /// The download of this message's file that runs now.

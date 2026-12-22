@@ -195,9 +195,9 @@ One file per message, from 1 byte to 100 MB, with or without text.
   for this file alone. The key, name, size and SHA-256 travel inside the
   sealed message. Recipients see that a file is offered; nothing downloads
   until one of them presses Save.
-- **Saving.** The recipient's eef node asks for one piece of 128 KiB after the
-  other. The coordinator passes each request to the sender and the sealed piece
-  back. It holds pieces in memory only, at most 48 requests at once and 4 for
+- **Saving.** The recipient's eef node asks for up to four pieces of 128 KiB
+  at a time. The coordinator passes each request to the sender and the sealed piece
+  back. It holds pieces in memory only, at most 48 requests at once and 12 for
   one PC, gives up on one after 20 seconds, and discards a piece that nobody
   asked that sender for. Every piece is filled up to the same size. While the sender's PC is off the download waits and
   then continues by itself. Restarting the recipient's eef node ends a
