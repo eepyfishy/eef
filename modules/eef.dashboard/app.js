@@ -2396,7 +2396,7 @@ async function refresh() {
 }
 function schedule() {
   clearTimeout(timer);
-  if (document.visibilityState === 'visible') (NODE.on ? nodeRefresh() : refresh()).finally(() => { timer = setTimeout(schedule, REFRESH_MS); });
+  if (document.visibilityState === 'visible') (NODE.on ? nodeRefresh() : refresh()).finally(() => { clearTimeout(timer); timer = setTimeout(schedule, REFRESH_MS); });
 }
 
 // ---- this PC's eef node ------------------------------------------------
@@ -2594,7 +2594,8 @@ function pcPage() {
     await nodeLoadConfig();
   }), button('restart', nodeRestart)]}));
   // Ask the network through this eef node.
-  const form = element('form', 'form chat-form');
+  // Not a .chat-form: what is typed here goes to the coordinator, never to chat.
+  const form = element('form', 'form ask-form');
   const text = element('textarea');
   text.rows = 2;
   text.placeholder = 'ask your network';
@@ -3122,6 +3123,8 @@ async function start() {
     state.panel = NODE.on && panel?.kind !== 'talk' ? null : panel;
     if (panel || changed) lookOpen = false;
     render(changed);
+    // This PC's pages read what they show when opened, not at the next tick.
+    if (NODE.on && changed && NODE.status) { nodeTick = 0; schedule(); }
   };
   addEventListener('hashchange', route);
   addEventListener('keydown', e => {
