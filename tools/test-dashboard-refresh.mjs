@@ -111,10 +111,11 @@ const replies = {
   '/api/commands/chat/file': text => ({file: `upload-${text}`}),
   '/api/commands/invites': inviteReply,
   '/api/commands/nodes': ({command}) => { trustC = command.owned ? 'owner_controlled' : 'borrowed'; return api['/api/commands/nodes'](); },
+  '/api/network/pause': ({paused}) => { nodePaused = paused; return {success: true}; },
   '/api/commands/connection/join': () => ({success: true, report_type: 'node_joined'}),
 };
 // This PC's eef node (eefn on port 51336) serves the same module at /.
-let nodeCalls = 0;
+let nodeCalls = 0, nodePaused = false;
 const nodeConfig = {node_id: 'n1', name: 'Laptop', psk: 'x'.repeat(16), endpoints: [{address: '10.0.0.2:51335', priority: 100}],
   metadata: {area: ['Home'], resources: []}, permissions: {filesystem: {read: true}, full_access: []}, models: {provider: 'auto'}, update: {policy: 'prompt'}};
 let bypass = {enabled: false, since_ms: null, skips: ['Asking before a module uses this PC'], keeps: ['Stop']};
@@ -134,7 +135,7 @@ function moduleReply(body) {
 const nodeApi = {
   '/api/v1/settings/bypass': () => bypass,
   '/api/ui': () => ({role: 'device'}),
-  '/api/status': () => { nodeCalls += 1; return {name: 'Laptop', version: '0.5.0-test', connection: {state: 'connected'},
+  '/api/status': () => { nodeCalls += 1; return {name: 'Laptop', version: '0.5.0-test', connection: {state: nodePaused ? 'paused' : 'connected'},
     hardware: {cpu_name: `CPU ${nodeCalls}`, ram_mb: 8192}, models: [], permissions: {filesystem: {read: true}}}; },
   '/api/config': () => ({config: nodeConfig}),
   '/api/startup': () => ({supported: true, enabled: false}),
@@ -503,6 +504,12 @@ try {
   // Joining a network with an invite.
   await run(`location.hash = '#network'`);
   await until(() => run(`Boolean(document.querySelector('#view textarea[placeholder="invite"]'))`), 'the invite box');
+  // A button that gets another label must also get that label's action.
+  for (const [label, next, paused] of [['stop connection', 'resume', true], ['resume', 'stop connection', false]]) {
+    await run(`[...document.querySelectorAll('#view button')].find(b => b.textContent === '${label}').click()`);
+    await until(() => run(`[...document.querySelectorAll('#view button')].some(b => b.textContent === '${next}')`), `the button to say ${next}`);
+    assert.equal(nodePaused, paused, `${label} does what it says`);
+  }
   await run(`(() => { const t = document.querySelector('#view textarea[placeholder="invite"]'); t.value = ${JSON.stringify(inviteCode)}; [...document.querySelectorAll('#view button')].find(b => b.textContent === 'join').click(); })()`);
   await until(() => posts.some(([path]) => path === '/api/commands/connection/join'), 'the PC to join');
   assert.deepEqual(posts.at(-1)[1], {schema_version: 1, expected_node_id: 'n1', code: inviteCode, replace: false});
