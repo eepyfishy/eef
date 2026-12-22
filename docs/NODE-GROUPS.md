@@ -92,6 +92,8 @@ applies each eef node's resolved preset when it connects.
 - Applying when a preset changes.
 - Choosing a part's eef node by group at run time. (`eef graphs propose
   --alternates-group <id>` already lists a group's PCs as each part's
-  alternates, up to 4, in the proposal the owner approves. The dashboard's Nodes page lists groups,
-  creates them, adds and removes PCs and applies presets.)
+  alternates, up to 4, in the proposal the owner approves. The dashboard's PCs page can
+  group by these: it creates and renames groups, and a PC joins one by being
+  dragged there. Its Settings page edits the preset of the network, a group or
+  one PC.)
 - Capability groups formed by eef.

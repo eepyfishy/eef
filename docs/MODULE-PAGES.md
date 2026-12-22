@@ -52,6 +52,9 @@ A `ui.dashboard` module's `module.json` may list:
    (`x-eef-module-token`).
 2. The page asks the dashboard to make a call (the dashboard's message
    bridge). The dashboard makes it with the token in that header.
+   The page sends `parent.postMessage({id, path}, '*')` with a path under
+   `/api/`, and gets a message back whose data is `{id, status, body}`. Every
+   call is a `GET`. The token itself never reaches the page.
 3. The coordinator lets a call that carries a token through only when:
    - the token is known and has not expired;
    - the module is installed and its `api_routes` list that method and path;

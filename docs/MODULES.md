@@ -73,18 +73,18 @@ restart.
 
 ## The modules page in the dashboard
 
-The default dashboard lists every module like a mod manager: the modules
-bundled with eef (the manifests above) and the dashboard modules installed on
-the coordinator, with which PCs run each one, filters and search. Ticking or
-unticking queues a change for one PC; the review step shows the whole plan
-first (requirements enabled first, dependents disabled with what they need,
-the permissions an enabled module asks for) and the `eefn modules` command
-for each step. Each PC still changes its own modules: the page changes
-nothing itself. Module indexes (MODULE-INDEX.md) list installable modules on
-each eef node with `eefn modules available`; the page does not show them yet,
-so it lists the bundled modules; versions and sizes are not reported by
-eef nodes yet. Other installed dashboard modules add a link to themselves in
-the sidebar under modules.
+The default dashboard shows the modules bundled with eef (the manifests above)
+as a grid: a row per module, a column per PC. Pressing a square queues a
+change; the review step shows the whole plan first (requirements enabled
+first, dependents disabled with what they need, the permissions an enabled
+module asks for). Apply sends it to each PC that allows changes from the
+coordinator, and shows the `eefn modules` command to run at a PC that does
+not. Module indexes (MODULE-INDEX.md) list installable modules on each eef
+node with `eefn modules available`; the page does not show them yet.
+
+Modules that add pages or blocks (MODULE-PAGES.md) are listed below with the
+routes they want and the command that allows them. Their pages join the menu,
+and their blocks can be added to Home under Look.
 
 ## Changing modules from the coordinator
 
