@@ -22,8 +22,8 @@ const MAX_MODULES: usize = 64;
 
 /// The Content-Security-Policy for a module's files.
 pub fn policy(root: &Path, id: &str) -> &'static str {
-    let adds_pages = manifest(&root.join(id))
-        .is_some_and(|m| !m.pages.is_empty() || !m.blocks.is_empty());
+    let adds_pages =
+        manifest(&root.join(id)).is_some_and(|m| !m.pages.is_empty() || !m.blocks.is_empty());
     if adds_pages && active(root).as_deref() != Some(id) {
         PAGE_MODULE_POLICY
     } else {

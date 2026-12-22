@@ -1062,7 +1062,9 @@ async fn ui_module_token(
 ) -> ApiResult<Value> {
     let installed = crate::ui_modules::installed(&runtime.ui_modules);
     let Some(module) = installed.iter().find(|m| m.id == request.module_id) else {
-        return Err(anyhow::anyhow!("no dashboard module {} is installed", request.module_id).into());
+        return Err(
+            anyhow::anyhow!("no dashboard module {} is installed", request.module_id).into(),
+        );
     };
     if module.pages.is_empty() && module.blocks.is_empty() {
         return Err(anyhow::anyhow!("{} adds no pages or blocks", module.id).into());

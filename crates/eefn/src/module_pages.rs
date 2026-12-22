@@ -92,9 +92,12 @@ fn parameter(segment: &str) -> bool {
 
 /// Whether `path` is one of the never-reachable routes or below one.
 pub fn never(path: &str) -> bool {
-    NEVER
-        .iter()
-        .any(|n| path == *n || path.strip_prefix(n).is_some_and(|rest| rest.starts_with('/')))
+    NEVER.iter().any(|n| {
+        path == *n
+            || path
+                .strip_prefix(n)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 /// Whether a request path fits a declared route template.
@@ -117,16 +120,11 @@ impl Route {
         };
         let segments = rest.split('/').collect::<Vec<_>>();
         ensure!(
-            segments.len() <= MAX_SEGMENTS
-                && segments.iter().all(|s| plain(s) || parameter(s)),
+            segments.len() <= MAX_SEGMENTS && segments.iter().all(|s| plain(s) || parameter(s)),
             "module API route {} is not a plain route",
             self.path
         );
-        ensure!(
-            !never(&self.path),
-            "module pages never call {}",
-            self.path
-        );
+        ensure!(!never(&self.path), "module pages never call {}", self.path);
         Ok(())
     }
 }
@@ -150,9 +148,7 @@ fn validate_entry(entry: &Entry) -> Result<()> {
     );
     let segments = entry.path.split('/').collect::<Vec<_>>();
     ensure!(
-        segments.len() <= 16
-            && segments.iter().all(|s| plain(s))
-            && entry.path.ends_with(".html"),
+        segments.len() <= 16 && segments.iter().all(|s| plain(s)) && entry.path.ends_with(".html"),
         "page and block paths are .html files inside the module"
     );
     Ok(())
