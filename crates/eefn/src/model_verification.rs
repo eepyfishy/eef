@@ -157,7 +157,7 @@ impl crate::NodeService {
                     || self.live.lock().unwrap()["runtime_id"]!=definition.node_runtime_id {
                     bail!("Model test node identity/runtime changed")
                 }
-                if remote && config.pointer("/management/allow_remote")!=Some(&json!(true)) {
+                if remote && !self.remote_allowed(config) {
                     bail!("Current local management consent required to prepare remote model-test input")
                 }
                 let backend=match definition.model.backend {

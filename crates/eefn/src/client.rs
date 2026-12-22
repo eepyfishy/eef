@@ -760,6 +760,11 @@ impl NodeClient {
         if let Some(changes) = &mut model_changes {
             changes.mark_changed();
         }
+        // The bypass switch changes what this eef node offers.
+        let mut bypass_changes = self
+            .engine
+            .source_service()
+            .map(|service| service.bypass_changed.subscribe());
         let heartbeat_writer = writer.clone();
         let heartbeat_crypto = self.crypto.clone();
         let heartbeat_id = self.config.node_id.clone();
@@ -949,6 +954,22 @@ impl NodeClient {
                         status["capabilities"]=registration["capabilities"].clone();
                         status["workload_execution"]=advertised_workload.clone();
                         status["workload_vision_execution"]=advertised_vision.clone();
+                    }
+                    _ = async {
+                        if let Some(changes) = &mut bypass_changes { let _ = changes.changed().await; }
+                        else { std::future::pending::<()>().await; }
+                    } => {
+                        let capabilities=self.session_capabilities(&models,peer_advertisement.as_ref());
+                        let registration=source_readiness.decorate(self.registration(&self.config.node_id,
+                            if self.config.name.is_empty(){&self.config.node_id}else{&self.config.name},
+                            crate::VERSION,&capabilities,&specs,&models,receipt_offer.as_ref(),peer_advertisement.as_ref()));
+                        let registration=model_state.decorate(registration,crate::model_state::states(&models,&exact_lifecycles()));
+                        write_session_frame(&self.crypto,&writer,&output_write_failed,&registration)
+                            .await.context("bypass registration refresh failed")?;
+                        advertised_admission=registration.get("model_request_admission").cloned().unwrap_or(Value::Null);
+                        advertised_workload=registration["workload_execution"].clone();
+                        advertised_vision=registration["workload_vision_execution"].clone();
+                        self.status.lock().expect("bypass registration status")["capabilities"]=registration["capabilities"].clone();
                     }
                     _ = state_tick.tick(), if model_state.offered() => {
                         // Exact owned lifecycles (such as unloading) can change

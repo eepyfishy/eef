@@ -291,7 +291,7 @@ impl crate::NodeService {
                 } = &request.command
                 {
                     ensure!(
-                        !remote || config.pointer("/management/allow_remote") == Some(&json!(true)),
+                        !remote || self.remote_allowed(config),
                         "Remote node management is disabled by the node owner"
                     );
                     ensure!(

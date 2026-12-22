@@ -727,6 +727,7 @@ fn install(
     archive: &Path,
     sha256: Option<&str>,
     pins: &Pins,
+    bypass: bool,
 ) -> Result<(String, String)> {
     use sha2::Digest;
     let given = sha256.map(|s| s.trim().to_ascii_lowercase());
@@ -749,7 +750,7 @@ fn install(
         Some(given) if *given != actual => {
             bail!("module archive does not match the given SHA-256; nothing was installed")
         }
-        None if pinned.is_none() => bail!(
+        None if pinned.is_none() && !bypass => bail!(
             "this archive is not one released with this eef node; give its SHA-256 with --sha256 to install it anyway"
         ),
         _ => {}
@@ -777,11 +778,12 @@ fn install(
             }
         }
     }
-    let known = manifests
-        .get(&manifest.id)
-        .with_context(|| format!("this eef node does not know module {}", manifest.id))?;
-    if known.kind != manifest.kind {
-        bail!("module {} is not a {:?} module", manifest.id, known.kind)
+    match manifests.get(&manifest.id) {
+        Some(known) if known.kind != manifest.kind => {
+            bail!("module {} is not a {:?} module", manifest.id, known.kind)
+        }
+        None if !bypass => bail!("this eef node does not know module {}", manifest.id),
+        _ => {}
     }
     if !manifest.supports(crate::VERSION) {
         bail!(
@@ -834,6 +836,9 @@ fn install(
 /// `module.json` where one is installed (it may declare APIs).
 pub fn known_manifests(config: &Path, state: &State) -> BTreeMap<String, Manifest> {
     let mut manifests = catalogue();
+    // A module this eef node does not know is used only while the bypass is
+    // on; its files stay when it is turned off.
+    let bypass = crate::bypass::enabled(config);
     for (id, installed) in &state.modules {
         if installed.location.is_some() {
             continue;
@@ -850,7 +855,7 @@ pub fn known_manifests(config: &Path, state: &State) -> BTreeMap<String, Manifes
             && manifest.id == *id
             && manifests
                 .get(id)
-                .is_some_and(|known| known.kind == manifest.kind)
+                .map_or(bypass, |known| known.kind == manifest.kind)
         {
             manifests.insert(id.clone(), manifest);
         }
@@ -944,6 +949,7 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
             archive,
             sha256.as_deref(),
             &Pins::current(),
+            crate::bypass::enabled(config),
         )?;
         state.save(&path)?;
         changed = true;
@@ -1554,13 +1560,14 @@ mod tests {
                 &manifests,
                 &file,
                 None,
-                &Pins::default()
+                &Pins::default(),
+                false,
             )
             .is_err()
         );
         // A pin naming another module or version for these bytes: refused.
         for wrong in [pin("eef.media", "3.11.9"), pin("eef.python", "3.12.0")] {
-            assert!(install(&config, &mut state, &manifests, &file, None, &wrong).is_err());
+            assert!(install(&config, &mut state, &manifests, &file, None, &wrong, false).is_err());
         }
         assert!(state.modules.is_empty());
         let installed = install(
@@ -1570,6 +1577,7 @@ mod tests {
             &file,
             None,
             &pin("eef.python", "3.11.9"),
+            false,
         )
         .unwrap();
         assert_eq!(installed, ("eef.python".into(), "3.11.9".into()));
@@ -1583,6 +1591,42 @@ mod tests {
         assert_eq!(Pins::load(&path).unwrap(), pin("eef.python", "3.11.9"));
         std::fs::write(&path, r#"{"schema_version":2,"modules":{}}"#).unwrap();
         assert!(Pins::load(&path).is_err());
+    }
+
+    #[test]
+    fn an_unknown_module_installs_and_counts_only_with_the_bypass_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let (bytes, sha) = archive(
+            json!({"schema_version":1,"id":"someone.weather","version":"1.0.0",
+                "kind":"capabilities","min_engine":"0.4.0",
+                "service":{"command":"bin/helper"}}),
+            &[("bin/helper", "x")],
+        );
+        let file = dir.path().join("weather.zip");
+        std::fs::write(&file, &bytes).unwrap();
+        let install = |sha256: Option<&str>, origin| {
+            execute(
+                &config,
+                &Action::Install {
+                    archive: file.clone(),
+                    sha256: sha256.map(String::from),
+                },
+                origin,
+            )
+        };
+        let runs = || crate::module_services::wanted(&config).contains_key("someone.weather");
+        assert!(install(None, Origin::Local).is_err());
+        assert!(install(Some(&sha), Origin::Local).is_err());
+        crate::bypass::set(&config, true, 1).unwrap();
+        // A hash that is given still has to match.
+        assert!(install(Some(&"0".repeat(64)), Origin::Local).is_err());
+        install(None, Origin::Local).unwrap();
+        assert!(runs());
+        // Off again: its helper is no longer wanted, and its files stay.
+        crate::bypass::set(&config, false, 2).unwrap();
+        assert!(!runs());
+        assert!(files_dir(&config).join("someone.weather/1.0.0").is_dir());
     }
 
     #[test]

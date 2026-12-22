@@ -115,6 +115,10 @@ impl NodeService {
             .route("/api/commands/notifications", post(notifications_command))
             .route("/api/commands/busy", post(busy_command))
             .route("/api/commands/remote", post(remote_command))
+            .route(
+                "/api/v1/settings/bypass",
+                get(bypass_settings).put(bypass_settings_set),
+            )
             .route("/api/v1/discover", get(discover_coordinators))
             .route("/api/commands/modules", post(modules_command))
             .route(
@@ -596,6 +600,36 @@ async fn modules_command(
 async fn discover_coordinators() -> Result<Json<Value>, ApiError> {
     let found = crate::lan_discovery::discover(std::time::Duration::from_millis(1500)).await?;
     Ok(Json(serde_json::json!({"schema_version":1,"found":found})))
+}
+
+async fn bypass_settings(State(state): State<Arc<NodeService>>) -> Json<Value> {
+    Json(state.bypass_report())
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BypassBody {
+    enabled: bool,
+}
+/// Only a program of the same Windows account turns it on, and never this
+/// eef node itself: a web request made for another PC must not reach it.
+/// Turning it off is never refused.
+async fn bypass_settings_set(
+    State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
+    Json(body): Json<BypassBody>,
+) -> Result<Json<Value>, ApiError> {
+    if body.enabled {
+        let caller = crate::local_peer::connected(peer, port)
+            .ok_or_else(|| anyhow::anyhow!("could not check which program is asking"))?;
+        if !caller.same_user || (caller.this_process && !cfg!(test)) {
+            return Err(anyhow::anyhow!(
+                "bypass is turned on only by the Windows account this eef node runs as, at this PC"
+            )
+            .into());
+        }
+    }
+    Ok(Json(state.set_bypass(body.enabled)?))
 }
 
 async fn remote_command(

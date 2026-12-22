@@ -162,6 +162,10 @@ try {
   const saved = await file(ploy, `pc:${mika.id}`, withFile);
   assert.deepEqual([saved.name, saved.bytes, saved.path], ['beach.jpg', plain.length, join(received, 'beach.jpg')]);
   assert((await readFile(saved.path)).equals(plain));
+  // Windows warns before opening it: it is marked as from another computer.
+  const fromElsewhere = async path => process.platform !== 'win32'
+    || /ZoneId=3/.test(await readFile(path + ':Zone.Identifier', 'utf8'));
+  assert(await fromElsewhere(saved.path), 'a received file is marked as from another computer');
   const upload = async (url, body, status = 200, headers = {}) => {
     const response = await fetch(url + '/api/commands/chat/file', {method: 'POST', body, signal: AbortSignal.timeout(60000),
       headers: {'Content-Type': 'application/octet-stream', ...headers}});
@@ -200,6 +204,14 @@ try {
   assert.equal(await kept(mika), 1);
   await chat(mika, {operation: 'delete', message: withFile});
   assert.equal(await kept(mika), 0);
+  // A file Windows would open by itself keeps its name but cannot run.
+  await writeFile(source, '[InternetShortcut]\r\nURL=https://example.invalid/\r\n');
+  const shortcut = (await cli('eefn', mika.config, ['chat', 'send', `pc:${ploy.id}`, '--file', source, '--file-name', 'test.url'])).message.id;
+  await until(async () => (await file(ploy, `pc:${mika.id}`, shortcut))?.state === 'offered', 'shortcut offered');
+  await cli('eefn', ploy.config, ['chat', 'file-save', shortcut]);
+  await until(async () => (await file(ploy, `pc:${mika.id}`, shortcut)).state === 'saved', 'shortcut saved');
+  assert.equal((await file(ploy, `pc:${mika.id}`, shortcut)).path, join(received, 'test.url.download'));
+  assert(await fromElsewhere(join(received, 'test.url.download')));
   await rm(received, {recursive: true});
   await rm(source);
 

@@ -279,6 +279,12 @@ jobs:
         run: |
           node tools/test-invites.mjs
           exit $LASTEXITCODE
+      - name: Bypassing an eef node's questions and limits (synthetic; one paired eef node, no model)
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
+        shell: powershell
+        run: |
+          node tools/test-bypass.mjs
+          exit $LASTEXITCODE
       - name: Event log and stream (synthetic; two paired eef nodes, no model)
         if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
         shell: powershell

@@ -498,7 +498,7 @@ impl crate::NodeService {
                     expected_digest,
                 } = &request.command
                 {
-                    if remote && config.pointer("/management/allow_remote") != Some(&json!(true)) {
+                    if remote && !self.remote_allowed(config) {
                         bail!(
                             "Current local owner approval required for remote relay configuration"
                         )

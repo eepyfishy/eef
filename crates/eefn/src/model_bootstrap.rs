@@ -700,7 +700,7 @@ impl crate::NodeService {
                     attempt_id,
                 } = &request.command
                 {
-                    if remote && config.pointer("/management/allow_remote") != Some(&json!(true)) {
+                    if remote && !self.remote_allowed(config) {
                         bail!("Current local owner approval required for remote setup stop")
                     }
                     if *previous != saved {
@@ -715,7 +715,7 @@ impl crate::NodeService {
                     changed = true;
                 }
                 if let Command::Approve { previous } = &request.command {
-                    if remote && config.pointer("/management/allow_remote") != Some(&json!(true)) {
+                    if remote && !self.remote_allowed(config) {
                         bail!("Current local owner approval required for remote bootstrap approval")
                     }
                     if *previous != saved {
@@ -734,7 +734,7 @@ impl crate::NodeService {
                     attempt_id,
                 } = &request.command
                 {
-                    if remote && config.pointer("/management/allow_remote") != Some(&json!(true)) {
+                    if remote && !self.remote_allowed(config) {
                         bail!("Current local owner approval required for remote setup retry")
                     }
                     if *previous != saved {
@@ -768,7 +768,7 @@ impl crate::NodeService {
                     restart_after_setup,
                 } = &request.command
                 {
-                    if remote && config.pointer("/management/allow_remote") != Some(&json!(true)) {
+                    if remote && !self.remote_allowed(config) {
                         bail!(
                             "Current local owner approval required for remote bootstrap preferences"
                         )

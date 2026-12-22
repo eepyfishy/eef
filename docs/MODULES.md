@@ -33,6 +33,10 @@ which could change `module-pins.json` (or `eefn.exe`) like any other installed
 file. Once release signing exists, a signed release manifest replaces this
 file and is checked before any pin is trusted.
 
+While the bypass is on ([BYPASS.md](BYPASS.md)), an archive installs without a
+hash or a pin, and so does a module this eef node does not know. Such a module
+is left out again as soon as the bypass is off; its files stay.
+
 ## Fresh installs and upgrades
 
 A fresh eef node is core-only: its installer carries no Python runtime, so an

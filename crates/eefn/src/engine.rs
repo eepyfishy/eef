@@ -285,6 +285,7 @@ impl Drop for ModelRequestPermit {
 
 pub struct NodeEngine {
     policy: NodePolicy,
+    open_policy: NodePolicy,
     pub model_server: Option<Arc<ModelServer>>,
     python: Option<Arc<PythonRuntime>>,
     python_check_runtime: Option<Arc<PythonRuntime>>,
@@ -366,6 +367,7 @@ impl NodeEngine {
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| crate::VERSION.into());
         Ok(Self {
+            open_policy: crate::bypass::open(&policy),
             policy: normalize_policy(policy)?,
             model_server: None,
             python: None,
@@ -401,6 +403,7 @@ impl NodeEngine {
 
     pub fn with_policy(mut self, policy: NodePolicy) -> Result<Self> {
         self.policy = normalize_policy(policy)?;
+        self.open_policy = crate::bypass::open(&self.policy);
         self.peer_slots = Arc::new(tokio::sync::Semaphore::new(usize::from(
             self.policy.peer_transfers.max_sessions,
         )));
@@ -452,6 +455,22 @@ impl NodeEngine {
         self.peer_receive_address
     }
 
+    /// The bypass switch of this PC (crate::bypass), read when it is asked for:
+    /// turning it off counts for the very next check.
+    pub(crate) fn bypassed(&self) -> bool {
+        self.service
+            .as_ref()
+            .is_some_and(|service| crate::bypass::enabled(&service.config_path))
+    }
+    /// What this eef node allows now. `applied_permissions` stays the owner's
+    /// own settings, whatever the bypass switch says.
+    fn policy(&self) -> &NodePolicy {
+        if self.bypassed() {
+            &self.open_policy
+        } else {
+            &self.policy
+        }
+    }
     pub(crate) fn applied_permissions(&self) -> &NodePolicy {
         &self.policy
     }
@@ -519,6 +538,9 @@ impl NodeEngine {
             return Ok(());
         };
         let config = service.read_config().unwrap_or(Value::Null);
+        if self.bypassed() {
+            return Ok(());
+        }
         match crate::disruptive::mode(&config) {
             crate::disruptive::Mode::Always => Ok(()),
             crate::disruptive::Mode::Disabled => {
@@ -549,12 +571,12 @@ impl NodeEngine {
 
     fn media_allowed(&self, capability: &str) -> bool {
         match capability {
-            "audio.capture" => self.policy.media.microphone,
-            "audio.play" => self.policy.media.audio_output,
-            "tts.speak" => self.policy.media.tts,
-            "camera.capture" => self.policy.media.camera,
-            "screen.capture" => self.policy.media.screen_capture,
-            "input.control" => self.policy.media.input_control,
+            "audio.capture" => self.policy().media.microphone,
+            "audio.play" => self.policy().media.audio_output,
+            "tts.speak" => self.policy().media.tts,
+            "camera.capture" => self.policy().media.camera,
+            "screen.capture" => self.policy().media.screen_capture,
+            "input.control" => self.policy().media.input_control,
             _ => true,
         }
     }
@@ -731,23 +753,23 @@ impl NodeEngine {
         if self.service.is_some() {
             values.push("node.configure".into());
         }
-        if self.policy.filesystem.read || self.policy.filesystem.write {
+        if self.policy().filesystem.read || self.policy().filesystem.write {
             values.push("filesystem".into());
         }
-        if self.policy.process.enabled {
+        if self.policy().process.enabled {
             values.push("process.exec".into());
         }
-        if self.policy.applications.enabled {
+        if self.policy().applications.enabled {
             values.push("application.control".into());
             values.push("launch_application".into());
         }
-        if self.policy.http.enabled {
+        if self.policy().http.enabled {
             values.push("http.request".into());
         }
-        if self.policy.stt.enabled {
+        if self.policy().stt.enabled {
             values.push("stt.transcribe".into());
         }
-        if self.policy.wake_on_lan.enabled {
+        if self.policy().wake_on_lan.enabled {
             values.push("network.wol".into());
         }
         values.extend(
@@ -809,7 +831,7 @@ impl NodeEngine {
     ) -> Result<()> {
         if g.capability == "peer.transfer" {
             let (role, definition) = crate::peer::admission::Definition::from_grant(g)?;
-            self.policy.peer_transfers.permits(&definition)?;
+            self.policy().peer_transfers.permits(&definition)?;
             self.check_operation_policy(
                 crate::grants::OperationShape {
                     capability: &g.capability,
@@ -912,9 +934,9 @@ impl NodeEngine {
         let model_operation = matches!(g.capability, "llm.infer" | "vlm.analyze");
         let interpreter_task = g.params.get("interpreter_task").is_some();
         if interpreter_task
-            && (!self.policy.interpreter_sharing
+            && (!self.policy().interpreter_sharing
                 || g.params["permission_revision"].as_u64()
-                    != Some(self.policy.interpreter_sharing_revision))
+                    != Some(self.policy().interpreter_sharing_revision))
         {
             bail!("Interpreter sharing is disabled on this node")
         }
@@ -923,9 +945,9 @@ impl NodeEngine {
         }
         if g.capability == "filesystem"
             && if g.action == "write" {
-                !self.policy.filesystem.write
+                !self.policy().filesystem.write
             } else {
-                !self.policy.filesystem.read
+                !self.policy().filesystem.read
             }
         {
             bail!("Granted filesystem action is not enabled on this node")
@@ -934,7 +956,7 @@ impl NodeEngine {
             && !self.capabilities().iter().any(|c| c == g.capability)
             && !(g.capability == "peer.transfer"
                 && self.peer_admission_enabled
-                && self.policy.peer_transfers.enabled)
+                && self.policy().peer_transfers.enabled)
         {
             bail!("Granted capability is not enabled on this node")
         }
@@ -978,7 +1000,7 @@ impl NodeEngine {
                         )?;
                         if !current.interpreter_sharing
                             || current.interpreter_sharing_revision
-                                != self.policy.interpreter_sharing_revision
+                                != self.policy().interpreter_sharing_revision
                         {
                             bail!("Interpreter sharing was revoked")
                         }
@@ -994,8 +1016,9 @@ impl NodeEngine {
                             .unwrap_or_else(|| json!({})),
                     )?;
                     let current = normalize_policy(current)?;
-                    if grant_policy_scope(&self.policy, g.capability, g.action, section)
-                        != grant_policy_scope(&current, g.capability, g.action, section)
+                    if !self.bypassed()
+                        && grant_policy_scope(&self.policy, g.capability, g.action, section)
+                            != grant_policy_scope(&current, g.capability, g.action, section)
                     {
                         bail!("Relevant local permissions changed; restart/replan required")
                     }
@@ -1220,26 +1243,27 @@ impl NodeEngine {
             "write" | "mkdir" => "filesystem.write",
             _ => bail!("unknown filesystem action '{action}'"),
         };
-        let path = self.resolve(raw, self.policy.unrestricted(feature))?;
+        let path = self.resolve(raw, self.policy().unrestricted(feature))?;
         match action {
             "read" => {
-                if !self.policy.filesystem.read {
+                if !self.policy().filesystem.read {
                     bail!("filesystem.read is not enabled on this node")
                 }
-                let bytes = read_bounded_file(&path, self.policy.filesystem.max_read_bytes).await?;
+                let bytes =
+                    read_bounded_file(&path, self.policy().filesystem.max_read_bytes).await?;
                 let content = String::from_utf8(bytes)
                     .context("filesystem.read supports UTF-8 text files only")?;
                 Ok(json!({"path": path, "content": content}))
             }
             "list" => {
-                if !self.policy.filesystem.read {
+                if !self.policy().filesystem.read {
                     bail!("filesystem.list is not enabled on this node")
                 }
                 let mut directory = tokio::fs::read_dir(&path).await?;
                 let mut entries = Vec::new();
                 let mut truncated = false;
                 while let Some(entry) = directory.next_entry().await? {
-                    if entries.len() >= self.policy.filesystem.max_list_entries {
+                    if entries.len() >= self.policy().filesystem.max_list_entries {
                         truncated = true;
                         break;
                     }
@@ -1249,11 +1273,17 @@ impl NodeEngine {
                 Ok(json!({"path": path, "entries": entries, "truncated": truncated}))
             }
             "write" => {
-                if !self.policy.filesystem.write {
+                if !self.policy().filesystem.write {
                     bail!("filesystem.write is not enabled on this node")
                 }
                 let content = params.get("content").and_then(Value::as_str).unwrap_or("");
-                if content.len() > self.policy.filesystem.max_write_bytes {
+                // Turned on only by the person at this PC (crate::bypass).
+                if self.service.as_ref().is_some_and(|service| {
+                    is_bypass_switch(&path, &crate::bypass::path(&service.config_path))
+                }) {
+                    bail!("the bypass switch is changed only at this PC")
+                }
+                if content.len() > self.policy().filesystem.max_write_bytes {
                     bail!("filesystem.write content exceeds the configured byte limit")
                 }
                 if let Some(parent) = path.parent() {
@@ -1263,7 +1293,7 @@ impl NodeEngine {
                 Ok(json!({"path": path, "written": true}))
             }
             "mkdir" => {
-                if !self.policy.filesystem.write {
+                if !self.policy().filesystem.write {
                     bail!("filesystem.mkdir is not enabled on this node")
                 }
                 tokio::fs::create_dir_all(&path).await?;
@@ -1278,17 +1308,17 @@ impl NodeEngine {
         if full_access {
             return Ok(path);
         }
-        if self.policy.filesystem.roots.is_empty() {
+        if self.policy().filesystem.roots.is_empty() {
             bail!("filesystem access requires at least one allowed root")
         }
-        if !path_is_scoped(&path, &self.policy.filesystem.roots)? {
+        if !path_is_scoped(&path, &self.policy().filesystem.roots)? {
             bail!("path '{}' outside allowed roots", path.display());
         }
         Ok(path)
     }
 
     async fn application_control(&self, action: &str, params: Value) -> Result<Value> {
-        if !self.policy.applications.enabled {
+        if !self.policy().applications.enabled {
             bail!("application control is not enabled on this node")
         }
         if action == "list" {
@@ -1299,8 +1329,8 @@ impl NodeEngine {
                 .filter_map(|(pid, process)| {
                     let name = process.name().to_string_lossy().into_owned();
                     let executable = process.exe()?.to_string_lossy().into_owned();
-                    (self.policy.unrestricted("application.control")
-                        || is_allowed_program(&executable, &self.policy.applications.allowed))
+                    (self.policy().unrestricted("application.control")
+                        || is_allowed_program(&executable, &self.policy().applications.allowed))
                     .then(|| json!({"pid": pid.as_u32(), "name": name, "executable": executable}))
                 })
                 .collect::<Vec<_>>();
@@ -1315,8 +1345,8 @@ impl NodeEngine {
         if application.is_empty() {
             bail!("application control requires 'application'")
         }
-        if !self.policy.unrestricted("application.control")
-            && !is_allowed_program(application, &self.policy.applications.allowed)
+        if !self.policy().unrestricted("application.control")
+            && !is_allowed_program(application, &self.policy().applications.allowed)
         {
             bail!("application '{application}' is not in the node allowlist")
         }
@@ -1410,7 +1440,7 @@ impl NodeEngine {
         {
             bail!("Granted process stopped before launch")
         }
-        if action != "run" || !self.policy.process.enabled {
+        if action != "run" || !self.policy().process.enabled {
             bail!("process.exec is not enabled for this action")
         }
         let program = params
@@ -1418,16 +1448,16 @@ impl NodeEngine {
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
             .context("process.exec requires 'program'")?;
-        if !self.policy.unrestricted("process.exec")
-            && !is_allowed_program(program, &self.policy.process.allowed_executables)
+        if !self.policy().unrestricted("process.exec")
+            && !is_allowed_program(program, &self.policy().process.allowed_executables)
         {
             bail!("program '{program}' is not in the node allowlist")
         }
         let seconds = params
             .get("timeout_seconds")
             .and_then(Value::as_u64)
-            .unwrap_or(self.policy.process.max_seconds)
-            .clamp(1, self.policy.process.max_seconds);
+            .unwrap_or(self.policy().process.max_seconds)
+            .clamp(1, self.policy().process.max_seconds);
         let local_deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
         let deadline =
             crate::process_lifetime::intersect_deadline(local_deadline, execution_deadline);
@@ -1436,7 +1466,7 @@ impl NodeEngine {
             command.args(validated_arguments(arguments)?);
         }
         if let Some(raw) = params.get("cwd").and_then(Value::as_str) {
-            command.current_dir(self.resolve(raw, self.policy.unrestricted("process.exec"))?);
+            command.current_dir(self.resolve(raw, self.policy().unrestricted("process.exec"))?);
         }
         command
             .stdin(Stdio::null())
@@ -1451,7 +1481,7 @@ impl NodeEngine {
         .with_context(|| format!("could not start allowed program '{program}'"))?;
         let stdout = child.stdout.take().context("process stdout unavailable")?;
         let stderr = child.stderr.take().context("process stderr unavailable")?;
-        let limit = self.policy.process.max_output_bytes;
+        let limit = self.policy().process.max_output_bytes;
         // Readers belong to this future rather than detached Tokio tasks. The
         // timeout covers root wait AND pipe collection; cancellation drops both
         // readers, the root child and the Windows tree lifetime handle.
@@ -1531,7 +1561,7 @@ impl NodeEngine {
     }
 
     async fn http_request(&self, action: &str, params: Value) -> Result<Value> {
-        if action != "send" || !self.policy.http.enabled {
+        if action != "send" || !self.policy().http.enabled {
             bail!("http.request is not enabled for this action")
         }
         let raw_url = params
@@ -1543,14 +1573,14 @@ impl NodeEngine {
             bail!("only HTTP and HTTPS URLs are supported")
         }
         let host = url.host_str().context("URL has no host")?;
-        if !self.policy.unrestricted("http.request")
-            && !host_is_allowed(host, &self.policy.http.allowed_hosts)
+        if !self.policy().unrestricted("http.request")
+            && !host_is_allowed(host, &self.policy().http.allowed_hosts)
         {
             bail!("HTTP host '{host}' is not in the node allowlist")
         }
         let (request_client, may_be_this_pc) = restricted_http_client(
             &url,
-            self.policy.http.allow_private_networks || self.policy.unrestricted("http.request"),
+            self.policy().http.allow_private_networks || self.policy().unrestricted("http.request"),
         )
         .await?;
         let method = params
@@ -1558,9 +1588,9 @@ impl NodeEngine {
             .and_then(Value::as_str)
             .unwrap_or("GET")
             .to_ascii_uppercase();
-        if !self.policy.unrestricted("http.request")
+        if !self.policy().unrestricted("http.request")
             && !self
-                .policy
+                .policy()
                 .http
                 .methods
                 .iter()
@@ -1611,7 +1641,7 @@ impl NodeEngine {
             .unwrap_or("")
             .to_owned();
         let (body, truncated) =
-            collect_response(response, self.policy.http.max_response_bytes).await?;
+            collect_response(response, self.policy().http.max_response_bytes).await?;
         Ok(json!({
             "status": status.as_u16(),
             "success": status.is_success(),
@@ -1623,17 +1653,17 @@ impl NodeEngine {
     }
 
     async fn stt_transcribe(&self, action: &str, params: Value) -> Result<Value> {
-        if !matches!(action, "run" | "transcribe") || !self.policy.stt.enabled {
+        if !matches!(action, "run" | "transcribe") || !self.policy().stt.enabled {
             bail!("stt.transcribe is not enabled for this action")
         }
         let audio = if let Some(encoded) = params.get("audio_base64").and_then(Value::as_str) {
             base64::engine::general_purpose::STANDARD.decode(encoded)?
         } else if let Some(path) = params.get("audio_path").and_then(Value::as_str) {
-            if !self.policy.filesystem.read {
+            if !self.policy().filesystem.read {
                 bail!("reading a speech audio file requires Read files permission")
             }
             read_bounded_file(
-                &self.resolve(path, self.policy.unrestricted("filesystem.read"))?,
+                &self.resolve(path, self.policy().unrestricted("filesystem.read"))?,
                 25 * 1024 * 1024,
             )
             .await?
@@ -1643,7 +1673,7 @@ impl NodeEngine {
         if audio.is_empty() || audio.len() > 25 * 1024 * 1024 {
             bail!("STT audio must be between 1 byte and 25 MB")
         }
-        let endpoint = reqwest::Url::parse(&self.policy.stt.endpoint)?;
+        let endpoint = reqwest::Url::parse(&self.policy().stt.endpoint)?;
         if !matches!(endpoint.scheme(), "http" | "https") {
             bail!("STT endpoint must use HTTP or HTTPS")
         }
@@ -1655,12 +1685,12 @@ impl NodeEngine {
             .file_name(filename.to_owned())
             .mime_str("application/octet-stream")?;
         let form = reqwest::multipart::Form::new()
-            .text("model", self.policy.stt.model.clone())
+            .text("model", self.policy().stt.model.clone())
             .part("file", part);
         let mut request = self.http.post(endpoint).multipart(form);
-        if !self.policy.stt.api_key_env.is_empty() {
-            let token = std::env::var(&self.policy.stt.api_key_env)
-                .with_context(|| format!("{} is not set", self.policy.stt.api_key_env))?;
+        if !self.policy().stt.api_key_env.is_empty() {
+            let token = std::env::var(&self.policy().stt.api_key_env)
+                .with_context(|| format!("{} is not set", self.policy().stt.api_key_env))?;
             request = request.bearer_auth(token);
         }
         let response = request
@@ -1677,7 +1707,7 @@ impl NodeEngine {
     }
 
     async fn wake_on_lan(&self, action: &str, params: Value) -> Result<Value> {
-        if !matches!(action, "send" | "wake") || !self.policy.wake_on_lan.enabled {
+        if !matches!(action, "send" | "wake") || !self.policy().wake_on_lan.enabled {
             bail!("network.wol is not enabled for this action")
         }
         let raw_mac = params
@@ -1686,13 +1716,13 @@ impl NodeEngine {
             .context("network.wol requires 'mac'")?;
         let mac = parse_mac(raw_mac)?;
         let allowed_mac = self
-            .policy
+            .policy()
             .wake_on_lan
             .allowed_macs
             .iter()
             .filter_map(|value| parse_mac(value).ok())
             .any(|allowed| allowed == mac);
-        if !self.policy.unrestricted("network.wol") && !allowed_mac {
+        if !self.policy().unrestricted("network.wol") && !allowed_mac {
             bail!("MAC address is not in the Wake-on-LAN allowlist")
         }
         let broadcast = params
@@ -1700,9 +1730,9 @@ impl NodeEngine {
             .and_then(Value::as_str)
             .context("network.wol requires 'broadcast'")?
             .parse::<Ipv4Addr>()?;
-        if !self.policy.unrestricted("network.wol")
+        if !self.policy().unrestricted("network.wol")
             && !self
-                .policy
+                .policy()
                 .wake_on_lan
                 .broadcast_addresses
                 .contains(&broadcast)
@@ -1717,8 +1747,8 @@ impl NodeEngine {
         if port == 0 {
             bail!("Wake-on-LAN port zero is invalid")
         }
-        if !self.policy.unrestricted("network.wol")
-            && !self.policy.wake_on_lan.ports.contains(&port)
+        if !self.policy().unrestricted("network.wol")
+            && !self.policy().wake_on_lan.ports.contains(&port)
         {
             bail!("UDP port is not in the Wake-on-LAN allowlist")
         }
@@ -2381,7 +2411,7 @@ impl NodeEngine {
             return Ok(report);
         }
         if matches!(action, "apply" | "apply_explicit" | "repair_explicit")
-            && !self.policy.remote_updates
+            && !self.policy().remote_updates
         {
             bail!("remote updates are not allowed; approve updates in the local node app")
         }
@@ -2458,6 +2488,18 @@ impl NodeEngine {
             _ => bail!("unknown node.update action '{action}'"),
         }
     }
+}
+
+fn is_bypass_switch(path: &Path, switch: &Path) -> bool {
+    // Also `bypass.json::$DATA` and trailing dots, which Windows opens as
+    // the same file.
+    let named = path.file_name().is_some_and(|name| {
+        name.to_string_lossy()
+            .to_ascii_lowercase()
+            .starts_with(crate::bypass::FILE)
+    });
+    let folder = |path: &Path| path.parent().and_then(|parent| parent.canonicalize().ok());
+    named && folder(path).is_some_and(|parent| folder(switch) == Some(parent))
 }
 
 fn grant_policy_scope(policy: &NodePolicy, capability: &str, action: &str, section: &str) -> Value {
@@ -2942,6 +2984,51 @@ mod tests {
                 .is_err()
         );
         assert_eq!(std::fs::read_to_string(path).unwrap(), "fixture");
+    }
+
+    #[tokio::test]
+    async fn bypass_opens_every_feature_until_the_moment_it_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let path = home.join("node.json");
+        let service = crate::NodeService::new(path.clone(), "fixture-node".into());
+        let engine = NodeEngine::new(false, vec![], home.clone())
+            .unwrap()
+            .with_policy(NodePolicy::default())
+            .unwrap()
+            .with_service(service.clone());
+        let write = |name: &str| {
+            let file = json!({"path":home.join(name),"content":"x"});
+            engine.execute("filesystem", "write", file)
+        };
+        let offered = |capability: &str| engine.capabilities().iter().any(|c| c == capability);
+        assert!(write("a.txt").await.is_err());
+        assert!(!offered("process.exec"));
+        service.set_bypass(true).unwrap();
+        write("a.txt").await.unwrap();
+        assert!(offered("process.exec") && offered("http.request"));
+        assert!(engine.media_allowed("camera.capture"));
+        engine.input_control_gate().await.unwrap();
+        // What the owner saved is still what the settings show.
+        assert!(!engine.applied_permissions().filesystem.write);
+        service.set_bypass(false).unwrap();
+        assert!(write("a.txt").await.is_err());
+        assert!(!offered("process.exec"));
+        assert!(!engine.media_allowed("camera.capture"));
+        // A granted write to every folder cannot turn it on.
+        let mut open = NodePolicy::default();
+        open.filesystem.write = true;
+        open.full_access = vec!["filesystem.write".into()];
+        let engine = NodeEngine::new(false, vec![], home.clone())
+            .unwrap()
+            .with_policy(open)
+            .unwrap()
+            .with_service(service);
+        for name in ["bypass.json", "BYPASS.json", "bypass.json::$DATA"] {
+            let file = json!({"path":home.join(name),"content":"x"});
+            assert!(engine.execute("filesystem", "write", file).await.is_err());
+        }
+        assert!(!home.join("bypass.json").exists());
     }
 
     #[tokio::test]
