@@ -87,11 +87,11 @@ impl WorldState {
                     let own = event.data["name"].as_str().unwrap_or(id);
                     let name = state.display_names.get(id).map_or(own, String::as_str);
                     let node = json!({
-                    "node_id": id, "name": name, "node_name": own,
-                    "network":event.data.get("network"),
-                    "capabilities": event.data.get("capabilities").cloned().unwrap_or_else(|| json!([])), "connected": true,
-                    "last_seen_ms":eefn::protocol::now_ms(),"connected_since_ms":eefn::protocol::now_ms(),"specs":event.data.get("specs"),"models":event.data.get("models"),"metadata":event.data.get("metadata"),
-                });
+                        "node_id": id, "name": name, "node_name": own,
+                        "network":event.data.get("network"),
+                        "capabilities": event.data.get("capabilities").cloned().unwrap_or_else(|| json!([])), "connected": true,
+                        "last_seen_ms":eefn::protocol::now_ms(),"connected_since_ms":eefn::protocol::now_ms(),"specs":event.data.get("specs"),"models":event.data.get("models"),"metadata":event.data.get("metadata"),
+                    });
                     state.nodes.insert(id.into(), node);
                 }
             }

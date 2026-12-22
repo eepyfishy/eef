@@ -1745,8 +1745,10 @@ async fn node_groups_change(
 
 /// The owner's display names for eef nodes (crate::node_names).
 async fn node_names_list(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
-    Ok(Json(json!({"schema_version":1,"names":runtime.node_names.load()?.names,
-        "note":"Shown wherever the coordinator lists eef nodes; each eef node keeps its own name (node_name)."})))
+    Ok(Json(
+        json!({"schema_version":1,"names":runtime.node_names.load()?.names,
+        "note":"Shown wherever the coordinator lists eef nodes; each eef node keeps its own name (node_name)."}),
+    ))
 }
 
 async fn node_names_change(
@@ -1756,7 +1758,9 @@ async fn node_names_change(
     let (name, names) = runtime.node_names.rename(&rename)?;
     let event = json!({"node_id": rename.node_id, "name": name});
     runtime.bus.publish("node.renamed", event).await;
-    Ok(Json(json!({"schema_version":1,"node_id":rename.node_id,"name":name,"names":names.names})))
+    Ok(Json(
+        json!({"schema_version":1,"node_id":rename.node_id,"name":name,"names":names.names}),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
