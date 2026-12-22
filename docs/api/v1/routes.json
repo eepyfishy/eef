@@ -973,6 +973,22 @@
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
+    },
+    {
+      "operation": "node_ratings_list",
+      "method": "GET",
+      "path": "/api/commands/node-ratings",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_ratings_change",
+      "method": "POST",
+      "path": "/api/commands/node-ratings",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
     }
   ]
 }

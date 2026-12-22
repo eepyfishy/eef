@@ -1264,6 +1264,28 @@ impl Client {
         )
         .await
     }
+
+    /// GET /api/commands/node-ratings
+    pub async fn node_ratings_list(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/node-ratings".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/commands/node-ratings
+    pub async fn node_ratings_change(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/node-ratings".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
 }
 
 #[cfg(test)]

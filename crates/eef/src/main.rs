@@ -3593,6 +3593,33 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 eef::node_trust::NodesCommand::ClearName { node } => Some((node, None)),
                 _ => None,
             };
+            if let eef::node_trust::NodesCommand::Rating { command } = command {
+                use eef::node_ratings::{Change, RatingCommand, Source};
+                let change = match command {
+                    None => {
+                        let url = format!("{base}/api/commands/node-ratings");
+                        return command_response(client.get(url).send().await?).await;
+                    }
+                    Some(RatingCommand::Set { node, tier }) => Change::Set {
+                        node_id: node.clone(),
+                        tier: *tier,
+                        source: Source::Owner,
+                    },
+                    Some(RatingCommand::Clear { node }) => Change::Clear {
+                        node_id: node.clone(),
+                        source: Source::Owner,
+                    },
+                    Some(RatingCommand::Policy { file }) => {
+                        Change::Policy(serde_json::from_slice(&std::fs::read(file)?)?)
+                    }
+                };
+                let response = client
+                    .post(format!("{base}/api/commands/node-ratings"))
+                    .json(&change)
+                    .send()
+                    .await?;
+                return command_response(response).await;
+            }
             if let Some((node, name)) = rename {
                 let response = client
                     .post(format!("{base}/api/commands/node-names"))

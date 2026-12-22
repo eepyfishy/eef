@@ -492,3 +492,11 @@ class EefClient:
     def node_names_change(self, body):
         """POST /api/commands/node-names (shape only)."""
         return self._call("POST", "/api/commands/node-names", query=None, body=body)
+
+    def node_ratings_list(self):
+        """GET /api/commands/node-ratings (shape only)."""
+        return self._call("GET", "/api/commands/node-ratings", query=None)
+
+    def node_ratings_change(self, body):
+        """POST /api/commands/node-ratings (shape only)."""
+        return self._call("POST", "/api/commands/node-ratings", query=None, body=body)

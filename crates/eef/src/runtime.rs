@@ -88,6 +88,8 @@ pub struct Runtime {
     pub node_groups: Arc<crate::node_groups::Store>,
     /// The owner's display names for eef nodes (crate::node_names).
     pub node_names: Arc<crate::node_names::Store>,
+    /// Hardware ratings and tiers (crate::node_ratings).
+    pub node_ratings: Arc<crate::node_ratings::Store>,
     pub epoch: Arc<crate::takeover::Epoch>,
     initialized: AtomicBool,
     node_event_loss_count: AtomicU64,
@@ -476,6 +478,13 @@ impl Runtime {
                 Path::new("data/node-names.json"),
             ),
         ));
+        let node_ratings = Arc::new(crate::node_ratings::Store::new(
+            layout.default_data_directory(
+                config.source().unwrap_or_else(|| Path::new("")),
+                Path::new("config/default_identity.yaml"),
+                Path::new("data/node-ratings.json"),
+            ),
+        ));
         // Backup coordinator: the epoch eef nodes fence on (crate::takeover).
         let epoch = Arc::new(crate::takeover::Epoch::new(layout.default_data_directory(
             config.source().unwrap_or_else(|| Path::new("")),
@@ -559,6 +568,7 @@ impl Runtime {
             network_sound,
             node_groups,
             node_names,
+            node_ratings,
             epoch,
             initialized: AtomicBool::new(false),
             node_event_loss_count: AtomicU64::new(0),
@@ -706,8 +716,10 @@ impl Runtime {
         request.command.validate()?;
         let changed = match &request.command {
             NodesCommand::Show {} => false,
-            NodesCommand::Rename { .. } | NodesCommand::ClearName { .. } => {
-                bail!("display names are set through /api/commands/node-names")
+            NodesCommand::Rename { .. }
+            | NodesCommand::ClearName { .. }
+            | NodesCommand::Rating { .. } => {
+                bail!("names and ratings have their own routes")
             }
             NodesCommand::Trust { node, owned, .. } => {
                 let trust = if *owned {
@@ -1173,6 +1185,7 @@ impl Runtime {
             Ok(names) => self.world.set_display_names(names.names).await,
             Err(error) => tracing::warn!(%error, "eef node display names could not be read"),
         }
+        self.sync_tiers();
         background.push(self.world.start(&self.bus));
         background.push(self.assistant.start_event_listener());
         background.push(self.start_node_event_listener());
@@ -1572,6 +1585,17 @@ impl Runtime {
         }
     }
 
+    /// Give placement the effective tiers (crate::node_ratings).
+    pub fn sync_tiers(&self) {
+        let ranks = self
+            .node_ratings
+            .tiers()
+            .into_iter()
+            .map(|(id, tier)| (id, crate::node_ratings::rank(Some(tier))))
+            .collect();
+        self.registry.node_trust().set_tier_ranks(ranks);
+    }
+
     async fn publish_or_observe_node(&self, topic: &str, data: Value, publish: bool) {
         if publish {
             self.bus.publish(topic, data).await;
@@ -1644,6 +1668,13 @@ impl Runtime {
                 .and_then(eefn::gpu_sensors::from_value)
                 .and_then(|gpus| gpus.cuda_driver),
         );
+        let hardware = crate::node_ratings::Hardware::from_heartbeat(&message);
+        if let Some(tier) = self.node_ratings.observe(node_id, hardware) {
+            self.sync_tiers();
+            let data = json!({"node_id": node_id, "auto_tier": tier, "source": "eef"});
+            self.publish_or_observe_node("node.rating_changed", data, publish)
+                .await;
+        }
         if self.registry.node_trust().set_activity(node_id, &activity) {
             self.publish_or_observe_node(
                 "node.local_activity",

@@ -379,6 +379,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             get(node_names_list).post(node_names_change),
         )
         .route(
+            "/api/commands/node-ratings",
+            get(node_ratings_list).post(node_ratings_change),
+        )
+        .route(
             "/api/commands/network-sound",
             get(network_sound_status)
                 .put(network_sound_set)
@@ -1727,8 +1731,10 @@ async fn node_groups_list(State(runtime): State<Arc<Runtime>>) -> ApiResult<Valu
         .map(|node| crate::node_groups::plan(&groups, node))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let world = runtime.world.summary().await;
-    let formed =
+    let mut formed =
         crate::node_groups::capability_groups(world["devices"].as_array().into_iter().flatten());
+    let tiers = runtime.node_ratings.tiers();
+    formed.extend(crate::node_ratings::tier_groups(&tiers));
     Ok(Json(
         json!({"schema_version":1,"groups":groups,"capability_groups":formed,"nodes":plans,
         "note":"Presets hold notice settings and busy limits only; they never grant permissions. Applying follows each PC's remote settings mode."}),
@@ -1760,6 +1766,45 @@ async fn node_names_change(
     runtime.bus.publish("node.renamed", event).await;
     Ok(Json(
         json!({"schema_version":1,"node_id":rename.node_id,"name":name,"names":names.names}),
+    ))
+}
+
+/// Hardware ratings and tiers (crate::node_ratings, docs/RESOURCE-GROUPS.md).
+async fn node_ratings_list(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let saved = runtime.node_ratings.load()?;
+    let world = runtime.world.summary().await;
+    let trust = runtime.registry.node_trust();
+    let nodes: Vec<Value> = world["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|node| {
+            let id = node["node_id"].as_str()?;
+            let free = node["telemetry"]["disk_free_gb"].as_u64();
+            let link = trust.link(id);
+            let mut view = runtime.node_ratings.view(&saved, id, link.as_ref(), free);
+            view["name"] = node["name"].clone();
+            Some(view)
+        })
+        .collect();
+    Ok(Json(
+        json!({"schema_version":1,"policy":saved.policy,"nodes":nodes}),
+    ))
+}
+
+async fn node_ratings_change(
+    State(runtime): State<Arc<Runtime>>,
+    Json(change): Json<crate::node_ratings::Change>,
+) -> ApiResult<Value> {
+    let saved = runtime
+        .node_ratings
+        .change(&change, eefn::protocol::now_ms())?;
+    runtime.sync_tiers();
+    let event = json!({"change": change});
+    runtime.bus.publish("node.rating_changed", event).await;
+    Ok(Json(
+        json!({"schema_version":1,"policy":saved.policy,
+        "overrides":saved.overrides,"tiers":runtime.node_ratings.tiers()}),
     ))
 }
 

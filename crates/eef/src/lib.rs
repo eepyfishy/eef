@@ -45,6 +45,7 @@ pub mod node_control;
 pub mod node_groups;
 pub mod node_model_bootstrap;
 pub mod node_names;
+pub mod node_ratings;
 pub mod node_package_policy;
 pub mod node_python_policy;
 pub mod node_relay;
