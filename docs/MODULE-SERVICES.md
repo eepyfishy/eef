@@ -40,8 +40,8 @@ permission by running.
   to 60 seconds; after 5 restarts within an hour it is left stopped until
   the module is enabled again or eefn restarts.
 - A change of its files, its service entry or its settings restarts it.
-- Its output goes to `module-data/<id>/service.log`; past 1 MB that file
-  moves to `service.log.1`.
+- Its output goes to `module-data/<id>/service.log`; past 1 MB its
+  text moves to `service.log.1`, also while the helper runs.
 
 ## Settings
 
