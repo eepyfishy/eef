@@ -355,6 +355,12 @@ pub async fn download(config: &Path, entry: &Entry) -> Result<PathBuf> {
     let directory = config.with_file_name("module-downloads");
     std::fs::create_dir_all(&directory)?;
     let destination = directory.join(&entry.archive);
+    if std::fs::read(&destination).is_ok_and(|bytes| {
+        use sha2::Digest;
+        format!("{:x}", sha2::Sha256::digest(&bytes)) == entry.sha256
+    }) {
+        return Ok(destination);
+    }
     let partial = directory.join(format!("{}.partial", entry.archive));
     let mut file = tokio::fs::File::create(&partial).await?;
     let client = reqwest::Client::builder()
@@ -402,20 +408,32 @@ pub async fn download(config: &Path, entry: &Entry) -> Result<PathBuf> {
 
 /// `eefn modules get`: find, download, check and install a module an added
 /// index offers. Only for the person at this PC (the command line or the
-/// local app); never from another PC.
-pub async fn get(config: &Path, id: &str, version: Option<&str>) -> Result<serde_json::Value> {
+/// local app); never from another PC. The archive is kept while the person
+/// is asked about full access, so their answer downloads nothing again.
+pub async fn get(
+    config: &Path,
+    id: &str,
+    version: Option<&str>,
+    full_access: Option<&str>,
+) -> Result<serde_json::Value> {
     let (entry, trust) = find(config, id, version)?;
     let archive = download(config, &entry).await?;
     let install = crate::modules::Action::Install {
         archive: archive.clone(),
         sha256: Some(entry.sha256.clone()),
+        full_access: full_access.map(str::to_owned),
     };
     let config_path = config.to_owned();
     let mut report = tokio::task::spawn_blocking(move || {
         crate::modules::execute(&config_path, &install, crate::modules::Origin::Local)
     })
     .await?;
-    let _ = std::fs::remove_file(&archive);
+    if !report
+        .as_ref()
+        .is_ok_and(|report| report["needs_full_access"].is_object())
+    {
+        let _ = std::fs::remove_file(&archive);
+    }
     if let Ok(report) = &mut report {
         report["downloaded"] = serde_json::json!({"id":entry.id,"version":entry.version,
             "bytes":entry.size_bytes,"index_trust":trust});

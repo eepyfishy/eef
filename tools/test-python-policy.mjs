@@ -2,7 +2,7 @@
 import {readLoopbackCoordinatorTemplate} from './local-test-network.mjs';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,writeFile,stat} from 'node:fs/promises';
-import {join,resolve} from 'node:path';
+import {basename,join,resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createServer as tcpServer} from 'node:net';
 import {createServer} from 'node:http';
@@ -46,6 +46,8 @@ try{
  await writeFile(nodeConfig,JSON.stringify(config));
  const yaml=(await readLoopbackCoordinatorTemplate()).replace('port: 51334',`port: ${web}`).replace('port: 51335',`port: ${gateway}`).replace('policy: prompt','policy: off');await writeFile(eefConfig,yaml);
  launch('eef',['--config',eefConfig,'--database',join(scratch,'eef.db'),'--no-brain','--no-ui'],{EEF_NODE_PSK:randomBytes(32).toString('hex')});
+ // It writes beside itself, which the sandbox refuses.
+ await local(['modules','allow',plugin,'--full-access',basename(plugin)]);
  launch('eefn',['--config',nodeConfig,'--no-ui','--python',python]);
  await until(async()=>(await json(node+'/api/status')).connection.state==='connected','connected');
  const initial=await show();assert.equal(initial.saved.max_job_cpu_percent,undefined);assert.equal(initial.cpu_rate_control_supported,undefined);assert.equal(initial.saved.max_job_memory_mib,undefined);assert.deepEqual(initial.saved,initial.applied);assert.equal(initial.memory_ceiling_supported,true);

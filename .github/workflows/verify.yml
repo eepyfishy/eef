@@ -162,8 +162,15 @@ jobs:
           $server = Get-ChildItem -Path (Join-Path $dir 'llama') -Recurse -Filter 'llama-server.exe' | Select-Object -First 1
           if (-not $server) { throw 'llama-server.exe not in the pinned archive' }
           [IO.File]::AppendAllText($env:GITHUB_ENV, "EEF_TEST_LLAMA_SERVER=$($server.FullName)`nEEF_TEST_TINY_GGUF=$(Join-Path $dir 'stories260K.gguf')`n")
+      - name: Module sandbox tests, with what a sandboxed program found
+        if: ${{ matrix.os == 'windows-2025' && matrix.mode == 'headless' }}
+        run: |
+          $env:EEF_TEST_PYTHON = (Get-Command python.exe -ErrorAction Stop).Source
+          cargo test --workspace --lib --no-default-features --features 'eefn/native-test-fixtures,eef/native-test-fixtures' --locked --offline --quiet -j2 -- module_sandbox --nocapture
+          exit $LASTEXITCODE
       - name: Workspace and all-target regression tests
         id: workspace_tests
+        if: ${{ !cancelled() }}
         run: |
           $features = @()
           if ('${{ matrix.mode }}' -eq 'headless') { $features += '--no-default-features' }

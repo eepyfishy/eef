@@ -5,6 +5,7 @@ use tokio::io::AsyncWriteExt;
 #[tokio::test]
 async fn camera_owned_source_refuses_unsupported_platform_before_interpreter_or_observation() {
     let runtime = PythonRuntime {
+        sandbox: None,
         executable: std::path::PathBuf::from("PRIVATE-camera-interpreter-must-not-start"),
         limits: BridgeLimits::default(),
     };
@@ -37,6 +38,7 @@ async fn camera_owned_source_refuses_unsupported_platform_before_interpreter_or_
 #[tokio::test]
 async fn reserved_source_refuses_unsupported_exit_observation_before_starting_an_interpreter() {
     let runtime = PythonRuntime {
+        sandbox: None,
         executable: std::path::PathBuf::from("PRIVATE-interpreter-must-not-start"),
         limits: BridgeLimits::default(),
     };

@@ -578,11 +578,27 @@ async fn busy_command(
 /// disable, suggest a llama.cpp build, and get one from an added index.
 async fn modules_command(
     State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
     Json(action): Json<crate::modules::Action>,
 ) -> Result<Json<Value>, ApiError> {
-    if let crate::modules::Action::Get { id, version } = &action {
+    if action.gives_full_access() {
+        by_the_person_here(peer, port, "full access is given")?;
+    }
+    if let crate::modules::Action::Get {
+        id,
+        version,
+        full_access,
+    } = &action
+    {
         return Ok(Json(
-            crate::module_index::get(&state.config_path, id, version.as_deref()).await?,
+            crate::module_index::get(
+                &state.config_path,
+                id,
+                version.as_deref(),
+                full_access.as_deref(),
+            )
+            .await?,
         ));
     }
     let config = state.config_path.clone();
@@ -610,8 +626,17 @@ async fn bypass_settings(State(state): State<Arc<NodeService>>) -> Json<Value> {
 struct BypassBody {
     enabled: bool,
 }
-/// Only a program of the same Windows account turns it on, and never this
-/// eef node itself: a web request made for another PC must not reach it.
+/// Only a program of the same Windows account, and never this eef node
+/// itself: a web request made for another PC must not get here.
+fn by_the_person_here(peer: SocketAddr, port: u16, what: &str) -> anyhow::Result<()> {
+    let caller = crate::local_peer::connected(peer, port)
+        .ok_or_else(|| anyhow::anyhow!("could not check which program is asking"))?;
+    anyhow::ensure!(
+        caller.same_user && (!caller.this_process || cfg!(test)),
+        "{what} only by the Windows account this eef node runs as, at this PC"
+    );
+    Ok(())
+}
 /// Turning it off is never refused.
 async fn bypass_settings_set(
     State(state): State<Arc<NodeService>>,
@@ -620,14 +645,7 @@ async fn bypass_settings_set(
     Json(body): Json<BypassBody>,
 ) -> Result<Json<Value>, ApiError> {
     if body.enabled {
-        let caller = crate::local_peer::connected(peer, port)
-            .ok_or_else(|| anyhow::anyhow!("could not check which program is asking"))?;
-        if !caller.same_user || (caller.this_process && !cfg!(test)) {
-            return Err(anyhow::anyhow!(
-                "bypass is turned on only by the Windows account this eef node runs as, at this PC"
-            )
-            .into());
-        }
+        by_the_person_here(peer, port, "bypass is turned on")?;
     }
     Ok(Json(state.set_bypass(body.enabled)?))
 }

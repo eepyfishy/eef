@@ -252,6 +252,7 @@ async fn failed_private_consumer_receives_no_ack_and_exposes_no_private_error() 
 #[tokio::test]
 async fn unsupported_owned_vision_refuses_before_interpreter_start_or_consumer() {
     let runtime = PythonRuntime {
+        sandbox: None,
         executable: std::path::PathBuf::from("PRIVATE-must-not-start"),
         limits: BridgeLimits::default(),
     };

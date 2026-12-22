@@ -28,9 +28,10 @@ use the local API: `GET /api/v1/settings/bypass`, and `PUT` with
   mouse and keyboard count as allowed without a scope. Everything but the
   add-ons above changes at once, and the coordinator is told what the eef node
   now offers.
-- **Modules.** A module this eef node does not know, or an archive without a
-  matching SHA-256 or pin, can be installed. A hash that is given still has to
-  match. A request from the coordinator counts as one made at this PC.
+- **Modules.** An archive installs without a SHA-256 or pin and without the
+  question about full access, and Python plugins run outside the sandbox
+  ([MODULE-SANDBOX.md](MODULE-SANDBOX.md)). A module made for the sandbox stays
+  in it. A hash that is given still has to match. A request from the coordinator counts as one made at this PC.
 - **Remote settings.** Changes from the coordinator apply as under Always
   ([REMOTE-SETTINGS.md](REMOTE-SETTINGS.md)).
 - **Disruptive actions.** Restarting the PC, ending a program and mouse and

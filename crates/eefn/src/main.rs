@@ -608,6 +608,52 @@ async fn execute_chat(args: &Args, command: &eefn::chat::Command) -> Result<serd
     eefn::chat::ask(address, &command).await
 }
 
+/// `eefn modules`. A module that needs full access is asked about here, in
+/// red, and gets it when its name is typed.
+async fn execute_modules(
+    args: &Args,
+    mut command: eefn::modules::Action,
+) -> Result<serde_json::Value> {
+    use eefn::modules::{Action, Origin, execute};
+    use std::io::{BufRead, IsTerminal, Write};
+    loop {
+        let report = if let Action::Get {
+            id,
+            version,
+            full_access,
+        } = &command
+        {
+            eefn::module_index::get(&args.config, id, version.as_deref(), full_access.as_deref())
+                .await?
+        } else {
+            execute(&args.config, &command, Origin::Local)?
+        };
+        let question = &report["needs_full_access"];
+        let (Some(name), Some(warning)) = (question["name"].as_str(), question["warning"].as_str())
+        else {
+            return Ok(report);
+        };
+        if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+            bail!(
+                "{name} asks for full access to this PC, so nothing was changed. {warning} To go ahead, add: --full-access {name}"
+            )
+        }
+        eprint!("\n\x1b[91m{name}: {warning}\x1b[0m\nType {name} to continue: ");
+        std::io::stderr().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().lock().read_line(&mut answer)?;
+        if answer.trim().is_empty() {
+            bail!("nothing was changed")
+        }
+        match &mut command {
+            Action::Install { full_access, .. }
+            | Action::Get { full_access, .. }
+            | Action::Allow { full_access, .. } => *full_access = Some(answer.trim().to_owned()),
+            _ => return Ok(report),
+        }
+    }
+}
+
 async fn execute_bypass(args: &Args, action: eefn::bypass::Action) -> Result<serde_json::Value> {
     use eefn::bypass::Action;
     if let Some(_offline_lock) = eefn::setup::instance_lock(&args.config)? {
@@ -3330,10 +3376,7 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
         if let Ok(layout) = eefn::runtime_layout::RuntimeLayout::current() {
             eefn::modules::keep_earlier_python(&args.config, &layout.earlier_python_folders())?;
         }
-        if let eefn::modules::Action::Get { id, version } = command {
-            return eefn::module_index::get(&args.config, id, version.as_deref()).await;
-        }
-        return eefn::modules::execute(&args.config, command, eefn::modules::Origin::Local);
+        return execute_modules(args, command.clone()).await;
     }
     if let Commands::Doctor { options } = command {
         return eefn::package_health::execute(
@@ -4289,6 +4332,9 @@ fn parse_args_from(
 }
 
 fn main() -> Result<()> {
+    if let Some(code) = eefn::module_sandbox::launcher(std::env::args_os()) {
+        std::process::exit(code);
+    }
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(
@@ -5303,14 +5349,14 @@ async fn run_node(
             for plugin in &file.python_plugins {
                 let path = resolve_relative(&args.config, plugin);
                 let load = engine
-                    .add_python_plugin(runtime.clone(), path.clone())
+                    .add_custom_plugin(runtime.clone(), path.clone(), &args.config)
                     .await;
                 python_startup
                     .custom_plugins
                     .record(load.as_ref().err().map(PluginStartupFailure::from_error));
                 dashboard.record_python_startup(&python_startup);
                 if let Err(error) = load {
-                    warn!(plugin = %path.display(), %error, "Python plugin not loaded");
+                    warn!(plugin = %path.display(), %error, "Python plugin not loaded; it runs in the sandbox, and if it needs more: eefn modules allow <plugin>");
                     dashboard
                         .record_startup_issue(eefn::service::StartupIssue::CustomPluginUnavailable);
                 }

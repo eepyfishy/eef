@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::module_access::{self, Level};
+
 pub const MANIFEST_SCHEMA: u32 = 1;
 pub const STATE_SCHEMA: u32 = 1;
 const MAX_ID: usize = 64;
@@ -73,6 +75,10 @@ pub struct Manifest {
     /// (crate::module_services).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<crate::module_services::Service>,
+    /// Whether its program runs in the sandbox. Without it the module asks
+    /// for full access (crate::module_access).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
 }
 
 /// Whether `id` is a well-formed module id such as `eef.chat`.
@@ -169,17 +175,21 @@ impl Manifest {
         {
             bail!("module capabilities and permissions must be lowercase names")
         }
-        if matches!(self.kind, Kind::Dashboard | Kind::NotificationRenderer)
-            && !self.capabilities.is_empty()
-        {
+        if self.is_ui() && !self.capabilities.is_empty() {
             bail!("a UI module advertises no capabilities")
         }
         crate::module_pages::validate(&self.pages, &self.blocks, &self.api_routes)?;
         if let Some(service) = &self.service {
-            if matches!(self.kind, Kind::Dashboard | Kind::NotificationRenderer) {
+            if self.is_ui() {
                 bail!("a UI module runs no helper program")
             }
             service.validate()?;
+            if service.endpoint && self.level == Some(Level::Sandboxed) {
+                bail!("a sandboxed module has no network, so it offers no endpoint")
+            }
+        }
+        if self.level.is_some() && self.is_ui() {
+            bail!("a UI module runs in the dashboard, not at a level")
         }
         if self.kind != Kind::Dashboard
             && !(self.pages.is_empty() && self.blocks.is_empty() && self.api_routes.is_empty())
@@ -187,6 +197,20 @@ impl Manifest {
             bail!("only dashboard modules add pages, blocks and API routes")
         }
         Ok(())
+    }
+
+    fn is_ui(&self) -> bool {
+        matches!(self.kind, Kind::Dashboard | Kind::NotificationRenderer)
+    }
+
+    /// How much of the PC its program gets; None when it has none: a UI
+    /// module, a runtime others use, or a part of eef itself.
+    pub fn level(&self) -> Option<Level> {
+        const PARTS: [&str; 3] = ["eef.chat", "eef.cuda-runtime", "eef.python"];
+        if self.is_ui() || (PARTS.contains(&self.id.as_str()) && self.service.is_none()) {
+            return None;
+        }
+        Some(self.level.unwrap_or(Level::FullAccess))
     }
 
     /// Whether this eef version is new enough for the module.
@@ -367,6 +391,7 @@ pub fn catalogue() -> BTreeMap<String, Manifest> {
                 blocks: Vec::new(),
                 api_routes: Vec::new(),
                 service: None,
+                level: None,
             };
             (id.to_owned(), manifest)
         };
@@ -497,6 +522,11 @@ pub enum Action {
         /// out for a module this eef node's installer pins in module-pins.json.
         #[arg(long)]
         sha256: Option<String>,
+        /// Give it full access to this PC without the question: the module's
+        /// name, after reading the warning in docs/MODULE-SANDBOX.md.
+        #[arg(long, value_name = "NAME")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        full_access: Option<String>,
     },
     /// Download a module an added index offers, check its size and SHA-256,
     /// and install it. Only on this PC, and only when asked.
@@ -505,7 +535,25 @@ pub enum Action {
         /// A version the index lists; the newest one without it.
         #[arg(long)]
         version: Option<String>,
+        /// Give it full access to this PC without the question: the module's
+        /// name, after reading the warning in docs/MODULE-SANDBOX.md.
+        #[arg(long, value_name = "NAME")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        full_access: Option<String>,
     },
+    /// Give an installed module, or a Python plugin file, full access to this
+    /// PC. Asks for its name first. Only on this PC.
+    Allow {
+        /// The module, or the path of a plugin from the settings.
+        module: String,
+        /// Its name typed out, in place of the question.
+        #[arg(long, value_name = "NAME")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        full_access: Option<String>,
+    },
+    /// Take full access away again. A module that needs it stops; a plugin
+    /// goes back to the sandbox.
+    Disallow { module: String },
     /// List the modules the added module indexes offer (docs/MODULE-INDEX.md).
     Available {},
     /// Which llama.cpp build suits this PC's graphics card. Downloads nothing.
@@ -522,6 +570,24 @@ pub enum Action {
     AddIndex { file: PathBuf },
     /// Stop using a module index file.
     RemoveIndex { file: PathBuf },
+}
+
+impl Action {
+    /// Whether it answers the question about full access.
+    pub fn gives_full_access(&self) -> bool {
+        matches!(
+            self,
+            Action::Allow { .. }
+                | Action::Install {
+                    full_access: Some(_),
+                    ..
+                }
+                | Action::Get {
+                    full_access: Some(_),
+                    ..
+                }
+        )
+    }
 }
 
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
@@ -719,7 +785,6 @@ pub fn keep_earlier_python(config: &Path, kept: &[PathBuf]) -> Result<Option<Pat
 }
 
 /// Install a verified module archive and record it in `modules.json`.
-/// Returns the module id and version.
 fn install(
     config: &Path,
     state: &mut State,
@@ -728,7 +793,8 @@ fn install(
     sha256: Option<&str>,
     pins: &Pins,
     bypass: bool,
-) -> Result<(String, String)> {
+    full_access: Option<&str>,
+) -> Result<Outcome> {
     use sha2::Digest;
     let given = sha256.map(|s| s.trim().to_ascii_lowercase());
     if given
@@ -782,7 +848,12 @@ fn install(
         Some(known) if known.kind != manifest.kind => {
             bail!("module {} is not a {:?} module", manifest.id, known.kind)
         }
-        None if !bypass => bail!("this eef node does not know module {}", manifest.id),
+        None if manifest.is_ui() && !bypass => {
+            bail!(
+                "{} is a dashboard, which is added at the coordinator",
+                manifest.id
+            )
+        }
         _ => {}
     }
     if !manifest.supports(crate::VERSION) {
@@ -799,6 +870,18 @@ fn install(
             manifest.id,
             manifest.version
         )
+    }
+    // eef runs the files of modules it knows itself, whatever they say.
+    let sandboxed =
+        manifest.level() == Some(Level::Sandboxed) && !catalogue().contains_key(&manifest.id);
+    if sandboxed {
+        // A later version that wants full access asks again.
+        module_access::take(config, &manifest.id)?;
+    } else if !bypass && pinned.is_none() && !module_access::given(config, &manifest.id) {
+        if !module_access::typed(&manifest.id, full_access)? {
+            return Ok(Outcome::NeedsFullAccess(manifest));
+        }
+        module_access::give(config, &manifest.id, &manifest.version)?;
     }
     std::fs::create_dir_all(root.join(&manifest.id))?;
     std::fs::rename(staging.keep(), &target).context("module files could not be put in place")?;
@@ -827,7 +910,39 @@ fn install(
             location: None,
         },
     );
-    Ok((manifest.id, manifest.version))
+    Ok(Outcome::Installed(manifest.id, manifest.version))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Installed(String, String),
+    /// Nothing was installed; the person here has to allow it first.
+    NeedsFullAccess(Manifest),
+}
+
+/// The manifest of an installed module's own files.
+fn installed_manifest(config: &Path, id: &str, installed: &Installed) -> Option<Manifest> {
+    if installed.location.is_some() {
+        return None;
+    }
+    let file = files_dir(config)
+        .join(id)
+        .join(&installed.version)
+        .join("module.json");
+    let manifest: Manifest = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    (manifest.validate().is_ok() && manifest.id == *id).then_some(manifest)
+}
+
+/// Installed modules that need full access and don't have it. They do
+/// nothing until the person here allows them.
+fn waiting(config: &Path, state: &State, manifests: &BTreeMap<String, Manifest>) -> Vec<Manifest> {
+    state
+        .modules
+        .iter()
+        .filter(|(id, _)| !manifests.contains_key(*id))
+        .filter_map(|(id, installed)| installed_manifest(config, id, installed))
+        .filter(|manifest| !manifest.is_ui())
+        .collect()
 }
 
 /// Run a module command against `modules.json` beside `config`. Only module
@@ -836,31 +951,31 @@ fn install(
 /// `module.json` where one is installed (it may declare APIs).
 pub fn known_manifests(config: &Path, state: &State) -> BTreeMap<String, Manifest> {
     let mut manifests = catalogue();
-    // A module this eef node does not know is used only while the bypass is
-    // on; its files stay when it is turned off.
+    // A module this eef node does not know is used if it runs in the sandbox
+    // or has full access, or while the bypass is on; its files stay when that
+    // is turned off.
     let bypass = crate::bypass::enabled(config);
     for (id, installed) in &state.modules {
-        if installed.location.is_some() {
-            continue;
-        }
-        let file = files_dir(config)
-            .join(id)
-            .join(&installed.version)
-            .join("module.json");
-        let Ok(bytes) = std::fs::read(file) else {
-            continue;
-        };
-        if let Ok(manifest) = serde_json::from_slice::<Manifest>(&bytes)
-            && manifest.validate().is_ok()
-            && manifest.id == *id
-            && manifests
-                .get(id)
-                .map_or(bypass, |known| known.kind == manifest.kind)
+        if let Some(manifest) = installed_manifest(config, id, installed)
+            && manifests.get(id).map_or_else(
+                || {
+                    bypass
+                        || manifest.level() == Some(Level::Sandboxed)
+                        || (!manifest.is_ui() && module_access::given(config, id))
+                },
+                |known| known.kind == manifest.kind,
+            )
         {
             manifests.insert(id.clone(), manifest);
         }
     }
     manifests
+}
+
+fn access_changed(module: &str, changed: bool) -> serde_json::Value {
+    serde_json::json!({"schema_version":1,"report_type":"module_access","success":true,
+        "module":module,"applied":changed,
+        "note":"A module's program follows within a few seconds, a Python plugin at the eef node's next start."})
 }
 
 pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_json::Value> {
@@ -938,11 +1053,64 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
         }
         _ => {}
     }
-    if let Action::Install { archive, sha256 } = action {
+    if let Action::Allow {
+        module,
+        full_access,
+    } = action
+    {
+        if origin != Origin::Local {
+            bail!("full access is given only by the person at this PC")
+        }
+        let waiting = waiting(config, &state, &manifests)
+            .into_iter()
+            .find(|manifest| manifest.id == *module);
+        if let Some(manifest) = waiting {
+            if !module_access::typed(module, full_access.as_deref())? {
+                let version = Some(manifest.version.as_str());
+                return Ok(module_access::question(
+                    module,
+                    version,
+                    &manifest.description,
+                ));
+            }
+            module_access::give(config, module, &manifest.version)?;
+        } else {
+            ensure!(
+                module.to_ascii_lowercase().ends_with(".py"),
+                "{module} is not an installed module that needs full access, nor a Python plugin"
+            );
+            let plugin = config.parent().unwrap_or(Path::new(".")).join(module);
+            let name = plugin
+                .file_name()
+                .context("not a plugin file")?
+                .to_string_lossy()
+                .into_owned();
+            if !module_access::typed(&name, full_access.as_deref())? {
+                return Ok(module_access::question(&name, None, module));
+            }
+            module_access::give_plugin(config, &plugin)?;
+        }
+        return Ok(access_changed(module, true));
+    }
+    if let Action::Disallow { module } = action {
+        if origin != Origin::Local {
+            bail!("full access is changed only by the person at this PC")
+        }
+        let plugin = config.parent().unwrap_or(Path::new(".")).join(module);
+        let had =
+            module_access::take(config, module)? | module_access::take_plugin(config, &plugin)?;
+        return Ok(access_changed(module, had));
+    }
+    if let Action::Install {
+        archive,
+        sha256,
+        full_access,
+    } = action
+    {
         if origin != Origin::Local {
             bail!("modules are installed only by the person at this PC")
         }
-        install(
+        let outcome = install(
             config,
             &mut state,
             &manifests,
@@ -950,7 +1118,16 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
             sha256.as_deref(),
             &Pins::current(),
             crate::bypass::enabled(config),
+            full_access.as_deref(),
         )?;
+        if let Outcome::NeedsFullAccess(manifest) = outcome {
+            let version = Some(manifest.version.as_str());
+            return Ok(module_access::question(
+                &manifest.id,
+                version,
+                &manifest.description,
+            ));
+        }
         state.save(&path)?;
         changed = true;
     }
@@ -967,6 +1144,14 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
             Origin::Remote(RemoteMode::Disabled) => bail!(
                 "remote module changes are disabled on this eef node; the owner can allow them locally"
             ),
+        }
+        if waiting(config, &state, &manifests)
+            .iter()
+            .any(|m| m.id == *id)
+        {
+            bail!(
+                "{id} needs full access to this PC first; the person there can allow it with: eefn modules allow {id}"
+            )
         }
         let manifest = manifests
             .get(id)
@@ -989,14 +1174,19 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
             state.save(&path)?;
         }
     }
+    let manifests = known_manifests(config, &state);
+    let waiting = waiting(config, &state, &manifests);
     let modules = manifests
         .values()
-        .map(|manifest| {
+        .map(|manifest| (manifest, false))
+        .chain(waiting.iter().map(|manifest| (manifest, true)))
+        .map(|(manifest, waiting)| {
             let installed = state.modules.get(&manifest.id);
-            serde_json::json!({"id":manifest.id,"kind":manifest.kind,"description":manifest.description,
+            serde_json::json!({"level":manifest.level(),"needs_full_access":waiting,
+                "id":manifest.id,"kind":manifest.kind,"description":manifest.description,
                 "requires":manifest.requires,"capabilities":manifest.capabilities,
                 "permissions":manifest.permissions,"installed":installed.is_some(),
-                "enabled":installed.is_some_and(|m| m.enabled)})
+                "enabled":!waiting && installed.is_some_and(|m| m.enabled)})
         })
         .collect::<Vec<_>>();
     Ok(
@@ -1451,12 +1641,14 @@ mod tests {
         let (bytes, sha) = archive(python.clone(), &[("python/python.exe", "x")]);
         let file = dir.path().join("eef.python.zip");
         std::fs::write(&file, &bytes).unwrap();
+        let name = std::cell::Cell::new("eef.python");
         let install = |sha: &str, origin| {
             execute(
                 &config,
                 &Action::Install {
                     archive: file.clone(),
                     sha256: Some(sha.into()),
+                    full_access: Some(name.get().into()),
                 },
                 origin,
             )
@@ -1520,6 +1712,7 @@ mod tests {
             "requires":["eef.python"]});
         let (bytes, sha) = archive(media, &[]);
         std::fs::write(&file, &bytes).unwrap();
+        name.set("eef.media");
         install(&sha, Origin::Local).unwrap();
         let state = State::load(&State::path_for(&config)).unwrap();
         assert!(!state.modules["eef.media"].enabled);
@@ -1562,12 +1755,18 @@ mod tests {
                 None,
                 &Pins::default(),
                 false,
+                None,
             )
             .is_err()
         );
         // A pin naming another module or version for these bytes: refused.
         for wrong in [pin("eef.media", "3.11.9"), pin("eef.python", "3.12.0")] {
-            assert!(install(&config, &mut state, &manifests, &file, None, &wrong, false).is_err());
+            assert!(
+                install(
+                    &config, &mut state, &manifests, &file, None, &wrong, false, None
+                )
+                .is_err()
+            );
         }
         assert!(state.modules.is_empty());
         let installed = install(
@@ -1578,9 +1777,13 @@ mod tests {
             None,
             &pin("eef.python", "3.11.9"),
             false,
+            None,
         )
         .unwrap();
-        assert_eq!(installed, ("eef.python".into(), "3.11.9".into()));
+        assert_eq!(
+            installed,
+            Outcome::Installed("eef.python".into(), "3.11.9".into())
+        );
         // Pins load from their file and refuse an unknown schema.
         let path = dir.path().join("module-pins.json");
         std::fs::write(
@@ -1593,40 +1796,183 @@ mod tests {
         assert!(Pins::load(&path).is_err());
     }
 
+    /// A PC and a way to install one version of someone.weather on it.
+    struct Weather {
+        dir: tempfile::TempDir,
+        config: PathBuf,
+    }
+    impl Weather {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let config = dir.path().join("config.json");
+            Self { dir, config }
+        }
+        fn install(
+            &self,
+            version: &str,
+            level: Option<&str>,
+            hash: bool,
+            full_access: Option<&str>,
+        ) -> Result<serde_json::Value> {
+            let mut manifest = json!({"schema_version":1,"id":"someone.weather",
+                "version":version,"kind":"capabilities","min_engine":"0.4.0",
+                "service":{"command":"bin/helper"}});
+            if let Some(level) = level {
+                manifest["level"] = json!(level);
+            }
+            let (bytes, sha) = archive(manifest, &[("bin/helper", "x")]);
+            let file = self.dir.path().join("weather.zip");
+            std::fs::write(&file, &bytes).unwrap();
+            let install = Action::Install {
+                archive: file,
+                sha256: hash.then_some(sha),
+                full_access: full_access.map(String::from),
+            };
+            execute(&self.config, &install, Origin::Local)
+        }
+        /// How its helper runs, if it does.
+        fn sandboxed(&self) -> Option<bool> {
+            crate::module_services::wanted(&self.config)
+                .get("someone.weather")
+                .map(|wanted| wanted.sandboxed)
+        }
+        fn version(&self) -> String {
+            let state = State::load(&State::path_for(&self.config)).unwrap();
+            state.modules["someone.weather"].version.clone()
+        }
+        fn listed(&self) -> serde_json::Value {
+            execute(&self.config, &Action::List {}, Origin::Local).unwrap()["modules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["id"] == "someone.weather")
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
     #[test]
-    fn an_unknown_module_installs_and_counts_only_with_the_bypass_on() {
+    fn full_access_needs_the_typed_name() {
+        for level in [None, Some("full_access")] {
+            let pc = Weather::new();
+            let asked = pc.install("1.0.0", level, true, None).unwrap();
+            assert_eq!(asked["success"], false);
+            assert_eq!(asked["needs_full_access"]["name"], "someone.weather");
+            assert_eq!(
+                asked["needs_full_access"]["warning"],
+                module_access::WARNING
+            );
+            assert!(pc.install("1.0.0", level, true, Some("yes")).is_err());
+            assert!(!files_dir(&pc.config).join("someone.weather").exists());
+            assert_eq!(pc.sandboxed(), None);
+            let name = Some("someone.weather");
+            assert!(
+                pc.install("1.0.0", level, false, name).is_err(),
+                "still needs its SHA-256"
+            );
+            pc.install("1.0.0", level, true, name).unwrap();
+            assert_eq!(pc.sandboxed(), Some(false));
+            assert_eq!(pc.listed()["level"], "full_access");
+            // Its updates don't ask again.
+            pc.install("1.1.0", level, true, None).unwrap();
+            assert_eq!(pc.version(), "1.1.0");
+        }
+    }
+
+    #[test]
+    fn a_sandboxed_module_installs_without_the_question() {
+        let pc = Weather::new();
+        assert!(pc.install("1.0.0", Some("sandboxed"), false, None).is_err());
+        pc.install("1.0.0", Some("sandboxed"), true, None).unwrap();
+        assert_eq!(pc.sandboxed(), Some(true));
+        assert_eq!(pc.listed()["level"], "sandboxed");
+        // An update that wants more asks, and the old version keeps running.
+        let asked = pc.install("2.0.0", None, true, None).unwrap();
+        assert!(asked["needs_full_access"].is_object());
+        assert_eq!((pc.version(), pc.sandboxed()), ("1.0.0".into(), Some(true)));
+        let name = Some("someone.weather");
+        pc.install("2.0.0", None, true, name).unwrap();
+        assert_eq!(pc.sandboxed(), Some(false));
+        // Back in the sandbox, it has to ask once more to leave.
+        pc.install("3.0.0", Some("sandboxed"), true, None).unwrap();
+        assert_eq!(pc.sandboxed(), Some(true));
+        let asked = pc.install("4.0.0", None, true, None).unwrap();
+        assert!(asked["needs_full_access"].is_object());
+    }
+
+    #[test]
+    fn a_module_eef_knows_does_not_choose_the_sandbox_itself() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.json");
         let (bytes, sha) = archive(
-            json!({"schema_version":1,"id":"someone.weather","version":"1.0.0",
-                "kind":"capabilities","min_engine":"0.4.0",
-                "service":{"command":"bin/helper"}}),
-            &[("bin/helper", "x")],
+            json!({"schema_version":1,"id":"eef.llamacpp","version":"9.0.0",
+                "kind":"runtime","min_engine":"0.4.0","level":"sandboxed"}),
+            &[("llama-server", "x")],
         );
-        let file = dir.path().join("weather.zip");
-        std::fs::write(&file, &bytes).unwrap();
-        let install = |sha256: Option<&str>, origin| {
-            execute(
-                &config,
-                &Action::Install {
-                    archive: file.clone(),
-                    sha256: sha256.map(String::from),
-                },
-                origin,
-            )
+        let file = dir.path().join("llama.zip");
+        std::fs::write(&file, bytes).unwrap();
+        let install = Action::Install {
+            archive: file,
+            sha256: Some(sha),
+            full_access: None,
         };
-        let runs = || crate::module_services::wanted(&config).contains_key("someone.weather");
-        assert!(install(None, Origin::Local).is_err());
-        assert!(install(Some(&sha), Origin::Local).is_err());
-        crate::bypass::set(&config, true, 1).unwrap();
-        // A hash that is given still has to match.
-        assert!(install(Some(&"0".repeat(64)), Origin::Local).is_err());
-        install(None, Origin::Local).unwrap();
-        assert!(runs());
-        // Off again: its helper is no longer wanted, and its files stay.
-        crate::bypass::set(&config, false, 2).unwrap();
-        assert!(!runs());
-        assert!(files_dir(&config).join("someone.weather/1.0.0").is_dir());
+        let asked = execute(&config, &install, Origin::Local).unwrap();
+        assert!(asked["needs_full_access"].is_object());
+    }
+
+    #[test]
+    fn the_bypass_skips_the_question_only_while_it_is_on() {
+        let pc = Weather::new();
+        crate::bypass::set(&pc.config, true, 1).unwrap();
+        pc.install("1.0.0", None, false, None).unwrap();
+        assert_eq!(pc.sandboxed(), Some(false));
+        // Off again: its files stay and it waits for the typed name.
+        crate::bypass::set(&pc.config, false, 2).unwrap();
+        assert_eq!(pc.sandboxed(), None);
+        assert_eq!(pc.listed()["needs_full_access"], true);
+        assert_eq!(pc.listed()["enabled"], false);
+        let enable = Action::Enable {
+            id: "someone.weather".into(),
+        };
+        assert!(execute(&pc.config, &enable, Origin::Local).is_err());
+        let allow = |name: Option<&str>, origin| {
+            let allow = Action::Allow {
+                module: "someone.weather".into(),
+                full_access: name.map(String::from),
+            };
+            execute(&pc.config, &allow, origin)
+        };
+        let name = Some("someone.weather");
+        assert!(allow(name, Origin::Remote(RemoteMode::Always)).is_err());
+        assert!(allow(None, Origin::Local).unwrap()["needs_full_access"].is_object());
+        assert_eq!(pc.sandboxed(), None);
+        assert_eq!(allow(name, Origin::Local).unwrap()["applied"], true);
+        assert_eq!(pc.sandboxed(), Some(false));
+        assert_eq!(pc.listed()["needs_full_access"], false);
+        let disallow = Action::Disallow {
+            module: "someone.weather".into(),
+        };
+        assert!(execute(&pc.config, &disallow, Origin::Remote(RemoteMode::Always)).is_err());
+        execute(&pc.config, &disallow, Origin::Local).unwrap();
+        assert_eq!(pc.sandboxed(), None);
+        // A sandboxed module stays in the sandbox under the bypass.
+        crate::bypass::set(&pc.config, true, 3).unwrap();
+        pc.install("2.0.0", Some("sandboxed"), false, None).unwrap();
+        assert_eq!(pc.sandboxed(), Some(true));
+        crate::bypass::set(&pc.config, false, 4).unwrap();
+        assert_eq!(pc.sandboxed(), Some(true));
+    }
+
+    #[test]
+    fn a_sandboxed_module_offers_no_endpoint() {
+        let mut sandboxed = manifest("someone.x", &[]);
+        sandboxed.level = Some(Level::Sandboxed);
+        sandboxed.service =
+            Some(serde_json::from_value(json!({"command":"helper.exe","endpoint":true})).unwrap());
+        assert!(sandboxed.validate().is_err());
+        sandboxed.level = None;
+        sandboxed.validate().unwrap();
+        assert_eq!(sandboxed.level(), Some(Level::FullAccess));
     }
 
     #[test]

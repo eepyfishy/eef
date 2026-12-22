@@ -3,7 +3,9 @@
 A module can ship one helper program that eefn keeps running while the
 module is installed and enabled on that PC. The core only supervises it:
 what the program does is the module's own business, and it gets no
-permission by running.
+permission by running. Whether it runs in the sandbox or with full access is
+in [MODULE-SANDBOX.md](MODULE-SANDBOX.md); a sandboxed helper's `{data}` and
+`EEF_MODULE_DATA` are the `files` folder inside its data folder.
 
 ## The manifest
 

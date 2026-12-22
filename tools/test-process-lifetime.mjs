@@ -3,7 +3,7 @@ import {readLoopbackCoordinatorTemplate} from './local-test-network.mjs';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,writeFile,mkdir,stat} from 'node:fs/promises';
 import {writeFileSync} from 'node:fs';
-import {isAbsolute,join,resolve} from 'node:path';
+import {basename,isAbsolute,join,resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:net';
 import {createServer as httpServer} from 'node:http';
@@ -76,7 +76,7 @@ def handle(action, params):
    value.python_bridge={timeout_seconds:15,max_request_bytes:65536,max_stdout_bytes:16384,max_stderr_bytes:4096};
    Object.assign(value.permissions.media,{camera:true,microphone:true});
   }
-  await writeFile(config,JSON.stringify(value));const nodeProcess=start(join(bin,'eefn.exe'),['--config',config,'--no-ui'],undefined,{},captureExecutor?scratch:root);const node={id,config,process:nodeProcess,url:`http://127.0.0.1:${apiPort}`};nodes.push(node);
+  await writeFile(config,JSON.stringify(value));for(const plugin of value.python_plugins??[])await local({config},['modules','allow',plugin,'--full-access',basename(plugin)]);const nodeProcess=start(join(bin,'eefn.exe'),['--config',config,'--no-ui'],undefined,{},captureExecutor?scratch:root);const node={id,config,process:nodeProcess,url:`http://127.0.0.1:${apiPort}`};nodes.push(node);
   await until(async()=>{try{return (await json(node.url+'/api/diagnostics')).connection_state==='paused';}catch{return false;}},'paused node');
   const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]));await local(node,['connection','pair-stdin'],JSON.stringify(invitation));
  }

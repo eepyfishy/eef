@@ -36,9 +36,9 @@ impl Helper {
     /// The helper of the eef node with this configuration, when its module is
     /// installed and enabled.
     pub fn installed(config: &Path) -> Option<Self> {
-        let (root, service) = crate::module_services::wanted(config).remove(MODULE)?;
+        let wanted = crate::module_services::wanted(config).remove(MODULE)?;
         Some(Self {
-            program: crate::module_services::program(&root, &service)?,
+            program: crate::module_services::program(&wanted.root, &wanted.service)?,
             data: crate::module_services::data_dir(config, MODULE),
         })
     }

@@ -33,9 +33,14 @@ which could change `module-pins.json` (or `eefn.exe`) like any other installed
 file. Once release signing exists, a signed release manifest replaces this
 file and is checked before any pin is trusted.
 
+An archive without a pin that runs a program outside the sandbox also needs
+the person's answer to a warning ([MODULE-SANDBOX.md](MODULE-SANDBOX.md)).
+Modules this eef node does not know install the same way, except dashboards,
+which are added at the coordinator.
+
 While the bypass is on ([BYPASS.md](BYPASS.md)), an archive installs without a
-hash or a pin, and so does a module this eef node does not know. Such a module
-is left out again as soon as the bypass is off; its files stay.
+hash, a pin or that answer. A module that needs the answer waits for it as
+soon as the bypass is off; its files stay.
 
 ## Fresh installs and upgrades
 

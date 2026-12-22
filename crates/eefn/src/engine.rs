@@ -290,6 +290,8 @@ pub struct NodeEngine {
     python: Option<Arc<PythonRuntime>>,
     python_check_runtime: Option<Arc<PythonRuntime>>,
     plugins: HashMap<String, PythonPlugin>,
+    /// How to run the plugins that stay in the sandbox, by capability.
+    sandboxed: HashMap<String, Arc<PythonRuntime>>,
     install_dir: PathBuf,
     update_manifest: Option<String>,
     current_version: String,
@@ -373,6 +375,7 @@ impl NodeEngine {
             python: None,
             python_check_runtime: None,
             plugins: HashMap::new(),
+            sandboxed: HashMap::new(),
             install_dir,
             update_manifest: None,
             current_version,
@@ -722,11 +725,42 @@ impl NodeEngine {
         Ok(self)
     }
 
+    /// Load a plugin the person listed in the settings. It runs in the
+    /// sandbox unless they gave it full access or the bypass is on.
+    pub async fn add_custom_plugin(
+        &mut self,
+        runtime: Arc<PythonRuntime>,
+        path: PathBuf,
+        config: &Path,
+    ) -> Result<()> {
+        if !crate::module_sandbox::available()
+            || self.bypassed()
+            || crate::module_access::plugin_given(config, &path)
+        {
+            return self.add_python_plugin(runtime, path).await;
+        }
+        let module = plugin_module(&path);
+        let folder = crate::module_services::files_dir(config, &module);
+        let sandboxed = Arc::new(runtime.in_sandbox(&module, &path, &folder)?);
+        let plugin = self.new_plugin(&sandboxed, path).await?;
+        self.sandboxed.insert(plugin.capability.clone(), sandboxed);
+        self.plugins.insert(plugin.capability.clone(), plugin);
+        self.python = Some(runtime);
+        Ok(())
+    }
+
     pub async fn add_python_plugin(
         &mut self,
         runtime: Arc<PythonRuntime>,
         path: PathBuf,
     ) -> Result<()> {
+        let plugin = self.new_plugin(&runtime, path).await?;
+        self.plugins.insert(plugin.capability.clone(), plugin);
+        self.python = Some(runtime);
+        Ok(())
+    }
+
+    async fn new_plugin(&self, runtime: &PythonRuntime, path: PathBuf) -> Result<PythonPlugin> {
         let plugin = runtime.inspect(path).await?;
         if self.plugins.contains_key(&plugin.capability)
             || plugin.capability == "node.configure"
@@ -736,9 +770,7 @@ impl NodeEngine {
         {
             bail!("duplicate capability '{}'", plugin.capability);
         }
-        self.plugins.insert(plugin.capability.clone(), plugin);
-        self.python = Some(runtime);
-        Ok(())
+        Ok(plugin)
     }
 
     pub fn capabilities(&self) -> Vec<String> {
@@ -1207,8 +1239,10 @@ impl NodeEngine {
                     .get(other)
                     .with_context(|| format!("unknown capability '{other}'"))?;
                 let runtime = self
-                    .python
-                    .as_ref()
+                    .sandboxed
+                    .get(other)
+                    .filter(|_| !self.bypassed())
+                    .or(self.python.as_ref())
                     .context("Python runtime is unavailable")?;
                 #[cfg(windows)]
                 let reservation = match other {
@@ -1277,11 +1311,12 @@ impl NodeEngine {
                     bail!("filesystem.write is not enabled on this node")
                 }
                 let content = params.get("content").and_then(Value::as_str).unwrap_or("");
-                // Turned on only by the person at this PC (crate::bypass).
-                if self.service.as_ref().is_some_and(|service| {
-                    is_bypass_switch(&path, &crate::bypass::path(&service.config_path))
-                }) {
-                    bail!("the bypass switch is changed only at this PC")
+                if self
+                    .service
+                    .as_ref()
+                    .is_some_and(|service| is_personal_choice(&path, &service.config_path))
+                {
+                    bail!("the bypass and full access for modules are changed only at this PC")
                 }
                 if content.len() > self.policy().filesystem.max_write_bytes {
                     bail!("filesystem.write content exceeds the configured byte limit")
@@ -2490,16 +2525,27 @@ impl NodeEngine {
     }
 }
 
-fn is_bypass_switch(path: &Path, switch: &Path) -> bool {
+/// The sandbox's name for a plugin file.
+fn plugin_module(path: &Path) -> String {
+    use sha2::Digest;
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let digest = sha2::Sha256::digest(path.to_string_lossy().as_bytes());
+    format!("plugin.p{}", &format!("{digest:x}")[..24])
+}
+
+/// The files that hold what only the person at this PC decides: the bypass
+/// (crate::bypass) and which modules have full access (crate::module_access).
+fn is_personal_choice(path: &Path, config: &Path) -> bool {
     // Also `bypass.json::$DATA` and trailing dots, which Windows opens as
     // the same file.
     let named = path.file_name().is_some_and(|name| {
-        name.to_string_lossy()
-            .to_ascii_lowercase()
-            .starts_with(crate::bypass::FILE)
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        [crate::bypass::FILE, crate::module_access::FILE]
+            .iter()
+            .any(|file| name.starts_with(file))
     });
     let folder = |path: &Path| path.parent().and_then(|parent| parent.canonicalize().ok());
-    named && folder(path).is_some_and(|parent| folder(switch) == Some(parent))
+    named && folder(path).is_some_and(|parent| folder(config) == Some(parent))
 }
 
 fn grant_policy_scope(policy: &NodePolicy, capability: &str, action: &str, section: &str) -> Value {
@@ -3024,7 +3070,12 @@ mod tests {
             .with_policy(open)
             .unwrap()
             .with_service(service);
-        for name in ["bypass.json", "BYPASS.json", "bypass.json::$DATA"] {
+        for name in [
+            "bypass.json",
+            "BYPASS.json",
+            "bypass.json::$DATA",
+            "module-access.json",
+        ] {
             let file = json!({"path":home.join(name),"content":"x"});
             assert!(engine.execute("filesystem", "write", file).await.is_err());
         }

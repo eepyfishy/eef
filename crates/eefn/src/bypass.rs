@@ -93,7 +93,7 @@ pub fn set(config: &Path, on: bool, now_ms: u64) -> Result<bool> {
 /// match the code.
 pub const SKIPS: &[&str] = &[
     "Files, programs, web requests, camera, microphone, screen, sound, mouse and keyboard are allowed, in every folder and for every program and address.",
-    "Modules: ones eef doesn't know, or without a matching SHA-256, can be installed here, and the coordinator can turn modules on and off without asking.",
+    "Modules: they install without a SHA-256 and get full access to this PC without the warning, Python plugins run outside the sandbox, and the coordinator can turn modules on and off without asking.",
     "Changes to this PC's settings from the coordinator apply without asking.",
     "Restarting this PC, ending a program and controlling the mouse and keyboard don't ask first.",
     "Updates sent by the coordinator are installed without a separate permission.",

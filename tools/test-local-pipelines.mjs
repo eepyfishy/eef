@@ -125,7 +125,7 @@ def handle(action,params):
   // With the explicitly supplied interpreter, isolate cwd so built-in plugin
   // lookup cannot import the repository's real camera adapter. The configured
   // synthetic extension still uses the normal loader and permissions.
-  await writeFile(config,JSON.stringify(value));launch('eefn',config,['--no-ui'],undefined,{},python?scratch:root);const node={id,config,url:`http://127.0.0.1:${api}`};nodes.push(node);
+  await writeFile(config,JSON.stringify(value));for(const plugin of value.python_plugins??[])await local({config},['modules','allow',plugin,'--full-access',basename(plugin)]);launch('eefn',config,['--no-ui'],undefined,{},python?scratch:root);const node={id,config,url:`http://127.0.0.1:${api}`};nodes.push(node);
   await until(async()=>!!(await json(node.url+'/api/diagnostics')).runtime_id,'node API');
   checkpoint('node-pair-'+role);
   const invitation=(await owner(['nodes','trust','--node',id,'--owned']), await owner(['credentials','provision','--node',id,'--address',`127.0.0.1:${gateway}`]));await local(node,['connection','pair-stdin'],JSON.stringify(invitation));

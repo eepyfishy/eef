@@ -54,7 +54,7 @@ try{
    update:{policy:'off'},dashboard:{enabled:true,ui_enabled:false,host:'127.0.0.1',port:apiPort},models:{provider:'llamacpp',llamacpp:{slots:[]}}});
   await mkdir(join(scratch,label),{recursive:true});await writeFile(file,JSON.stringify(value));
   const run=(args,success=true,input=null)=>cli(place,'eefn',file,args,success,input);
-  if(module){await run(['modules','install',archive,'--sha256',sha256]);await run(['modules','enable','eef.connect']);await run(['modules','service-settings','eef.connect',settings]);}
+  if(module){await run(['modules','install',archive,'--sha256',sha256,'--full-access','eef.connect']);await run(['modules','enable','eef.connect']);await run(['modules','service-settings','eef.connect',settings]);}
   const self={id,file,run,start:()=>self.process=launch(place,'eefn',file,['--no-ui']),
    log:()=>readFile(join(scratch,label,'module-data','eef.connect','service.log'),'utf8')};
   self.start();

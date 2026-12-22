@@ -49,7 +49,19 @@ pub(crate) fn spawn_with_job_memory_limit(
     command: &mut Command,
     limit_mib: Option<u64>,
 ) -> Result<(Child, ProcessTree)> {
-    spawn_limited(command, limit_mib, None, None)
+    spawn_limited(command, limit_mib, None, None, None)
+}
+
+/// Start a `module_sandbox::command`: its job holds the launcher and the
+/// module's program and refuses any further process.
+pub(crate) fn spawn_sandboxed(
+    command: &mut Command,
+    limit_mib: Option<u64>,
+    cpu_percent: Option<u32>,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<(Child, ProcessTree)> {
+    let processes = Some(crate::module_sandbox::PROCESSES);
+    spawn_limited(command, limit_mib, cpu_percent, processes, deadline)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -80,7 +92,7 @@ pub(crate) fn spawn_with_job_memory_limit_before(
     limit_mib: Option<u64>,
     deadline: tokio::time::Instant,
 ) -> Result<(Child, ProcessTree)> {
-    spawn_limited(command, limit_mib, None, Some(deadline))
+    spawn_limited(command, limit_mib, None, None, Some(deadline))
 }
 
 pub(crate) fn spawn_with_job_limits_before(
@@ -89,13 +101,14 @@ pub(crate) fn spawn_with_job_limits_before(
     cpu_percent: Option<u32>,
     deadline: tokio::time::Instant,
 ) -> Result<(Child, ProcessTree)> {
-    spawn_limited(command, limit_mib, cpu_percent, Some(deadline))
+    spawn_limited(command, limit_mib, cpu_percent, None, Some(deadline))
 }
 
 fn spawn_limited(
     command: &mut Command,
     limit_mib: Option<u64>,
     cpu_percent: Option<u32>,
+    processes: Option<u32>,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<(Child, ProcessTree)> {
     let limit = crate::model_memory::bytes(limit_mib)?;
@@ -104,11 +117,11 @@ fn spawn_limited(
     command.kill_on_drop(true);
     #[cfg(windows)]
     {
-        windows::spawn(command, limit, cpu_rate, deadline)
+        windows::spawn(command, limit, cpu_rate, processes, deadline)
     }
     #[cfg(not(windows))]
     {
-        let _ = (limit, cpu_rate);
+        let _ = (limit, cpu_rate, processes);
         // A requested limit was rejected before spawn. No non-Windows tree guarantee.
         check_start_deadline(deadline)?;
         Ok((command.spawn()?, ProcessTree))
@@ -160,12 +173,12 @@ mod windows {
         System::{
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
-                JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_JOB_MEMORY,
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-                JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-                JobObjectBasicAccountingInformation, JobObjectCpuRateControlInformation,
-                JobObjectExtendedLimitInformation, QueryInformationJobObject,
-                SetInformationJobObject, TerminateJobObject,
+                JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+                JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+                JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation,
+                QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
             },
             Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED},
         },
@@ -365,7 +378,11 @@ mod windows {
                 .await;
             }
         }
-        fn new(memory_bytes: Option<usize>, cpu_rate: Option<u32>) -> Result<Self> {
+        fn new(
+            memory_bytes: Option<usize>,
+            cpu_rate: Option<u32>,
+            processes: Option<u32>,
+        ) -> Result<Self> {
             // SAFETY: null attributes/name create an unnamed, non-inheritable job.
             let job = owned(
                 unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) },
@@ -376,6 +393,10 @@ mod windows {
             if let Some(bytes) = memory_bytes {
                 limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
                 limits.JobMemoryLimit = bytes;
+            }
+            if let Some(processes) = processes {
+                limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+                limits.BasicLimitInformation.ActiveProcessLimit = processes;
             }
             // SAFETY: live owned handle and correctly sized initialized limits.
             if unsafe {
@@ -393,6 +414,9 @@ mod windows {
             let actual = tree.memory_information()?;
             if actual.BasicLimitInformation.LimitFlags != limits.BasicLimitInformation.LimitFlags
                 || actual.JobMemoryLimit != limits.JobMemoryLimit
+                || processes.is_some_and(|processes| {
+                    actual.BasicLimitInformation.ActiveProcessLimit != processes
+                })
             {
                 bail!("Owned job limits not confirmed before spawn; no unlimited fallback")
             }
@@ -491,9 +515,10 @@ mod windows {
         command: &mut Command,
         memory_bytes: Option<usize>,
         cpu_rate: Option<u32>,
+        processes: Option<u32>,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<(Child, ProcessTree)> {
-        spawn_checked(command, memory_bytes, cpu_rate, |tree, child| {
+        spawn_checked(command, memory_bytes, cpu_rate, processes, |tree, child| {
             tree.attach_and_resume(child, |_| check_start_deadline(deadline))
         })
     }
@@ -501,10 +526,11 @@ mod windows {
         command: &mut Command,
         memory_bytes: Option<usize>,
         cpu_rate: Option<u32>,
+        processes: Option<u32>,
         contain: impl FnOnce(&ProcessTree, &Child) -> Result<()>,
     ) -> Result<(Child, ProcessTree)> {
         let started = std::time::Instant::now();
-        let tree = ProcessTree::new(memory_bytes, cpu_rate)?;
+        let tree = ProcessTree::new(memory_bytes, cpu_rate, processes)?;
         let prepared = std::time::Instant::now();
         command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
         let mut child = command
@@ -530,7 +556,7 @@ mod windows {
     }
     #[cfg(test)]
     pub(super) fn refuse_before_resume(command: &mut Command) -> Result<(Child, ProcessTree)> {
-        spawn_checked(command, None, None, |_, _| {
+        spawn_checked(command, None, None, None, |_, _| {
             bail!("isolated pre-resume containment refusal")
         })
     }
@@ -539,7 +565,7 @@ mod windows {
         command: &mut Command,
         inspect: impl FnOnce(&Child, &OwnedHandle) -> Result<()>,
     ) -> Result<(Child, ProcessTree)> {
-        spawn_checked(command, None, None, |tree, child| {
+        spawn_checked(command, None, None, None, |tree, child| {
             tree.attach_and_resume(child, |thread| inspect(child, thread))
         })
     }

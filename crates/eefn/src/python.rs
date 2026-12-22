@@ -16,6 +16,9 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 const PLUGIN_HOST: &str = include_str!("../../../python/eef_plugin_host.py");
 
+/// Import caches do not belong beside installed payload/plugin sources.
+const INTERPRETER_ARGUMENTS: [&str; 4] = ["-I", "-B", "-X", "utf8"];
+
 #[path = "python_owned_stream.rs"]
 mod owned_stream;
 #[path = "python_stream.rs"]
@@ -207,8 +210,27 @@ pub struct PythonPlugin {
 pub struct PythonRuntime {
     executable: PathBuf,
     limits: BridgeLimits,
+    /// Set for a plugin that runs in the sandbox (crate::module_sandbox).
+    sandbox: Option<Sandbox>,
     #[cfg(all(test, windows, feature = "native-test-fixtures"))]
     stream_test_prelude: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct Sandbox {
+    module: String,
+    /// The one folder the plugin can change, where it starts.
+    folder: PathBuf,
+}
+
+/// The interpreter's file: `python.exe` alone is looked up in PATH.
+fn find_executable(executable: &Path) -> Option<PathBuf> {
+    if executable.components().count() > 1 {
+        return Some(executable.to_owned());
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|folder| folder.join(executable))
+        .find(|file| file.is_file())
 }
 
 impl PythonRuntime {
@@ -241,6 +263,7 @@ impl PythonRuntime {
         Some(Self {
             executable,
             limits: BridgeLimits::default(),
+            sandbox: None,
             #[cfg(all(test, windows, feature = "native-test-fixtures"))]
             stream_test_prelude: None,
         })
@@ -264,13 +287,40 @@ impl PythonRuntime {
         self
     }
 
+    /// The same interpreter and limits for one plugin in the sandbox: it can
+    /// read its own file and change only `folder`.
+    pub(crate) fn in_sandbox(&self, module: &str, plugin: &Path, folder: &Path) -> Result<Self> {
+        let executable = find_executable(&self.executable).context("Python was not found")?;
+        std::fs::create_dir_all(folder)?;
+        let runtime = executable.parent().context("Python was not found")?;
+        crate::module_sandbox::prepare_runtime(runtime)?;
+        crate::module_sandbox::prepare(module, &[plugin], &[folder])?;
+        Ok(Self {
+            executable,
+            sandbox: Some(Sandbox {
+                module: module.into(),
+                folder: folder.into(),
+            }),
+            ..self.clone()
+        })
+    }
+
+    fn plugin_command(&self) -> Result<Command> {
+        let Some(sandbox) = &self.sandbox else {
+            return Ok(self.command());
+        };
+        let mut command =
+            crate::module_sandbox::command(&sandbox.module, &self.executable, &sandbox.folder)?;
+        command.args(INTERPRETER_ARGUMENTS);
+        Ok(command)
+    }
+
     fn command(&self) -> Command {
         let mut command = Command::new(&self.executable);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
-        // Import caches do not belong beside installed payload/plugin sources.
-        // This is not a sandbox: trusted plugin code can still write files.
-        command.arg("-I").arg("-B").arg("-X").arg("utf8");
+        // This is not a sandbox: plugin code can still write files.
+        command.args(INTERPRETER_ARGUMENTS);
         command
     }
 
@@ -500,7 +550,7 @@ impl PythonRuntime {
                 bail!("Python plugin '{}' does not exist", plugin_path.display());
             }
         }
-        let mut command = self.command();
+        let mut command = self.plugin_command()?;
         command.arg("-c").arg(host);
         if let Some(plugin_path) = plugin_path {
             command.arg(plugin_path);
@@ -520,12 +570,20 @@ impl PythonRuntime {
             bail!("Capture stopped before Python startup");
         }
         let spawn_started = Instant::now();
-        let (mut child, tree) = crate::process_lifetime::spawn_with_job_limits_before(
-            &mut command,
+        let (memory, cpu) = (
             self.limits.max_job_memory_mib,
             self.limits.max_job_cpu_percent,
-            deadline,
-        )
+        );
+        let (mut child, tree) = if self.sandbox.is_some() {
+            crate::process_lifetime::spawn_sandboxed(&mut command, memory, cpu, Some(deadline))
+        } else {
+            crate::process_lifetime::spawn_with_job_limits_before(
+                &mut command,
+                memory,
+                cpu,
+                deadline,
+            )
+        }
         .map_err(bridge_spawn_failure)
         .with_context(|| {
             format!(

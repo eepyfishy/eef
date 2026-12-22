@@ -1617,9 +1617,19 @@ impl NodeService {
                 use crate::modules::{Action, Origin, RemoteMode};
                 let command: Action = serde_json::from_value(params)?;
                 let bypass = remote && self.bypassed();
-                if let (true, Action::Get { id, version }) = (bypass, &command) {
-                    return crate::module_index::get(&self.config_path, id, version.as_deref())
-                        .await;
+                // Full access would outlast the bypass, and needs no answer
+                // while it is on.
+                if remote && command.gives_full_access() {
+                    bail!("full access is given only by the person at this PC")
+                }
+                if let (true, Action::Get { id, version, .. }) = (bypass, &command) {
+                    return crate::module_index::get(
+                        &self.config_path,
+                        id,
+                        version.as_deref(),
+                        None,
+                    )
+                    .await;
                 }
                 if !bypass && matches!(command, Action::Install { .. } | Action::Get { .. }) {
                     bail!("modules are installed only by the person at this PC")

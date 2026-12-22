@@ -100,6 +100,10 @@ fn plain_relative(path: &str) -> bool {
 pub fn data_dir(config: &Path, id: &str) -> PathBuf {
     config.with_file_name("module-data").join(id)
 }
+/// The part of it a sandboxed helper can change, its `{data}`.
+pub fn files_dir(config: &Path, id: &str) -> PathBuf {
+    data_dir(config, id).join("files")
+}
 /// The settings file the helper is given.
 pub fn settings_path(config: &Path, id: &str) -> PathBuf {
     data_dir(config, id).join("service-settings.json")
@@ -140,7 +144,7 @@ pub fn offered_endpoint(bytes: &[u8]) -> Option<std::net::SocketAddr> {
 pub fn module_endpoints(config: &Path) -> Vec<(String, std::net::SocketAddr)> {
     wanted(config)
         .into_iter()
-        .filter(|(_, (_, service))| service.endpoint)
+        .filter(|(_, wanted)| wanted.service.endpoint)
         .filter_map(|(id, _)| {
             let bytes = std::fs::read(endpoint_path(config, &id)).ok()?;
             offered_endpoint(&bytes).map(|address| (id, address))
@@ -163,15 +167,25 @@ pub fn set_settings(config: &Path, id: &str, settings: &Value) -> Result<()> {
     Ok(())
 }
 
-/// The helper to run for each installed, enabled module that has one: its
-/// folder and its service entry.
-pub fn wanted(config: &Path) -> BTreeMap<String, (PathBuf, Service)> {
+/// A helper to run.
+#[derive(Clone, Debug)]
+pub struct Wanted {
+    /// The module's folder.
+    pub root: PathBuf,
+    pub service: Service,
+    /// Runs in the sandbox (crate::module_sandbox).
+    pub sandboxed: bool,
+}
+
+/// The helper to run for each installed, enabled module that has one.
+pub fn wanted(config: &Path) -> BTreeMap<String, Wanted> {
     let Ok(state) = crate::modules::State::load(&crate::modules::State::path_for(config)) else {
         return BTreeMap::new();
     };
     let manifests = crate::modules::known_manifests(config, &state);
     let mut wanted = BTreeMap::new();
     for (id, manifest) in manifests {
+        let sandboxed = manifest.level() == Some(crate::module_access::Level::Sandboxed);
         let Some(service) = manifest.service else {
             continue;
         };
@@ -184,7 +198,14 @@ pub fn wanted(config: &Path) -> BTreeMap<String, (PathBuf, Service)> {
         let root = crate::modules::files_dir(config)
             .join(&id)
             .join(&installed.version);
-        wanted.insert(id, (root, service));
+        wanted.insert(
+            id,
+            Wanted {
+                root,
+                service,
+                sandboxed,
+            },
+        );
     }
     wanted
 }
@@ -199,12 +220,17 @@ pub fn program(root: &Path, service: &Service) -> Option<PathBuf> {
 
 /// The fingerprint a running helper was started from: a change in any of
 /// these restarts it.
-fn fingerprint(root: &Path, service: &Service, settings: &Path) -> String {
+fn fingerprint(wanted: &Wanted, settings: &Path) -> String {
     let settings = std::fs::read(settings).unwrap_or_default();
     use sha2::Digest;
     let digest = sha2::Sha256::digest(
-        serde_json::to_vec(&json!([root, service, String::from_utf8_lossy(&settings)]))
-            .unwrap_or_default(),
+        serde_json::to_vec(&json!([
+            wanted.root,
+            wanted.service,
+            wanted.sandboxed,
+            String::from_utf8_lossy(&settings)
+        ]))
+        .unwrap_or_default(),
     );
     format!("{digest:x}")
 }
@@ -285,9 +311,10 @@ impl Supervisor {
                 tracing::info!(module = %id, "module helper stopped");
             }
         }
-        for (id, (root, service)) in wanted {
+        for (id, wanted) in wanted {
+            let service = &wanted.service;
             let settings = settings_path(&self.config, &id);
-            let print = fingerprint(&root, &service, &settings);
+            let print = fingerprint(&wanted, &settings);
             // What a helper logs can depend on other PCs, so not only at a start.
             rotate(&log_path(&self.config, &id));
             let record = self.records.entry(id.clone()).or_default();
@@ -340,7 +367,7 @@ impl Supervisor {
             {
                 continue;
             }
-            match start(&self.config, &id, &root, &service, &settings) {
+            match start(&self.config, &id, &wanted, &settings) {
                 Ok((child, tree)) => {
                     tracing::info!(module = %id, "module helper started");
                     record.running = Some(Running {
@@ -395,11 +422,11 @@ impl Drop for Supervisor {
 fn start(
     config: &Path,
     id: &str,
-    root: &Path,
-    service: &Service,
+    wanted: &Wanted,
     settings: &Path,
 ) -> Result<(tokio::process::Child, crate::process_lifetime::ProcessTree)> {
-    let Some(program) = program(root, service) else {
+    let service = &wanted.service;
+    let Some(program) = program(&wanted.root, service) else {
         bail!(
             "its program {} is not in the module's folder",
             service.command
@@ -417,10 +444,20 @@ fn start(
         .append(true)
         .open(&log)?;
     let err = out.try_clone()?;
-    let mut command = tokio::process::Command::new(&program);
+    // A sandboxed helper reads its settings but changes only its own folder
+    // in there, where eefn itself opens nothing.
+    let (mut command, data) = if wanted.sandboxed {
+        let files = files_dir(config, id);
+        std::fs::create_dir_all(&files)?;
+        crate::module_sandbox::prepare(id, &[&wanted.root, &data], &[&files])?;
+        (crate::module_sandbox::command(id, &program, &files)?, files)
+    } else {
+        let mut command = tokio::process::Command::new(&program);
+        command.current_dir(&data);
+        (command, data)
+    };
     command
         .args(service.arguments(settings, &data))
-        .current_dir(&data)
         .env("EEF_MODULE_ID", id)
         .env("EEF_MODULE_SETTINGS", settings)
         .env("EEF_MODULE_DATA", &data)
@@ -428,6 +465,9 @@ fn start(
         .stdout(out)
         .stderr(err)
         .kill_on_drop(true);
+    if wanted.sandboxed {
+        return crate::process_lifetime::spawn_sandboxed(&mut command, None, None, None);
+    }
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
