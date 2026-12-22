@@ -120,3 +120,8 @@ lines say how to put the two PCs behind simulated routers.
 `eef-connect check start` prints a code, and `eef-connect check join CODE` on
 the other PC reports whether they connect, how, and how fast. It exchanges
 pings and filler bytes only, gives no access to either PC, and writes no files.
+
+A code also opens the encrypted record with the joining PC's address, so treat
+it as private. `tools/connect-check.sh` runs a check against a GitHub machine
+without putting a code in a public log or a repository secret: the GitHub
+machine encrypts its codes for a throwaway key made on the other PC.

@@ -87,24 +87,29 @@ jobs:
           exit $LASTEXITCODE
         working-directory: .
 
-  # Far end of a check against a PC on another internet connection. The codes
-  # are repository secrets because a code also opens the address record.
+  # Far end of a check against a PC on another internet connection. A code also
+  # opens that PC's address record and everything here is public, so the codes
+  # leave this machine only encrypted for the key in the pushed branch.
   internet-check:
     if: ${{ startsWith(github.ref, 'refs/heads/validation/connect-check/') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: .
+        shell: bash
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - run: cargo build --locked
-      - name: Without a relay
-        if: ${{ always() }}
-        env:
-          CODE: ${{ secrets.CONNECT_CHECK_DIRECT }}
-        run: ./target/debug/eef-connect check join $env:CODE --seconds 120
-      - name: With iroh's public relays allowed
-        if: ${{ always() }}
-        env:
-          CODE: ${{ secrets.CONNECT_CHECK_RELAY }}
-        run: ./target/debug/eef-connect check join $env:CODE --public-relay --seconds 120
+      - run: cargo build --locked --manifest-path crates/eef-connect/Cargo.toml
+      - name: Start both checks
+        run: tools/connect-check.sh host crates/eef-connect/target/debug/eef-connect .github/connect-check.pem "$RUNNER_TEMP/check"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: connect-check-codes
+          path: ${{ runner.temp }}/check/*.code.enc
+          if-no-files-found: error
+          retention-days: 1
+      - name: Wait for the other PC
+        run: tools/connect-check.sh wait "$RUNNER_TEMP/check" 900
