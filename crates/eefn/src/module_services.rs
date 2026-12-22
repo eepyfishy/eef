@@ -157,7 +157,8 @@ pub fn set_settings(config: &Path, id: &str, settings: &Value) -> Result<()> {
         "service settings are at most {MAX_SETTINGS_BYTES} bytes"
     );
     std::fs::create_dir_all(data_dir(config, id))?;
-    crate::atomic_file::write(&settings_path(config, id), &bytes)
+    crate::atomic_file::write(&settings_path(config, id), &bytes)?;
+    Ok(())
 }
 
 /// The helper to run for each installed, enabled module that has one: its
@@ -419,7 +420,7 @@ fn start(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    crate::process_lifetime::spawn(&mut command)
+    crate::process_lifetime::spawn_with_job_memory_limit(&mut command, None)
 }
 
 /// Where the running eefn writes its helpers' state each check.
