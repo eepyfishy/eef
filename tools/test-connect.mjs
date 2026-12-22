@@ -68,7 +68,7 @@ try{
   const child=spawnOn(target==='home'?HOST:GUEST,join(connectDir,'eef-connect'+exe),['list','--data',folder]);const result=await child.result;assert.equal(result.code,0);return result.out;}
  const [home,friend,plain]=await Promise.all([node(HOST,'home',true),node(GUEST,'friend',true),node(GUEST,'plain',false)]);
  const startOwner=()=>launch(HOST,'eef',ownerFile,['--database',join(scratch,'jobs.db'),'--no-brain','--no-ui'],{EEF_NODE_PSK:randomBytes(24).toString('hex')});
- startOwner();
+ let coordinator=startOwner();
  await until(async()=>(await owner(['diagnostics'])).initialized,'coordinator');
  // Nothing answers at this address, as when both PCs are behind home routers.
  const create=(...more)=>owner(['invites','create','--address','127.0.0.1:1',...more]);
@@ -106,6 +106,25 @@ try{
  await until(()=>connected(1),'back in');
  console.log('Rejoined after '+((Date.now()-began)/1000).toFixed(1)+' s');
  assert.equal((await helper('friend')).length,1,'the old pairing is gone');
+ step('eef is off');
+ // Another program may get eef's old port. No joined PC may reach it.
+ await owner(['invites','cancel','--id',second.created.invite_id]);
+ coordinator.kill();await coordinator.result;
+ const other=spawnOn(HOST,process.execPath,['-e',"const s=require('net').createServer(c=>{console.log('hit');c.destroy()});s.listen(0,'127.0.0.1',()=>console.log('port '+s.address().port))"]);
+ await until(()=>/port \d+/.test(other.logs().out),'other program');
+ const setTarget=spawnOn(HOST,join(connectDir,'eef-connect'+exe),['target','--data',join(scratch,'home','module-data','eef.connect'),'127.0.0.1:'+other.logs().out.match(/port (\d+)/)[1]]);
+ assert.equal((await setTarget.result).code,0);
+ await new Promise(r=>setTimeout(r,15000));
+ assert(!other.logs().out.includes('hit'),'a joined PC reached another program on the coordinator PC');
+ other.kill();
+ coordinator=startOwner();await until(()=>connected(1),'back once eef runs again');
+ step('removed while the helper is off');
+ await home.run(['modules','disable','eef.connect']);await until(()=>connected(0),'no way in without the helper');
+ await owner(['credentials','revoke','--node',friend.id]);
+ coordinator.kill();await coordinator.result;coordinator=startOwner();
+ await until(async()=>(await owner(['diagnostics'])).initialized,'coordinator again');
+ await home.run(['modules','enable','eef.connect']);
+ await until(async()=>(await helper('home')).length===0,'the helper drops a PC removed meanwhile');
  for(const place of [home,friend]){const log=await place.log().catch(()=>'');for(const code of [decoded.secret,JSON.parse(Buffer.from(back.code,'base64')).secret])assert(!log.includes(code));}
  passed=true;
 }catch(error){await writeFile(join(scratch,'PRIVATE-failure.json'),JSON.stringify({phase,error:String(error.stack||error),children:children.map(c=>c.logs())},null,2));console.error(String(error));}

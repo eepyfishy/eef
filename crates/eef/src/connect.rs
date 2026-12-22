@@ -5,9 +5,10 @@ use crate::invites::{Invite, State};
 use anyhow::Result;
 use eefn::connect_helper::Helper;
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::net::SocketAddr;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
 
 const EVERY: Duration = Duration::from_secs(2);
@@ -43,14 +44,30 @@ fn wants(invites: &[Invite], join_keys: Vec<(String, String)>) -> BTreeMap<Strin
 }
 
 /// Bring the helper to what the invites say. Places this coordinator did not
-/// make are left alone.
+/// make are left alone. One failure does not hold up the rest.
 async fn apply(
     helper: &Helper,
-    target: SocketAddr,
+    target: Option<SocketAddr>,
     invites: &[Invite],
     wants: &BTreeMap<String, Want>,
-) -> Result<()> {
-    helper.target(target).await?;
+    mut held: Option<File>,
+) -> (Result<()>, Option<File>) {
+    let mut result = Ok(());
+    if let (Some(target), None) = (target, &held) {
+        let took = async {
+            helper.target(target).await?;
+            let helper = helper.clone();
+            tokio::task::spawn_blocking(move || helper.hold_target()).await?
+        };
+        match took.await {
+            Ok(file) => held = Some(file),
+            Err(error) => result = Err(error),
+        }
+    }
+    (places(helper, invites, wants).await.and(result), held)
+}
+
+async fn places(helper: &Helper, invites: &[Invite], wants: &BTreeMap<String, Want>) -> Result<()> {
     let mut failed = None;
     let places = helper.places().await?;
     let mut note = |result: Result<()>| {
@@ -86,11 +103,14 @@ async fn apply(
 }
 
 /// What was last applied, so an unchanged state runs nothing.
-#[derive(PartialEq, Eq)]
 struct Applied {
     helper: Helper,
-    target: SocketAddr,
+    target: Option<SocketAddr>,
     wants: BTreeMap<String, Want>,
+    /// When to repeat it, if part of it failed.
+    retry: Option<Instant>,
+    /// Shows the helper that eef still has `target`.
+    _held: Option<File>,
 }
 
 async fn sync(runtime: &crate::Runtime, applied: &mut Option<Applied>) -> Result<()> {
@@ -103,18 +123,42 @@ async fn sync(runtime: &crate::Runtime, applied: &mut Option<Applied>) -> Result
     };
     let invites = runtime.engine.store.invite_list(eefn::protocol::now_ms())?;
     let wants = wants(&invites, runtime.invite_join_keys()?);
-    if wants.is_empty() && applied.is_none() {
+    let target = if wants.is_empty() {
+        None
+    } else {
+        Some(runtime.node_server.start_connect_listener().await?)
+    };
+    if applied.as_ref().is_some_and(|last| {
+        last.helper == helper
+            && last.target == target
+            && last.wants == wants
+            && last.retry.is_none_or(|at| Instant::now() < at)
+    }) {
         return Ok(());
     }
-    let next = Applied {
-        target: runtime.node_server.start_connect_listener().await?,
-        helper,
-        wants,
-    };
-    if applied.as_ref() != Some(&next) {
-        apply(&next.helper, next.target, &invites, &next.wants).await?;
-        *applied = Some(next);
+    // Keep holding an unchanged port; a new one is held once the helper has it.
+    let held = applied
+        .take()
+        .filter(|last| last.helper == helper && last.target == target)
+        .and_then(|last| last._held);
+    if target.is_none() {
+        runtime.node_server.stop_connect_listener().await;
     }
+    let (result, held) = apply(&helper, target, &invites, &wants, held).await;
+    let retry = result.err().map(|error| {
+        tracing::warn!(
+            error = format!("{error:#}"),
+            "the connect helper is not up to date; trying again"
+        );
+        Instant::now() + RETRY
+    });
+    *applied = Some(Applied {
+        helper,
+        target,
+        wants,
+        retry,
+        _held: held,
+    });
     Ok(())
 }
 

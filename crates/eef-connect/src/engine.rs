@@ -667,11 +667,14 @@ async fn answer(
 ) -> Result<()> {
     match tokio::time::timeout(STEP, receive.read_u8()).await?? {
         OPEN_TUNNEL if role == Role::Host => {
-            let target = shared
-                .options
-                .target
-                .or(shared.options.store.load()?.target)
-                .context("nothing to connect to")?;
+            let target = match shared.options.target {
+                Some(target) => target,
+                None => shared
+                    .options
+                    .store
+                    .target()?
+                    .context("eef is not running")?,
+            };
             let local = TcpStream::connect(target).await?;
             shared.emit(Event::TunnelOpened {
                 peer: name.into(),

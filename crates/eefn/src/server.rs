@@ -211,6 +211,8 @@ impl Drop for IdentityLease {
 #[derive(Clone)]
 struct Connection {
     credential_transport: bool,
+    /// It came in through the connect helper's port.
+    through_helper: bool,
     /// Ends the session when its sign-in is no longer allowed.
     close: Arc<tokio::sync::Notify>,
     session_id: Uuid,
@@ -449,6 +451,18 @@ impl NodeServer {
             gateway.finish().await;
         }
         *task = None;
+        // Those sessions were cut off, so they could not sign themselves off.
+        let mut ended = Vec::new();
+        self.inner.connections.write().await.retain(|id, known| {
+            if known.through_helper {
+                ended.push((id.clone(), known.session_id));
+            }
+            !known.through_helper
+        });
+        for (id, session) in ended {
+            self.fail_pending_for(&id, session).await;
+            let _ = self.inner.events.send(NodeEvent::Down(id));
+        }
     }
 
     fn accept_from(&self, listener: TcpListener, entry: Entry) -> GatewayTask {
@@ -1838,6 +1852,7 @@ impl NodeServer {
             node_id.clone(),
             Connection {
                 credential_transport: selected.is_some(),
+                through_helper: entry == Entry::Helper,
                 close: close.clone(),
                 session_id,
                 info,
@@ -3567,6 +3582,7 @@ mod tests {
             Connection {
                 session_id: Uuid::nil(),
                 credential_transport: false,
+                through_helper: false,
                 close: Default::default(),
                 info: info.clone(),
                 sender,
@@ -4211,6 +4227,7 @@ mod tests {
             "owner".into(),
             Connection {
                 credential_transport: true,
+                through_helper: false,
                 close: Default::default(),
                 session_id: session,
                 info: ConnectionInfo {
@@ -4687,6 +4704,7 @@ mod tests {
             Connection {
                 session_id: Uuid::nil(),
                 credential_transport: false,
+                through_helper: false,
                 close: Default::default(),
                 info: ConnectionInfo {
                     node_id: "owner".into(),

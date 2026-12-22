@@ -143,12 +143,13 @@ impl State {
     }
 
     /// Keeps a PC for good once eef has accepted it. eef learns the PC's key
-    /// inside its own pinned connection, so `id` outranks whoever came first.
+    /// inside its own pinned connection, so `id` outranks whoever came first,
+    /// and an invite used in its last second still counts.
     pub fn confirm(&mut self, name: &str, id: Option<EndpointId>, now_ms: u64) -> Result<()> {
         let peer = self
             .peers
             .iter_mut()
-            .find(|peer| peer.name == name && peer.usable(now_ms))
+            .find(|peer| peer.name == name && (id.is_some() || peer.usable(now_ms)))
             .with_context(|| format!("no PC named {name}"))?;
         peer.id = id.or(peer.id);
         if peer.id.is_none() {
@@ -199,6 +200,26 @@ impl Store {
 }
 
 impl Store {
+    /// eef's port on this PC, while a running eef holds it. The port of an eef
+    /// that ended may belong to any other program by now.
+    pub fn target(&self) -> Result<Option<SocketAddr>> {
+        let state = self.load()?;
+        let Self::Folder(folder) = self else {
+            return Ok(state.target);
+        };
+        let file = match fs::File::open(folder.join("target.lock")) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            file => file.context("could not see whether eef is running")?,
+        };
+        match file.try_lock_shared() {
+            Err(fs::TryLockError::WouldBlock) => Ok(state.target),
+            Err(fs::TryLockError::Error(error)) => {
+                Err(error).context("could not see whether eef is running")
+            }
+            Ok(()) => Ok(None),
+        }
+    }
+
     /// Tells eefn which local port leads to its coordinator, once eef has
     /// confirmed the pairing. Without a confirmed coordinator the file goes.
     pub fn offer_endpoint(&self, state: &State) -> Result<()> {
@@ -318,6 +339,30 @@ mod tests {
         assert!(state.confirm("a", None, 100).is_err(), "too late");
         state.confirm("a", None, 99).unwrap();
         assert!(state.peers[0].usable(u64::MAX));
+        // eef accepted a PC in the invite's last second.
+        state.add(waiting("b")).unwrap();
+        let id = SecretKey::generate().public();
+        state.confirm("b", Some(id), 101).unwrap();
+        assert_eq!(state.peers[1].id, Some(id));
+    }
+
+    #[test]
+    fn a_port_counts_only_while_eef_holds_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::Folder(folder.path().into());
+        let address: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        store
+            .change(|state| {
+                state.target = Some(address);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.target().unwrap(), None, "eef never ran");
+        let held = private(folder.path().join("target.lock")).unwrap();
+        held.lock().unwrap();
+        assert_eq!(store.target().unwrap(), Some(address));
+        drop(held);
+        assert_eq!(store.target().unwrap(), None, "eef ended");
     }
 
     #[test]

@@ -34,6 +34,9 @@ try the ordinary addresses first and the helper last.
   failed, so nothing depends on the helper running at that moment.
 - eef opens a second port on 127.0.0.1 for the helper, only while the module is
   enabled and an invite or PC uses it. The network-wide key is refused there.
+  While eef has that port it keeps `target.lock` in the helper's data folder
+  locked. Without that lock the helper passes nothing on, so a joined PC never
+  reaches another program that got the port after eef stopped.
 - The joining eef node adds the invite, joins, confirms, and drops the pairing
   of the network it left. If joining fails, it removes the invite again.
 - Pairings another program made in the helper are left alone.
@@ -83,7 +86,7 @@ traffic, but it sees both IP addresses.
 eef-connect id --data DIR                                  # this PC's public key
 eef-connect add --data DIR --name laptop --expires-ms T    # coordinator; pair secret as hex on stdin
 eef-connect add --data DIR --name coordinator --join KEY --listen 127.0.0.1:PORT --expires-ms T
-eef-connect target --data DIR 127.0.0.1:PORT               # coordinator; eef's connect listener
+eef-connect target --data DIR 127.0.0.1:PORT               # coordinator; eef's connect listener, used only while eef holds target.lock
 eef-connect confirm --data DIR laptop [--id KEY]           # after eef has paired it
 eef-connect remove --data DIR laptop
 eef-connect list --data DIR

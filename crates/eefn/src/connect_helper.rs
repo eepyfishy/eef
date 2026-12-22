@@ -162,6 +162,26 @@ impl Helper {
             .await
             .map(drop)
     }
+
+    /// Coordinator: tell the helper that eef holds that port, for as long as
+    /// the file is kept. The lock ends with this program however it ends, so
+    /// the helper never passes a PC on to whichever program gets the port next.
+    pub fn hold_target(&self) -> Result<std::fs::File> {
+        std::fs::create_dir_all(&self.data)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.data.join("target.lock"))?;
+        // The helper takes the lock for a moment when it looks.
+        for _ in 0..20 {
+            if fs2::FileExt::try_lock_exclusive(&file).is_ok() {
+                return Ok(file);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        bail!("another eef on this PC already uses the connect helper")
+    }
 }
 
 /// What a coordinator puts in an invite's `connect` part.
