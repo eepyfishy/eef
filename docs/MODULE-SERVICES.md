@@ -23,6 +23,8 @@ permission by running.
 - `args`: at most 32, each at most 512 printable characters. `{settings}`
   stands for the settings file and `{data}` for the module's data folder.
 - `restart`: `never`, `on-failure` (the default) or `always`.
+- `endpoint`: `true` if the helper may offer this eef node another way to
+  its coordinator (see below). Default `false`.
 - UI modules (dashboards, notification renderers) have no helper.
 
 ## What eefn does
@@ -64,9 +66,24 @@ lists each helper: whether it runs, its process id, restarts in the last
 hour, its last exit code, why it is stopped, and its log. The running eefn
 writes this to `module-services.json` beside its config each check.
 
+## Coordinator endpoints from a helper
+
+A helper whose entry says `"endpoint": true`, such as a connection helper
+that forwards a local port to the coordinator over another network, offers
+it by writing `module-data/<id>/endpoint.json`:
+
+```json
+{"address": "127.0.0.1:51390"}
+```
+
+and withdraws it by removing the file. eefn reads these each time it
+connects and tries them after every configured endpoint. Only ports on this
+PC (loopback addresses) are accepted, and only while the module is enabled.
+The connection is the same as any other: with credential connections the
+coordinator's pinned identity is checked, so a helper can carry the traffic
+but cannot read or change it.
+
 ## Not yet
 
 - Helpers only for modules eefn knows (its catalogue), installed from a
   local archive with its SHA-256.
-- A node-side API for a module to add or remove its own entry in eefn's
-  coordinator endpoints.

@@ -50,6 +50,10 @@ pub struct Service {
     pub args: Vec<String>,
     #[serde(default)]
     pub restart: Restart,
+    /// The helper may offer this eef node another way to its coordinator: a
+    /// port on this PC that it forwards (docs/MODULE-SERVICES.md).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub endpoint: bool,
 }
 
 impl Service {
@@ -101,6 +105,45 @@ pub fn settings_path(config: &Path, id: &str) -> PathBuf {
 /// The helper's log.
 pub fn log_path(config: &Path, id: &str) -> PathBuf {
     data_dir(config, id).join("service.log")
+}
+
+/// The file a helper writes to offer a coordinator endpoint, and removes to
+/// withdraw it: `{"address": "127.0.0.1:<port>"}`.
+pub fn endpoint_path(config: &Path, id: &str) -> PathBuf {
+    data_dir(config, id).join("endpoint.json")
+}
+
+/// Module endpoints are tried after every configured one.
+pub const ENDPOINT_PRIORITY: i32 = -1000;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfferedEndpoint {
+    address: String,
+}
+
+/// The address a helper offers, if it is a port on this PC.
+pub fn offered_endpoint(bytes: &[u8]) -> Option<std::net::SocketAddr> {
+    if bytes.len() > 1024 {
+        return None;
+    }
+    let offered: OfferedEndpoint = serde_json::from_slice(bytes).ok()?;
+    let address: std::net::SocketAddr = offered.address.trim().parse().ok()?;
+    (address.ip().is_loopback() && address.port() != 0).then_some(address)
+}
+
+/// Coordinator endpoints offered by the helpers of enabled modules whose
+/// manifest says `endpoint: true`, with the module that offers each. They
+/// carry the same pinned coordinator identity checks as any endpoint.
+pub fn module_endpoints(config: &Path) -> Vec<(String, std::net::SocketAddr)> {
+    wanted(config)
+        .into_iter()
+        .filter(|(_, (_, service))| service.endpoint)
+        .filter_map(|(id, _)| {
+            let bytes = std::fs::read(endpoint_path(config, &id)).ok()?;
+            offered_endpoint(&bytes).map(|address| (id, address))
+        })
+        .collect()
 }
 
 /// Replace a helper's settings: a JSON object, written whole. The helper
@@ -414,6 +457,7 @@ mod tests {
             command: command.into(),
             args: vec!["--settings".into(), "{settings}".into()],
             restart: Restart::OnFailure,
+            endpoint: false,
         }
     }
 
@@ -451,6 +495,23 @@ mod tests {
         assert_eq!(backoff(0), Duration::from_secs(1));
         assert_eq!(backoff(3), Duration::from_secs(8));
         assert_eq!(backoff(20), MAX_BACKOFF);
+    }
+
+    #[test]
+    fn helpers_offer_only_ports_on_this_pc() {
+        let ok = offered_endpoint(br#"{"address":"127.0.0.1:51390"}"#);
+        assert_eq!(ok, Some("127.0.0.1:51390".parse().unwrap()));
+        assert!(offered_endpoint(br#"{"address":"[::1]:51390"}"#).is_some());
+        for bad in [
+            &br#"{"address":"192.168.1.5:51335"}"#[..],
+            br#"{"address":"example.com:51335"}"#,
+            br#"{"address":"127.0.0.1:0"}"#,
+            br#"{"address":"127.0.0.1"}"#,
+            br#"{"address":"127.0.0.1:1","priority":9}"#,
+            b"not json",
+        ] {
+            assert_eq!(offered_endpoint(bad), None);
+        }
     }
 
     #[test]

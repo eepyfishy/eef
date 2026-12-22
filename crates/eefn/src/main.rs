@@ -5288,7 +5288,8 @@ async fn run_node(
             .with_grants(&eefn::grants::journal_path(&args.config), file.grants)
             .with_status(dashboard.live.clone())
             .with_registration_runtime(&runtime_id)?
-            .with_submissions(dashboard.submissions.clone()),
+            .with_submissions(dashboard.submissions.clone())
+            .with_module_endpoints(&args.config),
         )
     };
     let client = match (client, peer_runtime) {
