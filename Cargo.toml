@@ -52,3 +52,7 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "W
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# SQLite is about half as large when built for size (docs/FOOTPRINT.md).
+[profile.release.package.libsqlite3-sys]
+opt-level = "s"
