@@ -7,8 +7,10 @@ A plugin is a .py file defining:
   def handle(action, params): ...  # may also be async
 """
 
+import ast
 import asyncio
 import contextlib
+import importlib
 import importlib.util
 import inspect
 import json
@@ -32,12 +34,24 @@ def run_awaitable(value):
     return asyncio.run(value) if inspect.isawaitable(value) else value
 
 
-def close_sandbox():
+def close_sandbox(plugin):
     """Give up what only starting Python needed (module_sandbox.rs, `Start`).
 
-    An event loop needs a socket to itself, which can't be made afterwards, so
-    the first one is made here.
+    Two things can't be done afterwards: loading native packages, and making
+    the socket an event loop needs. So the packages the plugin names are
+    imported here, from Python's own folders, and the first loop is made. None
+    of the plugin's code has run yet.
     """
+    for node in ast.walk(ast.parse(plugin.read_bytes())):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names = [node.module]
+        for name in names:
+            # What is really missing fails again when the plugin runs.
+            with contextlib.suppress(Exception), contextlib.redirect_stdout(sys.stderr):
+                importlib.import_module(name)
     import ctypes
 
     first = [asyncio.new_event_loop()]
@@ -48,9 +62,9 @@ def close_sandbox():
 
 
 def main():
-    if os.environ.pop("EEF_SANDBOX_GIVE_UP", None):
-        close_sandbox()
     path = pathlib.Path(sys.argv[1]).resolve()
+    if os.environ.pop("EEF_SANDBOX_GIVE_UP", None):
+        close_sandbox(path)
     request = json.load(sys.stdin)
     module = load(path)
     if request.get("op") == "inspect":

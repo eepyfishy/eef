@@ -813,6 +813,17 @@ mod windows {
             CapabilityCount: permissions.len() as u32,
             Reserved: 0,
         };
+        // Windows' loader hands it to its helper threads while the program
+        // loads, so the program must be able to open it.
+        let anyone_here = descriptor(&format!(
+            "D:(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;{})S:(ML;;NW;;;LW)",
+            identity.text()?
+        ))?;
+        let open = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: anyone_here.0,
+            bInheritHandle: 0,
+        };
         // SAFETY: live identities, and outputs that are owned at once.
         unsafe {
             let owned = |handle| OwnedHandle::from_raw_handle(handle);
@@ -830,7 +841,7 @@ mod windows {
             if DuplicateTokenEx(
                 made.as_raw_handle(),
                 TOKEN_QUERY | TOKEN_IMPERSONATE,
-                null(),
+                &open,
                 SecurityImpersonation,
                 TokenImpersonation,
                 &mut starting,

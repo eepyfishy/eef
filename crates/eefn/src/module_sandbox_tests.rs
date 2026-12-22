@@ -347,7 +347,10 @@ pub(super) mod breakout {
                 print('before',settings())\n\
                 print('gave up',ctypes.WinDLL('advapi32').RevertToSelf())\n\
                 print('after',settings())\n\
-                tempfile.TemporaryFile().write(b'x')\nprint('temporary again')";
+                tempfile.TemporaryFile().write(b'x')\nprint('temporary again')\n\
+                api=ctypes.WinDLL('advapi32'); found=[]\n\
+                for h in range(4,0x4000,4):\n if api.SetThreadToken(None,ctypes.c_void_p(h)):\n  found.append((h,settings())); api.RevertToSelf()\n\
+                print('kept',found)";
             std::fs::write(pc.module.join("probe.py"), script).unwrap();
             let file = pc.module.join("probe.py");
             let arguments = ["-I", "-B", file.to_str().unwrap()];
@@ -355,7 +358,11 @@ pub(super) mod breakout {
                 let text = run(id, &pc, &python, &arguments, strict).await;
                 println!("{text}");
                 assert!(text.contains("temporary again"), "{text}");
-                assert!(!strict || !text.contains("after open"), "{text}");
+                if strict {
+                    // Neither its threads nor a handle it kept bring it back.
+                    let closed = "after PermissionError";
+                    assert!(text.contains(closed) && !text.contains("'open')"), "{text}");
+                }
             }
         }
     }
@@ -374,6 +381,7 @@ pub(super) mod breakout {
 import asyncio
 import pathlib
 import socket
+import sqlite3
 import winreg
 CAPABILITY = "someone.probe"
 ACTIONS = ["go", "wait", "settings"]
