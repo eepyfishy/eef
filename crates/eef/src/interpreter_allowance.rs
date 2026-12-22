@@ -568,7 +568,7 @@ impl crate::Runtime {
     pub(crate) fn saved_issuer_matches(&self, permit: &Permit, changed: &str) -> Result<u64> {
         let (issuer, generation) = crate::interpreter_policy::saved_issuer(
             &self.config,
-            self.node_server.authentication_policy(),
+            &self.node_server.authentication_policy(),
         )?;
         ensure!(
             issuer.as_deref() == Some(permit.issuer.as_str()),

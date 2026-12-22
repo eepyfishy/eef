@@ -57,6 +57,7 @@ pub mod interpreter_sampling;
 pub mod interpreter_service;
 mod interpreter_serving;
 pub mod interpreter_task;
+pub mod invites;
 pub mod job_accounting;
 pub mod job_commands;
 pub mod lan_discovery;

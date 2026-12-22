@@ -132,6 +132,11 @@ enum Command {
         #[command(subcommand)]
         command: eef::standing_grants::StandingGrantsCommand,
     },
+    /// One-use invites that add a PC to this network.
+    Invites {
+        #[command(subcommand)]
+        command: eef::invites::InvitesCommand,
+    },
     /// Principals: owner-created automation identities, each bound to one eef node.
     Principals {
         #[command(subcommand)]
@@ -3839,6 +3844,36 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 bail!(
                     "standing grant outcome unconfirmed; inspect eef standing-grants show before retrying. No retry was attempted"
                 )
+            }
+            return Ok(result);
+        }
+        Command::Invites { command } => {
+            command.validate()?;
+            let response = client
+                .get(format!("{base}/api/commands/invites"))
+                .send()
+                .await?;
+            let state = command_response(response).await?;
+            if state["report_type"] != "coordinator_invites" {
+                bail!("coordinator returned an invalid invites report")
+            }
+            if matches!(command, eef::invites::InvitesCommand::Show {}) {
+                return Ok(state);
+            }
+            let runtime_id = state["runtime_id"]
+                .as_str()
+                .context("coordinator returned no runtime ID")?;
+            let response = client
+                .post(format!("{base}/api/commands/invites"))
+                .json(
+                    &json!({"schema_version":1,"expected_runtime_id":runtime_id,"command":command}),
+                )
+                .send()
+                .await?;
+            let result = command_response(response).await?;
+            if result["report_type"] != "coordinator_invites" || result["runtime_id"] != runtime_id
+            {
+                bail!("invite outcome unconfirmed; look at eef invites show before trying again")
             }
             return Ok(result);
         }

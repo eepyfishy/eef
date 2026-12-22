@@ -1870,6 +1870,14 @@ async fn execute_connection_command(
     args: &Args,
     action: &eefn::connection_commands::ConnectionAction,
 ) -> Result<serde_json::Value> {
+    if let eefn::connection_commands::ConnectionAction::Join {
+        code,
+        code_file,
+        replace,
+    } = action
+    {
+        return execute_join(args, code.as_deref(), code_file.as_deref(), *replace).await;
+    }
     let Some(command) = action.command() else {
         return execute_stdin_pairing(args).await;
     };
@@ -1914,7 +1922,7 @@ async fn execute_connection_command(
 
 /// Input adapter only. A detached bounded reader allows a stalled pipe to time
 /// out without keeping Tokio's blocking pool (and this CLI process) alive.
-async fn private_stdin_code() -> Result<String> {
+async fn private_stdin_code(limit: usize) -> Result<String> {
     use std::io::{IsTerminal, Read};
     if std::io::stdin().is_terminal() {
         bail!("pair-stdin requires piped private input, not an interactive terminal")
@@ -1927,7 +1935,7 @@ async fn private_stdin_code() -> Result<String> {
             .take(eefn::credential_pairing::MAX_INPUT_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| anyhow::anyhow!("private pairing input could not be read"))
-            .and_then(|_| eefn::credential_pairing::input_code(&bytes));
+            .and_then(|_| eefn::credential_pairing::input_code_within(&bytes, limit));
         let _ = sender.send(input);
     });
     tokio::time::timeout(Duration::from_secs(15), receiver)
@@ -1936,6 +1944,84 @@ async fn private_stdin_code() -> Result<String> {
             anyhow::anyhow!("private pairing input timed out; no pairing command was sent")
         })?
         .map_err(|_| anyhow::anyhow!("private pairing input unavailable"))?
+}
+
+/// Read an invite someone pastes at the prompt.
+async fn pasted_invite() -> Result<String> {
+    use std::io::{BufRead, Read};
+    eprintln!("Paste the invite, then press Enter:");
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = std::io::stdin()
+            .lock()
+            .take(2 * eefn::invites::MAX_CODE_BYTES as u64)
+            .read_line(&mut line);
+        let _ = sender.send(read.map(|_| line));
+    });
+    Ok(receiver.await.context("the invite could not be read")??)
+}
+
+async fn execute_join(
+    args: &Args,
+    code: Option<&str>,
+    code_file: Option<&Path>,
+    replace: bool,
+) -> Result<serde_json::Value> {
+    use std::io::{IsTerminal, Read};
+    if eefn::setup::instance_lock(&args.config)?.is_some() {
+        bail!("Start the eef node first; joining never launches one")
+    }
+    let file = load_file(&args.config)?;
+    let local = file.dashboard.unwrap_or_default();
+    let address = eefn::local_commands::endpoint(
+        &args.config,
+        &file.node_id,
+        &local.host,
+        local.port,
+        local.enabled,
+    )?;
+    let limit = 2 * eefn::invites::MAX_CODE_BYTES;
+    let code = match (code, code_file) {
+        (Some(code), _) => code.to_owned(),
+        (None, Some(path)) => {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)?
+                .take(eefn::credential_pairing::MAX_INPUT_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            eefn::credential_pairing::input_code_within(&bytes, limit)?
+        }
+        (None, None) if std::io::stdin().is_terminal() => pasted_invite().await?,
+        (None, None) => private_stdin_code(limit).await?,
+    };
+    eefn::invites::Invitation::parse(&code)?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .post(format!("http://{address}/api/commands/connection/join"))
+        // Every address in the invite may be tried twice.
+        .timeout(Duration::from_secs(300))
+        .json(&eefn::invites::JoinCommand {
+            schema_version: 1,
+            expected_node_id: file.node_id,
+            code,
+            replace,
+        })
+        .send()
+        .await
+        .context("No answer from this eef node; the same invite can be used again")?;
+    let ok = response.status().is_success();
+    let value = eefn::model_manager::bounded_json(response).await?;
+    if !ok || value["report_type"] != "node_joined" {
+        bail!(
+            "{}",
+            value["error"]
+                .as_str()
+                .unwrap_or("joining is not available; update this eef node")
+        )
+    }
+    Ok(value)
 }
 
 async fn execute_stdin_pairing(args: &Args) -> Result<serde_json::Value> {
@@ -1952,7 +2038,7 @@ async fn execute_stdin_pairing(args: &Args) -> Result<serde_json::Value> {
         local.port,
         local.enabled,
     )?;
-    let code = private_stdin_code().await?;
+    let code = private_stdin_code(eefn::credential_pairing::MAX_CODE_BYTES).await?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -7160,6 +7246,9 @@ mod tests {
             vec!["pair-local"],
             vec!["pair", "--code-file", "private.json"],
             vec!["pair-stdin"],
+            vec!["join"],
+            vec!["join", "code", "--replace"],
+            vec!["join", "--code-file", "invite.txt"],
         ] {
             let args = Args::try_parse_from([vec!["eefn", "connection"], argv].concat()).unwrap();
             let Some(Commands::Connection { command }) = args.command else {
@@ -7170,6 +7259,7 @@ mod tests {
                 matches!(
                     command,
                     eefn::connection_commands::ConnectionAction::PairStdin {}
+                        | eefn::connection_commands::ConnectionAction::Join { .. }
                 )
             );
         }
@@ -7177,6 +7267,7 @@ mod tests {
             vec!["pair-stdin", "--code", "private"],
             vec!["pair-stdin", "private"],
             vec!["pair"],
+            vec!["join", "code", "--code-file", "invite.txt"],
         ] {
             assert!(Args::try_parse_from([vec!["eefn", "connection"], argv].concat()).is_err());
         }

@@ -20,8 +20,14 @@ use crate::NodeCrypto;
 use crate::protocol::{PROTOCOL_VERSION, now_ms, read_message, write_message};
 
 #[cfg(test)]
+#[path = "server_access_tests.rs"]
+mod access_tests;
+#[path = "server_gate.rs"]
+mod gate;
+#[cfg(test)]
 #[path = "server_interpreter_tests.rs"]
 mod interpreter_routing_tests;
+use gate::Entry;
 #[path = "server_report_queue.rs"]
 mod report_queue;
 #[path = "server_report_workers.rs"]
@@ -32,6 +38,8 @@ pub use workloads::{WorkloadFrame, WorkloadLink, WorkloadPeer};
 
 pub const DEFAULT_PORT: u16 = 51335;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
+/// Pause after a failed accept, so a lasting failure does not spin.
+const ACCEPT_RETRY: Duration = Duration::from_millis(200);
 const AUTH_CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 const MAX_AUTH_NONCES: usize = 8192;
 // Internal safety cap, not a work queue: excess report saves fail uncertain.
@@ -96,9 +104,17 @@ struct Inner {
     epoch_seen: std::sync::atomic::AtomicU64,
     host: String,
     port: AtomicU16,
+    /// The network-wide key given at start. Which sessions it may open is
+    /// decided by the applied policy, not by this field.
     crypto: Option<NodeCrypto>,
-    authentication: crate::authentication::AuthenticationPolicy,
-    tls_config: Option<Arc<tokio_rustls::rustls::ServerConfig>>,
+    /// The applied sign-in policy; replaced as a whole while running.
+    authentication: std::sync::RwLock<Arc<Applied>>,
+    /// Redeems one-use invites (crate::invites). None refuses them all.
+    invites: std::sync::RwLock<Option<Arc<dyn crate::invites::Authority>>>,
+    /// Whether an eef node's report of a coordinator epoch counts.
+    epoch_reporters: std::sync::RwLock<Option<EpochReporters>>,
+    waiting: gate::Waiting,
+    connect_task: Mutex<Option<(SocketAddr, GatewayTask)>>,
     connections: RwLock<HashMap<String, Connection>>,
     routes: RwLock<HashMap<String, ConnectionInfo>>,
     pending: Mutex<HashMap<String, Pending>>,
@@ -111,6 +127,42 @@ struct Inner {
     active_ids: std::sync::Mutex<HashSet<String>>,
     /// Live text of running model parts that asked for it, by grant.
     live: std::sync::Mutex<HashMap<String, LiveText>>,
+}
+
+type EpochReporters = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// A sign-in policy with the TLS settings made from it.
+struct Applied {
+    policy: crate::authentication::AuthenticationPolicy,
+    tls_config: Option<Arc<tokio_rustls::rustls::ServerConfig>>,
+}
+impl Applied {
+    fn new(policy: crate::authentication::AuthenticationPolicy) -> Result<Arc<Self>> {
+        policy.validate()?;
+        let tls_config = policy
+            .tls
+            .as_ref()
+            .map(|identity| identity.server_config())
+            .transpose()?;
+        Ok(Arc::new(Self { policy, tls_config }))
+    }
+    /// The session may continue: `credential` is the node credential it signed
+    /// in with, or None for the network-wide key.
+    fn permits(&self, node_id: &str, credential: Option<&str>) -> bool {
+        match (credential, self.policy.credentials.get(node_id)) {
+            (Some(used), Some(Some(current))) => used.eq_ignore_ascii_case(current),
+            (Some(_), _) => false,
+            (None, entry) => self.policy.allow_legacy && entry.is_none(),
+        }
+    }
+}
+impl Inner {
+    fn authentication(&self) -> Arc<Applied> {
+        self.authentication
+            .read()
+            .expect("authentication policy")
+            .clone()
+    }
 }
 
 /// Text a running model part has written so far (a preview; the final
@@ -126,6 +178,18 @@ const MAX_LIVE_PARTS: usize = 64;
 struct GatewayTask {
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
+}
+impl GatewayTask {
+    /// Safe to call again if an earlier call was cancelled.
+    async fn finish(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(handle) = self.task.as_mut() {
+            let _ = handle.await;
+        }
+        self.task = None;
+    }
 }
 
 // Reserve identity atomically through authentication and connection cleanup.
@@ -147,6 +211,8 @@ impl Drop for IdentityLease {
 #[derive(Clone)]
 struct Connection {
     credential_transport: bool,
+    /// Ends the session when its sign-in is no longer allowed.
+    close: Arc<tokio::sync::Notify>,
     session_id: Uuid,
     info: ConnectionInfo,
     sender: mpsc::Sender<Value>,
@@ -210,7 +276,6 @@ impl NodeServer {
         port: u16,
         authentication: crate::authentication::AuthenticationPolicy,
     ) -> Result<Self> {
-        authentication.validate()?;
         authentication.validate_legacy_key(psk)?;
         let (events, _) = broadcast::channel(256);
         Ok(Self {
@@ -225,12 +290,11 @@ impl NodeServer {
                 } else {
                     None
                 },
-                tls_config: authentication
-                    .tls
-                    .as_ref()
-                    .map(|v| v.server_config())
-                    .transpose()?,
-                authentication,
+                authentication: std::sync::RwLock::new(Applied::new(authentication)?),
+                invites: std::sync::RwLock::new(None),
+                epoch_reporters: std::sync::RwLock::new(None),
+                waiting: gate::Waiting::default(),
+                connect_task: Mutex::new(None),
                 connections: RwLock::new(HashMap::new()),
                 routes: RwLock::new(HashMap::new()),
                 pending: Mutex::new(HashMap::new()),
@@ -280,8 +344,58 @@ impl NodeServer {
     pub fn coordinator_epoch_seen(&self) -> u64 {
         self.inner.epoch_seen.load(Ordering::Relaxed)
     }
-    pub fn authentication_policy(&self) -> &crate::authentication::AuthenticationPolicy {
-        &self.inner.authentication
+    /// The sign-in policy in force now.
+    pub fn authentication_policy(&self) -> crate::authentication::AuthenticationPolicy {
+        self.inner.authentication().policy.clone()
+    }
+    /// Put a saved sign-in policy in force without a restart and end every
+    /// session it no longer allows; returns their node ids. The network-wide
+    /// key cannot be turned on here: it is read only at start.
+    pub async fn apply_authentication(
+        &self,
+        mut policy: crate::authentication::AuthenticationPolicy,
+    ) -> Result<Vec<String>> {
+        policy.allow_legacy &= self.inner.authentication().policy.allow_legacy;
+        let applied = Applied::new(policy)?;
+        let previous = std::mem::replace(
+            &mut *self
+                .inner
+                .authentication
+                .write()
+                .expect("authentication policy"),
+            applied.clone(),
+        );
+        // A handshake in progress checks the policy again once it is listed
+        // here, so it either sees this policy or is found below.
+        let mut connections = self.inner.connections.write().await;
+        let ended = connections
+            .iter()
+            .filter(|(id, connection)| {
+                let used = connection
+                    .credential_transport
+                    .then(|| previous.policy.credentials.get(*id).cloned().flatten());
+                match used {
+                    Some(Some(used)) => !applied.permits(id, Some(&used)),
+                    Some(None) => true,
+                    None => !applied.permits(id, None),
+                }
+            })
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for id in &ended {
+            if let Some(connection) = connections.remove(id) {
+                connection.close.notify_one();
+            }
+        }
+        Ok(ended)
+    }
+    pub fn set_invite_authority(&self, authority: Arc<dyn crate::invites::Authority>) {
+        *self.inner.invites.write().expect("invite authority") = Some(authority);
+    }
+    /// Count coordinator epochs only from eef nodes this accepts. Without it
+    /// every signed-in eef node counts.
+    pub fn set_epoch_reporters(&self, accepts: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        *self.inner.epoch_reporters.write().expect("epoch reporters") = Some(Arc::new(accepts));
     }
     pub fn subscribe(&self) -> broadcast::Receiver<NodeEvent> {
         self.inner.events.subscribe()
@@ -303,10 +417,46 @@ impl NodeServer {
             .store(listener.local_addr()?.port(), Ordering::Relaxed);
         self.inner.report_workers.open()?;
         info!(host = %self.inner.host, port = self.port(), "node gateway listening");
+        *task = Some(self.accept_from(listener, Entry::Network));
+        Ok(())
+    }
+
+    /// Open a second, loopback-only port for a helper that carries eef node
+    /// connections from elsewhere, and return its address. Connections there
+    /// come from this PC's own address whoever sent them, so they never may
+    /// use the network-wide key and have their own waiting limit.
+    pub async fn start_connect_listener(&self) -> Result<SocketAddr> {
+        let gateway = self.inner.accept_task.lock().await;
+        if gateway.as_ref().is_none_or(|task| task.stop.is_none()) {
+            bail!("node gateway is not running")
+        }
+        let mut task = self.inner.connect_task.lock().await;
+        if let Some((address, _)) = task.as_ref() {
+            return Ok(*address);
+        }
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .context("bind the connect helper's port")?;
+        let address = listener.local_addr()?;
+        *task = Some((address, self.accept_from(listener, Entry::Helper)));
+        Ok(address)
+    }
+
+    /// Stop the helper's port and end the sessions that came through it.
+    pub async fn stop_connect_listener(&self) {
+        let mut task = self.inner.connect_task.lock().await;
+        if let Some((_, gateway)) = task.as_mut() {
+            gateway.finish().await;
+        }
+        *task = None;
+    }
+
+    fn accept_from(&self, listener: TcpListener, entry: Entry) -> GatewayTask {
         let server = self.clone();
         let (stop, mut stopped) = oneshot::channel();
         let handle = tokio::spawn(async move {
             let mut sessions = JoinSet::new();
+            let mut failures = 0u32;
             loop {
                 tokio::select! {
                     biased;
@@ -314,16 +464,30 @@ impl NodeServer {
                     _ = sessions.join_next(), if !sessions.is_empty() => {},
                     accepted = listener.accept() => match accepted {
                         Ok((stream, peer)) => {
+                            failures = 0;
+                            let Some(turn) = server.inner.waiting.enter(entry, peer.ip()) else {
+                                tracing::debug!(%peer, "too many connections waiting to sign in");
+                                continue;
+                            };
                             let server = server.clone();
                             sessions.spawn(async move {
-                                if let Err(error) = server.handle_connection(stream, peer).await {
+                                if let Err(error) = server.handle_connection(stream, peer, entry, turn).await {
                                     warn!(%peer, %error, "node connection ended");
                                 }
                             });
                         }
                         Err(error) => {
-                            warn!(%error, "node accept failed");
-                            break;
+                            // One failed accept (an aborted connection, or no
+                            // free handles for a moment) must not end the port.
+                            if failures.is_power_of_two() || failures == 0 {
+                                warn!(%error, "node accept failed; still listening");
+                            }
+                            failures = failures.saturating_add(1);
+                            tokio::select! {
+                                biased;
+                                _ = &mut stopped => break,
+                                _ = tokio::time::sleep(ACCEPT_RETRY) => {}
+                            }
                         }
                     }
                 };
@@ -333,11 +497,10 @@ impl NodeServer {
             // Aborting a handler drops both socket halves and its identity lease.
             sessions.shutdown().await;
         });
-        *task = Some(GatewayTask {
+        GatewayTask {
             stop: Some(stop),
             task: Some(handle),
-        });
-        Ok(())
+        }
     }
 
     pub async fn stop(&self) {
@@ -347,14 +510,9 @@ impl NodeServer {
         self.inner.workloads.close_all();
         self.inner.report_workers.close();
         if let Some(task) = gateway.as_mut() {
-            if let Some(stop) = task.stop.take() {
-                let _ = stop.send(());
-            }
-            if let Some(handle) = task.task.as_mut() {
-                let _ = handle.await;
-            }
-            task.task = None;
+            task.finish().await;
         }
+        self.stop_connect_listener().await;
         // A cancelled session/waiter does not cancel its blocking journal save.
         // Retain ownership through stop, including queued callbacks.
         self.inner.report_workers.drain().await;
@@ -644,7 +802,8 @@ impl NodeServer {
         self.check_lease_connection(c)?;
         let issuer = self
             .inner
-            .authentication
+            .authentication()
+            .policy
             .tls
             .as_ref()
             .context("Grant issuer TLS unavailable")?
@@ -772,7 +931,8 @@ impl NodeServer {
         }
         let issuer = self
             .inner
-            .authentication
+            .authentication()
+            .policy
             .tls
             .as_ref()
             .context("Interpreter issuer unavailable")?
@@ -957,7 +1117,8 @@ impl NodeServer {
             &material,
             &self
                 .inner
-                .authentication
+                .authentication()
+                .policy
                 .tls
                 .as_ref()
                 .context("No peer issuer")?
@@ -1204,7 +1365,8 @@ impl NodeServer {
                     serde_json::from_value(wire)?;
                 let issuer = self
                     .inner
-                    .authentication
+                    .authentication()
+                    .policy
                     .tls
                     .as_ref()
                     .context("Vision issuer unavailable")?
@@ -1264,7 +1426,8 @@ impl NodeServer {
                 scope.validate()?;
                 let issuer = self
                     .inner
-                    .authentication
+                    .authentication()
+                    .policy
                     .tls
                     .as_ref()
                     .context("Stop inspection issuer unavailable")?
@@ -1291,7 +1454,8 @@ impl NodeServer {
                 g.validate()?;
                 let issuer = self
                     .inner
-                    .authentication
+                    .authentication()
+                    .policy
                     .tls
                     .as_ref()
                     .context("Stop issuer unavailable")?
@@ -1316,7 +1480,8 @@ impl NodeServer {
             }
             let issuer = self
                 .inner
-                .authentication
+                .authentication()
+                .policy
                 .tls
                 .as_ref()
                 .context("Receipt issuer unavailable")?
@@ -1342,7 +1507,8 @@ impl NodeServer {
             self.check_lease_connection(&connection)?;
             let issuer = self
                 .inner
-                .authentication
+                .authentication()
+                .policy
                 .tls
                 .as_ref()
                 .context("Grant issuer unavailable")?
@@ -1483,7 +1649,14 @@ impl NodeServer {
             })
     }
 
-    async fn handle_connection(&self, stream: TcpStream, peer: SocketAddr) -> Result<()> {
+    async fn handle_connection(
+        &self,
+        stream: TcpStream,
+        peer: SocketAddr,
+        entry: Entry,
+        turn: gate::Turn,
+    ) -> Result<()> {
+        let applied = self.inner.authentication();
         let mut reader = BufReader::new(stream);
         // The selector is untrusted and public. It chooses an exact key only;
         // it never reserves an identity or permits fallback to the network key.
@@ -1494,9 +1667,12 @@ impl NodeServer {
         .await
         .context("auth timed out")??
         .context("connection closed before auth")?;
-        let (crypto, selected_id, stream, initial_auth) = if first.first() == Some(&b'{') {
+        let (crypto, selected, stream, initial_auth) = if first.first() == Some(&b'{') {
             if first.len() > 1024 {
                 bail!("credential selector exceeds bounds")
+            }
+            if let Some(invite_id) = crate::invites::selected(&first)? {
+                return self.redeem_invite(reader, &applied, &invite_id).await;
             }
             let selector: crate::authentication::CredentialSelector =
                 serde_json::from_slice(&first)
@@ -1505,16 +1681,14 @@ impl NodeServer {
                 bail!("invalid credential selector")
             }
             crate::network::validate_remote_node_id(&selector.node_id)?;
-            let secret = self
-                .inner
-                .authentication
+            let secret = applied
+                .policy
                 .credentials
                 .get(&selector.node_id)
                 .and_then(Option::as_ref)
                 .context("node credential unavailable")?;
             let crypto = NodeCrypto::new(secret)?;
-            let config = self
-                .inner
+            let config = applied
                 .tls_config
                 .as_ref()
                 .context("credential TLS identity unavailable; owner provisioning required")?;
@@ -1523,9 +1697,17 @@ impl NodeServer {
             let stream = timeout(AUTH_TIMEOUT, crate::tls::accept(reader, config.clone()))
                 .await
                 .context("credential TLS timed out")??;
-            (crypto, Some(selector.node_id), stream, None)
+            (
+                crypto,
+                Some((selector.node_id, secret.clone())),
+                stream,
+                None,
+            )
         } else {
-            if !self.inner.authentication.allow_legacy {
+            if entry == Entry::Helper {
+                bail!("the network-wide key is not accepted from the connect helper")
+            }
+            if !applied.policy.allow_legacy {
                 bail!("legacy authentication disabled")
             }
             let crypto = self
@@ -1577,9 +1759,9 @@ impl NodeServer {
             // same exact ID below. Trimming only after the lookup permits
             // whitespace aliases to bypass protected/revoked legacy policy.
             crate::network::validate_remote_node_id(claimed)?;
-            match selected_id.as_deref() {
-                Some(id) if id != claimed => bail!("credential identity mismatch"),
-                None if self.inner.authentication.credentials.contains_key(claimed) => {
+            match selected.as_ref() {
+                Some((id, _)) if id != claimed => bail!("credential identity mismatch"),
+                None if applied.policy.credentials.contains_key(claimed) => {
                     bail!("identity requires its node credential")
                 }
                 _ => {}
@@ -1618,6 +1800,12 @@ impl NodeServer {
         if let Some(seen) = auth["coordinator_epoch_seen"]
             .as_u64()
             .filter(|seen| *seen <= crate::coordinator_epoch::MAX_EPOCH)
+            .filter(|_| {
+                let reporters = self.inner.epoch_reporters.read().expect("epoch reporters");
+                reporters
+                    .as_ref()
+                    .is_none_or(|accepts| accepts(node_id.as_str()))
+            })
         {
             self.inner.epoch_seen.fetch_max(seen, Ordering::Relaxed);
         }
@@ -1631,7 +1819,9 @@ impl NodeServer {
             accepted["coordinator_epoch"] = json!(epoch);
         }
         write_message(&crypto, &mut writer, &accepted).await?;
+        drop(turn);
 
+        let close = Arc::new(tokio::sync::Notify::new());
         let (send, mut receive) = mpsc::channel::<Value>(64);
         let info = ConnectionInfo {
             node_id: node_id.clone(),
@@ -1647,7 +1837,8 @@ impl NodeServer {
         self.inner.connections.write().await.insert(
             node_id.clone(),
             Connection {
-                credential_transport: selected_id.is_some(),
+                credential_transport: selected.is_some(),
+                close: close.clone(),
                 session_id,
                 info,
                 sender: send,
@@ -1657,9 +1848,16 @@ impl NodeServer {
             },
         );
 
+        // The policy may have changed since this handshake read it.
+        let secret = selected.as_ref().map(|(_, secret)| secret.as_str());
+        if !self.inner.authentication().permits(&node_id, secret) {
+            close.notify_one();
+        }
         // Neither direction is detached: shutdown/cancellation of this session
         // must release both halves, including a stalled outbound write.
         let result = tokio::select! {
+            biased;
+            _ = close.notified() => Err(anyhow::anyhow!("this eef node's sign-in was removed or replaced")),
             result = self.serve_session(&node_id, session_id, &crypto, &mut reader) => result,
             result = async {
                 while let Some(message) = receive.recv().await {
@@ -1672,6 +1870,57 @@ impl NodeServer {
         self.fail_pending_for(&node_id, session_id).await;
         let _ = self.inner.events.send(NodeEvent::Down(node_id));
         result
+    }
+
+    /// Answer one invite over the pinned TLS identity, then close. Joining
+    /// never becomes a session: the eef node signs in with the credential it
+    /// made, on a new connection.
+    async fn redeem_invite(
+        &self,
+        reader: BufReader<TcpStream>,
+        applied: &Applied,
+        invite_id: &str,
+    ) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let authority = self
+            .inner
+            .invites
+            .read()
+            .expect("invite authority")
+            .clone()
+            .context("invites are not available")?;
+        let config = applied
+            .tls_config
+            .clone()
+            .context("invites are not available")?;
+        let stream = timeout(AUTH_TIMEOUT, crate::tls::accept(reader, config))
+            .await
+            .context("invite TLS timed out")??;
+        let (reader, mut writer) = tokio::io::split(stream);
+        let mut reader = BufReader::new(reader);
+        let line = timeout(
+            AUTH_TIMEOUT,
+            crate::protocol::read_wire_line(&mut reader, crate::invites::MAX_REQUEST_BYTES),
+        )
+        .await
+        .context("invite request timed out")??
+        .context("connection closed before the invite request")?;
+        let answer = match crate::invites::JoinRequest::parse(&line) {
+            Ok(request) => authority.redeem(invite_id.to_owned(), request).await,
+            Err(_) => Err(crate::invites::Refusal::NotAccepted),
+        };
+        let mut bytes = serde_json::to_vec(&crate::invites::Answer::from(&answer))?;
+        bytes.push(b'\n');
+        timeout(AUTH_TIMEOUT, async {
+            writer.write_all(&bytes).await?;
+            writer.shutdown().await
+        })
+        .await
+        .context("invite answer timed out")??;
+        if let Err(refusal) = answer {
+            bail!("invite refused: {refusal}")
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -2879,6 +3128,13 @@ mod tests {
         assert_eq!(server.inner.nonces.lock().await.len(), 1);
     }
 
+    impl NodeServer {
+        fn turn(&self) -> gate::Turn {
+            let ip = std::net::Ipv4Addr::LOCALHOST.into();
+            self.inner.waiting.enter(Entry::Network, ip).unwrap()
+        }
+    }
+
     #[tokio::test]
     async fn connection_counts_distinguish_auth_registration_and_disconnect() {
         for valid in [true, false] {
@@ -2889,7 +3145,11 @@ mod tests {
                 .unwrap();
             let (accepted, peer) = listener.accept().await.unwrap();
             let handler = server.clone();
-            let task = tokio::spawn(async move { handler.handle_connection(accepted, peer).await });
+            let task = tokio::spawn(async move {
+                handler
+                    .handle_connection(accepted, peer, Entry::Network, handler.turn())
+                    .await
+            });
             let (reader, mut writer) = stream.into_split();
             let mut reader = BufReader::new(reader);
             let mut events = server.subscribe();
@@ -3001,7 +3261,11 @@ mod tests {
                 .unwrap();
             let (accepted, peer) = listener.accept().await.unwrap();
             let handler = server.clone();
-            let task = tokio::spawn(async move { handler.handle_connection(accepted, peer).await });
+            let task = tokio::spawn(async move {
+                handler
+                    .handle_connection(accepted, peer, Entry::Network, handler.turn())
+                    .await
+            });
             let (reader, mut writer) = stream.into_split();
             let mut reader = BufReader::new(reader);
             let crypto = server.inner.crypto.as_ref().unwrap();
@@ -3303,6 +3567,7 @@ mod tests {
             Connection {
                 session_id: Uuid::nil(),
                 credential_transport: false,
+                close: Default::default(),
                 info: info.clone(),
                 sender,
                 advertisement: None,
@@ -3946,6 +4211,7 @@ mod tests {
             "owner".into(),
             Connection {
                 credential_transport: true,
+                close: Default::default(),
                 session_id: session,
                 info: ConnectionInfo {
                     node_id: "owner".into(),
@@ -4421,6 +4687,7 @@ mod tests {
             Connection {
                 session_id: Uuid::nil(),
                 credential_transport: false,
+                close: Default::default(),
                 info: ConnectionInfo {
                     node_id: "owner".into(),
                     source_ip: "127.0.0.1".into(),

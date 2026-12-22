@@ -43,6 +43,8 @@ pub(crate) use job_reads::JournalReadUnobserved;
 mod interpreter_allowances;
 #[path = "interpreter_policy_store.rs"]
 mod interpreter_policies;
+#[path = "invite_store.rs"]
+mod invite_store;
 #[path = "job_graph_store.rs"]
 mod job_graph_store;
 pub(crate) use job_graph_store::MoveReason;
@@ -352,6 +354,7 @@ impl JobStore {
         principal_store::initialize(&connection)?;
         standing_grant_store::initialize(&connection)?;
         job_graph_store::initialize(&connection)?;
+        invite_store::initialize(&connection)?;
         let columns = connection
             .prepare("PRAGMA table_info(durable_jobs)")?
             .query_map([], |r| r.get::<_, String>(1))?

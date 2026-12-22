@@ -309,6 +309,14 @@ impl NodeTrust {
     pub(crate) fn records(&self) -> BTreeMap<String, Trust> {
         self.state.read().expect("node trust lock").records.clone()
     }
+    /// These nodes sign in with their own credential from now on.
+    pub(crate) fn add_credentialed(&self, nodes: impl IntoIterator<Item = String>) {
+        self.state
+            .write()
+            .expect("node trust lock")
+            .credentialed
+            .extend(nodes);
+    }
     pub(crate) fn credentialed(&self) -> BTreeSet<String> {
         self.state
             .read()

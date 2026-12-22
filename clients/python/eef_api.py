@@ -193,6 +193,14 @@ class EefClient:
         """POST /api/commands/ui (response: schemas/ui-dashboards.json)."""
         return self._call("POST", "/api/commands/ui", query=None, body=body)
 
+    def invites_status(self):
+        """GET /api/commands/invites (shape only)."""
+        return self._call("GET", "/api/commands/invites", query=None)
+
+    def invites_command(self, body):
+        """POST /api/commands/invites (shape only)."""
+        return self._call("POST", "/api/commands/invites", query=None, body=body)
+
     def principals_status(self):
         """GET /api/commands/principals (shape only)."""
         return self._call("GET", "/api/commands/principals", query=None)

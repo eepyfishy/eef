@@ -77,6 +77,10 @@ async fn wait_for_runtime_bounded(
 
 /// CLI/file adapter decoding only; it does not establish identity or authority.
 pub fn input_code(bytes: &[u8]) -> Result<String> {
+    input_code_within(bytes, MAX_CODE_BYTES)
+}
+/// The same for a code with its own size limit, such as a one-use invite.
+pub fn input_code_within(bytes: &[u8], limit: usize) -> Result<String> {
     if bytes.len() > MAX_INPUT_BYTES {
         bail!("pairing input exceeds bounds")
     }
@@ -109,7 +113,7 @@ pub fn input_code(bytes: &[u8]) -> Result<String> {
         .and_then(|v| v.get("code"))
         .and_then(Value::as_str)
         .unwrap_or(raw.trim());
-    if code.is_empty() || code.len() > MAX_CODE_BYTES {
+    if code.is_empty() || code.len() > limit {
         bail!("pairing code is empty or exceeds bounds")
     }
     Ok(code.into())
@@ -138,6 +142,9 @@ impl Invitation {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(code)
             .map_err(|_| anyhow::anyhow!("invalid pairing code"))?;
+        if crate::invites::looks_like_invite(code) {
+            bail!("this is a one-use invite; use eefn connection join")
+        }
         let invitation: Self = serde_json::from_slice(&bytes)
             .map_err(|_| anyhow::anyhow!("invalid pairing invitation"))?;
         if invitation.schema_version != 2

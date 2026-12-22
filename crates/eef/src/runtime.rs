@@ -99,6 +99,8 @@ pub struct Runtime {
     background: AsyncMutex<Vec<JoinHandle<()>>>,
     submissions: AsyncMutex<tokio::task::JoinSet<()>>,
     pub(crate) model_verification: AsyncMutex<()>,
+    /// Held from saving sign-in changes until they are in force.
+    pub(crate) credential_changes: AsyncMutex<()>,
     pub(crate) setup_model_checks: Arc<crate::setup_model_check::Manager>,
 }
 
@@ -580,6 +582,15 @@ impl Runtime {
             instance_id,
             submissions: AsyncMutex::new(tokio::task::JoinSet::new()),
             model_verification: AsyncMutex::new(()),
+            credential_changes: AsyncMutex::new(()),
+        });
+        runtime
+            .node_server
+            .set_invite_authority(crate::invites::authority(&runtime));
+        // A borrowed PC cannot make this coordinator look replaced.
+        let trust = runtime.registry.node_trust().clone();
+        runtime.node_server.set_epoch_reporters(move |node| {
+            trust.trust(node) == crate::node_trust::Trust::OwnerControlled
         });
         runtime.start(start_brain).await?;
         Ok(runtime)
@@ -663,31 +674,80 @@ impl Runtime {
         })
     }
 
-    pub fn credential_command(
+    /// Change who may sign in. Takes effect at once: a removed or replaced
+    /// eef node's session ends here. Only turning the network-wide key back on
+    /// waits for a restart.
+    pub async fn credential_command(
         &self,
         request: crate::credentials::CredentialRequest,
     ) -> Result<Value> {
+        use crate::credentials::CredentialCommand;
         if request.schema_version != 1 || request.expected_runtime_id != self.instance_id {
             bail!("credential command schema or runtime does not match")
         }
+        let _changing = self.credential_changes.lock().await;
         let mut result = crate::credentials::command(
             &self.config,
-            self.node_server.authentication_policy(),
+            &self.node_server.authentication_policy(),
             &request.command,
         )?;
         if result["changed"] == true {
-            self.pending_restart.store(true, Ordering::Relaxed);
+            let saved = self.config.edit_for_restart(|value| {
+                let policy = eefn::authentication::AuthenticationPolicy::parse(
+                    value.pointer("/node/authentication"),
+                )?;
+                Ok((policy, false))
+            })?;
+            self.apply_saved_credentials(&saved).await?;
+            let applied = self.node_server.authentication_policy();
+            result["applied_policy"] = applied.summary();
+            result["restart_required"] = json!(applied != saved);
+            if applied != saved {
+                self.pending_restart.store(true, Ordering::Relaxed);
+            }
+            if let CredentialCommand::Revoke { node } | CredentialCommand::Provision { node, .. } =
+                &request.command
+            {
+                let removed = matches!(request.command, CredentialCommand::Revoke { .. });
+                self.credential_replaced(node, None, removed).await?;
+            }
         }
         result["runtime_id"] = json!(self.instance_id);
         Ok(result)
     }
 
+    /// Tell clients that an eef node's credential was removed or replaced, and
+    /// which invites' connect keys no longer belong to it.
+    pub(crate) async fn credential_replaced(
+        &self,
+        node: &str,
+        keep: Option<&str>,
+        removed: bool,
+    ) -> Result<()> {
+        let connect: Vec<Value> = self
+            .engine
+            .store
+            .invite_take_connect_keys(node, keep)?
+            .into_iter()
+            .map(|(invite_id, key)| json!({"invite_id":invite_id,"connect_key":key}))
+            .collect();
+        self.bus
+            .publish(
+                "node.credential_replaced",
+                json!({"node_id":node,"connect":connect,"removed":removed}),
+            )
+            .await;
+        Ok(())
+    }
+
     pub fn credential_status(&self) -> Result<Value> {
-        self.credential_command(crate::credentials::CredentialRequest {
-            schema_version: 1,
-            expected_runtime_id: self.instance_id.clone(),
-            command: crate::credentials::CredentialCommand::Show,
-        })
+        let mut result = crate::credentials::command(
+            &self.config,
+            &self.node_server.authentication_policy(),
+            &crate::credentials::CredentialCommand::Show,
+        )?;
+        result["runtime_id"] = json!(self.instance_id);
+        Ok(result)
     }
 
     pub fn scheduling_command(

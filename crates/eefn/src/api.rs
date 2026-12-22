@@ -147,6 +147,12 @@ impl NodeService {
                 "/api/commands/connection/pair",
                 post(credential_pair).layer(axum::extract::DefaultBodyLimit::max(8192)),
             )
+            .route(
+                "/api/commands/connection/join",
+                post(join).layer(axum::extract::DefaultBodyLimit::max(
+                    2 * crate::invites::MAX_CODE_BYTES + 1024,
+                )),
+            )
             .route("/api/commands/models", post(model_command))
             .route(
                 "/api/commands/model-bootstrap-policy",
@@ -793,6 +799,13 @@ async fn connection_command(
     Json(request): Json<crate::connection_commands::ConnectionRequest>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(state.connection_command(request)?))
+}
+
+async fn join(
+    State(state): State<Arc<NodeService>>,
+    Json(command): Json<crate::invites::JoinCommand>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.join_command(command).await?))
 }
 
 async fn credential_pair(

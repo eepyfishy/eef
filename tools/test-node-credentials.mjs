@@ -57,23 +57,23 @@ try {
     const beforeExport=await readFile(eefConfig);
     const recovered=await coordinator(['credentials','export','--node',id,'--address',`127.0.0.1:${gatewayPort}`]);
     assert(recovered.code===invitation.code,'export must preserve the private invitation');assert.equal(recovered.private,true);
-    assert.equal(recovered.changed,false);assert.equal(recovered.restart_required,true);
+    assert.equal(recovered.changed,false);assert.equal(recovered.restart_required,false);
     assert.equal(recovered.execution_authorized,false);
     assert((await readFile(eefConfig)).equals(beforeExport),'private export must not write or rotate credentials');
     const privateFile=join(scratch,name+'-PRIVATE.json');
     if(name==='b') await writeFile(privateFile,Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from(JSON.stringify(invitation),'utf16le')]));
-    assert.equal(invitation.private,true);assert.equal(invitation.restart_required,true);
+    assert.equal(invitation.private,true);assert.equal(invitation.restart_required,false);
     const decoded=JSON.parse(Buffer.from(invitation.code,'base64'));assert.equal(decoded.node_id,id);assert(decoded.psk!==secret,'node secret must differ from legacy key');
     assert.equal(decoded.schema_version,2);assert.equal(typeof decoded.coordinator_certificate,'string');assert(!('private_key' in decoded));
     nodes.push({id,config,api,privateFile,pipe:name==='a',credential:decoded.psk,certificate:decoded.coordinator_certificate});
   }
   assert(nodes[0].credential!==nodes[1].credential,'node credentials must be independent');
   assert.equal(nodes[0].certificate,nodes[1].certificate,'persistent coordinator identity must not change per node');
-  const show=await coordinator(['credentials','show']);assert.equal(show.saved_policy.identities.length,2);assert.equal(show.applied_policy.identities.length,0);
+  const show=await coordinator(['credentials','show']);assert.equal(show.saved_policy.identities.length,2);assert.deepEqual(show.applied_policy,show.saved_policy);
   for(const node of nodes) assert(!JSON.stringify(show).includes(node.credential));
   const previous=(await coordinator(['diagnostics'])).runtime_id;
   await coordinator(['restart']);
-  await until(async()=>(await coordinator(['diagnostics'])).runtime_id!==previous,'apply provisioned credentials');
+  await until(async()=>(await coordinator(['diagnostics'])).runtime_id!==previous,'credentials survive a restart');
   const credentialRuntime=(await coordinator(['diagnostics'])).runtime_id;
   const exportBody={schema_version:1,expected_runtime_id:credentialRuntime,
     command:{operation:'export',node:nodes[0].id,address:`127.0.0.1:${gatewayPort}`}};
@@ -208,13 +208,13 @@ try {
   assert.equal((await coordinator(['credentials','show'])).saved_policy.allow_legacy,false);
   await coordinator(['invite','--address',`127.0.0.1:${gatewayPort}`],false);
   await coordinator(['credentials','revoke','--node',nodes[0].id]);
-  assert.equal((await cli('eefn',nodes[0].config,['setup','--local'])).state,'revoked','setup honors saved revocation before restart');
+  assert.equal((await cli('eefn',nodes[0].config,['setup','--local'])).state,'revoked','setup honors a revocation');
   const savedRevocation=await readFile(eefConfig);
   await coordinator(['credentials','export','--node',nodes[0].id,'--address',`127.0.0.1:${gatewayPort}`],false);
-  assert((await readFile(eefConfig)).equals(savedRevocation),'export cannot restore a saved revocation even before restart');
-  assert.equal((await coordinator(['diagnostics','--node',nodes[0].id,'--samples','1'])).passed,1,'saved revocation is not immediate');
+  assert((await readFile(eefConfig)).equals(savedRevocation),'export cannot restore a revocation');
+  await until(async()=>(await coordinator(['diagnostics'])).registered_node_count===1,'revocation ends the session at once');
   old=(await coordinator(['diagnostics'])).runtime_id;await coordinator(['restart']);
-  await until(async()=>{const d=await coordinator(['diagnostics']);return d.runtime_id!==old&&d.registered_node_count===1;},'revocation applied');
+  await until(async()=>{const d=await coordinator(['diagnostics']);return d.runtime_id!==old&&d.registered_node_count===1;},'revocation survives a restart');
   const inventory=await coordinator(['models','list']);assert.deepEqual(inventory.nodes.map(n=>n.node_id),[nodes[1].id]);
   assert.equal((await coordinator(['diagnostics','--node',nodes[1].id,'--samples','1'])).passed,1);
   await coordinator(['credentials','provision','--node',nodes[0].id,'--address',`127.0.0.1:${gatewayPort}`],false);
@@ -223,8 +223,6 @@ try {
   const decoded=JSON.parse(Buffer.from(rotated.code,'base64'));assert(decoded.psk!==nodes[0].credential,'explicit rotation must change the private credential');
   assert.equal(decoded.coordinator_certificate,nodes[0].certificate,'credential rotation must not replace coordinator trust');
   await writeFile(nodes[0].privateFile,JSON.stringify(rotated));
-  old=(await coordinator(['diagnostics'])).runtime_id;await coordinator(['restart']);
-  await until(async()=>(await coordinator(['diagnostics'])).runtime_id!==old,'rotation apply');
   await cli('eefn',nodes[0].config,['connection','pair','--code-file',nodes[0].privateFile]);
   await until(async()=>(await coordinator(['diagnostics'])).registered_node_count===2,'rotated node reconnect');
 

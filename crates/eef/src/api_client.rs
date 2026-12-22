@@ -500,6 +500,28 @@ impl Client {
         .await
     }
 
+    /// GET /api/commands/invites
+    pub async fn invites_status(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/invites".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/commands/invites
+    pub async fn invites_command(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/invites".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
     /// GET /api/commands/principals
     pub async fn principals_status(&self) -> Result<Value, Error> {
         self.call(

@@ -273,6 +273,12 @@ jobs:
         run: |
           node tools/test-principals.mjs
           exit $LASTEXITCODE
+      - name: One-use invites and removing a PC (synthetic; two eef nodes, no model)
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
+        shell: powershell
+        run: |
+          node tools/test-invites.mjs
+          exit $LASTEXITCODE
       - name: Event log and stream (synthetic; two paired eef nodes, no model)
         if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
         shell: powershell

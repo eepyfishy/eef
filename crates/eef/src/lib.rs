@@ -28,6 +28,7 @@ pub mod interpreter_policy;
 pub(crate) mod interpreter_recovery;
 pub mod interpreter_routing;
 pub mod interpreter_usage;
+pub mod invites;
 pub mod job_graph;
 mod job_graph_driver;
 pub mod jobs;

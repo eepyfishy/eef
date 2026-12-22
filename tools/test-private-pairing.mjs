@@ -71,7 +71,7 @@ try{
  let saved=JSON.parse(await readFile(nodeConfig,'utf8'));
  for(const field of ['node_id','name','permissions','models','custom','connection_enabled'])assert.deepEqual(saved[field],config[field]);
  assert.equal(saved.psk,credential);assert.equal(saved.coordinator_certificate,decoded.coordinator_certificate);
- assert.equal((await owner(['credentials','show'])).restart_required,true,'pairing cannot apply coordinator policy');
+ assert.equal((await owner(['credentials','show'])).restart_required,false,'the credential applied without a restart');
  assert.equal((await json(eef+'/api/diagnostics')).registered_node_count,0);
  let old=(await json(eef+'/api/diagnostics')).runtime_id;await owner(['restart']);
  await until(async()=>(await json(eef+'/api/diagnostics')).runtime_id!==old,'explicit coordinator restart');

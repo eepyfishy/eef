@@ -509,6 +509,39 @@ impl NodeService {
         expected_runtime: Option<&str>,
         expected_connection: Option<&Value>,
     ) -> Result<bool> {
+        self.save_credentials(
+            &[address.to_owned()],
+            secret,
+            certificate,
+            expected_runtime,
+            expected_connection,
+        )
+    }
+    /// Save the network joined with an invite, unless the connection settings
+    /// changed while the coordinator was asked.
+    pub(crate) fn save_joined(
+        &self,
+        addresses: &[String],
+        secret: &str,
+        certificate: &str,
+        expected_connection: &Value,
+    ) -> Result<bool> {
+        self.save_credentials(
+            addresses,
+            secret,
+            certificate,
+            None,
+            Some(expected_connection),
+        )
+    }
+    fn save_credentials(
+        &self,
+        addresses: &[String],
+        secret: &str,
+        certificate: &str,
+        expected_runtime: Option<&str>,
+        expected_connection: Option<&Value>,
+    ) -> Result<bool> {
         let _guard = self.config_lock.lock().expect("config lock");
         if expected_runtime
             .is_some_and(|runtime| self.live.lock().unwrap()["runtime_id"] != runtime)
@@ -528,7 +561,11 @@ impl NodeService {
         config["auth_mode"] = json!("node_credential");
         config["psk"] = json!(secret);
         config["coordinator_certificate"] = json!(certificate);
-        config["endpoints"] = json!([{"address":address,"priority":100}]);
+        config["endpoints"] = addresses
+            .iter()
+            .zip((0..=100).rev().step_by(10))
+            .map(|(address, priority)| json!({"address":address,"priority":priority}))
+            .collect();
         config["auto_local"] = json!(false);
         config["local_pairing"] = json!(false);
         config["coordinator_name"] = Value::Null;
