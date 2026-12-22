@@ -187,6 +187,12 @@ enum Command {
         #[command(subcommand)]
         command: UpdateCommand,
     },
+    /// For whoever releases eef: make the key that signs updates, and sign
+    /// update feeds with it (docs/UPDATES.md).
+    ReleaseKey {
+        #[command(subcommand)]
+        command: eefn::release_signing::Action,
+    },
     /// Groups of eef nodes and their presets (notice settings and busy
     /// limits only; docs/NODE-GROUPS.md).
     Groups {
@@ -3148,6 +3154,9 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
     if matches!(command, Command::Initialize) {
         return eef::initialization::command(&args.config);
     }
+    if let Command::ReleaseKey { command } = command {
+        return eefn::release_signing::execute(command);
+    }
     if let Command::Doctor { options } = command {
         return eefn::package_health::execute(
             &eefn::package_health::Context::current("eef")?,
@@ -3182,6 +3191,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         .build()?;
     let response = match command {
         Command::Initialize
+        | Command::ReleaseKey { .. }
         | Command::Repair { .. }
         | Command::RepairSetup { .. }
         | Command::Doctor { .. } => {
@@ -4934,6 +4944,7 @@ async fn run_application(
             args.command,
             Some(
                 Command::Initialize
+                    | Command::ReleaseKey { .. }
                     | Command::Repair { .. }
                     | Command::RepairSetup { .. }
                     | Command::Doctor { .. }
