@@ -146,8 +146,14 @@ pub(super) mod breakout {
         };
         let plan: Value = serde_json::from_slice(&plan).unwrap();
         let path = |name: &str| PathBuf::from(plan[name].as_str().unwrap());
+        // The standard library gives up on a PC whose sockets don't start.
+        let sockets = sockets_start();
         let opens = |address: &str| {
-            std::net::TcpStream::connect_timeout(&address.parse().unwrap(), Duration::from_secs(5))
+            sockets == 0
+                && std::net::TcpStream::connect_timeout(
+                    &address.parse().unwrap(),
+                    Duration::from_secs(5),
+                )
                 .is_ok()
         };
         let port = plan["port"].as_u64().unwrap();
@@ -156,10 +162,12 @@ pub(super) mod breakout {
             "allowed": {
                 "read its program": std::fs::read(&program).is_ok(),
                 "read its settings": std::fs::read(path("data").join("service-settings.json")).is_ok(),
-                "write its files": std::fs::write("note.txt", "x").is_ok()
-                    && std::fs::create_dir("sub").is_ok()
-                    && std::fs::write("sub/note.txt", "x").is_ok()
-                    && std::fs::remove_file("note.txt").is_ok(),
+                "write a file": worked(std::fs::write("note.txt", "x")),
+                "make a folder": worked(std::fs::create_dir("sub")),
+                "write in that folder": worked(std::fs::write("sub/note.txt", "x")),
+                "delete a file": worked(std::fs::remove_file("note.txt")),
+                "write a temporary file": worked(
+                    std::fs::write(std::env::temp_dir().join("note.txt"), "x")),
             },
             "refused": {
                 "read a private file": std::fs::read(path("secret")).is_ok(),
@@ -182,6 +190,7 @@ pub(super) mod breakout {
             // Written down, not judged: these differ between the two ways.
             "other": {
                 "desktop": desktop_name(),
+                "why sockets don't start": sockets,
                 "person's window station": station(false),
                 "person's clipboard": station(true),
                 "person's registry": registry("Software"),
@@ -192,6 +201,15 @@ pub(super) mod breakout {
         std::fs::write("result.json", serde_json::to_vec(&found).unwrap()).unwrap();
     }
 
+    fn worked(result: std::io::Result<()>) -> Value {
+        result.map_or_else(|error| json!(error.to_string()), |()| json!(true))
+    }
+    fn sockets_start() -> i32 {
+        use windows_sys::Win32::Networking::WinSock::{WSADATA, WSAStartup};
+        let mut data = WSADATA::default();
+        // SAFETY: an output of the right type.
+        unsafe { WSAStartup(0x202, &mut data) }
+    }
     fn can_open(pid: u32) -> bool {
         use windows_sys::Win32::System::Threading::{
             OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
@@ -285,7 +303,7 @@ pub(super) mod breakout {
                     .unwrap()
                     .iter()
                     .filter(|(_, value)| **value != json!(worked))
-                    .map(|(name, _)| name.clone())
+                    .map(|(name, value)| format!("{name} ({value})"))
                     .collect::<Vec<_>>()
             };
             for name in all("allowed", true) {
