@@ -372,7 +372,9 @@ impl GraphDriver {
                     .await
                     .is_ok()
                 {
-                    self.store.graph_part_move(graph_id, part_id, node, now)?;
+                    let busy = crate::jobs::MoveReason::Busy;
+                    self.store
+                        .graph_part_move(graph_id, part_id, node, busy, now)?;
                     tracing::info!(%graph_id, %part_id, node_id = %node,
                         "Job graph part moves to a free eef node");
                     return Ok(true);

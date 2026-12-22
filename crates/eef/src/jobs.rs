@@ -45,6 +45,7 @@ mod interpreter_allowances;
 mod interpreter_policies;
 #[path = "job_graph_store.rs"]
 mod job_graph_store;
+pub(crate) use job_graph_store::MoveReason;
 #[path = "model_verification_intents.rs"]
 mod model_verification_intents;
 #[path = "node_trust_store.rs"]

@@ -695,6 +695,7 @@ pub fn report(
     runtime_id: &str,
     graphs: &[GraphRecord],
     placement: &BTreeMap<(String, String), Placement>,
+    timelines: &BTreeMap<String, BTreeMap<String, Value>>,
     changed: bool,
 ) -> Value {
     let graphs = graphs
@@ -707,7 +708,10 @@ pub fn report(
                 .map(|part| {
                     let state = graph.parts.get(&part.part_id);
                     let key = (graph.graph_id.clone(), part.part_id.clone());
-                    serde_json::json!({"part_id":part.part_id,"node_id":part.node_id,
+                    let timeline = timelines
+                        .get(&graph.graph_id)
+                        .and_then(|parts| parts.get(&part.part_id));
+                    let mut view = serde_json::json!({"part_id":part.part_id,"node_id":part.node_id,
                         "capability":part.capability,"action":part.action,"depends_on":part.depends_on,
                         "repeat_safe":part.repeat_safe,"max_attempts":part.max_attempts,
                         "status":state.map(|s| s.status),"attempts":state.map_or(0, |s| s.attempts),
@@ -718,7 +722,14 @@ pub fn report(
                         "placed_on":state.map(|s| s.node_id.as_str()),"moves":state.map_or(0, |s| s.moves),
                         "paused_ms":state.and_then(|s| s.paused_ms),
                         "pause_reason":state.and_then(|s| s.pause_reason.as_deref()),
-                        "placement":placement.get(&key)})
+                        "placement":placement.get(&key)});
+                    // The counts above stay; the lists sit under "timeline":
+                    // started_ms, finished_ms, attempts, windows, moves.
+                    view["timeline"] = timeline.cloned().unwrap_or_else(|| {
+                        serde_json::json!({"started_ms":null,"finished_ms":null,
+                            "attempts":[],"windows":[],"moves":[]})
+                    });
+                    view
                 })
                 .collect::<Vec<_>>();
             serde_json::json!({"graph_id":graph.graph_id,"status":graph.status,
