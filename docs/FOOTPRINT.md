@@ -79,6 +79,14 @@ Start-up, from process start to the line in its log:
 The IdeaPad has not been measured yet. 0.4.0's running figures were not taken
 before the upgrade; its applications differ from 0.4.1 only by the tray.
 
+## SQLite
+
+`eef` and `eefn` each contain SQLite. It is built for size, and without
+full-text search, R-trees, `dbstat` and `soundex`, which nothing here uses
+(`Cargo.toml`, `.cargo/config.toml`). Measured on Linux on 2026-12-22 without
+link-time optimization, this made each program 1.18 MB smaller. To use one of
+those parts, take it out of `LIBSQLITE3_FLAGS`.
+
 ## Model backends
 
 The eef node bundles llama-server for the default llama.cpp backend; Ollama

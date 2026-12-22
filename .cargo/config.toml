@@ -1,0 +1,4 @@
+# eef's databases use none of these parts of SQLite, which the bundled build
+# turns on. Without them eef and eefn are smaller (docs/FOOTPRINT.md).
+[env]
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_SOUNDEX"
