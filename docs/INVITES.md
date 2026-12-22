@@ -11,6 +11,9 @@ be cancelled until it is used.
 3. On that PC: `eefn connection join`, then paste the code. It connects after a
    short restart of the eef node.
 
+When neither PC can reach the other's addresses, enable the `eef.connect` module
+on both first ([CONNECT.md](CONNECT.md)). The steps stay the same.
+
 The new PC starts as **borrowed**: nothing runs on it unless a request names it.
 Mark your own PCs with `eef nodes trust --node <id> --owned`. Joining changes no
 feature permission on the PC that joins.

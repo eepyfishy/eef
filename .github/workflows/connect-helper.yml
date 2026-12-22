@@ -2,7 +2,7 @@ name: Connect helper
 
 on:
   push:
-    branches: ['validation/v0.5/connect-helper*', 'validation/connect-check/**']
+    branches: ['validation/v0.5/connect*', 'validation/connect-check/**']
 
 permissions:
   contents: read
@@ -55,11 +55,37 @@ jobs:
           $file = Get-Item target/release/eef-connect.exe
           "$($file.Length) bytes"
           (Get-FileHash $file -Algorithm SHA256).Hash
+      - run: |
+          node ../../tools/build-connect-module.mjs target/release/eef-connect.exe target/release/eef.connect-module.zip
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: eef-connect-windows
-          path: crates/eef-connect/target/release/eef-connect.exe
+          path: |
+            crates/eef-connect/target/release/eef-connect.exe
+            crates/eef-connect/target/release/eef.connect-module.zip
           retention-days: 14
+
+  # Real eef and eefn joining through the helper, on a private lookup network.
+  with-eef:
+    if: ${{ !startsWith(github.ref, 'refs/heads/validation/connect-check/') }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+          exit $LASTEXITCODE
+      - run: cargo build --locked --bins --examples
+      - run: cargo build --locked --bins
+        working-directory: .
+      - run: |
+          node tools/test-connect.mjs
+          exit $LASTEXITCODE
+        working-directory: .
 
   # Far end of a check against a PC on another internet connection. The codes
   # are repository secrets because a code also opens the address record.

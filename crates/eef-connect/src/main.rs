@@ -69,6 +69,15 @@ enum Command {
         #[arg(long)]
         data: PathBuf,
         name: String,
+        /// The key eef learned while pairing, if it knows it.
+        #[arg(long)]
+        id: Option<EndpointId>,
+    },
+    /// Coordinator only: set eef's connect port on this PC. Applies at once.
+    Target {
+        #[arg(long)]
+        data: PathBuf,
+        address: SocketAddr,
     },
     /// Remove a PC and close its connection.
     Remove {
@@ -159,6 +168,13 @@ async fn main() -> Result<()> {
         } => {
             let settings = Settings::read(settings.as_deref())?;
             let target = target.or(settings.target);
+            let lookup = if settings.bootstrap.is_empty() {
+                lookup
+            } else {
+                Lookup {
+                    bootstrap: settings.bootstrap.clone(),
+                }
+            };
             if let Some(choice) = &settings.relay {
                 let relay = parse_relay(choice)?;
                 Store::Folder(data.clone()).change(|state| {
@@ -221,8 +237,17 @@ async fn main() -> Result<()> {
                 state.add(peer)
             })?;
         }
-        Command::Confirm { data, name } => {
-            Store::Folder(data).change(|state| state.confirm(&name, eef_connect::now_ms()))?;
+        Command::Target { data, address } => {
+            if !address.ip().is_loopback() {
+                bail!("the helper only passes traffic to a port on this PC");
+            }
+            Store::Folder(data).change(|state| {
+                state.target = Some(address);
+                Ok(())
+            })?;
+        }
+        Command::Confirm { data, name, id } => {
+            Store::Folder(data).change(|state| state.confirm(&name, id, eef_connect::now_ms()))?;
         }
         Command::Remove { data, name } => Store::Folder(data).change(|state| {
             let before = state.peers.len();
@@ -240,6 +265,7 @@ async fn main() -> Result<()> {
                 .map(|peer| {
                     serde_json::json!({
                         "name": peer.name,
+                        "role": peer.role,
                         "id": peer.id.map(|id| id.to_string()),
                         "expires_ms": peer.expires_ms,
                         "listen": peer.listen,
@@ -266,6 +292,9 @@ async fn main() -> Result<()> {
 struct Settings {
     target: Option<SocketAddr>,
     relay: Option<String>,
+    /// Lookup nodes to use instead of the public network.
+    #[serde(default)]
+    bootstrap: Vec<String>,
 }
 
 impl Settings {

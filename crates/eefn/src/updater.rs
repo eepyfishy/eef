@@ -783,6 +783,12 @@ pub(crate) fn extract_zip(bytes: &[u8], destination: &Path) -> Result<()> {
             if copied != expected {
                 bail!("update entry exceeded or did not match its declared size")
             }
+            // Programs in a module stay programs where files carry that mark.
+            #[cfg(unix)]
+            if entry.unix_mode().is_some_and(|mode| mode & 0o111 != 0) {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(fs::Permissions::from_mode(0o755))?;
+            }
         }
     }
     Ok(())

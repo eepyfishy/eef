@@ -15,6 +15,7 @@ pub mod camera_submission;
 pub mod capability;
 pub mod chat;
 pub mod config;
+mod connect;
 pub mod credentials;
 pub mod discovery;
 pub mod event;

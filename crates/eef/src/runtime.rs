@@ -1287,6 +1287,10 @@ impl Runtime {
             .await
             .push(self.automation_timers.start(self.clone())?);
         self.background.lock().await.push(self.start_link_monitor());
+        self.background
+            .lock()
+            .await
+            .push(crate::connect::start(self));
         if self.config.bool("coordinator.auto_takeover.enabled", false) {
             self.background
                 .lock()

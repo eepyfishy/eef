@@ -162,10 +162,10 @@ async fn a_pc_joins_without_any_address_and_is_cut_off_when_removed() {
     assert_eq!(host.load().unwrap().peers[0].id, Some(id(&guest)));
     // Joining alone does not outlast the invite; eef confirms each side.
     assert!(host.load().unwrap().peers[0].expires_ms.is_some());
-    host.change(|state| state.confirm("laptop", now_ms()))
+    host.change(|state| state.confirm("laptop", None, now_ms()))
         .unwrap();
     guest
-        .change(|state| state.confirm("coordinator", now_ms()))
+        .change(|state| state.confirm("coordinator", None, now_ms()))
         .unwrap();
 
     // An open connection ends too, and the PC cannot come back.
@@ -309,4 +309,59 @@ async fn an_unconfirmed_pc_loses_its_path_when_the_invite_ends() {
             .await
             .map_or(true, |answer| answer.is_empty())
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pc_can_take_a_new_invite_while_its_old_place_exists() {
+    let (_network, lookup) = network();
+    let (host, guest) = (memory(), memory());
+    host.change(|state| {
+        state.target = Some("127.0.0.1:9".parse().unwrap());
+        Ok(())
+    })
+    .unwrap();
+    let (first, second): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
+    invite(&host, "first", first, 90_000);
+    accept_invite(&guest, id(&host), first, free_port().await, vec![]);
+    let (_host, mut host_events) = start(&host, None, &lookup).await;
+    let (_guest, mut guest_events) = start(&guest, None, &lookup).await;
+    assert!(until(&mut guest_events, 40, connected).await);
+    // eef's port may change while the helper runs.
+    let target = echo().await;
+    host.change(|state| {
+        state.target = Some(target);
+        Ok(())
+    })
+    .unwrap();
+    invite(&host, "second", second, 90_000);
+    guest
+        .change(|state| {
+            state.peers.clear();
+            Ok(())
+        })
+        .unwrap();
+    let listen = free_port().await;
+    accept_invite(&guest, id(&host), second, listen, vec![]);
+    assert!(
+        until(
+            &mut host_events,
+            40,
+            |event| matches!(event, Event::Joined { peer, .. } if peer == "second")
+        )
+        .await
+    );
+    host.change(|state| {
+        state.peers.retain(|peer| peer.name == "second");
+        state.confirm("second", Some(id(&guest)), now_ms())
+    })
+    .unwrap();
+    let mut answer = Vec::new();
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        answer = round_trip(listen).await.unwrap_or_default();
+        if !answer.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(answer, b"hello");
 }

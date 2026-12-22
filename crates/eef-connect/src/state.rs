@@ -72,6 +72,9 @@ pub struct State {
     pub port: u16,
     #[serde(default)]
     pub relay: Relay,
+    /// Port on this PC a host passes traffic to: eef's connect listener.
+    #[serde(default)]
+    pub target: Option<SocketAddr>,
     #[serde(default)]
     pub peers: Vec<Peer>,
 }
@@ -83,6 +86,7 @@ impl State {
             key: SecretKey::generate().to_bytes(),
             port: rand::random_range(20_000..60_000),
             relay: Relay::Off,
+            target: None,
             peers: Vec::new(),
         }
     }
@@ -124,7 +128,7 @@ impl State {
     /// Ties a waiting invite to the first PC that proves it holds it.
     /// Returns the peer's name, or `None` when nothing matches.
     pub fn claim(&mut self, name: &str, id: EndpointId, now_ms: u64) -> Option<String> {
-        if id == self.secret_key().public() || self.peers.iter().any(|peer| peer.id == Some(id)) {
+        if id == self.secret_key().public() {
             return None;
         }
         let peer = self
@@ -138,13 +142,15 @@ impl State {
         Some(peer.name.clone())
     }
 
-    /// Keeps a PC for good once eef has accepted it.
-    pub fn confirm(&mut self, name: &str, now_ms: u64) -> Result<()> {
+    /// Keeps a PC for good once eef has accepted it. eef learns the PC's key
+    /// inside its own pinned connection, so `id` outranks whoever came first.
+    pub fn confirm(&mut self, name: &str, id: Option<EndpointId>, now_ms: u64) -> Result<()> {
         let peer = self
             .peers
             .iter_mut()
             .find(|peer| peer.name == name && peer.usable(now_ms))
             .with_context(|| format!("no PC named {name}"))?;
+        peer.id = id.or(peer.id);
         if peer.id.is_none() {
             bail!("{name} has not joined yet");
         }
@@ -297,21 +303,20 @@ mod tests {
         assert!(state.claim("a", first, 100).is_none());
         assert_eq!(state.claim("a", first, 99).as_deref(), Some("a"));
         assert!(state.claim("a", second, 99).is_none());
-        assert!(
-            state.claim("b", first, 99).is_none(),
-            "one PC cannot take two places"
-        );
+        // eef's word outranks whoever used a stolen invite first.
+        state.confirm("a", Some(second), 99).unwrap();
+        assert_eq!(state.peers[0].id, Some(second));
     }
 
     #[test]
     fn a_joined_pc_is_dropped_unless_confirmed_in_time() {
         let mut state = State::new();
         state.add(waiting("a")).unwrap();
-        assert!(state.confirm("a", 1).is_err(), "nobody has joined");
+        assert!(state.confirm("a", None, 1).is_err(), "nobody has joined");
         state.claim("a", SecretKey::generate().public(), 1).unwrap();
         assert!(!state.peers[0].usable(100));
-        assert!(state.confirm("a", 100).is_err(), "too late");
-        state.confirm("a", 99).unwrap();
+        assert!(state.confirm("a", None, 100).is_err(), "too late");
+        state.confirm("a", None, 99).unwrap();
         assert!(state.peers[0].usable(u64::MAX));
     }
 
@@ -364,7 +369,7 @@ mod tests {
         state.add(peer).unwrap();
         store.offer_endpoint(&state).unwrap();
         assert!(!file.exists(), "not confirmed yet");
-        state.confirm("coordinator", 1).unwrap();
+        state.confirm("coordinator", None, 1).unwrap();
         store.offer_endpoint(&state).unwrap();
         assert_eq!(
             fs::read_to_string(&file).unwrap(),

@@ -401,6 +401,15 @@ async fn supervise(shared: Arc<Shared>) {
                     shared.emit(Event::Removed { peer: name.clone() });
                     false
                 });
+                // eef may have confirmed another PC than the one that came first.
+                for (name, peer) in &wanted {
+                    let paths = shared.paths.lock().unwrap();
+                    for connection in paths.get(name).into_iter().flatten() {
+                        if peer.id != Some(connection.remote_id()) {
+                            connection.close(CLOSE_REMOVED.into(), b"removed");
+                        }
+                    }
+                }
                 for (name, peer) in wanted {
                     if !running.contains_key(&name) {
                         let task = tasks.spawn(keep(shared.clone(), peer.clone()));
@@ -459,10 +468,7 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
             shared.look_now.notify_one();
         }
         // A host learns the guest's key only when the invite is used.
-        let id = match peer.id {
-            Some(id) => Some(id),
-            None => shared.peer(&peer.name).and_then(|known| known.id),
-        };
+        let id = shared.peer(&peer.name).and_then(|known| known.id);
         if let Some(target) = id.and_then(|id| shared.dial_target(id, &peer)) {
             match tokio::time::timeout(STEP, shared.endpoint.connect(target, ALPN)).await {
                 Ok(Ok(connection)) => {
@@ -529,20 +535,36 @@ async fn accept(shared: Arc<Shared>) {
 async fn admit(shared: &Arc<Shared>, incoming: Incoming) -> Result<()> {
     let connection = incoming.await?;
     let id = connection.remote_id();
-    let state = shared.options.store.load()?;
-    let now = now_ms();
-    if let Some(peer) = state
+    let peers: Vec<Peer> = shared
+        .options
+        .store
+        .load()?
         .peers
+        .into_iter()
+        .filter(|peer| peer.usable(now_ms()))
+        .collect();
+    // A host dials the PCs that joined it. The newest place wins.
+    if let Some(peer) = peers
         .iter()
-        .find(|peer| peer.id == Some(id) && peer.usable(now))
+        .rev()
+        .find(|peer| peer.role == Role::Guest && peer.id == Some(id))
     {
+        // The host may still be dialing for this PC's old place, so a new
+        // place counts only once the host agrees to its proof.
+        if peer.expires_ms.is_some()
+            && let Err(error) = join(shared, peer, &connection).await
+        {
+            connection.close(CLOSE_UNKNOWN.into(), b"another place");
+            return Err(error);
+        }
         serve(shared, peer.name.clone(), peer.role, connection);
         return Ok(());
     }
-    let waiting: Vec<_> = state
-        .peers
+    // A guest shows which invite it holds, since one PC may hold a new invite
+    // while its old place still exists.
+    let waiting: Vec<_> = peers
         .iter()
-        .filter(|peer| peer.role == Role::Host && peer.id.is_none() && peer.usable(now))
+        .filter(|peer| peer.role == Role::Host && peer.id.is_none_or(|known| known == id))
         .collect();
     if waiting.is_empty() {
         connection.close(CLOSE_UNKNOWN.into(), b"unknown");
@@ -562,8 +584,9 @@ async fn admit(shared: &Arc<Shared>, incoming: Incoming) -> Result<()> {
                 .iter()
                 .find(|peer| same(proof, &peer.join_proof(&host, &id)))
         })
+        .filter(|peer| peer.id == Some(id) || shared.claim(&peer.name, id))
         .map(|peer| peer.name.clone());
-    match name.filter(|name| shared.claim(name, id)) {
+    match name {
         Some(name) => {
             send.write_all(b"ok").await?;
             send.finish()?;
@@ -644,7 +667,11 @@ async fn answer(
 ) -> Result<()> {
     match tokio::time::timeout(STEP, receive.read_u8()).await?? {
         OPEN_TUNNEL if role == Role::Host => {
-            let target = shared.options.target.context("nothing to connect to")?;
+            let target = shared
+                .options
+                .target
+                .or(shared.options.store.load()?.target)
+                .context("nothing to connect to")?;
             let local = TcpStream::connect(target).await?;
             shared.emit(Event::TunnelOpened {
                 peer: name.into(),
