@@ -21,6 +21,7 @@ Work on a borrowed or unmarked eef node always asks you, whatever the grant.
 | `files` | `filesystem` | no |
 | `process_control` | processes, applications, input, pipelines | no |
 | `network` | HTTP, wake-on-LAN, transfers between eef nodes | no |
+| `node_rating` | `node.rating.set`: a client setting or clearing a PC's tier (RESOURCE-GROUPS.md) | no |
 | `other` | everything else, including unknown capabilities | no |
 
 Every capability has a class, so anything you grant can be automated (none is

@@ -1585,6 +1585,38 @@ impl Runtime {
         }
     }
 
+    /// A client's tier change, carried by an eef node. Counted as the
+    /// client's only with a principal signature and an active
+    /// `node_rating` standing grant; never as the owner's.
+    async fn client_rating(
+        &self,
+        accepted: Option<crate::principals::Accepted>,
+        payload: &Value,
+    ) -> Result<Value> {
+        use crate::node_ratings::{Caller, Change};
+        let Some(accepted) = accepted else {
+            bail!("A tier change needs a principal signature")
+        };
+        let change: Change = serde_json::from_value(payload.clone())?;
+        let node = match &change {
+            Change::Set { node_id, .. } | Change::Clear { node_id } => node_id,
+            Change::Policy(_) => bail!("only the owner changes the rating policy"),
+        };
+        let now = eefn::protocol::now_ms();
+        let (_, grants) = self.engine.store.standing_grants()?;
+        if !crate::node_ratings::granted(&grants, &accepted.principal_id, node, now) {
+            bail!("{} has no node_rating grant for {node}", accepted.principal_id)
+        }
+        let caller = Caller::Client {
+            principal_id: accepted.principal_id.clone(),
+        };
+        let saved = self.node_ratings.change(&change, &caller, now)?;
+        self.sync_tiers();
+        let event = json!({"change": change, "by": accepted.principal_id});
+        self.bus.publish("node.rating_changed", event).await;
+        Ok(json!({"schema_version": 1, "override": saved.overrides.get(node)}))
+    }
+
     /// Give placement the effective tiers (crate::node_ratings).
     pub fn sync_tiers(&self) {
         let ranks = self
@@ -1821,6 +1853,9 @@ impl Runtime {
             (eefn::principal::ENROLL_KIND, Ok(Some(_))) => Err(anyhow::anyhow!(
                 "Principal enrollment is never signed by a principal"
             )),
+            (crate::node_ratings::SUBMISSION_KIND, Ok(accepted)) => {
+                self.client_rating(accepted, &message["payload"]).await
+            }
             (_, Ok(accepted)) => {
                 if let Some(accepted) = &accepted {
                     self.bus.publish("principal.request", json!(accepted)).await;

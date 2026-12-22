@@ -70,6 +70,8 @@ pub const KINDS: &[&str] = &[
     "jobs.stop",
     "jobs.stop_status",
     "jobs.remove",
+    // A client's tier change (docs/RESOURCE-GROUPS.md).
+    "node.rating.set",
 ];
 
 #[derive(Default)]

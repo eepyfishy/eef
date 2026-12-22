@@ -3,6 +3,7 @@
 //! The wire format is byte-compatible with the Python 0.1 implementation:
 //! newline-framed JSON encrypted with AES-256-GCM and the same HKDF inputs.
 
+pub mod adapters;
 pub mod api;
 mod artifact_transfer;
 pub mod assistant_slot;

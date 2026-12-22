@@ -79,7 +79,9 @@ impl Policy {
         let w = &self.weights;
         let weights = [w.gpu, w.memory, w.compute];
         ensure!(
-            weights.iter().all(|w| w.is_finite() && (0.0..=100.0).contains(w))
+            weights
+                .iter()
+                .all(|w| w.is_finite() && (0.0..=100.0).contains(w))
                 && weights.iter().sum::<f64>() > 0.0,
             "weights are 0 to 100 and not all 0"
         );
@@ -140,6 +142,10 @@ pub struct Hardware {
     pub compute_capability: Option<String>,
     pub cuda: Option<String>,
     pub gpus_reported: bool,
+    /// The card's memory came from Windows (DXGI), not nvidia-smi.
+    pub from_adapter: bool,
+    /// llama.cpp here can use the GPU through Vulkan.
+    pub vulkan: bool,
     pub ram_bytes: Option<u64>,
     pub threads: Option<u64>,
     pub clock_mhz: Option<u64>,
@@ -159,11 +165,22 @@ impl Hardware {
             .and_then(eefn::protocol::MemoryAvailability::from_value)
             .map(|m| m.total_bytes);
         let ram_mb = specs["ram_mb"].as_u64().filter(|mb| *mb > 0);
+        let nvidia = biggest.and_then(|gpu| gpu.vram_total_mb);
+        // Other cards: the largest adapter Windows reports, when nvidia-smi
+        // gave none.
+        let adapter = eefn::adapters::from_value(&message["adapters"])
+            .and_then(|list| list.into_iter().map(|a| a.vram_mb).max())
+            .filter(|mb| *mb > 0 && nvidia.is_none());
+        let vulkan = eefn::backends::from_value(&message["backends"])
+            .is_some_and(|b| b.llamacpp.installed && b.llamacpp.vulkan);
         Self {
-            vram_mb: biggest.and_then(|gpu| gpu.vram_total_mb),
+            vram_mb: nvidia.or(adapter),
             compute_capability: biggest.and_then(|gpu| gpu.compute_capability.clone()),
             cuda: gpus.as_ref().and_then(|gpus| gpus.cuda_driver.clone()),
-            gpus_reported: gpus.as_ref().is_some_and(|gpus| !gpus.gpus.is_empty()),
+            gpus_reported: gpus.as_ref().is_some_and(|gpus| !gpus.gpus.is_empty())
+                || adapter.is_some(),
+            from_adapter: adapter.is_some(),
+            vulkan,
             ram_bytes: memory.or(ram_mb.map(|mb| mb * 1024 * 1024)),
             threads: specs["cpu_cores"].as_u64().filter(|n| *n > 0),
             clock_mhz: specs["cpu_freq_mhz"].as_u64().filter(|n| *n > 0),
@@ -204,6 +221,9 @@ pub fn gpu(hw: &Hardware) -> Axis {
     let anchors = [(4.0, 35.0), (8.0, 55.0), (12.0, 70.0), (24.0, 100.0)];
     let mut score = log_scale(gb, &anchors);
     let mut reasons = vec![format!("vram_mb:{vram}")];
+    if hw.from_adapter {
+        reasons.push("vram_from:dxgi".into());
+    }
     if let Some(cc) = &hw.compute_capability {
         reasons.push(format!("compute_capability:{cc}"));
         if cc.parse::<f64>().is_ok_and(|cc| cc >= 8.0) {
@@ -212,6 +232,7 @@ pub fn gpu(hw: &Hardware) -> Axis {
     }
     match &hw.cuda {
         Some(cuda) => reasons.push(format!("cuda:{cuda}")),
+        None if hw.vulkan => reasons.push("vulkan".into()),
         None => {
             score *= 0.5;
             reasons.push("no_gpu_backend".into());
@@ -248,10 +269,7 @@ pub fn compute(hw: &Hardware) -> Axis {
     let thread_ghz = threads as f64 * mhz as f64 / 1000.0;
     Axis {
         score: Some(round((thread_ghz / 56.0 * 100.0).min(100.0))),
-        reasons: vec![
-            format!("threads:{threads}"),
-            format!("clock_mhz:{mhz}"),
-        ],
+        reasons: vec![format!("threads:{threads}"), format!("clock_mhz:{mhz}")],
     }
 }
 
@@ -325,20 +343,53 @@ pub struct Saved {
     pub overrides: BTreeMap<String, Override>,
 }
 
-/// A change from `eef nodes rating` or the API.
+/// A change from `eef nodes rating` or the API. Who made it is never part
+/// of the change: it comes from the caller (Caller).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
-    Set {
-        node_id: String,
-        tier: Tier,
-        source: Source,
-    },
-    Clear {
-        node_id: String,
-        source: Source,
-    },
+    Set { node_id: String, tier: Tier },
+    Clear { node_id: String },
     Policy(Policy),
+}
+
+/// The capability a client needs a standing grant for to set or clear a
+/// tier (class `node_rating`).
+pub const SET_CAPABILITY: &str = "node.rating.set";
+/// The submission kind an eef node carries a client's change in.
+pub const SUBMISSION_KIND: &str = "node.rating.set";
+
+/// Whether a client principal holds an active `node_rating` grant for this
+/// PC (or for every PC).
+pub fn granted(
+    grants: &[crate::standing_grants::StandingGrant],
+    principal: &str,
+    node_id: &str,
+    now: u64,
+) -> bool {
+    grants.iter().any(|grant| {
+        grant.active(now)
+            && grant.principal_id == principal
+            && grant.class == crate::standing_grants::Class::NodeRating
+            && grant.node_id.as_deref().is_none_or(|node| node == node_id)
+    })
+}
+
+/// Who is asking, as the coordinator established it: the local owner (its
+/// loopback API), or a client principal whose standing grant for
+/// `node.rating.set` the runtime has checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Caller {
+    Owner,
+    Client { principal_id: String },
+}
+impl Caller {
+    fn source(&self) -> Source {
+        match self {
+            Self::Owner => Source::Owner,
+            Self::Client { .. } => Source::Client,
+        }
+    }
 }
 
 /// `eef nodes rating` subcommands.
@@ -425,32 +476,30 @@ impl Store {
         }
     }
 
-    pub fn change(&self, change: &Change, now_ms: u64) -> Result<Saved> {
+    pub fn change(&self, change: &Change, caller: &Caller, now_ms: u64) -> Result<Saved> {
         let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut saved = self.read()?;
+        let source = caller.source();
         match change {
-            Change::Set {
-                node_id,
-                tier,
-                source,
-            } => {
+            Change::Set { node_id, tier } => {
                 check_node(node_id)?;
-                owner_kept(&saved, node_id, *source)?;
-                saved.overrides.insert(
-                    node_id.clone(),
-                    Override {
-                        tier: *tier,
-                        source: *source,
-                        at_ms: now_ms,
-                    },
-                );
+                owner_kept(&saved, node_id, source)?;
+                let set = Override {
+                    tier: *tier,
+                    source,
+                    at_ms: now_ms,
+                };
+                saved.overrides.insert(node_id.clone(), set);
             }
-            Change::Clear { node_id, source } => {
+            Change::Clear { node_id } => {
                 check_node(node_id)?;
-                owner_kept(&saved, node_id, *source)?;
+                owner_kept(&saved, node_id, source)?;
                 saved.overrides.remove(node_id);
             }
             Change::Policy(policy) => {
+                if source != Source::Owner {
+                    bail!("only the owner changes the rating policy")
+                }
                 policy.validate()?;
                 saved.policy = policy.clone();
                 self.rerate(policy);
@@ -511,18 +560,20 @@ impl Store {
         {
             list.push(json!("gpu_not_measured"));
         }
+        // Which of the axes the score uses were not measured.
+        let missing: Vec<&str> = ["gpu", "memory", "compute"]
+            .into_iter()
+            .filter(|axis| subscores[*axis].is_null())
+            .collect();
         json!({"node_id":node_id,"score":auto_score,"auto_score":auto_score,
+            "partial":!missing.is_empty(),"missing":missing,
             "auto_tier":auto_tier,"tier":set.map(|s| s.tier).or(auto_tier),
             "source":set.map_or(Source::Builtin, |s| s.source),"override":set,
             "subscores":subscores,"reasons":reasons})
     }
 }
 
-fn rate(
-    policy: &Policy,
-    hardware: &Hardware,
-    before: Option<Tier>,
-) -> (Option<f64>, Option<Tier>) {
+fn rate(policy: &Policy, hardware: &Hardware, before: Option<Tier>) -> (Option<f64>, Option<Tier>) {
     let score = score(
         policy,
         gpu(hardware).score,
@@ -542,9 +593,6 @@ fn check_node(node: &str) -> Result<()> {
 
 /// A client cannot change or clear a tier the owner set.
 fn owner_kept(saved: &Saved, node: &str, source: Source) -> Result<()> {
-    if source == Source::Builtin {
-        bail!("set a tier as the owner or a client")
-    }
     let by_owner = saved
         .overrides
         .get(node)
@@ -609,6 +657,22 @@ mod tests {
         assert_eq!(log_scale(16.0, &anchors), 55.0);
         assert_eq!(log_scale(128.0, &anchors), 100.0);
 
+        // An AMD card Windows reports, with and without llama.cpp Vulkan.
+        let mut amd = json!({"adapters":[{"name":"AMD Radeon RX 7600","vendor_id":4098,
+            "vram_mb":8192}]});
+        let hw = Hardware::from_heartbeat(&amd);
+        assert_eq!((hw.vram_mb, hw.from_adapter), (Some(8192), true));
+        assert_eq!(gpu(&hw).score, Some(28.0), "no GPU backend halves 55");
+        amd["backends"] = json!({"schema_version":1,"llamacpp":{"installed":true,
+            "models":1,"vulkan":true},"ollama":{"installed":false,"running":false}});
+        let hw = Hardware::from_heartbeat(&amd);
+        assert_eq!(gpu(&hw).score, Some(55.0));
+        assert!(gpu(&hw).reasons.contains(&"vram_from:dxgi".to_owned()));
+        // nvidia-smi wins over the adapter list.
+        let mut both = gigabyte();
+        both["adapters"] = amd["adapters"].clone();
+        assert_eq!(Hardware::from_heartbeat(&both).vram_mb, Some(6144));
+
         let bare = Hardware::from_heartbeat(&json!({}));
         assert_eq!(gpu(&bare).score, None);
         assert_eq!(memory(&bare).score, None);
@@ -649,26 +713,35 @@ mod tests {
         assert_eq!(moved, Some(Some(Tier::Mid)));
         let again = store.observe("pc-1", Hardware::from_heartbeat(&gigabyte()));
         assert_eq!(again, None, "unchanged hardware is not rated again");
-        let set = |tier, source| Change::Set {
+        let set = |tier| Change::Set {
             node_id: "pc-1".into(),
             tier,
-            source,
         };
-        store.change(&set(Tier::Low, Source::Client), 1).unwrap();
-        assert_eq!(store.tiers()["pc-1"], Tier::Low);
-        store.change(&set(Tier::High, Source::Owner), 2).unwrap();
-        assert!(store.change(&set(Tier::Low, Source::Client), 3).is_err());
-        let clear = |source| Change::Clear {
+        let clear = Change::Clear {
             node_id: "pc-1".into(),
-            source,
         };
-        assert!(store.change(&clear(Source::Client), 4).is_err());
-        let saved = store.change(&clear(Source::Owner), 5).unwrap();
+        let eve = Caller::Client {
+            principal_id: "eve".into(),
+        };
+        let owner = Caller::Owner;
+        let saved = store.change(&set(Tier::Low), &eve, 1).unwrap();
+        assert_eq!(saved.overrides["pc-1"].source, Source::Client);
+        assert_eq!(store.tiers()["pc-1"], Tier::Low);
+        store.change(&set(Tier::High), &owner, 2).unwrap();
+        assert!(store.change(&set(Tier::Low), &eve, 3).is_err());
+        assert!(store.change(&clear, &eve, 4).is_err());
+        assert_eq!(store.tiers()["pc-1"], Tier::High);
+        let saved = store.change(&clear, &owner, 5).unwrap();
         assert_eq!(store.tiers()["pc-1"], Tier::Mid);
         let view = store.view(&saved, "pc-1", None, Some(40));
         assert_eq!(view["auto_tier"], "mid");
         assert_eq!(view["tier"], "mid");
         assert_eq!(view["source"], "eef");
+        assert_eq!(view["partial"], false);
+        assert_eq!(view["missing"], json!([]));
+        let unknown = store.view(&saved, "pc-9", None, None);
+        assert_eq!(unknown["partial"], true);
+        assert_eq!(unknown["missing"], json!(["gpu", "memory", "compute"]));
         assert_eq!(view["subscores"]["network"], Value::Null);
         assert_eq!(view["subscores"]["storage"], 40.0);
         let groups = tier_groups(&store.tiers());
@@ -679,8 +752,49 @@ mod tests {
         strict.mid = 60.0;
         strict.high = 80.0;
         strict.hysteresis = 0.0;
-        store.change(&Change::Policy(strict), 6).unwrap();
+        let policy = Change::Policy(strict);
+        assert!(store.change(&policy, &eve, 6).is_err(), "owner only");
+        store.change(&policy, &owner, 6).unwrap();
         assert_eq!(store.tiers()["pc-1"], Tier::Low);
-        assert!(store.change(&set(Tier::High, Source::Builtin), 7).is_err());
+    }
+
+    #[test]
+    fn a_client_needs_a_node_rating_grant_for_that_pc() {
+        use crate::standing_grants::{Class, StandingGrant};
+        let grant = |class, node: Option<&str>| StandingGrant {
+            grant_id: "g".into(),
+            principal_id: "eve".into(),
+            class,
+            node_id: node.map(str::to_owned),
+            created_ms: 0,
+            expires_ms: 100,
+            max_runs: None,
+            runs: 0,
+            revoked_ms: None,
+        };
+        assert!(granted(&[grant(Class::NodeRating, None)], "eve", "pc-1", 5));
+        let pc2 = grant(Class::NodeRating, Some("pc-2"));
+        assert!(!granted(&[pc2], "eve", "pc-1", 5));
+        assert!(!granted(&[grant(Class::Other, None)], "eve", "pc-1", 5));
+        let any = grant(Class::NodeRating, None);
+        assert!(!granted(&[any.clone()], "someone", "pc-1", 5));
+        assert!(!granted(&[any], "eve", "pc-1", 100), "expired");
+        assert_eq!(
+            crate::standing_grants::classify(SET_CAPABILITY),
+            Class::NodeRating
+        );
+    }
+
+    #[test]
+    fn a_client_cannot_claim_to_be_the_owner() {
+        // Who is asking is never read from the request.
+        for body in [
+            json!({"set":{"node_id":"pc-1","tier":"high","source":"owner"}}),
+            json!({"clear":{"node_id":"pc-1","source":"owner"}}),
+        ] {
+            assert!(serde_json::from_value::<Change>(body).is_err());
+        }
+        let ok = json!({"set":{"node_id":"pc-1","tier":"high"}});
+        assert!(serde_json::from_value::<Change>(ok).is_ok());
     }
 }

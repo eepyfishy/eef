@@ -1796,16 +1796,17 @@ async fn node_ratings_change(
     State(runtime): State<Arc<Runtime>>,
     Json(change): Json<crate::node_ratings::Change>,
 ) -> ApiResult<Value> {
+    // This loopback API is the local owner's; clients come through
+    // Runtime::client_rating with a grant.
+    let owner = crate::node_ratings::Caller::Owner;
     let saved = runtime
         .node_ratings
-        .change(&change, eefn::protocol::now_ms())?;
+        .change(&change, &owner, eefn::protocol::now_ms())?;
     runtime.sync_tiers();
-    let event = json!({"change": change});
+    let event = json!({"change": change, "by": "owner"});
     runtime.bus.publish("node.rating_changed", event).await;
-    Ok(Json(
-        json!({"schema_version":1,"policy":saved.policy,
-        "overrides":saved.overrides,"tiers":runtime.node_ratings.tiers()}),
-    ))
+    Ok(Json(json!({"schema_version":1,"policy":saved.policy,
+        "overrides":saved.overrides,"tiers":runtime.node_ratings.tiers()})))
 }
 
 #[derive(Debug, Deserialize)]

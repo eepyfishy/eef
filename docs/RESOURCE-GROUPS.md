@@ -18,17 +18,20 @@ busy (busy detection handles that); it is not weaker.
 
 | Axis | From | 100 at |
 | --- | --- | --- |
-| `gpu` | VRAM of the largest GPU, on a log scale (4 GB ≈ 35, 8 GB ≈ 55, 12 GB ≈ 70, 24 GB ≈ 100). +5 for CUDA compute capability 8.0 or newer. Halved when no CUDA driver is reported. | 24 GB |
+| `gpu` | VRAM of the largest GPU, on a log scale (4 GB ≈ 35, 8 GB ≈ 55, 12 GB ≈ 70, 24 GB ≈ 100). +5 for CUDA compute capability 8.0 or newer. Halved when the PC has no GPU backend: no CUDA driver, and no llama.cpp Vulkan build. | 24 GB |
 | `memory` | RAM, on a log scale (8 GB ≈ 35, 16 GB ≈ 55, 32 GB ≈ 75, 64 GB ≈ 100) | 64 GB |
 | `compute` | CPU threads × base clock, 16 threads × 3.5 GHz ≈ 100 | 56 thread-GHz |
 | `network` | the coordinator's recent pings to it: median latency on a log scale (5 ms = 100, 1 s = 0), 2 points off per percent lost | ≤ 5 ms, no loss |
 | `storage` | free disk space the eef node reports, 100 GB ≈ 100 | 100 GB |
 
 Each axis is 0 to 100, or `null` when it was not measured, never 0 in its
-place. A GPU is measured only when the eef node reports NVIDIA sensors, so
-other GPUs show `null` for now. Every axis comes with machine-readable
-`reasons`, such as `vram_mb:6144`, `cuda:12.4`, `no_gpu_reported`,
-`threads:12`.
+place. NVIDIA cards are read with nvidia-smi. On Windows, eefn also reads
+each graphics adapter's name and dedicated memory through DXGI, skipping
+software adapters, so AMD and Intel cards are rated by their memory, with
+no CUDA bonus (reason `vram_from:dxgi`). A llama.cpp build with ggml's
+Vulkan backend beside llama-server counts as a GPU backend (reason
+`vulkan`). Every axis comes with machine-readable `reasons`, such as
+`vram_mb:6144`, `cuda:12.4`, `no_gpu_reported`, `threads:12`.
 
 `network` and `storage` are shown but not counted in the score: they say
 where a PC is and how full it is, not how capable it is.
@@ -61,13 +64,20 @@ Each PC's rating shows:
 - `auto_score`, `auto_tier`: eef's own rating, always included;
 - `tier`: the tier in effect;
 - `source`: `eef`, `client` or `owner`;
-- `override`: the tier a client or the owner set, and when.
+- `override`: the tier a client or the owner set, and when;
+- `partial` and `missing`: `true` and the score's axes (`gpu`, `memory`,
+  `compute`) that were not measured, so a page can say "graphics card not
+  measured".
 
-A client (`"source":"client"` through the coordinator's local API, for
-example eve) can set or clear a PC's tier, or replace the policy. The owner
-(`eef nodes rating set`, `"source":"owner"`) can do the same, and a client
-cannot change a tier the owner set. Clearing an override returns that PC to
-`auto_tier`.
+Who made a change is never taken from the request; it is who is calling.
+The coordinator's loopback API and `eef nodes rating` are the local owner.
+A client such as eve sends its change through its eef node as a signed
+principal submission of kind `node.rating.set`, and it counts only with an
+active standing grant of class `node_rating` (STANDING-GRANTS.md) for that
+PC or for every PC: `eef standing-grants add --principal <id> --class node_rating`.
+A client can set or clear a tier, but cannot change a tier the owner set,
+and only the owner changes the policy. Clearing an override returns that
+PC to `auto_tier`.
 
 ## Commands and API
 
@@ -81,8 +91,8 @@ eef nodes rating policy policy.json
 `GET /api/commands/node-ratings` lists each known eef node's rating and the
 policy. `POST /api/commands/node-ratings` takes one of:
 
-- `{"set":{"node_id":…,"tier":"high"|"mid"|"low","source":"owner"|"client"}}`
-- `{"clear":{"node_id":…,"source":"owner"|"client"}}`
+- `{"set":{"node_id":…,"tier":"high"|"mid"|"low"}}`
+- `{"clear":{"node_id":…}}`
 - `{"policy":{"weights":{"gpu":35,"memory":25,"compute":20},"high":70,"mid":40,"hysteresis":5}}`
 
 Changes are kept in `data/node-ratings.json`; each one is a
@@ -92,6 +102,6 @@ Changes are kept in `data/node-ratings.json`; each one is a
 
 - A short benchmark (opt-in, off by default, about 5 seconds, never while
   the PC is busy) to replace the `compute` estimate.
-- GPUs other than NVIDIA in `gpu`.
+- GPUs other than NVIDIA on Linux, and other GPU backends (ROCm, SYCL).
 - Network over 24 hours: today it is the recent ping window.
 - Storage of the models folder in particular, rather than all free space.

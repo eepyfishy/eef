@@ -739,6 +739,10 @@ impl NodeClient {
             self.config.local_activity.clone(),
         )));
         let gpu_sensors = Arc::new(std::sync::Mutex::new(crate::gpu_sensors::Sampler::default()));
+        // Graphics adapters do not change while eefn runs: read them once.
+        let adapters = tokio::task::spawn_blocking(crate::adapters::current)
+            .await
+            .unwrap_or_default();
         // Backends are checked beside the heartbeat, never in its way: a slow
         // Ollama or llama-server only delays its own report.
         let backends = Arc::new(std::sync::Mutex::new(None));
@@ -797,6 +801,9 @@ impl NodeClient {
                 .await
                 {
                     message["gpus"] = json!(gpus);
+                }
+                if !adapters.is_empty() {
+                    message["adapters"] = json!(adapters);
                 }
                 if let Some(report) = backends.lock().expect("backend report").clone() {
                     message["backends"] = json!(report);

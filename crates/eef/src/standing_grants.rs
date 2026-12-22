@@ -60,18 +60,21 @@ pub enum Class {
     ProcessControl,
     /// Network requests, wake-on-LAN, transfers between eef nodes.
     Network,
+    /// Setting or clearing a PC's hardware tier (docs/RESOURCE-GROUPS.md).
+    NodeRating,
     /// Sensors, sound output, speech and anything not classified above.
     Other,
 }
 
 impl Class {
-    pub const ALL: [Class; 7] = [
+    pub const ALL: [Class; 8] = [
         Class::StatusRead,
         Class::TextInference,
         Class::Capture,
         Class::Files,
         Class::ProcessControl,
         Class::Network,
+        Class::NodeRating,
         Class::Other,
     ];
     /// The design's "safe" column, for the classes that exist today.
@@ -85,6 +88,7 @@ impl Class {
             Self::Files => "files",
             Self::ProcessControl => "process_control",
             Self::Network => "network",
+            Self::NodeRating => "node_rating",
             Self::Other => "other",
         }
     }
@@ -107,6 +111,7 @@ pub fn classify(capability: &str) -> Class {
             Class::ProcessControl
         }
         "http.request" | "network.wol" | "peer.transfer" => Class::Network,
+        crate::node_ratings::SET_CAPABILITY => Class::NodeRating,
         _ => Class::Other,
     }
 }
