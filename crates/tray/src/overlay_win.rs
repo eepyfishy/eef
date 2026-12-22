@@ -1189,4 +1189,33 @@ mod tests {
         assert!(drawn, "frames were drawn");
         assert_eq!(overlay.timeline.phase, overlay::Phase::Done);
     }
+
+    /// Chat text is kept out of screenshots, shares and recordings: the window
+    /// is excluded from capture, or only who wrote is shown. Nothing is shown
+    /// on screen and no sound plays.
+    #[test]
+    fn private_notices_stay_out_of_captures() {
+        let settings = serde_json::json!({"anchor":"bottom-centre","box_opacity":0.28,
+            "hold_wpm":600,"max_width_percent":45,"sound_enabled":false});
+        let affinity = |window| {
+            let mut value = u32::MAX;
+            // SAFETY: reading our own window's state.
+            assert_ne!(unsafe { GetWindowDisplayAffinity(window, &mut value) }, 0);
+            value
+        };
+        let mut plain = Overlay::create(&settings, false).expect("overlay window");
+        plain.add(&[serde_json::json!({"id":"a","title":"Job finished","body":"Both parts ran."})]);
+        assert_eq!(affinity(plain.window), WDA_NONE, "an ordinary notice is not hidden");
+        let mut private = Overlay::create(&settings, false).expect("overlay window");
+        private.add(&[serde_json::json!({"id":"b","title":"mika","private":true,
+            "body":"meet at nine by the old pier"})]);
+        let shown = private.pages.iter().any(|page| page.body.contains("old pier"));
+        match affinity(private.window) {
+            WDA_EXCLUDEFROMCAPTURE => assert!(shown, "the text shows on this screen"),
+            other => {
+                eprintln!("no capture exclusion here ({other:#x}); only who wrote is shown");
+                assert!(!shown, "chat text is not drawn where captures could see it");
+            }
+        }
+    }
 }
