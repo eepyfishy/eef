@@ -251,7 +251,11 @@ mod tests {
             route(Method::Get, "/api/world"),
         ];
         assert_ne!(routes_digest(&one), routes_digest(&two));
-        assert_eq!(routes_digest(&two), routes_digest(&same), "order does not matter");
+        assert_eq!(
+            routes_digest(&two),
+            routes_digest(&same),
+            "order does not matter"
+        );
     }
 
     #[test]
