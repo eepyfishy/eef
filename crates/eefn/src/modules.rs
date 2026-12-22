@@ -1392,7 +1392,11 @@ mod tests {
         let config = dir.path().join("config.json");
         assert_eq!(enabled_ids(&config), Some(Vec::new()));
         let mut state = State::default();
-        for (id, enabled) in [("eef.python", true), ("eef.media", false), ("eef.chat", true)] {
+        for (id, enabled) in [
+            ("eef.python", true),
+            ("eef.media", false),
+            ("eef.chat", true),
+        ] {
             let kind = Kind::Capabilities;
             let version = "0.5.0".into();
             let installed = Installed {
