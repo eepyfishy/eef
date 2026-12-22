@@ -122,6 +122,7 @@ const replies = {
   '/api/commands/connection/join': () => ({success: true, report_type: 'node_joined'}),
 };
 // This PC's eef node (eefn on port 51336) serves the same module at /.
+let onBackup = false;
 let nodeCalls = 0, nodePaused = false;
 const nodeConfig = {node_id: 'n1', name: 'Laptop', psk: 'x'.repeat(16), endpoints: [{address: '10.0.0.2:51335', priority: 100}],
   metadata: {area: ['Home'], resources: []}, permissions: {filesystem: {read: true}, full_access: []}, models: {provider: 'auto'}, update: {policy: 'prompt'}};
@@ -142,7 +143,7 @@ function moduleReply(body) {
 const nodeApi = {
   '/api/v1/settings/bypass': () => bypass,
   '/api/ui': () => ({role: 'device'}),
-  '/api/status': () => { nodeCalls += 1; return {name: 'Laptop', version: '0.5.0-test', connection: {state: nodePaused ? 'paused' : 'connected'},
+  '/api/status': () => { nodeCalls += 1; return {name: 'Laptop', version: '0.5.0-test', connection: {state: nodePaused ? 'paused' : 'connected', ...(onBackup ? {backup: true} : {})},
     hardware: {cpu_name: `CPU ${nodeCalls}`, ram_mb: 8192}, models: [], permissions: {filesystem: {read: true}}}; },
   '/api/config': () => ({config: nodeConfig}),
   '/api/startup': () => ({supported: true, enabled: false}),
@@ -546,6 +547,9 @@ try {
   assert.deepEqual(typed, {probe: true, value: 'Laptop upstairs', caret: 6}, 'eef node settings field survives refreshes');
   assert.equal(await run(`!document.getElementById('node-save').hidden`), true, 'unsaved changes are shown');
   assert(await run(`document.querySelector('#role').textContent.includes('connected')`));
+  onBackup = true;
+  await until(() => run(`document.querySelector('#role').textContent.includes('connected to the backup')`), 'the backup coordinator to be named');
+  onBackup = false;
   noErrors();
   socket.close();
   console.log(`Dashboard refresh passed: focus, text and caret kept over ${statusCalls} coordinator and ${nodeCalls} eef node refreshes; all eef node pages build`);

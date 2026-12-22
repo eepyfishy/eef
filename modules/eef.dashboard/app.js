@@ -62,7 +62,6 @@ function coordinatorRows(status, link, now) {
 }
 
 // Recent samples kept by the page: {node_id: {cpu: [[ms, 0..100]], ram: [...]}}.
-// Nothing is stored; a reload starts empty.
 const HISTORY_POINTS = 300;
 const HISTORY_SPAN_MS = 10 * 60 * 1000;
 function remember(history, status, now) {
@@ -596,9 +595,8 @@ const svgText = (attributes, text) => {
   return node;
 };
 
-// The o-v-o mark, drawn as tray intro 2A (tools/gen_logo.py): each piece
-// and its mirror together; the v from its tip, then the bridges outward,
-// then the lenses around from their inner edge. 1.2 s, once, no pupils.
+// The o-v-o mark, drawn as tray intro 2A (tools/gen_logo.py): the v, the
+// bridges, then the lenses.
 const MARK = [
   ['M128 157.2 L150 122.5', 'M128 157.2 L106 122.5'],
   ['M150 122.5 L172.6 122.5', 'M106 122.5 L83.4 122.5'],
@@ -632,9 +630,7 @@ function logo(width) {
 }
 
 // The first load of a visit opens like an eef notice (crates/tray/src/
-// overlay.rs): the mark draws in large in the middle (1 s), waits 0.25 s,
-// then shrinks into its place in the sidebar (0.4 s, in-out cubic) while
-// the page fades in (0.45 s). Later loads in the same visit show it in place.
+// overlay.rs); later loads show the mark in place. Times in ms.
 const INTRO = {build: 1000, pause: 250, move: 400, fade: 450};
 const INTRO_KEY = 'eef.intro-played';
 const easeInOut = x => x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2;
@@ -803,9 +799,8 @@ function line(label, value) {
   return row;
 }
 
-// Charts you can read: hover for the time and each value, click to pin a
-// point, drag to zoom into a stretch (reset to go back), and click a legend
-// entry to highlight a series, again to show only it, again to undo.
+// Charts: hover for values, click to pin, drag to zoom; a legend entry
+// highlights its series, then shows only it, then undoes that.
 // A chart's zoom, pin and highlight survive the page's refreshes.
 const chartViews = new Map();
 const SERIES = {cpu: ['cpu', 'a', '%'], ram: ['ram', 'b', '%'], gpu: ['gpu', 'c', '%'], temp: ['gpu temp', 'd', '°C']};
@@ -2553,6 +2548,7 @@ const CONNECTION = {
   paused: ['connection stopped', 'This eef node is not connecting. Resume when you are ready; models and settings are kept.'],
   checking: ['checking', 'Checking that the coordinator is reachable before connecting.'],
   connected: ['connected', 'Connected to the coordinator; this PC offers what you allowed.'],
+  backup: ['connected to the backup coordinator', 'The main coordinator is not answering. This PC goes back to it by itself; chat waits until then.'],
   connecting: ['connecting', 'Signing in to the coordinator.'],
   retrying: ['reconnecting', 'The coordinator is not reachable; retrying in the background.'],
   disconnected: ['disconnected', 'The connection was lost. Retry, or choose another coordinator on the network page.'],
@@ -2560,7 +2556,7 @@ const CONNECTION = {
   starting: ['starting', 'Preparing this eef node.'],
   error: ['needs attention', 'Something could not start. The details are on the network page.'],
 };
-const connectionWords = s => CONNECTION[s?.connection?.state] ?? ['not reachable', 'This eef node is not answering. It may be restarting.'];
+const connectionWords = s => CONNECTION[s?.connection?.state === 'connected' && s.connection.backup ? 'backup' : s?.connection?.state] ?? ['not reachable', 'This eef node is not answering. It may be restarting.'];
 function nodeRole() {
   const s = NODE.status;
   return s ? `This PC's eef node${s.name ? ` (${s.name})` : ''} · ${connectionWords(s)[0]} · eefn ${s.version ?? '?'}` : 'connecting…';
