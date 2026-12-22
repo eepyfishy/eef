@@ -2522,7 +2522,7 @@ function schedule() {
 // from other PCs, jobs and settings. It talks only to that eef node's local
 // API. Settings are edited in a working copy and saved together.
 const NODE = {on: false, status: null, config: null, saved: null, models: null, modules: null, offers: null,
-  llama: null, remote: null, chat: null, jobs: null, job: null, jobId: null, startup: null, reply: '',
+  llama: null, remote: null, chat: null, jobs: null, job: null, jobId: null, startup: null, bypass: null, reply: '',
   asking: null, update: '', found: null, modelSearch: '', pending: false};
 async function local(path, method = 'GET', body) {
   const response = await fetch(path, {method, headers: {'Content-Type': 'application/json', Accept: 'application/json'},
@@ -2656,8 +2656,39 @@ function capabilityName(id) {
     'network.wol': 'waking PCs', 'audio.capture': 'microphone', 'audio.play': 'speakers', 'tts.speak': 'voice',
     'camera.capture': 'camera', 'screen.capture': 'screen', 'input.control': 'mouse and keyboard'})[id] ?? id;
 }
+// Skipping eef's own checks on this PC. Only this PC's page has the switch.
+const BYPASS = 'Modules, and the owner of the network this PC is paired with, can then do anything your Windows account can here without this PC asking. Requests from friends’ PCs still need that owner’s approval.';
+async function setBypass(enabled) {
+  NODE.bypass = await local('/api/v1/settings/bypass', 'PUT', {enabled});
+  toast(NODE.bypass.enabled ? 'eef no longer asks on this PC.' : 'eef asks on this PC again.');
+  rebuild();
+}
+function bypassBox() {
+  const {enabled, skips = [], keeps = []} = NODE.bypass, tick = element('input'), row = element('label', 'switch'), words = element('span');
+  const list = (title, items) => {
+    if (!items.length) return [];
+    const all = element('ul', 'skips');
+    all.append(...items.map(text => element('li', '', text)));
+    return [element('b', '', title), all];
+  };
+  tick.type = 'checkbox';
+  tick.checked = enabled;
+  tick.addEventListener('change', attempt(async () => {
+    const on = tick.checked;
+    tick.checked = !on;
+    if (on && !confirm(`Skip every eef check on this PC? ${BYPASS}`)) return;
+    await setBypass(on);
+  }));
+  words.append(element('b', '', 'Bypass everything'), element('small', 'risk', BYPASS));
+  row.append(tick, words);
+  return box('bypass', '', [row, ...list('It skips', skips), ...list('It does not change', keeps)], {className: 'wide'});
+}
 function banners() {
   const out = [];
+  if (NODE.bypass?.enabled) {
+    out.push(box('bypass is on', `eef does not ask or check on this PC.${NODE.bypass.restart_needed ? ' Cameras, microphones, screens, speakers and input start after a restart.' : ''}`, [], {className: 'wide note-box', actions: [
+      ...(NODE.bypass.restart_needed ? [button('restart now', nodeRestart)] : []), button('turn it off', () => setBypass(false), 'chip on')]}));
+  }
   if (NODE.pending || NODE.status?.pending_restart) {
     out.push(box('restart needed', 'Saved changes apply after a restart of this eef node.', [], {className: 'wide note-box',
       actions: [button('restart now', nodeRestart, 'chip on')]}));
@@ -2998,6 +3029,7 @@ function nodeNetworkPage() {
 function requestsPage() {
   const r = NODE.remote;
   const page = element('div', 'page cols');
+  page.append(...banners());
   if (!r) { page.append(box('requests from other PCs', 'reading…')); return page; }
   const mode = element('select');
   for (const [v, text] of [['disabled', 'never: refuse them'], ['prompt', 'ask me here first'], ['always', 'always: apply them and list them here']]) {
@@ -3044,6 +3076,7 @@ const JOB_WORDS = {pending: 'queued', running: 'running', pausing: 'pausing', pa
   interrupted: 'interrupted, review needed', completed: 'completed', failed: 'failed', skipped: 'skipped'};
 function nodeJobsPage() {
   const page = element('div', 'page');
+  page.append(...banners());
   const data = NODE.jobs;
   const list = element('div', 'table');
   for (const j of data?.jobs ?? []) {
@@ -3149,11 +3182,13 @@ function nodeSettingsPage() {
       render();
     }),
     element('p', 'dim', NODE.update)]));
+  if (NODE.bypass) page.append(bypassBox());
   return page;
 }
 
 function advancedPage() {
   const page = element('div', 'page cols');
+  page.append(...banners());
   if (!NODE.config) { page.append(box('advanced', 'reading…')); return page; }
   const raw = element('textarea');
   raw.rows = 22;
@@ -3212,6 +3247,10 @@ async function nodeRefresh() {
     const loads = [];
     if (page === 'chat' || slow) loads.push(readChat());
     if (page === 'requests' || (page === 'pc' && slow)) loads.push(local('/api/v1/settings/remote').then(r => { NODE.remote = r; }));
+    if (slow) loads.push(local('/api/v1/settings/bypass').then(v => {
+      if (NODE.bypass?.enabled !== v.enabled || NODE.bypass.restart_needed !== v.restart_needed) builtPage = null;
+      NODE.bypass = v;
+    }));
     if (page === 'jobs' && slow) loads.push(nodeLoadJobs());
     if (page === 'models' && (slow || !NODE.models)) loads.push(local('/api/models').then(m => { NODE.models = m; }));
     if (page === 'models' && !NODE.modules) loads.push(nodeLoadModules());

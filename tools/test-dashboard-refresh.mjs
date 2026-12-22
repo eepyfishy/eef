@@ -106,6 +106,7 @@ const replies = {
   },
   '/api/commands/ui/module-token': () => ({token: 'page-token', expires_ms: Date.now() + 600e3, principal_id: 'p', header: 'x-eef-module-token'}),
   '/api/commands/chat': chatReply,
+  '/api/v1/settings/bypass': ({enabled}) => bypass = {...bypass, enabled, restart_needed: enabled},
   '/api/commands/chat/file': text => ({file: `upload-${text}`}),
   '/api/commands/invites': inviteReply,
   '/api/commands/nodes': ({command}) => { trustC = command.owned ? 'owner_controlled' : 'borrowed'; return api['/api/commands/nodes'](); },
@@ -115,7 +116,9 @@ const replies = {
 let nodeCalls = 0;
 const nodeConfig = {node_id: 'n1', name: 'Laptop', psk: 'x'.repeat(16), endpoints: [{address: '10.0.0.2:51335', priority: 100}],
   metadata: {area: ['Home'], resources: []}, permissions: {filesystem: {read: true}, full_access: []}, models: {provider: 'auto'}, update: {policy: 'prompt'}};
+let bypass = {enabled: false, since_ms: null, skips: ['Asking before a module uses this PC'], keeps: ['Stop']};
 const nodeApi = {
+  '/api/v1/settings/bypass': () => bypass,
   '/api/ui': () => ({role: 'device'}),
   '/api/status': () => { nodeCalls += 1; return {name: 'Laptop', version: '0.5.0-test', connection: {state: 'connected'},
     hardware: {cpu_name: `CPU ${nodeCalls}`, ram_mb: 8192}, models: [], permissions: {filesystem: {read: true}}}; },
@@ -139,7 +142,7 @@ function serve(prefix, routes) {
       response.end(readFileSync(new URL(name, moduleDir)));
       return;
     }
-    if (request.method === 'POST' && replies[url.pathname]) {
+    if (['POST', 'PUT'].includes(request.method) && replies[url.pathname]) {
       let text = '';
       request.on('data', chunk => { text += chunk; }).on('end', () => {
         const body = request.headers['content-type'] === 'application/octet-stream' ? text : JSON.parse(text || '{}');
@@ -428,6 +431,29 @@ try {
   await until(() => posts.some(([path]) => path === '/api/chat'), 'the question to be sent');
   await sleep(500);
   assert.deepEqual(posts.filter(([, body]) => JSON.stringify(body).includes('my private question')), [['/api/chat', {message: 'my private question'}]]);
+  // Bypass: last on this PC's own settings page, asked once when turned on.
+  await run(`location.hash = '#settings'`);
+  await until(() => run(`document.querySelector('#view .page')?.lastElementChild.textContent.includes('Bypass everything') === true`), 'the bypass switch, last');
+  await run(`window.confirm = () => false`);
+  posts.length = 0;
+  await run(`document.querySelector('#view .page').lastElementChild.querySelector('input').click()`);
+  await sleep(300);
+  assert.equal(posts.length, 0, 'nothing is sent when the question is declined');
+  assert.equal(await run(`document.querySelector('#view .page').lastElementChild.querySelector('input').checked`), false);
+  await run(`window.confirm = () => true`);
+  await run(`document.querySelector('#view .page').lastElementChild.querySelector('input').click()`);
+  await until(() => bypass.enabled, 'bypass to be on');
+  await until(() => run(`document.querySelector('#view .page').textContent.includes('start after a restart')`), 'the note');
+  if (process.env.EEF_TEST_SHOTS) {
+    await run(`document.querySelector('#view .page').lastElementChild.scrollIntoView()`);
+    const shot = await cdp('Page.captureScreenshot', {format: 'png'});
+    writeFileSync(join(process.env.EEF_TEST_SHOTS, 'node-bypass.png'), Buffer.from(shot.result.data, 'base64'));
+  }
+  await run(`location.hash = '#network'`);
+  await until(() => run(`document.querySelector('#view').textContent.includes('bypass is on')`), 'the note on another page');
+  await run(`[...document.querySelectorAll('#view button')].find(b => b.textContent === 'turn it off').click()`);
+  await until(() => !bypass.enabled, 'bypass to be off');
+  await until(() => run(`!document.querySelector('#view').textContent.includes('bypass is on')`), 'the note to go');
   // Joining a network with an invite.
   await run(`location.hash = '#network'`);
   await until(() => run(`Boolean(document.querySelector('#view textarea[placeholder="invite"]'))`), 'the invite box');
