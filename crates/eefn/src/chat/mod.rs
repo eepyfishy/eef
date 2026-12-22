@@ -323,6 +323,11 @@ pub fn enabled(config: &std::path::Path) -> bool {
         .is_ok_and(|state| state.modules.get(MODULE).is_some_and(|m| m.enabled))
 }
 
+/// Whether chat was ever on here.
+fn used(config: &std::path::Path) -> bool {
+    storage(config).is_ok_and(|storage| storage.root().exists())
+}
+
 fn storage(config: &std::path::Path) -> Result<crate::module_storage::ModuleStorage> {
     crate::module_storage::ModuleStorage::open(
         config,

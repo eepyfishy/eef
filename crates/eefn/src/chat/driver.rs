@@ -22,6 +22,8 @@ use crate::submission::SubmissionFailure;
 const EVERY: Duration = Duration::from_secs(60);
 /// How soon a module change (chat turned on or off) is noticed.
 const CHECK: Duration = Duration::from_secs(5);
+/// Failures in a row after which `EVERY` is soon enough to try again.
+const QUICK_TRIES: u32 = 5;
 /// Chat notices whose text can still be filled in.
 const MAX_NOTICES: usize = 64;
 const HIDDEN: &str = "New message";
@@ -139,7 +141,12 @@ impl Driver {
     }
 
     async fn messages(&self, service: &NodeService) {
-        let mut published = false;
+        // Whether the coordinator may have this PC's card. An earlier run may
+        // have left it there, and chat may have been turned off since.
+        let mut published = super::used(&service.config_path);
+        let mut joined = false;
+        let mut failures = 0;
+        let again = |failures| if failures < QUICK_TRIES { CHECK } else { EVERY };
         let mut next = tokio::time::Instant::now();
         loop {
             tokio::select! {
@@ -147,24 +154,51 @@ impl Driver {
                 _ = tokio::time::sleep(CHECK) => {}
             }
             if !super::enabled(&service.config_path) {
-                if published {
+                if joined {
+                    // Just turned off: this cannot wait for the next try.
+                    joined = false;
+                    failures = 0;
+                    next = tokio::time::Instant::now();
+                }
+                if published && tokio::time::Instant::now() >= next {
                     // Withdraw this PC's card: nothing more is sealed to it.
-                    published = service
-                        .submissions
-                        .request(SYNC, json!(SyncRequest::default()))
-                        .await
-                        .is_err();
+                    let withdraw = json!(SyncRequest::default());
+                    published = match service.submissions.request(SYNC, withdraw).await {
+                        Ok(_) => false,
+                        // Not connected costs nothing to try again.
+                        Err(error)
+                            if matches!(
+                                error.downcast_ref(),
+                                Some(SubmissionFailure::NotSent(_))
+                            ) =>
+                        {
+                            true
+                        }
+                        Err(_) => {
+                            failures += 1;
+                            next = tokio::time::Instant::now() + again(failures);
+                            true
+                        }
+                    };
                 }
                 *lock(&self.chat) = None;
                 *lock(&self.problem) = None;
                 continue;
             }
-            if published && tokio::time::Instant::now() < next {
+            if joined && tokio::time::Instant::now() < next {
                 continue;
             }
-            next = tokio::time::Instant::now() + EVERY;
+            // Even one that fails may have handed over the card.
+            published = true;
             let result = self.exchange(service).await;
-            published |= result.is_ok();
+            joined |= result.is_ok();
+            failures = if result.is_ok() { 0 } else { failures + 1 };
+            let wait = if failures == 0 {
+                EVERY
+            } else {
+                again(failures)
+            };
+            next = tokio::time::Instant::now() + wait;
             *lock(&self.problem) = match &result {
                 Ok(()) => None,
                 Err(error) => {

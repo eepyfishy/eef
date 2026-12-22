@@ -42,14 +42,14 @@ async function cli(name, config, args, code = 0) {
   assert.equal(result.code, code, `${name} ${args.join(' ')}: ${result.errors}${result.out}`);
   return result.out ? JSON.parse(result.out) : null;
 }
-async function until(check, label) {
+async function until(check, label, describe) {
   const deadline = Date.now() + 45000;
   let last;
   while (Date.now() < deadline) {
     try { if (await check()) return; } catch (error) { last = error; }
     await new Promise(done => setTimeout(done, 150));
   }
-  throw Error(`Timeout: ${label} ${last ?? ''}`);
+  throw Error(`Timeout: ${label} ${last ?? ''} ${await describe?.().catch(String) ?? ''}`);
 }
 async function port() {
   const server = createServer();
@@ -221,10 +221,20 @@ try {
   ploy.process = launch('eefn', ['--config', ploy.config, '--no-ui']);
   await until(async () => (await texts(ploy, `pc:${mika.id}`)).length === 2, 'delivered after a restart, once');
 
-  // Turning chat off withdraws the PC.
+  // Turning chat off withdraws the PC. A failure says which side did not follow.
+  const chatNow = async () => JSON.stringify({ploy: await state(ploy), mika: {problem: (await state(mika)).problem},
+    cards: Object.keys(JSON.parse(await readFile(join(await relayFolder(), 'chat-relay.json'), 'utf8')).cards), ids: {mika: mika.id, ploy: ploy.id}});
   await cli('eefn', ploy.config, ['modules', 'disable', 'eef.chat']);
-  await until(async () => (await state(mika)).people.find(p => p.node_id === ploy.id).chat === 'off', 'chat off is seen');
+  await until(async () => (await state(mika)).people.find(p => p.node_id === ploy.id).chat === 'off', 'chat off is seen', chatNow);
   assert.equal((await chat(ploy, {operation: 'messages', conversation: 'everyone'}, 409)).code, 'off');
+  // Also when it is turned off while its eef node does not run.
+  await cli('eefn', ploy.config, ['modules', 'enable', 'eef.chat']);
+  await until(async () => (await state(mika)).people.find(p => p.node_id === ploy.id).chat === 'ready', 'chat on is seen');
+  ploy.process.kill();
+  await ploy.process.result;
+  await cli('eefn', ploy.config, ['modules', 'disable', 'eef.chat']);
+  ploy.process = launch('eefn', ['--config', ploy.config, '--no-ui']);
+  await until(async () => (await state(mika)).people.find(p => p.node_id === ploy.id).chat === 'off', 'chat off is seen after a start', chatNow);
 
   // Removing a PC takes effect at once: its card and what waits for it go.
   desk.process.kill();
