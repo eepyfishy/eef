@@ -66,8 +66,11 @@ eef-connect run --data DIR --settings settings.json
 restart. As a module service:
 
 ```json
-{"command": "bin/eef-connect.exe", "args": ["run", "--data", "{data}", "--settings", "{settings}"], "restart": "always"}
+{"command": "bin/eef-connect.exe", "args": ["run", "--data", "{data}", "--settings", "{settings}"], "restart": "always", "endpoint": true}
 ```
+
+On a node, `run` offers its local port to eefn in `endpoint.json` once the
+coordinator is confirmed, and withdraws it when the coordinator is removed.
 
 Settings: `{"target": "127.0.0.1:PORT", "relay": "off"}`. Both are optional.
 

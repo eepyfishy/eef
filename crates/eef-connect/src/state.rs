@@ -192,6 +192,37 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Tells eefn which local port leads to its coordinator, once eef has
+    /// confirmed the pairing. Without a confirmed coordinator the file goes.
+    pub fn offer_endpoint(&self, state: &State) -> Result<()> {
+        let Self::Folder(folder) = self else {
+            return Ok(());
+        };
+        let path = folder.join("endpoint.json");
+        let address = state
+            .peers
+            .iter()
+            .filter(|peer| peer.role == Role::Guest && peer.expires_ms.is_none())
+            .find_map(|peer| peer.listen);
+        let Some(address) = address else {
+            return match fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    Err(error).context("could not withdraw the endpoint")
+                }
+                _ => Ok(()),
+            };
+        };
+        let wanted = serde_json::to_vec(&serde_json::json!({ "address": address }))?;
+        if fs::read(&path).is_ok_and(|current| current == wanted) {
+            return Ok(());
+        }
+        let draft = folder.join("endpoint.new");
+        fs::write(&draft, wanted)?;
+        fs::rename(draft, path).context("could not offer the endpoint")
+    }
+}
+
 fn lock(folder: &Path) -> Result<fs::File> {
     fs::create_dir_all(folder)?;
     let file = private(folder.join("state.lock"))?;
@@ -316,6 +347,32 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn the_endpoint_is_offered_only_while_a_coordinator_is_confirmed() {
+        let folder = tempfile::tempdir().unwrap();
+        let (store, file) = (
+            Store::Folder(folder.path().into()),
+            folder.path().join("endpoint.json"),
+        );
+        let mut state = store.load().unwrap();
+        let mut peer = waiting("coordinator");
+        peer.role = Role::Guest;
+        peer.id = Some(SecretKey::generate().public());
+        peer.listen = Some("127.0.0.1:51390".parse().unwrap());
+        state.add(peer).unwrap();
+        store.offer_endpoint(&state).unwrap();
+        assert!(!file.exists(), "not confirmed yet");
+        state.confirm("coordinator", 1).unwrap();
+        store.offer_endpoint(&state).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            r#"{"address":"127.0.0.1:51390"}"#
+        );
+        state.peers.clear();
+        store.offer_endpoint(&state).unwrap();
+        assert!(!file.exists());
     }
 
     #[test]

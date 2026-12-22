@@ -370,6 +370,11 @@ async fn supervise(shared: Arc<Shared>) {
     loop {
         match shared.options.store.load() {
             Ok(state) => {
+                if let Err(error) = shared.options.store.offer_endpoint(&state) {
+                    shared.emit(Event::Problem {
+                        detail: format!("{error:#}"),
+                    });
+                }
                 let now = now_ms();
                 let wanted: HashMap<_, _> = state
                     .peers
