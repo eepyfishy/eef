@@ -334,6 +334,7 @@ async fn pinned_service_tasks_use_production_leases_and_retained_results_across_
         0,
         crate::authentication::AuthenticationPolicy {
             allow_legacy: false,
+            legacy_this_pc_only: false,
             credentials: std::collections::BTreeMap::from([("owner".into(), Some(key.clone()))]),
             tls: Some(identity.clone()),
         },

@@ -105,6 +105,7 @@ async fn real_credential_tls_node_policy_commands_share_owner_state_without_sour
         0,
         eefn::authentication::AuthenticationPolicy {
             allow_legacy: false,
+            legacy_this_pc_only: false,
             credentials: std::collections::BTreeMap::from([("node".into(), Some(key.clone()))]),
             tls: Some(identity.clone()),
         },

@@ -35,6 +35,10 @@ pub enum CredentialCommand {
     Legacy {
         #[arg(long, action = clap::ArgAction::Set, required = true)]
         allow: bool,
+        /// Take that key only from this PC, as new installations do.
+        #[arg(long)]
+        #[serde(default)]
+        this_pc_only: bool,
     },
 }
 
@@ -143,7 +147,10 @@ pub fn command(
         let mut code = None;
         match request {
             CredentialCommand::Show => {},
-            CredentialCommand::Legacy { allow } => saved.allow_legacy = *allow,
+            CredentialCommand::Legacy { allow, this_pc_only } => {
+                saved.allow_legacy = *allow;
+                saved.legacy_this_pc_only = *allow && *this_pc_only;
+            },
             CredentialCommand::Revoke { node } => {
                 eefn::network::validate_remote_node_id(node)?;
                 saved.credentials.insert(node.clone(), None);
@@ -173,7 +180,7 @@ pub fn command(
             },
         }
         saved.validate()?;
-        if matches!(request, CredentialCommand::Legacy { allow: true }) {
+        if matches!(request, CredentialCommand::Legacy { allow: true, .. }) {
             let secret = std::env::var("EEF_NODE_PSK").ok().filter(|s| !s.is_empty())
                 .unwrap_or_else(|| value.pointer("/node/psk").and_then(Value::as_str).unwrap_or("").into());
             crate::runtime::validate_secret(&secret)?;
@@ -786,7 +793,10 @@ mod tests {
         command(
             &config,
             &applied,
-            &CredentialCommand::Legacy { allow: false },
+            &CredentialCommand::Legacy {
+                allow: false,
+                this_pc_only: false,
+            },
         )
         .unwrap();
         assert_eq!(

@@ -44,15 +44,23 @@ fn prepare_secret(value: &mut Value) -> Result<bool> {
     Ok(true)
 }
 
+/// Settings only a new installation starts with: other PCs join with an
+/// invite, and the network-wide key is for this PC's own eef node.
+fn new_settings() -> Result<Value> {
+    let mut value: Value =
+        serde_yml::from_str(DEFAULTS).context("Bundled coordinator template is invalid")?;
+    prepare_secret(&mut value)?;
+    value["node"]["authentication"] = json!({"allow_legacy":true,"legacy_this_pc_only":true});
+    Ok(value)
+}
+
 /// Ordinary app startup and MSI may create missing mutable settings. Existing
 /// bytes, including invalid settings, are never repaired or rotated implicitly.
 pub fn initialize(path: &Path) -> Result<Initialization> {
     if existing(path)? {
         return Ok(Initialization::Existing);
     }
-    let mut value: Value =
-        serde_yml::from_str(DEFAULTS).context("Bundled coordinator template is invalid")?;
-    prepare_secret(&mut value)?;
+    let value = new_settings()?;
     let bytes = serde_yml::to_string(&value)?.into_bytes();
     match crate::atomic_file::create(path, &bytes) {
         Ok(()) => Ok(Initialization::Created),
@@ -77,12 +85,13 @@ pub fn ensure_secret_file(path: &Path) -> Result<()> {
 
 /// Pure preparation lets setup own publication and interruption recovery.
 pub fn installer_bytes(existing: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
-    let mut value: Value =
-        serde_yml::from_slice(existing.unwrap_or(DEFAULTS.as_bytes())).map_err(|_| {
-            anyhow::anyhow!("Coordinator settings are invalid; existing bytes were preserved")
-        })?;
-    let changed = prepare_secret(&mut value)?;
-    if changed || existing.is_none() {
+    let Some(existing) = existing else {
+        return Ok(Some(serde_yml::to_string(&new_settings()?)?.into_bytes()));
+    };
+    let mut value: Value = serde_yml::from_slice(existing).map_err(|_| {
+        anyhow::anyhow!("Coordinator settings are invalid; existing bytes were preserved")
+    })?;
+    if prepare_secret(&mut value)? {
         Ok(Some(serde_yml::to_string(&value)?.into_bytes()))
     } else {
         Ok(None)
@@ -107,6 +116,11 @@ mod tests {
         let second: Value =
             serde_yml::from_slice(&installer_bytes(None).unwrap().unwrap()).unwrap();
         assert_ne!(first["node"]["psk"], second["node"]["psk"]);
+        assert_eq!(first["node"]["authentication"]["legacy_this_pc_only"], true);
+        assert!(
+            value["node"].get("authentication").is_none(),
+            "an earlier installation keeps its own"
+        );
     }
     #[test]
     fn concurrent_first_initializers_retain_one_complete_configuration() {

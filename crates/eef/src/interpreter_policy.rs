@@ -207,6 +207,7 @@ mod tests {
         use eefn::authentication::{AuthenticationPolicy, generate_credential};
         let applied = AuthenticationPolicy {
             allow_legacy: false,
+            legacy_this_pc_only: false,
             credentials: std::collections::BTreeMap::from([(
                 "input-node".into(),
                 Some(generate_credential()),

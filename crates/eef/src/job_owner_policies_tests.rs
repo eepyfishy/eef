@@ -74,6 +74,7 @@ fn owner() -> Owner {
     let path = directory.path().join("eef.yaml");
     let applied = eefn::authentication::AuthenticationPolicy {
         allow_legacy: false,
+        legacy_this_pc_only: false,
         credentials: std::collections::BTreeMap::from([(
             "input-node".into(),
             Some(eefn::authentication::generate_credential()),

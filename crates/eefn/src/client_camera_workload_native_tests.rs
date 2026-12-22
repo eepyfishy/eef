@@ -66,6 +66,7 @@ async fn actual_camera_workload_negotiates_exact_source_persists_events_and_with
             0,
             crate::authentication::AuthenticationPolicy {
                 allow_legacy: false,
+                legacy_this_pc_only: false,
                 tls: Some(identity.clone()),
                 credentials: std::collections::BTreeMap::from([(
                     "node".into(),

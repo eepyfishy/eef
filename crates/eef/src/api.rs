@@ -446,6 +446,16 @@ async fn invite(
         )
         .into());
     }
+    if runtime
+        .node_server
+        .authentication_policy()
+        .legacy_this_pc_only
+    {
+        return Err(anyhow::anyhow!(
+            "other PCs join with an invite: eef invites create --address <this PC>"
+        )
+        .into());
+    }
     let secret = std::env::var("EEF_NODE_PSK")
         .ok()
         .filter(|s| !s.is_empty())

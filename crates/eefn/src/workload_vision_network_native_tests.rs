@@ -13,6 +13,7 @@ async fn authenticated_vision_execution_negotiates_then_retains_bounded_results_
         0,
         crate::authentication::AuthenticationPolicy {
             allow_legacy: false,
+            legacy_this_pc_only: false,
             tls: Some(identity.clone()),
             credentials: std::collections::BTreeMap::from([(
                 "node".into(),

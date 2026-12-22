@@ -77,6 +77,7 @@ fn server() -> (NodeServer, crate::tls::CoordinatorIdentity) {
         0,
         crate::authentication::AuthenticationPolicy {
             allow_legacy: false,
+            legacy_this_pc_only: false,
             tls: Some(identity.clone()),
             credentials: std::collections::BTreeMap::from([("owner".into(), Some("a".repeat(64)))]),
         },
