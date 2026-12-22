@@ -7,6 +7,7 @@ use crate::job_graph::{
     AttemptOutcome, GraphRecord, GraphSpec, GraphStatus, MAX_GRAPHS, PartState, PartStatus,
     after_attempt, graph_status, ready_parts, validate_graph_id,
 };
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn initialize(connection: &Connection) -> Result<()> {
@@ -75,9 +76,44 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
             stop_json TEXT CHECK(stop_json IS NULL OR length(stop_json) <= 65536),
             outcome TEXT
                 CHECK(outcome IS NULL OR outcome IN ('succeeded','failed','interrupted')),
-            PRIMARY KEY(graph_id, part_id, window_no));",
+            PRIMARY KEY(graph_id, part_id, window_no));
+        CREATE TABLE IF NOT EXISTS graph_part_moves (
+            graph_id TEXT NOT NULL,
+            part_id TEXT NOT NULL,
+            move_no INTEGER NOT NULL CHECK(move_no >= 1),
+            from_node TEXT NOT NULL CHECK(length(from_node) BETWEEN 1 AND 128),
+            to_node TEXT NOT NULL CHECK(length(to_node) BETWEEN 1 AND 128),
+            at_ms INTEGER NOT NULL CHECK(at_ms >= 0),
+            reason TEXT NOT NULL CHECK(reason IN ('busy','lost','manual','other')),
+            PRIMARY KEY(graph_id, part_id, move_no));",
     )?;
     Ok(())
+}
+
+/// Why a part moved to another eef node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MoveReason {
+    /// The person at its PC was busy.
+    Busy,
+    /// Its eef node stopped answering.
+    #[allow(dead_code)]
+    Lost,
+    /// The owner moved it.
+    #[allow(dead_code)]
+    Manual,
+}
+impl MoveReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Busy => "busy",
+            Self::Lost => "lost",
+            Self::Manual => "manual",
+        }
+    }
+}
+
+fn empty_timeline() -> Value {
+    json!({"started_ms": null, "finished_ms": null, "attempts": [], "windows": [], "moves": []})
 }
 
 fn compact_id() -> String {
@@ -270,6 +306,7 @@ impl JobStore {
                 )
             };
             for table in [
+                "graph_part_moves",
                 "graph_part_windows",
                 "graph_part_attempts",
                 "graph_parts",
@@ -682,6 +719,7 @@ impl JobStore {
         graph_id: &str,
         part_id: &str,
         node_id: &str,
+        reason: MoveReason,
         now: u64,
     ) -> Result<()> {
         let connection = self.connection.lock().expect("job journal");
@@ -701,12 +739,111 @@ impl JobStore {
         if graph.status != GraphStatus::Running || !between || state.node_id == node_id {
             bail!("The part cannot move now")
         }
-        connection.execute(
+        // The move and its record are one change.
+        let tx = connection.unchecked_transaction()?;
+        tx.execute(
             "UPDATE graph_parts SET node_id=?3,moves=moves+1,paused_ms=NULL,pause_reason=NULL,
              updated_ms=?4 WHERE graph_id=?1 AND part_id=?2",
             params![graph_id, part_id, node_id, ms(now)?],
         )?;
+        tx.execute(
+            "INSERT INTO graph_part_moves(graph_id,part_id,move_no,from_node,to_node,at_ms,reason)
+             VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                graph_id,
+                part_id,
+                state.moves + 1,
+                state.node_id,
+                node_id,
+                ms(now)?,
+                reason.as_str()
+            ],
+        )?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Each part's history, for a timeline: its attempts, lease windows and
+    /// moves, oldest first, and when it first started and last finished.
+    pub(crate) fn graph_timeline(&self, graph_id: &str) -> Result<BTreeMap<String, Value>> {
+        let connection = self.connection.lock().expect("job journal");
+        let mut parts: BTreeMap<String, Value> = BTreeMap::new();
+        let opt = |v: Option<i64>| v.map(u64::try_from).transpose();
+        for (table, key, number) in [
+            ("graph_part_attempts", "attempts", "attempt"),
+            ("graph_part_windows", "windows", "window_no"),
+        ] {
+            let mut statement = connection.prepare(&format!(
+                "SELECT part_id,{number},node_id,started_ms,accepted_ms,finished_ms,outcome
+                 FROM {table} WHERE graph_id=?1 ORDER BY part_id,{number}"
+            ))?;
+            let rows = statement
+                .query_map([graph_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, Option<i64>>(4)?,
+                        row.get::<_, Option<i64>>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (part, n, node, started, accepted, finished, outcome) in rows {
+                let entry = json!({number: n, "node_id": node,
+                    "started_ms": u64::try_from(started)?, "accepted_ms": opt(accepted)?,
+                    "finished_ms": opt(finished)?, "outcome": outcome});
+                let part = parts.entry(part).or_insert_with(empty_timeline);
+                if let Some(list) = part[key].as_array_mut() {
+                    list.push(entry);
+                }
+            }
+        }
+        let mut statement = connection.prepare(
+            "SELECT part_id,from_node,to_node,at_ms,reason FROM graph_part_moves
+             WHERE graph_id=?1 ORDER BY part_id,move_no",
+        )?;
+        let rows = statement
+            .query_map([graph_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (part, from, to, at, reason) in rows {
+            let entry = json!({"from_node": from, "to_node": to,
+                "at_ms": u64::try_from(at)?, "reason": reason});
+            let part = parts.entry(part).or_insert_with(empty_timeline);
+            if let Some(list) = part["moves"].as_array_mut() {
+                list.push(entry);
+            }
+        }
+        for part in parts.values_mut() {
+            let runs = part["attempts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(part["windows"].as_array().into_iter().flatten());
+            let (mut first, mut last, mut open) = (None::<u64>, None::<u64>, false);
+            for run in runs {
+                if let Some(started) = run["started_ms"].as_u64() {
+                    first = Some(first.map_or(started, |f| f.min(started)));
+                }
+                match run["finished_ms"].as_u64() {
+                    Some(finished) => last = Some(last.map_or(finished, |l| l.max(finished))),
+                    None => open = true,
+                }
+            }
+            part["started_ms"] = json!(first);
+            // Still running while any attempt or window is open.
+            part["finished_ms"] = json!(last.filter(|_| !open));
+        }
+        Ok(parts)
     }
 
     /// The open lease window of a continuous part, if one is open.
@@ -1023,6 +1160,10 @@ mod tests {
         let first = grant();
         let attempt_one = cut.graph_part_start("g1", "split", &first, 2).unwrap();
         cut.graph_stop("g1", 3).unwrap();
+        let running = &cut.graph_timeline("g1").unwrap()["split"];
+        assert_eq!(running["started_ms"], 2);
+        assert_eq!(running["finished_ms"], Value::Null, "still running");
+        assert_eq!(running["attempts"][0]["attempt"], 1);
         let status = cut
             .graph_part_finish("g1", "split", attempt_one, AttemptOutcome::Failed, None, 4)
             .unwrap();
@@ -1117,6 +1258,17 @@ mod tests {
         assert_eq!(graph.parts["watch"].status, PartStatus::Succeeded);
         assert_eq!(graph.parts["watch"].windows, 2);
         assert_eq!(ready_parts(&graph.spec, &graph.parts), ["merge".to_owned()]);
+        let timeline = &store.graph_timeline("g1").unwrap()["watch"];
+        let node = &graph.parts["watch"].node_id;
+        assert_eq!(timeline["started_ms"], 10_000);
+        assert_eq!(timeline["finished_ms"], 13_000);
+        assert_eq!(
+            timeline["windows"][0],
+            json!({"window_no": 1, "node_id": node, "started_ms": 10_000,
+                "accepted_ms": 10_002, "finished_ms": 11_000, "outcome": "succeeded"})
+        );
+        assert_eq!(timeline["windows"][1]["accepted_ms"], Value::Null);
+        assert_eq!(timeline["moves"], json!([]));
     }
 
     #[test]
@@ -1216,15 +1368,24 @@ mod tests {
                     "g1",
                     "split",
                     "device-44444444-4444-4444-8444-444444444444",
+                    MoveReason::Busy,
                     4
                 )
                 .is_err(),
             "not approved for that node"
         );
-        store.graph_part_move("g1", "split", other, 4).unwrap();
+        let from = graph.parts["split"].node_id.clone();
+        store
+            .graph_part_move("g1", "split", other, MoveReason::Busy, 4)
+            .unwrap();
         let graph = store.graph_read("g1").unwrap().unwrap();
         assert_eq!(graph.parts["split"].node_id, other);
         assert_eq!(graph.parts["split"].moves, 1);
+        let timeline = store.graph_timeline("g1").unwrap();
+        assert_eq!(
+            timeline["split"]["moves"],
+            json!([{"from_node": from, "to_node": other, "at_ms": 4, "reason": "busy"}])
+        );
         assert_eq!(graph.parts["split"].paused_ms, None, "moving ends the hold");
         // The next attempt's grant must be for the new node.
         assert!(
@@ -1237,7 +1398,7 @@ mod tests {
         store.graph_part_start("g1", "split", &moved, 5).unwrap();
         assert!(
             store
-                .graph_part_move("g1", "split", &spec.parts[0].node_id, 6)
+                .graph_part_move("g1", "split", &spec.parts[0].node_id, MoveReason::Busy, 6)
                 .is_err(),
             "never while an attempt runs"
         );

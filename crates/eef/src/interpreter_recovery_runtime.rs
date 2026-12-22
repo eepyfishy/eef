@@ -92,7 +92,7 @@ impl Runtime {
                     );
                     let (issuer, generation) = crate::interpreter_policy::saved_issuer(
                         &self.config,
-                        self.node_server.authentication_policy(),
+                        &self.node_server.authentication_policy(),
                     )?;
                     ensure!(
                         issuer.as_deref() == Some(current.issuer_id()),

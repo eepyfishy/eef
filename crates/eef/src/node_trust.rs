@@ -103,6 +103,8 @@ struct State {
     displays: BTreeMap<String, Vec<eefn::displays::Display>>,
     /// The CUDA version each eef node's NVIDIA driver supports.
     cuda: BTreeMap<String, String>,
+    /// Each rated eef node's placement rank by tier (crate::node_ratings).
+    tiers: BTreeMap<String, u8>,
     /// Recent pings to each connected node (crate::link_quality).
     links: BTreeMap<String, crate::link_quality::Window>,
     /// A short rolling history of each node's use, for charts that open
@@ -137,6 +139,7 @@ impl NodeTrust {
                 busy: BTreeMap::new(),
                 displays: BTreeMap::new(),
                 cuda: BTreeMap::new(),
+                tiers: BTreeMap::new(),
                 links: BTreeMap::new(),
                 history: BTreeMap::new(),
             })),
@@ -193,6 +196,15 @@ impl NodeTrust {
     }
     /// Record the CUDA version from the latest heartbeat (none without an
     /// NVIDIA driver or from older eef nodes).
+    /// Replace the tier ranks placement uses (crate::node_ratings::rank).
+    pub fn set_tier_ranks(&self, ranks: BTreeMap<String, u8>) {
+        self.state.write().expect("node trust lock").tiers = ranks;
+    }
+    /// A node's tier rank: 0 high, 1 mid or not rated, 2 low.
+    pub fn tier_rank(&self, node_id: &str) -> u8 {
+        let state = self.state.read().expect("node trust lock");
+        state.tiers.get(node_id).copied().unwrap_or(1)
+    }
     pub fn set_cuda(&self, node_id: &str, cuda: Option<String>) {
         let mut state = self.state.write().expect("node trust lock");
         match cuda {
@@ -297,6 +309,14 @@ impl NodeTrust {
     pub(crate) fn records(&self) -> BTreeMap<String, Trust> {
         self.state.read().expect("node trust lock").records.clone()
     }
+    /// These nodes sign in with their own credential from now on.
+    pub(crate) fn add_credentialed(&self, nodes: impl IntoIterator<Item = String>) {
+        self.state
+            .write()
+            .expect("node trust lock")
+            .credentialed
+            .extend(nodes);
+    }
     pub(crate) fn credentialed(&self) -> BTreeSet<String> {
         self.state
             .read()
@@ -348,6 +368,21 @@ pub enum NodesCommand {
         #[arg(long, conflicts_with = "owned", required_unless_present = "owned")]
         #[serde(default)]
         borrowed: bool,
+    },
+    /// Give an eef node a display name on this coordinator, shown at once
+    /// everywhere the coordinator lists it; the eef node keeps its own name
+    /// (POST /api/commands/node-names).
+    #[serde(skip)]
+    Rename { node: String, name: String },
+    /// Show the eef node's own name again.
+    #[serde(skip)]
+    ClearName { node: String },
+    /// Show each PC's hardware rating and tier, or set, clear or re-weigh
+    /// them (docs/RESOURCE-GROUPS.md).
+    #[serde(skip)]
+    Rating {
+        #[command(subcommand)]
+        command: Option<crate::node_ratings::RatingCommand>,
     },
 }
 impl NodesCommand {

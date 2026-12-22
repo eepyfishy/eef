@@ -11,7 +11,25 @@ use std::path::{Path, PathBuf};
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
     style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; \
     frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
+/// For every module but the chosen dashboard: its files always run
+/// sandboxed, in an origin of their own, even when opened directly, so they
+/// reach the API only through the dashboard (docs/MODULE-PAGES.md).
+pub const PAGE_MODULE_POLICY: &str = "default-src 'self'; script-src 'self'; \
+    style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; \
+    media-src 'none'; worker-src 'none'; frame-src 'none'; webrtc 'block'; \
+    frame-ancestors 'self'; base-uri 'none'; form-action 'none'; sandbox allow-scripts";
+/// No camera, microphone, screen, location or other device features for
+/// sandboxed module files.
+pub const PAGE_MODULE_PERMISSIONS: &str = "camera=(), microphone=(), display-capture=(), \
+    geolocation=(), usb=(), serial=(), hid=(), bluetooth=(), payment=(), \
+    clipboard-read=(), clipboard-write=()";
 const MAX_MODULES: usize = 64;
+
+/// Whether a module's files are served sandboxed: every module but the
+/// chosen dashboard.
+pub fn sandboxed(root: &Path, id: &str) -> bool {
+    active(root).as_deref() != Some(id)
+}
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -141,7 +159,9 @@ pub fn recovery_page(modules: &[Manifest]) -> String {
     };
     format!(
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <title>eef dashboards</title></head><body><h1>eef dashboards</h1>{list}\
+         <title>eef dashboards</title>\
+         <link rel=\"icon\" type=\"image/svg+xml\" href=\"/app/{DEFAULT}/icon.svg\">\
+         </head><body><h1>eef dashboards</h1>{list}\
          <p>Choose one with <code>eef ui use &lt;id&gt;</code>. The previous dashboard is \
          still at <a href=\"/\">/</a>.</p></body></html>"
     )
@@ -279,7 +299,11 @@ pub fn seed(root: &Path, source: &Path) -> anyhow::Result<Vec<String>> {
                 let unchanged = hashes(&target).is_some_and(|now| {
                     serde_json::to_value(now).ok().as_ref() == Some(&previous["files"])
                 });
-                if !unchanged || previous["version"] == module.version.as_str() {
+                // An untouched copy follows the shipped files, also when a
+                // build changed them without raising the module's version.
+                if !unchanged
+                    || serde_json::to_value(&files).ok().as_ref() == Some(&previous["files"])
+                {
                     continue;
                 }
                 true
@@ -309,12 +333,30 @@ pub fn seed(root: &Path, source: &Path) -> anyhow::Result<Vec<String>> {
 
 /// The dashboards report shared by `eef ui` and `/api/commands/ui`.
 pub fn report(root: &Path, changed: bool) -> serde_json::Value {
-    let dashboards = installed(root)
-        .into_iter()
+    let modules = installed(root);
+    let dashboards = modules
+        .iter()
         .map(|m| serde_json::json!({"id":m.id,"version":m.version,"description":m.description}))
         .collect::<Vec<_>>();
+    // Pages and blocks modules add, each with where to load it from.
+    let entries = |pick: fn(&Manifest) -> &Vec<eefn::module_pages::Entry>| {
+        modules
+            .iter()
+            .flat_map(|m| {
+                pick(m).iter().map(move |entry| {
+                    serde_json::json!({"module_id":m.id,"module_description":m.description,
+                        "principal_id":crate::module_tokens::principal_id(m),
+                        "id":entry.id,"title":entry.title,"path":entry.path,
+                        "url":format!("/app/{}/{}", m.id, entry.path),"api_routes":m.api_routes})
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let pages = entries(|m| &m.pages);
+    let blocks = entries(|m| &m.blocks);
     serde_json::json!({"schema_version":1,"report_type":"ui_dashboards","success":true,
         "changed":changed,"active":active(root),"dashboards":dashboards,
+        "pages":pages,"blocks":blocks,
         "note":"Dashboards use only the public API with your normal sign-in and grants. The built-in page is always at /app/recovery."})
 }
 
@@ -350,6 +392,24 @@ mod tests {
             .map(|m| m.id)
             .collect::<Vec<_>>();
         assert_eq!(ids, ["someone.dark"]);
+    }
+
+    #[test]
+    fn every_module_but_the_chosen_dashboard_is_sandboxed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install(root, "someone.dark", "someone.dark", "ui.dashboard");
+        install(root, "someone.camera", "someone.camera", "ui.dashboard");
+        assert!(sandboxed(root, "someone.dark") && sandboxed(root, "someone.camera"));
+        set_active(root, Some("someone.dark")).unwrap();
+        assert!(!sandboxed(root, "someone.dark"));
+        assert!(
+            sandboxed(root, "someone.camera"),
+            "no pages, still sandboxed"
+        );
+        assert!(PAGE_MODULE_POLICY.contains("sandbox allow-scripts"));
+        assert!(PAGE_MODULE_POLICY.contains("connect-src 'none'"));
+        assert!(!PAGE_MODULE_POLICY.contains("allow-same-origin"));
     }
 
     #[test]
@@ -467,6 +527,15 @@ mod tests {
             std::fs::read_to_string(root.join(DEFAULT).join("index.html")).unwrap(),
             "v2"
         );
+        // A build that changes the files but not the version: still replaced
+        // (an untouched 0.5.0 dashboard was left on its first files).
+        ship(&source, "1.1.0", "v2 rebuilt");
+        assert_eq!(seed(&root, &source).unwrap(), [DEFAULT]);
+        assert_eq!(
+            std::fs::read_to_string(root.join(DEFAULT).join("index.html")).unwrap(),
+            "v2 rebuilt"
+        );
+        assert!(seed(&root, &source).unwrap().is_empty(), "same files again");
         // The owner edits it: a later upgrade leaves it alone.
         std::fs::write(root.join(DEFAULT).join("index.html"), "mine").unwrap();
         ship(&source, "1.2.0", "v3");

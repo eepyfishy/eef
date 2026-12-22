@@ -159,13 +159,26 @@ plays a scaled copy of a 16-bit PCM WAV in memory, other files at 100),
 per-eef-node permission to show notices, and an off switch. Quiet hours also
 silence the sound.
 
-### Network default sound (planned)
+### Network default sound
 
 The owner of a network can set a default notification sound and volume for
 the whole network: the coordinator keeps it and eef nodes that have not
 chosen their own use it. A choice made on an eef node, or by the person at
-that PC, always wins, and turning sound off locally always works. Not
-implemented yet; today each eef node has only its own settings.
+that PC, always wins, and turning sound off locally always works.
+
+- `eef network-sound set <file.wav> [--volume 0-200]`, `show`, `clear`
+  (API: GET, PUT and DELETE `/api/commands/network-sound`). A WAV file of at
+  most 1 MiB; it is kept in the coordinator's `data/network-sound.json`.
+- The coordinator hands it to every connected eef node when it changes and to
+  each eef node when it connects, sending the file only when that PC's copy
+  differs. Removing it tells the connected eef nodes; one that was offline
+  then keeps its copy until a new network sound is set. The eef node keeps `network-sound.wav` and `network-sound.json`
+  beside its config.
+- An eef node uses it only while its own settings name no sound file
+  (`sound_path`); then the network volume applies too. `sound_enabled: false`
+  on that PC still plays nothing. Because it never overrides a local choice,
+  it does not follow the remote settings mode.
+- eef nodes older than 0.5.0-alpha.6 ignore it.
 
 ## Tests
 
@@ -238,13 +251,17 @@ the implementation; the real one belongs in the eef tray app.
   graph for it: it runs once and waits while the person at that PC is busy,
   like any part. `eef graphs show --graph notice-...` follows it.
 - **Media**: `eefn notify send --media <file>` (or `media` in the local
-  API) attaches a PNG, JPEG, GIF or BMP image of at most 32 MiB on this PC.
+  API) attaches a PNG, JPEG, GIF or BMP image, or an MP4, M4V, MOV, WMV or
+  AVI video, of at most 32 MiB on this PC.
   It is used in place, never copied, and only the owner on this PC can
   attach one; a notice from another PC cannot name a file. The overlay draws
   it above the notice's first page, scaled down to fit 40% by 35% of the
   screen, with rounded corners; an animated GIF plays at its own frame
   delays (at most 300 frames) and stays at least one loop, up to 15 s.
-  Video needs a media module and is not drawn.
+  A video is decoded by Windows' own Media Foundation (nothing is
+  downloaded): muted, its first 15 s at 8 frames a second, frames larger
+  than 4K refused; it loops like a GIF. A file Windows cannot decode shows
+  the notice without media.
 - **Default renderer**: the eef tray asks the eef node on its PC every two
   seconds and draws the overlay described above (draw-in, shrink and move up,
   text swap, subtitle paging with a page marker, undraw), with per-pixel
@@ -265,6 +282,14 @@ the implementation; the real one belongs in the eef tray app.
   for 30 s (or since the eef node started), the tray overlay shows them
   until it is back, so a closed renderer loses nothing.
 
-Not yet: video, a busy-PC hold for local notices,
-responses travelling back to the coordinator, and placement chosen by a
-granted client.
+- Answers travel back: answering a notice the coordinator sent (`eef notify`,
+  through the eef node app, its local API or `eefn notify respond` while the
+  eef node runs) sends the choice and text to the coordinator, which logs
+  them as `node.notice_answered` events (`eef events --topics
+  node.notice_answered`). Answers to notices made on that PC stay there.
+
+- Busy hold: while the PC counts as busy (the same signal job graphs use,
+  including an override), notices that need no answer wait and show once it
+  is free; notices asking for an answer still show.
+
+Not yet: placement chosen by a granted client.

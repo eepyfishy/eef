@@ -185,6 +185,20 @@ them by default.
   checks that a part moves to its alternate and that a part without one waits,
   sends nothing, and runs once the program exits.
 
+Each part in `eef graphs show` (and `/api/commands/graphs`) also has a
+`timeline` for drawing it over time:
+
+- `started_ms`: when its first attempt or window started;
+- `finished_ms`: when its last one finished, or `null` while one is open;
+- `attempts`: `{attempt, node_id, started_ms, accepted_ms, finished_ms,
+  outcome}` per attempt, oldest first;
+- `windows`: the same per lease window of a continuous part (`window_no`);
+- `moves`: `{from_node, to_node, at_ms, reason}` per move, where `reason` is
+  `busy` today (`lost` and `manual` are reserved). Each move is recorded in
+  the same journal transaction that moves the part.
+
+The counts `attempts`, `windows` and `moves` beside it are kept as they were.
+
 Not yet: compiling a graph from a reviewed request, and the dashboard.
 
 ## Running a model

@@ -51,6 +51,8 @@ fn projection(source: &Value, models: bool) -> Value {
         if let Some(management) = map.get_mut("management").and_then(Value::as_object_mut) {
             management.remove("allow_remote");
             management.remove("allow_remote_repair_setup_policy");
+            management.remove("remote_settings");
+            management.remove("disruptive_actions");
             if management.is_empty() {
                 map.remove("management");
             }

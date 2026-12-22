@@ -160,14 +160,35 @@ pub fn node_address(config: &Path) -> Option<SocketAddr> {
     loopback(marker["address"].as_str())
 }
 
-/// The coordinator advertises its owner API for local clients.
-pub fn coordinator_marker() -> Option<PathBuf> {
+/// Where eef and the eef node advertise themselves to local clients.
+fn discovery_dir() -> Option<PathBuf> {
     if let Some(directory) = std::env::var_os("EEF_DISCOVERY_DIR") {
-        return Some(PathBuf::from(directory).join("owner-eef.json"));
+        return Some(PathBuf::from(directory));
     }
     let local = std::env::var_os("LOCALAPPDATA")?;
-    let directory = PathBuf::from(local).join("EEF Connection");
-    Some(directory.join("owner-eef.json"))
+    Some(PathBuf::from(local).join("EEF Connection"))
+}
+
+/// The coordinator advertises its owner API for local clients.
+pub fn coordinator_marker() -> Option<PathBuf> {
+    Some(discovery_dir()?.join("owner-eef.json"))
+}
+
+/// The settings file of the running eef node on this PC, as it advertises
+/// it, so a tray started without the eef node's own tray (after an install
+/// or restart) still asks it for notices.
+pub fn advertised_node_config() -> Option<PathBuf> {
+    node_config_from(&discovery_dir()?.join("local-eefn.json"))
+}
+
+fn node_config_from(advertisement: &Path) -> Option<PathBuf> {
+    let value = read_small(advertisement)?;
+    if value["schema_version"] != 1 {
+        return None;
+    }
+    let config = PathBuf::from(value["config"].as_str()?);
+    // Only a settings file whose eef node has published a loopback API.
+    (config.is_absolute() && node_address(&config).is_some()).then_some(config)
 }
 
 pub fn coordinator_address() -> Option<SocketAddr> {
@@ -180,6 +201,25 @@ pub fn node_paused(config: &Path) -> bool {
     match read_small(config) {
         Some(value) => value["connection_enabled"] == false,
         None => false,
+    }
+}
+
+/// How the eef node handles settings changes from other PCs
+/// (eefn::remote_requests::mode): "always", "prompt" or "disabled".
+pub fn node_remote_mode(config: &Path) -> &'static str {
+    let Some(value) = read_small(config) else {
+        return "disabled";
+    };
+    if value.pointer("/management/allow_remote") == Some(&Value::Bool(true)) {
+        "always"
+    } else if value
+        .pointer("/management/remote_settings")
+        .and_then(Value::as_str)
+        == Some("prompt")
+    {
+        "prompt"
+    } else {
+        "disabled"
     }
 }
 
@@ -261,6 +301,34 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_eef_node_a_restarted_tray_was_not_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let advertisement = dir.path().join("local-eefn.json");
+        let config = dir.path().join("eefn").join("config.json");
+        assert_eq!(node_config_from(&advertisement), None);
+        let written = json!({"schema_version": 1, "config": config.to_str().unwrap()});
+        std::fs::write(&advertisement, written.to_string()).unwrap();
+        // Not running yet: no published API next to the settings.
+        assert_eq!(node_config_from(&advertisement), None);
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let marker = json!({"schema_version": 1, "node_id": "n", "address": "127.0.0.1:51336"});
+        std::fs::write(node_marker(&config), marker.to_string()).unwrap();
+        assert_eq!(node_config_from(&advertisement), Some(config.clone()));
+        for bad in [
+            json!({"schema_version": 2, "config": config.to_str().unwrap()}),
+            json!({"schema_version": 1, "config": "eefn/config.json"}),
+            json!({"schema_version": 1}),
+        ] {
+            std::fs::write(&advertisement, bad.to_string()).unwrap();
+            assert_eq!(node_config_from(&advertisement), None, "{bad}");
+        }
+        let remote = json!({"schema_version": 1, "node_id": "n", "address": "192.0.2.4:51336"});
+        std::fs::write(node_marker(&config), remote.to_string()).unwrap();
+        std::fs::write(&advertisement, written.to_string()).unwrap();
+        assert_eq!(node_config_from(&advertisement), None, "loopback only");
+    }
+
+    #[test]
     fn reads_the_advertised_addresses_and_pause_choice() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.json");
@@ -274,6 +342,11 @@ mod tests {
         let saved = b"\xef\xbb\xbf{\"connection_enabled\":false}";
         std::fs::write(&config, saved).unwrap();
         assert!(node_paused(&config));
+        assert_eq!(node_remote_mode(&config), "disabled");
+        std::fs::write(&config, br#"{"management":{"remote_settings":"prompt"}}"#).unwrap();
+        assert_eq!(node_remote_mode(&config), "prompt");
+        std::fs::write(&config, br#"{"management":{"allow_remote":true}}"#).unwrap();
+        assert_eq!(node_remote_mode(&config), "always");
     }
 
     #[test]

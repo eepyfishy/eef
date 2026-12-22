@@ -51,6 +51,14 @@ pub fn load(config: &Path) -> Result<Fence> {
     }
 }
 
+/// Drop the fence when this eef node moves to another network.
+pub(crate) fn forget(config: &Path) -> Result<()> {
+    match std::fs::remove_file(path_for(config)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
 /// Whether a session from `coordinator_id` at `epoch` may start, given the
 /// node's fence. Pure, so the rule is testable on its own.
 pub fn decide(fence: &Fence, coordinator_id: Option<&str>, epoch: u64) -> Result<bool> {

@@ -2,7 +2,8 @@
 
 A module is an optional part of an eef node: the Python runtime (`eef.python`),
 media (`eef.media`), input control (`eef.input`) and the llama.cpp server
-(`eef.llamacpp`) today. eefn keeps what is
+(`eef.llamacpp`, with the graphics-card builds `eef.llamacpp-cuda`,
+`eef.cuda-runtime` and `eef.llamacpp-vulkan`) today. eefn keeps what is
 installed and enabled in `modules.json` beside its config; it never changes
 `config.json` or any permission.
 
@@ -57,22 +58,33 @@ bundled with it.
 
 llama.cpp is the default model backend and Ollama is optional; see
 MODEL-BACKENDS.md. An eef node without a bundled llama-server uses the one in
-an enabled `eef.llamacpp` module (`modules/eef.llamacpp/<version>/`).
+an enabled `eef.llamacpp` module (`modules/eef.llamacpp/<version>/`). An
+installed graphics-card build is used in place of the bundled CPU one;
+`eefn modules suggest-llama` names the one that suits the PC.
+
+## Modules in the eef node app
+
+The eef node app's Models page lists this PC's modules with a switch each,
+what the added module indexes offer with a Get button (the same as
+`eefn modules get`), and the llama.cpp build in use and the one suggested for
+this PC's graphics card. Only the person at this PC sees it (local API
+`POST /api/commands/modules`, loopback only); changes apply from the next
+restart.
 
 ## The modules page in the dashboard
 
-The default dashboard lists every module like a mod manager: the modules
-bundled with eef (the manifests above) and the dashboard modules installed on
-the coordinator, with which PCs run each one, filters and search. Ticking or
-unticking queues a change for one PC; the review step shows the whole plan
-first (requirements enabled first, dependents disabled with what they need,
-the permissions an enabled module asks for) and the `eefn modules` command
-for each step. Each PC still changes its own modules: the page changes
-nothing itself. Module indexes (MODULE-INDEX.md) list installable modules on
-each eef node with `eefn modules available`; the page does not show them yet,
-so it lists the bundled modules; versions and sizes are not reported by
-eef nodes yet. Other installed dashboard modules add a link to themselves in
-the sidebar under modules.
+The default dashboard shows the modules bundled with eef (the manifests above)
+as a grid: a row per module, a column per PC. Pressing a square queues a
+change; the review step shows the whole plan first (requirements enabled
+first, dependents disabled with what they need, the permissions an enabled
+module asks for). Apply sends it to each PC that allows changes from the
+coordinator, and shows the `eefn modules` command to run at a PC that does
+not. Module indexes (MODULE-INDEX.md) list installable modules on each eef
+node with `eefn modules available`; the page does not show them yet.
+
+Modules that add pages or blocks (MODULE-PAGES.md) are listed below with the
+routes they want and the command that allows them. Their pages join the menu,
+and their blocks can be added to Home under Look.
 
 ## Changing modules from the coordinator
 

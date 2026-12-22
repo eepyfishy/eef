@@ -1111,6 +1111,8 @@ mod advertisement_tests {
 pub struct ModelServer {
     pub host: String,
     pub binary: PathBuf,
+    /// Folders searched for llama-server's libraries before PATH.
+    library_dirs: Vec<PathBuf>,
     pub slots: Vec<ModelSlot>,
     processes: SyncMutex<HashMap<String, OwnedProcess>>,
     retired: SyncMutex<Vec<(String, OwnedProcess)>>,
@@ -1339,7 +1341,17 @@ impl ModelServer {
         }
     }
     pub fn new(binary: PathBuf, slots: Vec<ModelSlot>) -> Arc<Self> {
+        Self::with_libraries(binary, Vec::new(), slots)
+    }
+    /// `new` for a llama-server whose libraries are in other folders, such
+    /// as the CUDA runtime module's.
+    pub fn with_libraries(
+        binary: PathBuf,
+        library_dirs: Vec<PathBuf>,
+        slots: Vec<ModelSlot>,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            library_dirs,
             exit_observed: std::sync::atomic::AtomicBool::new(false),
             termination_wait_seconds: std::sync::atomic::AtomicU64::new(
                 crate::model_lifecycle_policy::ModelLifecyclePolicy::default()
@@ -2299,6 +2311,13 @@ impl ModelServer {
         }
         configure_cpu_threads(&mut command, slot.cpu_threads)?;
         command.arg("-ngl").arg(slot.gpu_layers.to_string());
+        if !self.library_dirs.is_empty() {
+            let mut dirs = self.library_dirs.clone();
+            if let Some(path) = std::env::var_os("PATH") {
+                dirs.extend(std::env::split_paths(&path));
+            }
+            command.env("PATH", std::env::join_paths(dirs)?);
+        }
         let gate = self.residency.lock().unwrap();
         if gate.closed {
             bail!("model runtime closed before spawn")

@@ -7,7 +7,7 @@
 //! Installing or enabling a module grants nothing: its capabilities are
 //! advertisements, and the node's permissions and coordinator grants still
 //! decide every call. See docs/V0.5-SLICE3-CHECK.md.
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -60,6 +60,19 @@ pub struct Manifest {
     /// APIs it offers, named in its namespace (crate::module_apis).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apis: Vec<crate::module_apis::Api>,
+    /// Dashboard pages it adds (crate::module_pages).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<crate::module_pages::Entry>,
+    /// Smaller blocks it adds to dashboard pages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<crate::module_pages::Entry>,
+    /// Coordinator API routes its pages call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub api_routes: Vec<crate::module_pages::Route>,
+    /// A helper program eefn keeps running while the module is enabled
+    /// (crate::module_services).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<crate::module_services::Service>,
 }
 
 /// Whether `id` is a well-formed module id such as `eef.chat`.
@@ -160,6 +173,18 @@ impl Manifest {
             && !self.capabilities.is_empty()
         {
             bail!("a UI module advertises no capabilities")
+        }
+        crate::module_pages::validate(&self.pages, &self.blocks, &self.api_routes)?;
+        if let Some(service) = &self.service {
+            if matches!(self.kind, Kind::Dashboard | Kind::NotificationRenderer) {
+                bail!("a UI module runs no helper program")
+            }
+            service.validate()?;
+        }
+        if self.kind != Kind::Dashboard
+            && !(self.pages.is_empty() && self.blocks.is_empty() && self.api_routes.is_empty())
+        {
+            bail!("only dashboard modules add pages, blocks and API routes")
         }
         Ok(())
     }
@@ -338,6 +363,10 @@ pub fn catalogue() -> BTreeMap<String, Manifest> {
                 capabilities: caps.iter().map(|s| (*s).into()).collect(),
                 permissions: perms.iter().map(|s| (*s).into()).collect(),
                 apis: Vec::new(),
+                pages: Vec::new(),
+                blocks: Vec::new(),
+                api_routes: Vec::new(),
+                service: None,
             };
             (id.to_owned(), manifest)
         };
@@ -387,6 +416,30 @@ pub fn catalogue() -> BTreeMap<String, Manifest> {
             &[],
         ),
         entry(
+            "eef.llamacpp-cuda",
+            Kind::Runtime,
+            "llama.cpp server built for NVIDIA graphics cards (CUDA)",
+            &["eef.cuda-runtime"],
+            &[],
+            &[],
+        ),
+        entry(
+            "eef.cuda-runtime",
+            Kind::Runtime,
+            "NVIDIA CUDA libraries the CUDA llama.cpp server needs",
+            &[],
+            &[],
+            &[],
+        ),
+        entry(
+            "eef.llamacpp-vulkan",
+            Kind::Runtime,
+            "llama.cpp server for most graphics cards (Vulkan)",
+            &[],
+            &[],
+            &[],
+        ),
+        entry(
             "eef.input",
             Kind::Capabilities,
             "Keyboard and mouse control",
@@ -408,7 +461,7 @@ pub enum Origin {
 }
 
 /// docs/REMOTE-SETTINGS.md: set only locally, Disabled by default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteMode {
     #[default]
@@ -437,10 +490,26 @@ pub enum Action {
         #[arg(long)]
         sha256: Option<String>,
     },
+    /// Download a module an added index offers, check its size and SHA-256,
+    /// and install it. Only on this PC, and only when asked.
+    Get {
+        id: String,
+        /// A version the index lists; the newest one without it.
+        #[arg(long)]
+        version: Option<String>,
+    },
     /// List the modules the added module indexes offer (docs/MODULE-INDEX.md).
     Available {},
+    /// Which llama.cpp build suits this PC's graphics card. Downloads nothing.
+    SuggestLlama {},
     /// The APIs the enabled modules offer (docs/MODULE-APIS.md).
     Apis {},
+    /// The helper programs of enabled modules: running or not, restarts,
+    /// last exit and log (docs/MODULE-SERVICES.md).
+    Services {},
+    /// Give a module's helper its settings: a JSON object file, such as the
+    /// keys it accepts. The helper is restarted with them. Only on this PC.
+    ServiceSettings { id: String, file: PathBuf },
     /// Add a module index file. Nothing is downloaded.
     AddIndex { file: PathBuf },
     /// Stop using a module index file.
@@ -514,22 +583,93 @@ pub fn installed_python(config: &Path) -> Option<PathBuf> {
     executable.is_file().then_some(executable)
 }
 
-/// llama-server from an installed, enabled eef.llamacpp module, if its
-/// files are in place: `modules/eef.llamacpp/<version>/llama-server.exe`
-/// (or `llama-server` elsewhere). Used when no bundled one is configured.
-pub fn installed_llama_server(config: &Path) -> Option<PathBuf> {
-    let state = State::load(&State::path_for(config)).ok()?;
-    let module = state.modules.get("eef.llamacpp").filter(|m| m.enabled)?;
+/// llama.cpp builds as modules, the first one installed and enabled wins:
+/// CUDA, then Vulkan, then the CPU build (docs/MODEL-BACKENDS.md).
+pub const LLAMACPP_BUILDS: [&str; 3] = ["eef.llamacpp-cuda", "eef.llamacpp-vulkan", "eef.llamacpp"];
+
+/// A llama-server from a module, and the folders its libraries are in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LlamaServer {
+    pub module: &'static str,
+    pub binary: PathBuf,
+    /// Searched for libraries before PATH (the CUDA runtime module).
+    pub library_dirs: Vec<PathBuf>,
+}
+impl LlamaServer {
+    /// A graphics-card build, used in place of the bundled CPU one.
+    pub fn is_gpu(&self) -> bool {
+        self.module != "eef.llamacpp"
+    }
+}
+
+fn enabled_root(config: &Path, state: &State, id: &str) -> Option<PathBuf> {
+    let module = state.modules.get(id).filter(|m| m.enabled)?;
     let root = module
         .location
         .clone()
-        .unwrap_or_else(|| files_dir(config).join("eef.llamacpp").join(&module.version));
-    let executable = root.join(if cfg!(windows) {
-        "llama-server.exe"
+        .unwrap_or_else(|| files_dir(config).join(id).join(&module.version));
+    root.is_dir().then_some(root)
+}
+
+/// llama-server from an installed, enabled llama.cpp module, if its files are
+/// in place: `modules/<id>/<version>/llama-server.exe` (or `llama-server`
+/// elsewhere). The CUDA build counts only with the CUDA runtime module.
+pub fn installed_llama_server(config: &Path) -> Option<LlamaServer> {
+    let state = State::load(&State::path_for(config)).ok()?;
+    for module in LLAMACPP_BUILDS {
+        let Some(root) = enabled_root(config, &state, module) else {
+            continue;
+        };
+        let binary = root.join(if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        });
+        if !binary.is_file() {
+            continue;
+        }
+        let mut library_dirs = Vec::new();
+        if module == "eef.llamacpp-cuda" {
+            let Some(runtime) = enabled_root(config, &state, "eef.cuda-runtime") else {
+                continue;
+            };
+            library_dirs.push(runtime);
+        }
+        return Some(LlamaServer {
+            module,
+            binary,
+            library_dirs,
+        });
+    }
+    None
+}
+
+/// Which llama.cpp build suits this PC, from its graphics card readings.
+/// A suggestion only: nothing is downloaded or installed.
+pub fn suggest_llama_build(gpus: Option<&crate::gpu_sensors::Gpus>) -> serde_json::Value {
+    let nvidia = gpus.is_some_and(|g| !g.gpus.is_empty());
+    let cuda = gpus
+        .and_then(|g| g.cuda_driver.as_deref())
+        .is_some_and(|have| crate::gpu_sensors::cuda_at_least(have, "12.4"));
+    let (modules, why): (&[&str], &str) = if nvidia && cuda {
+        (
+            &["eef.llamacpp-cuda", "eef.cuda-runtime"],
+            "an NVIDIA graphics card whose driver supports CUDA 12.4",
+        )
+    } else if nvidia {
+        (
+            &["eef.llamacpp-vulkan"],
+            "an NVIDIA graphics card whose driver is older than CUDA 12.4; updating the driver allows the CUDA build",
+        )
     } else {
-        "llama-server"
-    });
-    executable.is_file().then_some(executable)
+        (
+            &[],
+            "no NVIDIA graphics card was found; the bundled CPU build is used, and eef.llamacpp-vulkan suits most AMD and Intel graphics cards",
+        )
+    };
+    serde_json::json!({"schema_version":1,"report_type":"llama_build_suggestion",
+        "suggested":modules,"why":why,
+        "note":"Nothing is downloaded until the person here runs eefn modules get <id> for each one."})
 }
 
 fn python_in(root: &Path) -> PathBuf {
@@ -717,6 +857,34 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
     let mut changed = false;
     match action {
         Action::Available {} => return crate::module_index::available(config),
+        Action::SuggestLlama {} => {
+            let gpus = crate::gpu_sensors::Sampler::default().sample();
+            let mut report = suggest_llama_build(gpus.as_ref());
+            report["in_use"] = serde_json::json!(installed_llama_server(config).map(|s| s.module));
+            return Ok(report);
+        }
+        Action::Services {} => return Ok(crate::module_services::report(config)),
+        Action::ServiceSettings { id, file } => {
+            if origin != Origin::Local {
+                bail!("a module helper's settings are given only at this PC")
+            }
+            ensure!(
+                manifests.get(id).is_some_and(|m| m.service.is_some()),
+                "{id} has no helper program"
+            );
+            let bytes = std::fs::read(file)?;
+            ensure!(
+                bytes.len() <= crate::module_services::MAX_SETTINGS_BYTES,
+                "service settings are at most {} bytes",
+                crate::module_services::MAX_SETTINGS_BYTES
+            );
+            let settings: serde_json::Value = serde_json::from_slice(&bytes)?;
+            crate::module_services::set_settings(config, id, &settings)?;
+            return Ok(
+                serde_json::json!({"schema_version":1,"module_id":id,"changed":true,
+                "note":"The helper restarts with these settings within a few seconds."}),
+            );
+        }
         Action::Apis {} => {
             let enabled = state
                 .modules
@@ -729,6 +897,13 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
                 "apis":crate::module_apis::registry(enabled),
                 "note":"Offering an API grants nothing; calls still need permissions and grants."}),
             );
+        }
+        Action::Get { .. } => {
+            bail!(if origin == Origin::Local {
+                "downloading a module runs in eefn modules get on this PC"
+            } else {
+                "modules are installed only by the person at this PC"
+            })
         }
         Action::AddIndex { file } | Action::RemoveIndex { file } => {
             if origin != Origin::Local {
@@ -1122,10 +1297,86 @@ mod tests {
             },
         );
         state.save(&State::path_for(&config)).unwrap();
-        assert_eq!(installed_llama_server(&config), Some(server));
-        state.modules.get_mut("eef.llamacpp").unwrap().enabled = false;
+        assert_eq!(
+            installed_llama_server(&config).map(|s| s.binary),
+            Some(server)
+        );
+        // A CUDA build without its runtime module does not count; with it,
+        // it wins and its libraries are found.
+        let name = if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        };
+        for id in ["eef.llamacpp-cuda", "eef.cuda-runtime"] {
+            let root = files_dir(&config).join(id).join("0.10621.0");
+            std::fs::create_dir_all(&root).unwrap();
+            if id == "eef.llamacpp-cuda" {
+                std::fs::write(root.join(name), b"fixture").unwrap();
+            }
+        }
+        let installed = |enabled| Installed {
+            version: "0.10621.0".into(),
+            kind: Kind::Runtime,
+            enabled,
+            location: None,
+        };
+        state
+            .modules
+            .insert("eef.llamacpp-cuda".into(), installed(true));
+        state.save(&State::path_for(&config)).unwrap();
+        assert_eq!(
+            installed_llama_server(&config).unwrap().module,
+            "eef.llamacpp"
+        );
+        state
+            .modules
+            .insert("eef.cuda-runtime".into(), installed(true));
+        state.save(&State::path_for(&config)).unwrap();
+        let cuda = installed_llama_server(&config).unwrap();
+        assert!(cuda.is_gpu());
+        assert_eq!(
+            cuda.library_dirs,
+            vec![
+                files_dir(&config)
+                    .join("eef.cuda-runtime")
+                    .join("0.10621.0")
+            ]
+        );
+        state.modules.clear();
         state.save(&State::path_for(&config)).unwrap();
         assert_eq!(installed_llama_server(&config), None);
+    }
+
+    #[test]
+    fn the_suggested_llama_build_follows_the_graphics_card() {
+        let card = |cuda: Option<&str>| crate::gpu_sensors::Gpus {
+            schema_version: 1,
+            cuda_driver: cuda.map(str::to_owned),
+            cuda_toolkit: None,
+            driver_version: None,
+            gpus: vec![crate::gpu_sensors::Gpu {
+                name: "card".into(),
+                util_percent: None,
+                vram_used_mb: None,
+                vram_total_mb: None,
+                temp_c: None,
+                power_w: None,
+                compute_capability: None,
+            }],
+        };
+        assert_eq!(
+            suggest_llama_build(Some(&card(Some("12.6"))))["suggested"],
+            serde_json::json!(["eef.llamacpp-cuda", "eef.cuda-runtime"])
+        );
+        assert_eq!(
+            suggest_llama_build(Some(&card(Some("11.8"))))["suggested"],
+            serde_json::json!(["eef.llamacpp-vulkan"])
+        );
+        assert_eq!(
+            suggest_llama_build(None)["suggested"],
+            serde_json::json!([])
+        );
     }
 
     #[test]

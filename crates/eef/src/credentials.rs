@@ -46,7 +46,7 @@ pub struct CredentialRequest {
     pub command: CredentialCommand,
 }
 
-const CREDENTIAL_NOTE: &str = "Credential changes apply after explicit eef restart. Existing sessions are not revoked until restart. Pairing never grants node feature permissions; no automatic replay was sent.";
+const CREDENTIAL_NOTE: &str = "Credential changes apply at once and end the sessions they no longer allow; turning the network-wide key on applies after a restart. Pairing never grants node feature permissions; no automatic replay was sent.";
 
 /// Validate a private export before an adapter prints or pipes it. Inspection
 /// summaries cannot authorize work; never echo additional fields or server prose.
@@ -291,7 +291,7 @@ impl crate::Runtime {
         }
         let report = prepare_enrollment(
             &self.config,
-            self.node_server.authentication_policy(),
+            &self.node_server.authentication_policy(),
             &request,
         )?;
         if report.changed {
@@ -328,7 +328,7 @@ impl crate::Runtime {
                     runtime_id: self.instance_id.clone(),
                     saved_digest: eefn::enrollment::digest(&saved)?,
                     applied_digest: eefn::enrollment::digest(
-                        self.node_server.authentication_policy(),
+                        &self.node_server.authentication_policy(),
                     )?,
                     fingerprint: saved
                         .tls

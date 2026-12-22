@@ -237,9 +237,12 @@ requiring source changes.
 Errors use a uniform JSON object with `success: false`, `error`, and
 `error_type`. Node responses preserve the same shape.
 
-Each eefn also exposes a local configuration dashboard on
-`http://127.0.0.1:51336` by default. It remains available without a coordinator;
-saved changes apply after eefn restarts. eef can route any capability advertised
+Each eefn also serves this PC's eef node pages on `http://127.0.0.1:51336` by
+default: the same dashboard module as the coordinator (`modules/eef.dashboard`),
+which sees `/api/ui` answer `device` and shows this PC's connection, chat,
+models, jobs, permissions, requests from other PCs, network and settings. It
+remains available without a coordinator; saved changes apply after eefn
+restarts. The 0.4 pages are gone: `/advanced/legacy` leads to `/`. eef can route any capability advertised
 by a connected eefn through `/api/assistant/execute` or
 `/api/node/{id}/invoke`; see [`CAPABILITIES.md`](CAPABILITIES.md) for actions and
 parameters.

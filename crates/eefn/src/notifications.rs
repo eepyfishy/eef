@@ -176,6 +176,51 @@ pub enum State {
     Expired,
 }
 
+/// An answer to a notice the coordinator sent, travelling back to it
+/// (`notices.answer`); kept in the coordinator's event log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    pub notice_id: String,
+    pub title: String,
+    pub reply: Reply,
+}
+
+impl Answer {
+    pub fn validate(&self) -> Result<()> {
+        if self.notice_id.is_empty()
+            || self.notice_id.len() > 64
+            || self.title.chars().count() > MAX_TITLE
+            || self
+                .reply
+                .text
+                .as_ref()
+                .is_some_and(|t| t.chars().count() > MAX_REPLY)
+            || self
+                .reply
+                .choice
+                .as_ref()
+                .is_some_and(|c| c.chars().count() > MAX_TITLE)
+        {
+            bail!("invalid notice answer")
+        }
+        Ok(())
+    }
+
+    /// The answer to send back, if this report answered a coordinator's notice.
+    pub fn from_report(report: &serde_json::Value) -> Option<Self> {
+        let notice: Notice = serde_json::from_value(report.get("notice")?.clone()).ok()?;
+        (notice.sender == "coordinator").then_some(())?;
+        let answer = Self {
+            notice_id: notice.id,
+            title: notice.title,
+            reply: notice.reply?,
+        };
+        answer.validate().ok()?;
+        Some(answer)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
@@ -369,7 +414,8 @@ impl RemoteNotice {
 
 const MAX_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
 
-/// An image file on this PC the renderer can draw: PNG, JPEG, GIF or BMP.
+/// An image or video file on this PC the renderer can draw: PNG, JPEG, GIF
+/// or BMP, or an MP4, M4V, MOV, WMV or AVI video (shown muted, up to 15 s).
 fn media_file(path: &Path) -> Result<PathBuf> {
     let path = std::path::absolute(path)?;
     let extension = path
@@ -377,13 +423,16 @@ fn media_file(path: &Path) -> Result<PathBuf> {
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp") {
-        bail!("media must be a PNG, JPEG, GIF or BMP image (video needs the media module)")
+    if !matches!(
+        extension.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "mp4" | "m4v" | "mov" | "wmv" | "avi"
+    ) {
+        bail!("media must be a PNG, JPEG, GIF or BMP image or an MP4, M4V, MOV, WMV or AVI video")
     }
     let metadata = std::fs::metadata(&path)
         .with_context(|| format!("{} is not a file on this PC", path.display()))?;
     if !metadata.is_file() || metadata.len() > MAX_MEDIA_BYTES {
-        bail!("media must be an image file of at most 32 MiB")
+        bail!("media must be a file of at most 32 MiB")
     }
     Ok(path)
 }
@@ -820,8 +869,21 @@ pub fn deliver_to(
     local: (u8, u32),
     renderer: &str,
 ) -> Result<serde_json::Value> {
+    deliver_while(config, now, local, renderer, false)
+}
+
+/// `deliver_to`, knowing whether the person at this PC is busy now: then
+/// notices that need no answer wait; ones asking for an answer still show.
+pub fn deliver_while(
+    config: &Path,
+    now: u64,
+    local: (u8, u32),
+    renderer: &str,
+    busy: bool,
+) -> Result<serde_json::Value> {
     let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-    let settings = load_settings(config)?;
+    let mut settings = load_settings(config)?;
+    crate::network_sound::apply_default(config, &mut settings);
     let serves = {
         let mut asked = LAST_ASKED
             .lock()
@@ -871,7 +933,7 @@ pub fn deliver_to(
             if !due || delivered.len() >= MAX_DELIVERED {
                 continue;
             }
-            if quiet {
+            if quiet || (busy && !notice.needs_response) {
                 if !notice.held {
                     notice.held = true;
                     changed = true;
@@ -950,6 +1012,80 @@ mod tests {
         )
         .unwrap();
         value["notice"]["id"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn a_busy_pc_holds_notices_that_need_no_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let info = send(&config, "Backup finished", false);
+        let question = send(&config, "Restart tonight?", true);
+        let busy = deliver_while(&config, 1_000, (0, 600), BUILT_IN_RENDERER, true).unwrap();
+        assert_eq!(ids(&busy), vec![question]);
+        let held = execute(
+            &config,
+            &Action::Show { id: info.clone() },
+            "local",
+            Origin::Local,
+        )
+        .unwrap();
+        assert_eq!(held["notice"]["held"], true);
+        let free = deliver_while(&config, 2_000, (0, 600), BUILT_IN_RENDERER, false).unwrap();
+        assert_eq!(ids(&free), vec![info]);
+    }
+
+    #[test]
+    fn answers_to_the_coordinators_notices_go_back_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let from_coordinator = execute(
+            &config,
+            &Action::Send {
+                title: "Restart tonight?".into(),
+                body: None,
+                needs_response: true,
+                remind_every: None,
+                max_reminders: Some(1),
+                sound: None,
+                media: None,
+            },
+            "coordinator",
+            Origin::Local,
+        )
+        .unwrap()["notice"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let answered = execute(
+            &config,
+            &Action::Respond {
+                id: from_coordinator.clone(),
+                text: Some("after 23:00".into()),
+                choice: Some("yes".into()),
+            },
+            "local",
+            Origin::Local,
+        )
+        .unwrap();
+        let answer = Answer::from_report(&answered).unwrap();
+        assert_eq!(answer.notice_id, from_coordinator);
+        assert_eq!(answer.title, "Restart tonight?");
+        assert_eq!(answer.reply.choice.as_deref(), Some("yes"));
+        assert_eq!(answer.reply.text.as_deref(), Some("after 23:00"));
+        // A notice from this PC itself stays here.
+        let local = send(&config, "Local", true);
+        let answered = execute(
+            &config,
+            &Action::Respond {
+                id: local,
+                text: None,
+                choice: None,
+            },
+            "local",
+            Origin::Local,
+        )
+        .unwrap();
+        assert!(Answer::from_report(&answered).is_none());
     }
 
     fn ids(value: &serde_json::Value) -> Vec<String> {
@@ -1143,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_owner_here_attaches_media_and_only_images() {
+    fn only_the_owner_here_attaches_media_and_only_images_or_videos() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.json");
         let image = dir.path().join("photo.png");
@@ -1162,7 +1298,10 @@ mod tests {
         assert!(execute(&config, &with(&image), "coordinator", Origin::Local).is_err());
         let video = dir.path().join("clip.mp4");
         std::fs::write(&video, b"mp4").unwrap();
-        assert!(execute(&config, &with(&video), "local", Origin::Local).is_err());
+        assert!(execute(&config, &with(&video), "local", Origin::Local).is_ok());
+        let other = dir.path().join("clip.webm");
+        std::fs::write(&other, b"webm").unwrap();
+        assert!(execute(&config, &with(&other), "local", Origin::Local).is_err());
         assert!(
             execute(
                 &config,

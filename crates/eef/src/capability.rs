@@ -633,6 +633,8 @@ fn select_provider(
             (provider.node_id.clone(), rank)
         })
         .collect::<std::collections::BTreeMap<_, _>>();
+    // Then higher hardware tiers (crate::node_ratings).
+    let tiers = |node: &str| trust.tier_rank(node);
     candidates.sort_by(|left, right| {
         let proximity = |provider: &CapabilityProvider| {
             context.map(|context| {
@@ -644,6 +646,7 @@ fn select_provider(
         proximity(left)
             .cmp(&proximity(right))
             .then_with(|| links[&left.node_id].cmp(&links[&right.node_id]))
+            .then_with(|| tiers(&left.node_id).cmp(&tiers(&right.node_id)))
             .then_with(|| {
                 score(right)
                     .total_cmp(&score(left))

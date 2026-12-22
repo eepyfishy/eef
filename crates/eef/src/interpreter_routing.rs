@@ -187,7 +187,7 @@ fn current_policy(runtime: &Runtime) -> Result<Authorization> {
     // read, and a save that began meanwhile makes this observation stale.
     let (issuer, generation) = crate::interpreter_policy::saved_issuer(
         &runtime.config,
-        runtime.node_server.authentication_policy(),
+        &runtime.node_server.authentication_policy(),
     )?;
     let issuer =
         issuer.context("Apply private authentication settings before resolving an interpreter")?;

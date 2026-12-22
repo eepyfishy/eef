@@ -168,9 +168,56 @@ pub fn read_owner_coordinator(path: &Path) -> Result<Option<OwnerCoordinator>> {
     Ok(Some(value))
 }
 
+/// Where the eef node tells this PC's tray which settings file to ask for
+/// notices. The tray reads it on every poll, so a tray started without the
+/// eef node's own tray (after an install or restart) still shows its notices.
+pub fn node_advertisement_path() -> Option<PathBuf> {
+    Some(crate::setup::discovery_path()?.with_file_name("local-eefn.json"))
+}
+/// The local API of the eef node that advertised itself on this PC.
+pub fn advertised_node() -> Option<SocketAddr> {
+    let read = |path: &Path| -> Option<Value> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(4096)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        serde_json::from_slice(&bytes).ok()
+    };
+    let advertised = read(&node_advertisement_path()?)?;
+    let config = PathBuf::from(advertised["config"].as_str()?);
+    let endpoint: Endpoint = serde_json::from_value(read(&marker(&config).ok()?)?).ok()?;
+    (endpoint.address.ip().is_loopback() && endpoint.address.port() != 0)
+        .then_some(endpoint.address)
+}
+pub fn advertise_node(path: &Path, config: &Path) -> Result<()> {
+    let config = std::path::absolute(config)?;
+    let config = config.to_str().context("settings path is not text")?;
+    crate::setup::write_json(
+        path,
+        &serde_json::json!({"schema_version": 1, "config": config}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn advertises_the_absolute_settings_path_for_the_tray() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local-eefn.json");
+        let config = dir.path().join("eefn").join("config.json");
+        advertise_node(&path, &config).unwrap();
+        let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["config"], config.to_str().unwrap());
+        assert_eq!(
+            value.as_object().unwrap().len(),
+            2,
+            "no secrets or addresses"
+        );
+    }
     #[test]
     fn owner_advertisement_is_bounded_local_metadata_not_a_legacy_secret() {
         let dir = tempfile::tempdir().unwrap();

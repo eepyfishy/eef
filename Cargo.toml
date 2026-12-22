@@ -18,6 +18,8 @@ clap = { version = "4.5", features = ["derive", "env"] }
 futures-util = "0.3"
 hex = "0.4"
 hkdf = "0.12"
+# RFC 9180 sealing for node chat; shares the aes-gcm, hkdf and sha2 versions above.
+hpke = { version = "=0.13.0", default-features = false, features = ["alloc", "x25519"] }
 hmac = "0.12"
 indexmap = { version = "2.11", features = ["serde"] }
 rand = "0.9"
@@ -32,7 +34,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 serde_yml = "0.0.12"
 sha2 = "0.10"
-sysinfo = { version = "0.37.2", default-features = false, features = ["disk", "system"] }
+sysinfo = { version = "0.37.2", default-features = false, features = ["disk", "network", "system"] }
 tempfile = "3.21"
 thiserror = "2.0"
 time = { version = "=0.3.55", default-features = false, features = ["std"] }
@@ -48,6 +50,19 @@ fs2 = "0.4"
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [profile.release]
-lto = "thin"
+# Full LTO keeps the applications within tools/footprint-budget.json.
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# SQLite is about half as large when built for size (docs/FOOTPRINT.md).
+[profile.release.package.libsqlite3-sys]
+opt-level = "s"
+
+# eef's and eefn's own code is built for size too; their dependencies keep
+# full optimization (docs/FOOTPRINT.md).
+[profile.release.package.eef]
+opt-level = "s"
+
+[profile.release.package.eefn]
+opt-level = "s"

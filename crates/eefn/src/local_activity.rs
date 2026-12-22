@@ -380,11 +380,14 @@ struct Shared {
     /// Limits changed while running; the sampler picks them up.
     policy: Option<Policy>,
     last: Option<Usage>,
+    /// The last answer and when it was sampled.
+    busy: Option<(bool, u64)>,
 }
 static SHARED: Mutex<Shared> = Mutex::new(Shared {
     override_: None,
     policy: None,
     last: None,
+    busy: None,
 });
 fn shared() -> std::sync::MutexGuard<'static, Shared> {
     SHARED
@@ -411,6 +414,17 @@ pub fn current_override(now_ms: u64) -> Option<Override> {
         state.override_ = None;
     }
     state.override_.clone()
+}
+
+/// Whether this PC counts as busy now: an override in effect, else the last
+/// sample if it is recent. Without either (not sampled yet), not busy.
+pub fn busy_now(now_ms: u64) -> bool {
+    if let Some(o) = current_override(now_ms) {
+        return o.mode == Mode::Busy;
+    }
+    shared()
+        .busy
+        .is_some_and(|(busy, at)| busy && now_ms.saturating_sub(at) <= 60_000)
 }
 
 /// The final answer: an override replaces the detector entirely.
@@ -689,7 +703,11 @@ impl Sampler {
             limits: self.policy.limits(),
             override_,
         };
-        shared().last = Some(usage.clone());
+        {
+            let mut state = shared();
+            state.last = Some(usage.clone());
+            state.busy = Some((activity.busy, now));
+        }
         (activity, usage)
     }
     #[cfg(windows)]

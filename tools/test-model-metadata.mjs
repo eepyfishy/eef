@@ -75,7 +75,7 @@ try{
  launch('eefn',['--config',nodeConfig,...uiConfig?[]:['--no-ui']]);
  const inventory=()=>json(eef+'/api/commands/models?node_id='+id);
  await until(async()=>(await inventory()).nodes[0]?.models.length===2,'versioned registration');
- for(const base of [eef,node])for(const path of ['/','/app.js','/app.css','/advanced/legacy'])assert.equal((await fetch(base+path)).status,404,'API-only process must not serve browser assets');
+ for(const base of [eef,node])for(const path of ['/','/app.js','/app.css','/icon.svg','/advanced/legacy'])assert.equal((await fetch(base+path)).status,404,'API-only process must not serve browser assets');
  if(!legacyNode)assert.equal((await fetch(node+'/api/pick',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'model'})})).status,404,'API-only mode must not open native UI');
  if(uiConfig&&!legacyNode){
   const initialRuntime=(await json(node+'/api/diagnostics')).runtime_id;

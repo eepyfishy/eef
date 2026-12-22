@@ -105,6 +105,9 @@ fn poll(window: HWND, shown: Receiver<String>) {
             continue;
         }
         next = Instant::now() + POLL;
+        // After an install or restart no eef node tray hands over: ask the
+        // eef node this PC advertises too.
+        add_node_configs(crate::local_api::advertised_node_config());
         let configs = NODE_CONFIGS.lock().unwrap().clone();
         for config in &configs {
             let Some(address) = local_api::node_address(config) else {
@@ -256,8 +259,110 @@ fn gdiplus_ready() -> bool {
     })
 }
 
+/// A notice video (crate::video_win), muted and sampled, scaled down to fit
+/// `max` with rounded corners like a GIF.
+fn load_video(path: &str, max: (i32, i32), radius: f32) -> Option<Media> {
+    if !gdiplus_ready() {
+        return None;
+    }
+    let video = crate::video_win::decode(path)?;
+    let fit = (max.0 as f32 / video.width as f32)
+        .min(max.1 as f32 / video.height as f32)
+        .min(1.0);
+    let shown = (
+        ((video.width as f32 * fit).round() as i32).max(1),
+        ((video.height as f32 * fit).round() as i32).max(1),
+    );
+    let mut frames = Vec::with_capacity(video.frames.len());
+    for source in &video.frames {
+        // SAFETY: the source bitmap borrows `source` only until it is disposed
+        // here; every GDI+ object is disposed; locked bits are read within
+        // their stride.
+        unsafe {
+            let mut image = std::ptr::null_mut();
+            if GdipCreateBitmapFromScan0(
+                video.width as i32,
+                video.height as i32,
+                (video.width * 4) as i32,
+                PIXEL_32BPP_ARGB,
+                source.as_ptr(),
+                &mut image,
+            ) != 0
+                || image.is_null()
+            {
+                break;
+            }
+            let mut target = std::ptr::null_mut();
+            if GdipCreateBitmapFromScan0(
+                shown.0,
+                shown.1,
+                0,
+                PIXEL_32BPP_PARGB,
+                std::ptr::null(),
+                &mut target,
+            ) != 0
+                || target.is_null()
+            {
+                GdipDisposeImage(image.cast());
+                break;
+            }
+            let mut graphics = std::ptr::null_mut();
+            GdipGetImageGraphicsContext(target.cast(), &mut graphics);
+            if !graphics.is_null() {
+                GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+                GdipDrawImageRectI(graphics, image.cast(), 0, 0, shown.0, shown.1);
+                GdipDeleteGraphics(graphics);
+            }
+            GdipDisposeImage(image.cast());
+            let area = Rect {
+                X: 0,
+                Y: 0,
+                Width: shown.0,
+                Height: shown.1,
+            };
+            let mut data = BitmapData::default();
+            let row_bytes = shown.0 as usize * 4;
+            let mut pixels = vec![0u8; row_bytes * shown.1 as usize];
+            if GdipBitmapLockBits(
+                target,
+                &area,
+                ImageLockModeRead as u32,
+                PIXEL_32BPP_ARGB,
+                &mut data,
+            ) == 0
+            {
+                for row in 0..shown.1 as usize {
+                    let source = data
+                        .Scan0
+                        .cast::<u8>()
+                        .offset(row as isize * data.Stride as isize);
+                    pixels[row * row_bytes..(row + 1) * row_bytes]
+                        .copy_from_slice(std::slice::from_raw_parts(source, row_bytes));
+                }
+                GdipBitmapUnlockBits(target, &mut data);
+            }
+            GdipDisposeImage(target.cast());
+            round_corners(&mut pixels, shown.0 as usize, shown.1 as usize, radius);
+            frames.push(pixels);
+        }
+    }
+    if frames.is_empty() {
+        return None;
+    }
+    let delays = vec![1.0 / crate::video_win::FPS as f32; frames.len()];
+    Some(Media {
+        width: shown.0 as usize,
+        height: shown.1 as usize,
+        frames,
+        delays,
+    })
+}
+
 /// Decode `path` with GDI+ (PNG, JPEG, GIF, BMP), scaled down to fit `max`.
 fn load_media(path: &str, max: (i32, i32), radius: f32) -> Option<Media> {
+    if crate::video_win::is_video(path) {
+        return load_video(path, max, radius);
+    }
     if !gdiplus_ready() {
         return None;
     }
@@ -719,7 +824,16 @@ impl Overlay {
         for notice in notices {
             let id = notice["id"].as_str().unwrap_or_default();
             let title = notice["title"].as_str().unwrap_or_default();
-            let body = notice["body"].as_str().unwrap_or_default();
+            let mut body = notice["body"].as_str().unwrap_or_default();
+            // Chat text stays out of screen shares, streams and recordings.
+            // The whole window does from then on; where Windows cannot do
+            // that, only who wrote is shown.
+            // SAFETY: our own window.
+            if notice["private"] == true
+                && unsafe { SetWindowDisplayAffinity(self.window, WDA_EXCLUDEFROMCAPTURE) } == 0
+            {
+                body = "New message";
+            }
             let fits = |text: &str| self.measure(self.fonts.body, text).1 <= line * 3;
             let pages = overlay::notice_pages(id, title, body, &fits);
             // Media shows above the notice's first page. An overlay opened

@@ -22,6 +22,8 @@ mod platform;
 #[path = "../../../shared/startup_link.rs"]
 mod startup_link;
 mod supervise;
+#[cfg(windows)]
+mod video_win;
 mod view;
 mod wav;
 

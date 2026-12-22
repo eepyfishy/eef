@@ -407,7 +407,8 @@ impl NodeServer {
         );
         let issuer = self
             .inner
-            .authentication
+            .authentication()
+            .policy
             .tls
             .as_ref()
             .context("Workload issuer TLS unavailable")?
@@ -455,7 +456,8 @@ impl NodeServer {
         );
         let issuer = self
             .inner
-            .authentication
+            .authentication()
+            .policy
             .tls
             .as_ref()
             .context("Workload execution requires pinned TLS")?

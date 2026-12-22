@@ -1,42 +1,36 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-look="minimal" data-theme="plain">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>eef</title>
+<link rel="icon" type="image/svg+xml" href="icon.svg">
 <link rel="stylesheet" href="app.css">
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<div id="shell" class="shell">
-  <aside class="sidebar">
-    <a id="brand" class="brand" href="#network" aria-label="eef network"></a>
-    <div class="find">
-      <input id="search" type="search" placeholder="find a PC, job or model" aria-label="Find a PC, job or model" autocomplete="off">
-      <kbd>/</kbd>
-      <div id="results" class="results" hidden></div>
-    </div>
+<div id="shell">
+  <header id="top">
+    <a id="brand" href="#home" aria-label="eef"></a>
     <nav id="nav" aria-label="Pages"></nav>
-    <div class="side-foot">
-      <span id="conn" class="conn">connecting</span>
-      <a href="/app/recovery">built-in page</a>
+    <div id="find">
+      <input id="search" type="search" placeholder="Find or do anything" aria-label="Find or do anything" autocomplete="off">
+      <div id="results" hidden></div>
     </div>
-  </aside>
-  <div class="main">
-    <div class="statusbar" role="status">
-      <span id="sb-coordinator">connecting…</span>
-      <span id="sb-version"></span>
-      <span id="sb-clock" class="num"></span>
-    </div>
-    <header>
-      <h1 id="page-title">network</h1>
-      <p id="role" class="role">connecting…</p>
-    </header>
-    <main id="view"></main>
+    <button id="look" class="btn" type="button" data-do="look">Look</button>
+  </header>
+  <p id="conn" role="alert" hidden></p>
+  <div id="body">
+    <main>
+      <h1 id="page-title"></h1>
+      <div id="view"></div>
+    </main>
+    <aside id="panel" hidden></aside>
   </div>
+  <p id="role">connecting…</p>
 </div>
-<aside id="panel" class="panel" aria-live="polite"></aside>
-<div id="intro" class="intro" hidden></div>
+<div id="more" hidden></div>
+<div id="intro" hidden></div>
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 </body>
 </html>

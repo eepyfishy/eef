@@ -80,8 +80,18 @@ pub struct Runtime {
     pub pending_restart: AtomicBool,
     /// Installed dashboard modules (`data/ui-modules`), served at /app/<id>/.
     pub ui_modules: PathBuf,
-    /// Node chat: the bounded journal of messages relayed (docs/CHAT.md).
-    pub chat: Arc<crate::chat::ChatLog>,
+    /// Node chat: sealed messages on their way (docs/CHAT.md).
+    chat: Arc<crate::chat::Relay>,
+    /// The network's default notice sound (crate::network_sound).
+    pub network_sound: Arc<crate::network_sound::Store>,
+    /// Node groups and presets (crate::node_groups).
+    pub node_groups: Arc<crate::node_groups::Store>,
+    /// The owner's display names for eef nodes (crate::node_names).
+    pub node_names: Arc<crate::node_names::Store>,
+    /// Hardware ratings and tiers (crate::node_ratings).
+    pub node_ratings: Arc<crate::node_ratings::Store>,
+    /// Tokens the dashboard holds for module pages (crate::module_tokens).
+    pub module_tokens: crate::module_tokens::Tokens,
     pub epoch: Arc<crate::takeover::Epoch>,
     initialized: AtomicBool,
     node_event_loss_count: AtomicU64,
@@ -89,56 +99,295 @@ pub struct Runtime {
     background: AsyncMutex<Vec<JoinHandle<()>>>,
     submissions: AsyncMutex<tokio::task::JoinSet<()>>,
     pub(crate) model_verification: AsyncMutex<()>,
+    /// Held from saving sign-in changes until they are in force.
+    pub(crate) credential_changes: AsyncMutex<()>,
     pub(crate) setup_model_checks: Arc<crate::setup_model_check::Manager>,
 }
 
 impl Runtime {
-    /// Relay a chat post: stamp it with its sender, keep it, forward it to
-    /// every connected eef node it is for, and tell dashboards.
-    pub async fn chat_post(
+    /// Node chat from an eef node (docs/CHAT.md). Only over its own
+    /// credential: anyone with the shared network key could use its name.
+    async fn chat_submission(
         &self,
-        from_node: &str,
-        post: eefn::chat::Post,
-    ) -> anyhow::Result<eefn::chat::Message> {
-        let summary = self.world.summary().await;
-        let coordinator = (from_node == self.coordinator_id).then(eefn::setup::hostname);
-        let name = summary["devices"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|d| d["node_id"] == from_node)
-            .and_then(|d| d["name"].as_str())
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .or(coordinator)
-            .unwrap_or_else(|| from_node.to_owned());
-        let message = self
-            .chat
-            .post(from_node, &name, post, eefn::notifications::now_ms())?;
-        for node in self.node_server.connected_nodes().await.into_keys() {
-            if crate::chat::deliver_to(&message, &node) {
-                let _ = self
-                    .node_server
-                    .send_to_node(&node, json!({"type":"chat","message":message}))
-                    .await;
+        kind: &str,
+        node: &str,
+        credential_transport: bool,
+        payload: Value,
+    ) -> Result<Value> {
+        let policy = self.node_server.authentication_policy();
+        let trusted = |id: &str| matches!(policy.credentials.get(id), Some(Some(_)));
+        let network = policy
+            .tls
+            .as_ref()
+            .map(|tls| tls.fingerprint())
+            .transpose()?;
+        let (true, Some(network)) = (credential_transport && trusted(node), network) else {
+            bail!("pair this eef node again to use chat")
+        };
+        let malformed = |_| anyhow::anyhow!("Invalid chat request");
+        let (value, wake) = match kind {
+            eefn::chat::SYNC => {
+                let request = serde_json::from_value(payload).map_err(malformed)?;
+                let synced = self.chat.sync(node, &network, request)?;
+                let trust = self.registry.node_trust();
+                let connected = self.node_server.connected_nodes().await;
+                let world = self.world.summary().await;
+                let name = |id: &str| {
+                    let devices = world["devices"].as_array().into_iter().flatten();
+                    devices
+                        .filter(|device| device["node_id"] == id)
+                        .find_map(|device| device["name"].as_str())
+                        .unwrap_or(id)
+                        .to_owned()
+                };
+                let people = self
+                    .chat
+                    .cards()
+                    .into_iter()
+                    .filter(|(id, _)| trusted(id))
+                    .map(|(id, card)| eefn::chat::Person {
+                        name: name(&id),
+                        online: connected.contains_key(&id),
+                        borrowed: trust.trust(&id) == crate::node_trust::Trust::Borrowed,
+                        node_id: id,
+                        card,
+                    })
+                    .collect();
+                let reply = eefn::chat::SyncReply {
+                    people,
+                    messages: synced.messages,
+                    more: synced.more,
+                    waiting: synced.waiting,
+                    refused: synced.refused,
+                };
+                (json!(reply), synced.wake.into_iter().collect())
             }
+            eefn::chat::SEND => {
+                let envelope = serde_json::from_value(payload).map_err(malformed)?;
+                let (reply, wake) =
+                    self.chat
+                        .send(node, envelope, eefn::notifications::now_ms())?;
+                (json!(reply), wake)
+            }
+            eefn::chat::FETCH => {
+                let want: eefn::chat::Want = serde_json::from_value(payload).map_err(malformed)?;
+                let push = json!({"type":eefn::chat::WANT,"want":{
+                    "node":node,"file":want.file,"piece":want.piece}});
+                let sender = want.node.clone();
+                let answer = match self.chat.fetch(node, want)? {
+                    Some(fetching)
+                        if trusted(&sender)
+                            && self.node_server.send_to_node(&sender, push).await.is_ok() =>
+                    {
+                        fetching.answer().await
+                    }
+                    _ => eefn::chat::Fetched::Offline,
+                };
+                (json!(answer), vec![])
+            }
+            eefn::chat::PIECE => {
+                let piece = serde_json::from_value(payload).map_err(malformed)?;
+                self.chat.give(node, piece);
+                (json!({"success":true}), vec![])
+            }
+            eefn::chat::DROP => {
+                self.chat
+                    .drop_message(node, payload["id"].as_str().unwrap_or_default())?;
+                (json!({"success":true}), vec![])
+            }
+            _ => bail!("Invalid chat request"),
+        };
+        for node in wake {
+            self.chat_wake(&node).await;
         }
-        self.bus.publish("chat.message", json!(message)).await;
-        Ok(message)
+        Ok(value)
     }
 
-    /// What a reconnecting eef node missed: its recent messages, which it
-    /// keeps without showing them again.
-    async fn chat_backlog(&self, node: &str) {
-        for message in self.chat.list(Some(node), 20) {
-            let _ = self
-                .node_server
-                .send_to_node(
-                    node,
-                    json!({"type":"chat","message":message,"backlog":true}),
-                )
-                .await;
+    /// Someone came or went: everyone in chat sees it.
+    async fn chat_wake_all(&self) {
+        for node in self.chat.cards().into_keys() {
+            self.chat_wake(&node).await;
         }
+    }
+
+    /// Tell one eef node to ask again. A lost wake costs a minute at most.
+    async fn chat_wake(&self, node: &str) {
+        let _ = self
+            .node_server
+            .send_to_node(node, json!({"type":eefn::chat::WAKE}))
+            .await;
+    }
+
+    /// Bring one eef node's copy of the network sound in line with ours.
+    /// Older eef nodes do not know it; that is not an error worth more.
+    pub async fn share_network_sound(&self, node: &str) -> anyhow::Result<Value> {
+        let network = self.network_sound.load()?;
+        // Without a network sound, connecting eef nodes are not asked at all;
+        // clearing it tells the connected ones (set_network_sound).
+        if network.is_none() {
+            return Ok(json!({"node_id":node,"changed":false}));
+        }
+        let held = self
+            .node_server
+            .invoke_remote(
+                node,
+                "node.configure",
+                "network_sound",
+                json!({"show":{}}),
+                std::time::Duration::from_secs(5),
+            )
+            .await?;
+        let Some(command) = crate::network_sound::update_for(held.get("held"), network.as_ref())
+        else {
+            return Ok(json!({"node_id":node,"changed":false}));
+        };
+        let result = self
+            .node_server
+            .invoke_remote(
+                node,
+                "node.configure",
+                "network_sound",
+                serde_json::to_value(&command)?,
+                std::time::Duration::from_secs(20),
+            )
+            .await?;
+        Ok(json!({"node_id":node,"changed":result["changed"]}))
+    }
+
+    /// Tell the PCs in the node group `owner` that another PC was asked
+    /// something (docs/OWNER-CONTROL.md). Opt-in: without that group nobody
+    /// is told. Best effort, in the background.
+    async fn alert_owner(&self, asked: &str, status: &eefn::remote_requests::Status) {
+        let Ok(groups) = self.node_groups.load() else {
+            return;
+        };
+        let Some(owner) = groups.groups.iter().find(|group| group.id == "owner") else {
+            return;
+        };
+        let connected = self.node_server.connected_nodes().await;
+        let alert = eefn::remote_requests::OwnerAlert {
+            node_id: asked.to_owned(),
+            request_id: status.request_id.clone(),
+            summary: status.summary.clone(),
+        };
+        if alert.validate().is_err() {
+            return;
+        }
+        for node in owner
+            .members
+            .iter()
+            .filter(|node| node.as_str() != asked && connected.contains_key(node.as_str()))
+        {
+            let server = self.node_server.clone();
+            let node = node.clone();
+            let params = serde_json::to_value(&alert).unwrap_or_default();
+            tokio::spawn(async move {
+                if let Err(error) = server
+                    .invoke_remote(
+                        &node,
+                        "node.configure",
+                        "owner_alert",
+                        params,
+                        std::time::Duration::from_secs(15),
+                    )
+                    .await
+                {
+                    tracing::debug!(%error, %node, "owner alert not shown");
+                }
+            });
+        }
+    }
+
+    /// Send eef nodes their resolved presets (network defaults, their groups,
+    /// their own override) as ordinary node.configure requests: each PC's
+    /// remote settings mode decides, and Prompt asks the person there.
+    pub async fn apply_node_groups(&self, only: Option<&str>) -> anyhow::Result<Value> {
+        let groups = self.node_groups.load()?;
+        let connected = self.node_server.connected_nodes().await;
+        let mut nodes: Vec<String> = match only {
+            Some(node) => vec![node.to_owned()],
+            None => connected.keys().cloned().collect(),
+        };
+        nodes.sort();
+        let mut results = Vec::new();
+        for node in nodes {
+            let preset = groups.resolve(&node);
+            let mut requests = Vec::new();
+            for (action, params) in preset.commands()? {
+                let outcome = if connected.contains_key(&node) {
+                    match self
+                        .node_server
+                        .invoke_remote(
+                            &node,
+                            "node.configure",
+                            action,
+                            params,
+                            std::time::Duration::from_secs(15),
+                        )
+                        .await
+                    {
+                        Ok(reply)
+                            if reply["prompt_required"] == true
+                                || reply["data"]["prompt_required"] == true =>
+                        {
+                            json!("asked the person there")
+                        }
+                        Ok(reply) if reply["success"] == false => {
+                            json!(reply["error"].as_str().unwrap_or("refused"))
+                        }
+                        Ok(_) => json!("applied"),
+                        Err(error) => json!(format!("{error:#}")),
+                    }
+                } else {
+                    json!("not connected")
+                };
+                requests.push(json!({"action":action,"outcome":outcome}));
+            }
+            results.push(json!({"node_id":node,"requests":requests}));
+        }
+        self.bus
+            .publish("network.groups_applied", json!({"nodes":results.len()}))
+            .await;
+        Ok(json!({"schema_version":1,"report_type":"node_groups_applied","nodes":results}))
+    }
+
+    /// Set or clear the network sound and share it with every connected eef node.
+    pub async fn set_network_sound(
+        &self,
+        sound: Option<eefn::network_sound::Sound>,
+    ) -> anyhow::Result<Value> {
+        self.network_sound.save(sound.as_ref())?;
+        let mut nodes = Vec::new();
+        for node in self.node_server.connected_nodes().await.into_keys() {
+            let shared = if sound.is_some() {
+                self.share_network_sound(&node).await
+            } else {
+                self.node_server
+                    .invoke_remote(
+                        &node,
+                        "node.configure",
+                        "network_sound",
+                        serde_json::to_value(eefn::network_sound::Command::Clear {})?,
+                        std::time::Duration::from_secs(10),
+                    )
+                    .await
+                    .map(|result| json!({"node_id":node,"changed":result["changed"]}))
+            };
+            nodes.push(match shared {
+                Ok(value) => value,
+                Err(error) => json!({"node_id":node,"error":format!("{error:#}")}),
+            });
+        }
+        self.bus
+            .publish(
+                "network.sound",
+                json!({"sound":crate::network_sound::view(sound.as_ref())}),
+            )
+            .await;
+        Ok(
+            json!({"schema_version":1,"sound":crate::network_sound::view(sound.as_ref()),
+            "nodes":nodes}),
+        )
     }
 }
 
@@ -272,11 +521,44 @@ impl Runtime {
             Path::new("config/default_identity.yaml"),
             Path::new("data/ui-modules"),
         );
-        let chat = Arc::new(crate::chat::ChatLog::open(layout.default_data_directory(
-            config.source().unwrap_or_else(|| Path::new("")),
-            Path::new("config/default_identity.yaml"),
-            Path::new("data/chat.json"),
-        )));
+        let credentials = &node_server.authentication_policy().credentials;
+        let chat = Arc::new(crate::chat::Relay::open(
+            layout.default_data_directory(
+                config.source().unwrap_or_else(|| Path::new("")),
+                Path::new("config/default_identity.yaml"),
+                Path::new("data/chat-relay.json"),
+            ),
+            |node| matches!(credentials.get(node), Some(Some(_))),
+            eefn::notifications::now_ms(),
+        ));
+        let network_sound = Arc::new(crate::network_sound::Store::new(
+            layout.default_data_directory(
+                config.source().unwrap_or_else(|| Path::new("")),
+                Path::new("config/default_identity.yaml"),
+                Path::new("data/network-sound.json"),
+            ),
+        ));
+        let node_groups = Arc::new(crate::node_groups::Store::new(
+            layout.default_data_directory(
+                config.source().unwrap_or_else(|| Path::new("")),
+                Path::new("config/default_identity.yaml"),
+                Path::new("data/node-groups.json"),
+            ),
+        ));
+        let node_names = Arc::new(crate::node_names::Store::new(
+            layout.default_data_directory(
+                config.source().unwrap_or_else(|| Path::new("")),
+                Path::new("config/default_identity.yaml"),
+                Path::new("data/node-names.json"),
+            ),
+        ));
+        let node_ratings = Arc::new(crate::node_ratings::Store::new(
+            layout.default_data_directory(
+                config.source().unwrap_or_else(|| Path::new("")),
+                Path::new("config/default_identity.yaml"),
+                Path::new("data/node-ratings.json"),
+            ),
+        ));
         // Backup coordinator: the epoch eef nodes fence on (crate::takeover).
         let epoch = Arc::new(crate::takeover::Epoch::new(layout.default_data_directory(
             config.source().unwrap_or_else(|| Path::new("")),
@@ -357,6 +639,11 @@ impl Runtime {
             pending_restart: AtomicBool::new(false),
             ui_modules,
             chat,
+            network_sound,
+            node_groups,
+            node_names,
+            node_ratings,
+            module_tokens: Default::default(),
             epoch,
             initialized: AtomicBool::new(false),
             node_event_loss_count: AtomicU64::new(0),
@@ -365,6 +652,15 @@ impl Runtime {
             instance_id,
             submissions: AsyncMutex::new(tokio::task::JoinSet::new()),
             model_verification: AsyncMutex::new(()),
+            credential_changes: AsyncMutex::new(()),
+        });
+        runtime
+            .node_server
+            .set_invite_authority(crate::invites::authority(&runtime));
+        // A borrowed PC cannot make this coordinator look replaced.
+        let trust = runtime.registry.node_trust().clone();
+        runtime.node_server.set_epoch_reporters(move |node| {
+            trust.trust(node) == crate::node_trust::Trust::OwnerControlled
         });
         runtime.start(start_brain).await?;
         Ok(runtime)
@@ -448,31 +744,84 @@ impl Runtime {
         })
     }
 
-    pub fn credential_command(
+    /// Change who may sign in. Takes effect at once: a removed or replaced
+    /// eef node's session ends here. Only turning the network-wide key back on
+    /// waits for a restart.
+    pub async fn credential_command(
         &self,
         request: crate::credentials::CredentialRequest,
     ) -> Result<Value> {
+        use crate::credentials::CredentialCommand;
         if request.schema_version != 1 || request.expected_runtime_id != self.instance_id {
             bail!("credential command schema or runtime does not match")
         }
+        let _changing = self.credential_changes.lock().await;
         let mut result = crate::credentials::command(
             &self.config,
-            self.node_server.authentication_policy(),
+            &self.node_server.authentication_policy(),
             &request.command,
         )?;
         if result["changed"] == true {
-            self.pending_restart.store(true, Ordering::Relaxed);
+            let saved = self.config.edit_for_restart(|value| {
+                let policy = eefn::authentication::AuthenticationPolicy::parse(
+                    value.pointer("/node/authentication"),
+                )?;
+                Ok((policy, false))
+            })?;
+            self.apply_saved_credentials(&saved).await?;
+            let applied = self.node_server.authentication_policy();
+            result["applied_policy"] = applied.summary();
+            result["restart_required"] = json!(applied != saved);
+            if applied != saved {
+                self.pending_restart.store(true, Ordering::Relaxed);
+            }
+            if let CredentialCommand::Revoke { node } | CredentialCommand::Provision { node, .. } =
+                &request.command
+            {
+                let removed = matches!(request.command, CredentialCommand::Revoke { .. });
+                self.credential_replaced(node, None, removed).await?;
+            }
         }
         result["runtime_id"] = json!(self.instance_id);
         Ok(result)
     }
 
+    /// Tell clients that an eef node's credential was removed or replaced, and
+    /// which invites' connect keys no longer belong to it.
+    pub(crate) async fn credential_replaced(
+        &self,
+        node: &str,
+        keep: Option<&str>,
+        removed: bool,
+    ) -> Result<()> {
+        // Nothing more is sealed to it, and what waits for it goes.
+        for other in self.chat.forget(node)? {
+            self.chat_wake(&other).await;
+        }
+        let connect: Vec<Value> = self
+            .engine
+            .store
+            .invite_take_connect_keys(node, keep)?
+            .into_iter()
+            .map(|(invite_id, key)| json!({"invite_id":invite_id,"connect_key":key}))
+            .collect();
+        self.bus
+            .publish(
+                "node.credential_replaced",
+                json!({"node_id":node,"connect":connect,"removed":removed}),
+            )
+            .await;
+        Ok(())
+    }
+
     pub fn credential_status(&self) -> Result<Value> {
-        self.credential_command(crate::credentials::CredentialRequest {
-            schema_version: 1,
-            expected_runtime_id: self.instance_id.clone(),
-            command: crate::credentials::CredentialCommand::Show,
-        })
+        let mut result = crate::credentials::command(
+            &self.config,
+            &self.node_server.authentication_policy(),
+            &crate::credentials::CredentialCommand::Show,
+        )?;
+        result["runtime_id"] = json!(self.instance_id);
+        Ok(result)
     }
 
     pub fn scheduling_command(
@@ -504,6 +853,11 @@ impl Runtime {
         request.command.validate()?;
         let changed = match &request.command {
             NodesCommand::Show {} => false,
+            NodesCommand::Rename { .. }
+            | NodesCommand::ClearName { .. }
+            | NodesCommand::Rating { .. } => {
+                bail!("names and ratings have their own routes")
+            }
             NodesCommand::Trust { node, owned, .. } => {
                 let trust = if *owned {
                     Trust::OwnerControlled
@@ -548,7 +902,7 @@ impl Runtime {
         let mut stop_deliveries = Vec::new();
         let changed = match &request.command {
             C::Show { .. } | C::Output { .. } => false,
-            C::Propose { graph, spec } => {
+            C::Propose { graph, spec, .. } => {
                 store.graph_propose(graph, spec, now)?;
                 true
             }
@@ -658,7 +1012,13 @@ impl Runtime {
                 );
             }
         }
-        let mut report = crate::job_graph::report(&self.instance_id, &graphs, &placement, changed);
+        let mut timelines = BTreeMap::new();
+        for graph in &graphs {
+            let timeline = self.engine.store.graph_timeline(&graph.graph_id)?;
+            timelines.insert(graph.graph_id.clone(), timeline);
+        }
+        let mut report =
+            crate::job_graph::report(&self.instance_id, &graphs, &placement, &timelines, changed);
         if matches!(request.command, C::Stop { .. }) {
             report["stop_deliveries"] = json!(stop_deliveries);
         }
@@ -964,9 +1324,37 @@ impl Runtime {
 
     async fn start(self: &Arc<Self>, start_brain: bool) -> Result<()> {
         let mut background = self.background.lock().await;
+        match self.node_names.load() {
+            Ok(names) => self.world.set_display_names(names.names).await,
+            Err(error) => tracing::warn!(%error, "eef node display names could not be read"),
+        }
+        self.sync_tiers();
         background.push(self.world.start(&self.bus));
         background.push(self.assistant.start_event_listener());
         background.push(self.start_node_event_listener());
+        let chat = self.chat.clone();
+        background.push(tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(600));
+            loop {
+                ticker.tick().await;
+                chat.expire(eefn::notifications::now_ms());
+            }
+        }));
+        // Answer coordinator discovery on the local network, only when the
+        // owner turned it on (docs/LAN-DISCOVERY.md).
+        if self.config.bool("lan_discovery.enabled", false) {
+            let answer = eefn::lan_discovery::Answer {
+                schema_version: 1,
+                coordinator_id: self.coordinator_id.clone(),
+                name: eefn::setup::hostname().chars().take(64).collect(),
+                node_port: self.node_server.port(),
+            };
+            background.push(tokio::spawn(async move {
+                if let Err(error) = eefn::lan_discovery::serve(answer).await {
+                    tracing::warn!(%error, "local network discovery stopped");
+                }
+            }));
+        }
         if let Some(task) = self.update.start(self.bus.clone()) {
             background.push(task);
         }
@@ -1120,7 +1508,24 @@ impl Runtime {
                         if let Some(id) = message["node_id"].as_str()
                             && message["gateway_registration_refresh"] != json!(true)
                         {
-                            runtime.chat_backlog(id).await;
+                            runtime.chat_wake_all().await;
+                            let runtime = runtime.clone();
+                            let id = id.to_owned();
+                            tokio::spawn(async move {
+                                if let Err(error) = runtime.share_network_sound(&id).await {
+                                    tracing::debug!(%error, node = %id, "network sound not shared");
+                                }
+                                // Presets on connect, only when the owner turned it on.
+                                let apply = runtime
+                                    .node_groups
+                                    .load()
+                                    .is_ok_and(|groups| groups.apply_on_connect);
+                                if apply {
+                                    if let Err(error) = runtime.apply_node_groups(Some(&id)).await {
+                                        tracing::debug!(%error, node = %id, "presets not applied");
+                                    }
+                                }
+                            });
                         }
                         if let Some(id) = message["node_id"].as_str() {
                             // Same-session metadata/capacity refreshes update
@@ -1154,7 +1559,10 @@ impl Runtime {
                         let worker = runtime.clone();
                         submissions.spawn(async move { worker.on_node_submission(message).await });
                     }
-                    Ok(NodeEvent::Down(node_id)) => runtime.sync_node_state(&node_id, true).await,
+                    Ok(NodeEvent::Down(node_id)) => {
+                        runtime.sync_node_state(&node_id, true).await;
+                        runtime.chat_wake_all().await;
+                    }
                     Ok(NodeEvent::GrantAccepted(_)) => {} // Direct durable observers own grant checkpoints; this broadcast is informational only.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
                         let _ = runtime.node_event_loss_count.fetch_update(
@@ -1331,6 +1739,52 @@ impl Runtime {
         }
     }
 
+    /// A client's tier change, carried by an eef node. Counted as the
+    /// client's only with a principal signature and an active
+    /// `node_rating` standing grant; never as the owner's.
+    async fn client_rating(
+        &self,
+        accepted: Option<crate::principals::Accepted>,
+        payload: &Value,
+    ) -> Result<Value> {
+        use crate::node_ratings::{Caller, Change};
+        let Some(accepted) = accepted else {
+            bail!("A tier change needs a principal signature")
+        };
+        let change: Change = serde_json::from_value(payload.clone())?;
+        let node = match &change {
+            Change::Set { node_id, .. } | Change::Clear { node_id } => node_id,
+            Change::Policy(_) => bail!("only the owner changes the rating policy"),
+        };
+        let now = eefn::protocol::now_ms();
+        let (_, grants) = self.engine.store.standing_grants()?;
+        if !crate::node_ratings::granted(&grants, &accepted.principal_id, node, now) {
+            bail!(
+                "{} has no node_rating grant for {node}",
+                accepted.principal_id
+            )
+        }
+        let caller = Caller::Client {
+            principal_id: accepted.principal_id.clone(),
+        };
+        let saved = self.node_ratings.change(&change, &caller, now)?;
+        self.sync_tiers();
+        let event = json!({"change": change, "by": accepted.principal_id});
+        self.bus.publish("node.rating_changed", event).await;
+        Ok(json!({"schema_version": 1, "override": saved.overrides.get(node)}))
+    }
+
+    /// Give placement the effective tiers (crate::node_ratings).
+    pub fn sync_tiers(&self) {
+        let ranks = self
+            .node_ratings
+            .tiers()
+            .into_iter()
+            .map(|(id, tier)| (id, crate::node_ratings::rank(Some(tier))))
+            .collect();
+        self.registry.node_trust().set_tier_ranks(ranks);
+    }
+
     async fn publish_or_observe_node(&self, topic: &str, data: Value, publish: bool) {
         if publish {
             self.bus.publish(topic, data).await;
@@ -1403,6 +1857,13 @@ impl Runtime {
                 .and_then(eefn::gpu_sensors::from_value)
                 .and_then(|gpus| gpus.cuda_driver),
         );
+        let hardware = crate::node_ratings::Hardware::from_heartbeat(&message);
+        if let Some(tier) = self.node_ratings.observe(node_id, hardware) {
+            self.sync_tiers();
+            let data = json!({"node_id": node_id, "auto_tier": tier, "source": "eef"});
+            self.publish_or_observe_node("node.rating_changed", data, publish)
+                .await;
+        }
         if self.registry.node_trust().set_activity(node_id, &activity) {
             self.publish_or_observe_node(
                 "node.local_activity",
@@ -1524,16 +1985,19 @@ impl Runtime {
                     return;
                 }
             };
-        self.bus
-            .publish(
-                "node.submission",
-                json!({"node_id": node_id, "id": id, "kind": message.get("kind"),"request_context":context}),
-            )
-            .await;
         let kind = message
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("message");
+        // Who chats when is nobody else's to see, and a file is many of these.
+        if !kind.starts_with("chat.") {
+            self.bus
+                .publish(
+                    "node.submission",
+                    json!({"node_id": node_id, "id": id, "kind": message.get("kind"),"request_context":context}),
+                )
+                .await;
+        }
         // A principal signature is checked before anything else; a refused
         // one stops the submission. It adds who asked, never permission.
         let credential_transport = message["credential_transport"] == true;
@@ -1549,6 +2013,9 @@ impl Runtime {
             (eefn::principal::ENROLL_KIND, Ok(Some(_))) => Err(anyhow::anyhow!(
                 "Principal enrollment is never signed by a principal"
             )),
+            (crate::node_ratings::SUBMISSION_KIND, Ok(accepted)) => {
+                self.client_rating(accepted, &message["payload"]).await
+            }
             (_, Ok(accepted)) => {
                 if let Some(accepted) = &accepted {
                     self.bus.publish("principal.request", json!(accepted)).await;
@@ -1830,14 +2297,52 @@ impl Runtime {
                     Err(_) => Err(anyhow::anyhow!("Invalid caller-supplied concrete request")),
                 }
             }
-            // Node chat from an eef node: its id is the authenticated one.
-            "chat.post" => {
-                let post: eefn::chat::Post = serde_json::from_value(message["payload"].clone())
-                    .context("Invalid chat post")?;
-                if node_id == self.coordinator_id {
-                    bail!("an eef node cannot post as the coordinator")
+            // An answer to a notice this coordinator sent (`eef notify`),
+            // kept in the event log as node.notice_answered.
+            "notices.answer" => {
+                let answer: eefn::notifications::Answer =
+                    serde_json::from_value(message["payload"].clone())
+                        .context("Invalid notice answer")?;
+                answer.validate()?;
+                self.bus
+                    .publish(
+                        "node.notice_answered",
+                        json!({"node_id":node_id,"notice_id":answer.notice_id,
+                            "title":answer.title,"choice":answer.reply.choice,
+                            "text":answer.reply.text,"at_ms":answer.reply.at_ms}),
+                    )
+                    .await;
+                Ok(json!({"schema_version":1,"received":true}))
+            }
+            // Where a request this coordinator sent stands at the eef node
+            // that asked its person (docs/REMOTE-SETTINGS.md).
+            "remote.status" => {
+                let status: eefn::remote_requests::Status =
+                    serde_json::from_value(message["payload"].clone())
+                        .context("Invalid request status")?;
+                status.validate()?;
+                self.bus
+                    .publish(
+                        "node.remote_request",
+                        json!({"node_id":node_id,"request_id":status.request_id,
+                            "action":status.action,"summary":status.summary,
+                            "state":status.state,"applied":status.applied,
+                            "error":status.error,"at_ms":status.at_ms}),
+                    )
+                    .await;
+                if status.state == "asked" {
+                    self.alert_owner(node_id, &status).await;
                 }
-                Ok(json!(self.chat_post(node_id, post).await?))
+                Ok(json!({"schema_version":1,"received":true}))
+            }
+            kind if kind.starts_with("chat.") => {
+                self.chat_submission(
+                    kind,
+                    node_id,
+                    credential_transport,
+                    message["payload"].clone(),
+                )
+                .await
             }
             "network.peers" => {
                 self.discovery

@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "note": "Every coordinator route needs a command. Routes the eef command line already calls are found in its source. Listed here: routes covered by a command that works on the same records without calling the route, deliberate exceptions, and known gaps still to close (docs/V0.5-REMAINING.md). The check (tools/test-cli-parity.mjs) fails on any route that is in none of these, and on entries that no longer match a route.",
+  "covered": {
+    "automation_command": "automations",
+    "automation_occurrence_command": "automation-occurrences",
+    "automation_policy_command": "automation-policies",
+    "automation_schedule_command": "automation-schedules",
+    "request_stored_result": "requests stored-result",
+    "chat_file": "chat send",
+    "device_manage": "node",
+    "ui_info": "ui"
+  },
+  "exceptions": {
+    "module_status": "the short status module pages read through the dashboard; eef status shows more",
+    "assistant_execute": "used by an installed assistant module, not typed by a person",
+    "assistant_status": "used by an installed assistant module, not typed by a person",
+    "memory": "the assistant's memory, read through the assistant module",
+    "memory_reset": "the assistant's memory, reset through the assistant module",
+    "firmware_generate": "microcontroller firmware, deferred to 0.6",
+    "firmware_list": "microcontroller firmware, deferred to 0.6",
+    "firmware_push": "microcontroller firmware, deferred to 0.6"
+  },
+  "gaps": {}
+}

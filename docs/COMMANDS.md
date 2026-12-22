@@ -1821,8 +1821,7 @@ receipt. See [input, privacy, bounds and setup limits](NODE-CREDENTIALS.md#file-
 saved identity without rotation, configuration writes or either app's restart.
 It refuses saved revocations, missing identities and missing TLS trust; it never
 auto-provisions. The output can be piped into `eefn connection pair-stdin --json`
-on the same PC without a new secret file. Saved pending trust may still require
-an explicit eef restart; pairing requests a node restart, not verified connection.
+on the same PC without a new secret file. Pairing requests a node restart, not verified connection.
 See [private invitation recovery and remaining setup limits](NODE-CREDENTIALS.md#recover-an-existing-private-invitation-unreleased-after-alpha6).
 
 `eefn setup --local` inspects the running same-PC coordinator without node IDs,
@@ -2057,9 +2056,9 @@ not completion: verify a new diagnostics `runtime_id` and node reconnection.
 Existing jobs are not automatically replayed. Plan restarts around active work.
 
 `node restart` restarts the **node app, not Windows**. The node owner must first
-enable Settings > Management from eef > "Allow eef to apply settings and restart
-this node." This existing permission also permits remote settings changes; the
-command cannot enable it itself. Denial returns `approval_required` with exit 1
+set Settings > "Settings changes from other PCs" to Always (or Prompt, which
+asks the person at that PC first; see docs/REMOTE-SETTINGS.md), or run
+`eefn remote mode always` there. The command cannot change that mode itself. Denial returns `approval_required` with exit 1
 and sends no restart. Restarting can interrupt active work; use an idle node.
 
 Unreleased after alpha.6: updated nodes add `control_schema_version:1`,
@@ -2572,6 +2571,12 @@ fix required for this regression to pass.
 mark nodes as owner-controlled or borrowed. The scheduler and model routing skip
 borrowed nodes unless a request names the node. Trust is coordinator-local and
 grants nothing. See [NODE-TRUST.md](NODE-TRUST.md).
+
+## v0.5 (validation branch): invites
+
+`eef invites show|create|cancel` on the coordinator and `eefn connection join`
+on the PC that joins. An invite works once and expires. See
+[INVITES.md](INVITES.md).
 
 ## v0.5 (validation branch): principals
 

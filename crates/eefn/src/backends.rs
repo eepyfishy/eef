@@ -9,6 +9,25 @@ use std::time::{Duration, Instant};
 /// report.
 pub const RECHECK: Duration = Duration::from_secs(180);
 
+fn recheck_signal() -> &'static tokio::sync::Notify {
+    static SIGNAL: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+    SIGNAL.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Check the backends again now instead of at the next `RECHECK`; the next
+/// heartbeat carries the result. Read-only like every check.
+pub fn recheck_now() {
+    recheck_signal().notify_one();
+}
+
+/// Wait for the next scheduled or requested recheck.
+pub async fn until_next_check() {
+    tokio::select! {
+        () = tokio::time::sleep(RECHECK) => {}
+        () = recheck_signal().notified() => {}
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Backends {
@@ -29,6 +48,10 @@ pub struct LlamaCpp {
     pub version: Option<String>,
     /// Configured GGUF models.
     pub models: u32,
+    /// llama-server sits beside a Vulkan build of ggml, so it can use AMD
+    /// and Intel GPUs. Sent only when true, for coordinators that predate it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vulkan: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -43,6 +66,20 @@ pub struct Ollama {
     /// Models Ollama reports installed, when running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<u32>,
+}
+
+/// Whether ggml's Vulkan backend (ggml-vulkan.dll, libggml-vulkan.so) sits
+/// beside llama-server.
+fn vulkan_build(binary: &std::path::Path) -> bool {
+    let Some(Ok(entries)) = binary.parent().map(std::fs::read_dir) else {
+        return false;
+    };
+    entries.flatten().take(1024).any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.to_ascii_lowercase().contains("ggml-vulkan"))
+    })
 }
 
 /// A reported value from a heartbeat, or none when it is malformed.
@@ -137,6 +174,7 @@ impl Detector {
                 installed,
                 version,
                 models: self.gguf_models,
+                vulkan: installed && self.llama_binary.as_deref().is_some_and(vulkan_build),
             },
             ollama: if self.probe_ollama {
                 ollama(http, &self.ollama_url).await
@@ -224,6 +262,16 @@ mod tests {
     }
 
     #[test]
+    fn a_vulkan_build_beside_llama_server_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("llama-server.exe");
+        std::fs::write(&binary, b"").unwrap();
+        assert!(!vulkan_build(&binary));
+        std::fs::write(dir.path().join("ggml-vulkan.dll"), b"").unwrap();
+        assert!(vulkan_build(&binary));
+    }
+
+    #[test]
     fn reports_round_trip_and_reject_unknown_values() {
         let report = Backends {
             schema_version: 1,
@@ -232,6 +280,7 @@ mod tests {
                 installed: true,
                 version: Some("b4567".into()),
                 models: 2,
+                vulkan: false,
             },
             ollama: Ollama::default(),
         };

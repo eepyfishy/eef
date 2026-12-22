@@ -1,17 +1,19 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
+use crate::local_peer::OwnPort;
 use crate::service::NodeService;
 
 pub(crate) struct ApiError(anyhow::Error);
@@ -106,13 +108,23 @@ impl NodeService {
                 get(notification_settings).put(notification_settings_set),
             )
             .route(
-                "/api/v1/chat",
-                get(chat_history)
-                    .post(chat_send)
-                    .layer(axum::extract::DefaultBodyLimit::max(8192)),
+                crate::chat::COMMAND_PATH,
+                post(chat_command).layer(axum::extract::DefaultBodyLimit::max(32 * 1024)),
             )
+            .route(crate::chat::FILE_PATH, post(chat_file))
             .route("/api/commands/notifications", post(notifications_command))
             .route("/api/commands/busy", post(busy_command))
+            .route("/api/commands/remote", post(remote_command))
+            .route("/api/v1/discover", get(discover_coordinators))
+            .route("/api/commands/modules", post(modules_command))
+            .route(
+                "/api/v1/settings/remote",
+                get(remote_settings).put(remote_settings_set),
+            )
+            .route(
+                "/api/v1/remote-requests/{id}/{answer}",
+                post(remote_request_answer),
+            )
             .route("/api/diagnostics", get(diagnostics))
             .route("/api/commands/network", post(network_command))
             .route("/api/commands/connection", post(connection_command))
@@ -135,6 +147,12 @@ impl NodeService {
             .route(
                 "/api/commands/connection/pair",
                 post(credential_pair).layer(axum::extract::DefaultBodyLimit::max(8192)),
+            )
+            .route(
+                "/api/commands/connection/join",
+                post(join).layer(axum::extract::DefaultBodyLimit::max(
+                    2 * crate::invites::MAX_CODE_BYTES + 1024,
+                )),
             )
             .route("/api/commands/models", post(model_command))
             .route(
@@ -292,12 +310,15 @@ impl NodeService {
             .route("/api/network/pause", post(pause_connection))
             .route("/api/models", get(models))
             .route("/api/models/install", post(model_install))
+            .route("/api/models/custom", post(model_custom_add))
+            .route("/api/models/custom/forget", post(model_custom_forget))
             .route("/api/models/inspect", post(model_inspect))
             .route("/api/models/cancel", post(model_cancel))
             .route("/api/proposal", get(proposal).delete(proposal_discard))
             .route("/api/update/check", post(update_check))
             .route("/api/update/apply", post(update_apply))
             .layer(axum::middleware::from_fn(crate::setup::local_ui_guard))
+            .layer(Extension(OwnPort(actual_port)))
             .with_state(self.clone());
         info!(host, port = actual_port, "eefn command API listening");
         Ok(ApiServer {
@@ -319,15 +340,28 @@ impl NodeService {
 // Notifications for this PC's screen (docs/NOTIFICATIONS.md). The local API
 // is loopback only, so every caller here is the owner on this PC.
 fn notify(
-    state: &NodeService,
+    state: &Arc<NodeService>,
     action: crate::notifications::Action,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(crate::notifications::execute(
+    let report = crate::notifications::execute(
         &state.config_path,
         &action,
         "local",
         crate::modules::Origin::Local,
-    )?))
+    )?;
+    // An answer to the coordinator's notice goes back to it.
+    if matches!(action, crate::notifications::Action::Respond { .. }) {
+        if let Some(answer) = crate::notifications::Answer::from_report(&report) {
+            let state = state.clone();
+            tokio::spawn(async move {
+                let payload = serde_json::to_value(&answer).unwrap_or_default();
+                if let Err(error) = state.submissions.request("notices.answer", payload).await {
+                    tracing::info!(%error, "the notice answer did not reach eef");
+                }
+            });
+        }
+    }
+    Ok(Json(report))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -382,32 +416,73 @@ async fn notifications_show(
 ) -> Result<Json<Value>, ApiError> {
     notify(&state, crate::notifications::Action::Show { id })
 }
-/// Node chat on this PC (crate::chat): its history in eef.chat's storage.
-async fn chat_history(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
-    let messages = crate::chat::History::open(&state.config_path)?.list()?;
-    Ok(Json(json!({"schema_version":1,"node_id":state.node_id,
-        "enabled":crate::chat::enabled(&state.config_path),"messages":messages})))
-}
-/// Send to node chat as the person at this PC, through the running eef node.
-async fn chat_send(
+/// Take in a file to send in chat. The body is the file; its size is known
+/// before the first byte.
+async fn chat_file(
     State(state): State<Arc<NodeService>>,
-    Json(post): Json<crate::chat::Post>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(
-        state
-            .execute_network_command(crate::network::CommandRequest {
-                schema_version: 1,
-                expected_node_id: state.node_id.clone(),
-                command: crate::network::NetworkCommand::Chat { post },
-            })
-            .await?,
-    ))
+    use futures_util::StreamExt;
+    crate::chat::check_caller(peer, port)?;
+    let bytes = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("the size of the file is missing"))?;
+    let mut incoming = state.chat.upload(&state, bytes)?;
+    let mut body = body.into_data_stream();
+    let idle = std::time::Duration::from_secs(60);
+    while let Some(chunk) = tokio::time::timeout(idle, body.next())
+        .await
+        .map_err(|_| anyhow::anyhow!("the file stopped arriving"))?
+    {
+        let chunk = chunk.map_err(|_| anyhow::anyhow!("the file did not arrive completely"))?;
+        incoming.write(&chunk)?;
+    }
+    Ok(Json(state.chat.uploaded(&state, incoming)?))
+}
+/// Node chat on this PC (crate::chat), for this Windows account only.
+async fn chat_command(
+    State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
+    Json(command): Json<crate::chat::Command>,
+) -> Result<Response, ApiError> {
+    crate::chat::check_caller(peer, port)?;
+    match state.chat.execute(&state, command).await {
+        Ok(value) => Ok(Json(value).into_response()),
+        Err(error) => match error.downcast_ref::<crate::chat::Refused>() {
+            Some(refused) => Ok((
+                StatusCode::CONFLICT,
+                Json(json!({"success":false,"code":refused.code,"error":refused.text})),
+            )
+                .into_response()),
+            None => Err(error.into()),
+        },
+    }
 }
 async fn notifications_respond(
     State(state): State<Arc<NodeService>>,
     Path(id): Path<String>,
     Json(reply): Json<NoticeReply>,
 ) -> Result<Json<Value>, ApiError> {
+    // Answering the notice of a remote request answers the request.
+    let accept = match reply.choice.as_deref() {
+        Some("accept") => Some(true),
+        Some("decline") => Some(false),
+        _ => None,
+    };
+    if let Some(accept) = accept {
+        if crate::remote_requests::is_request_notice(
+            &state.config_path,
+            &id,
+            crate::notifications::now_ms(),
+        ) {
+            return Ok(Json(state.answer_remote(&id, accept).await?));
+        }
+    }
     notify(
         &state,
         crate::notifications::Action::Respond {
@@ -422,6 +497,8 @@ async fn notifications_respond(
 /// without one it is the built-in tray overlay.
 async fn notifications_deliver(
     State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
     #[derive(Deserialize)]
@@ -436,18 +513,28 @@ async fn notifications_deliver(
             .map_err(|error| anyhow::anyhow!("invalid delivery request: {error}"))?
             .renderer
     };
-    Ok(Json(crate::notifications::deliver_to(
+    let now = crate::notifications::now_ms();
+    let mut delivery = crate::notifications::deliver_while(
         &state.config_path,
-        crate::notifications::now_ms(),
+        now,
         crate::notifications::local_now(),
         &renderer,
-    )?))
+        crate::local_activity::busy_now(now),
+    )?;
+    // Only eef's own overlay, on this account, gets chat text.
+    if renderer == crate::notifications::BUILT_IN_RENDERER
+        && crate::chat::check_caller(peer, port).is_ok()
+    {
+        state.chat.fill(&state, &mut delivery);
+    }
+    Ok(Json(delivery))
 }
 /// The renderer finished showing a notice.
 async fn notifications_shown(
     State(state): State<Arc<NodeService>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    state.chat.notice_shown(&id);
     Ok(Json(crate::notifications::shown(
         &state.config_path,
         &id,
@@ -481,6 +568,89 @@ async fn busy_command(
         &command,
         crate::local_activity::Origin::Local,
     )?))
+}
+/// `eefn remote` while this eef node runs (crate::remote_requests).
+/// `eefn modules` for the person at this PC (the local app): list, enable,
+/// disable, suggest a llama.cpp build, and get one from an added index.
+async fn modules_command(
+    State(state): State<Arc<NodeService>>,
+    Json(action): Json<crate::modules::Action>,
+) -> Result<Json<Value>, ApiError> {
+    if let crate::modules::Action::Get { id, version } = &action {
+        return Ok(Json(
+            crate::module_index::get(&state.config_path, id, version.as_deref()).await?,
+        ));
+    }
+    let config = state.config_path.clone();
+    Ok(Json(
+        tokio::task::spawn_blocking(move || {
+            crate::modules::execute(&config, &action, crate::modules::Origin::Local)
+        })
+        .await
+        .map_err(anyhow::Error::from)??,
+    ))
+}
+
+/// Coordinators on the local network that turned discovery on
+/// (docs/LAN-DISCOVERY.md). Finding one grants nothing.
+async fn discover_coordinators() -> Result<Json<Value>, ApiError> {
+    let found = crate::lan_discovery::discover(std::time::Duration::from_millis(1500)).await?;
+    Ok(Json(serde_json::json!({"schema_version":1,"found":found})))
+}
+
+async fn remote_command(
+    State(state): State<Arc<NodeService>>,
+    Json(action): Json<crate::remote_requests::Action>,
+) -> Result<Json<Value>, ApiError> {
+    use crate::remote_requests::Action;
+    Ok(Json(match action {
+        Action::Show {} => state.remote_settings()?,
+        Action::Mode { mode } => state.set_remote_mode(mode)?,
+        Action::Disruptive { mode } => state.set_disruptive_mode(mode)?,
+        Action::EndInput {} => {
+            let ended = crate::disruptive::end_input_session(&state.config_path)?;
+            let mut report = state.remote_settings()?;
+            report["ended"] = json!(ended);
+            report
+        }
+        Action::Accept { id } => state.answer_remote(&id, true).await?,
+        Action::Decline { id } => state.answer_remote(&id, false).await?,
+    }))
+}
+async fn remote_settings(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.remote_settings()?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoteModeBody {
+    #[serde(default)]
+    mode: Option<crate::remote_requests::Mode>,
+    #[serde(default)]
+    disruptive: Option<crate::remote_requests::Mode>,
+}
+async fn remote_settings_set(
+    State(state): State<Arc<NodeService>>,
+    Json(body): Json<RemoteModeBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut report = state.remote_settings()?;
+    if let Some(mode) = body.mode {
+        report = state.set_remote_mode(mode)?;
+    }
+    if let Some(mode) = body.disruptive {
+        report = state.set_disruptive_mode(mode)?;
+    }
+    Ok(Json(report))
+}
+async fn remote_request_answer(
+    State(state): State<Arc<NodeService>>,
+    Path((id, answer)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let accept = match answer.as_str() {
+        "accept" => true,
+        "decline" => false,
+        _ => return Err(anyhow::anyhow!("answer with accept or decline").into()),
+    };
+    Ok(Json(state.answer_remote(&id, accept).await?))
 }
 /// `eefn notify` while this eef node runs.
 async fn notifications_command(
@@ -667,6 +837,13 @@ async fn connection_command(
     Json(request): Json<crate::connection_commands::ConnectionRequest>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(state.connection_command(request)?))
+}
+
+async fn join(
+    State(state): State<Arc<NodeService>>,
+    Json(command): Json<crate::invites::JoinCommand>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.join_command(command).await?))
 }
 
 async fn credential_pair(
@@ -1012,6 +1189,25 @@ async fn model_install(
 ) -> Result<Json<Value>, ApiError> {
     crate::model_manager::install(state, value).await?;
     Ok(Json(json!({"started":true})))
+}
+/// Add a GGUF by https URL with its pinned SHA-256 and size; downloads nothing.
+async fn model_custom_add(
+    State(state): State<Arc<NodeService>>,
+    Json(value): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let config = state.read_config()?;
+    Ok(Json(crate::custom_models::add(
+        &state.config_path,
+        &crate::model_manager::catalog(&config),
+        value,
+    )?))
+}
+async fn model_custom_forget(
+    State(state): State<Arc<NodeService>>,
+    Json(value): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let id = value["id"].as_str().unwrap_or_default();
+    Ok(Json(crate::custom_models::forget(&state.config_path, id)?))
 }
 async fn model_inspect(
     State(state): State<Arc<NodeService>>,

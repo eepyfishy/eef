@@ -89,11 +89,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-api-schemas.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/test-cli-parity.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-backend-boundary.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tools/test-dashboard-telemetry.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-dashboard-module.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/test-dashboard-refresh.mjs
           exit $LASTEXITCODE
       - name: Interpreter evaluation guards and grading (no model execution)
         run: |
@@ -271,11 +273,23 @@ jobs:
         run: |
           node tools/test-principals.mjs
           exit $LASTEXITCODE
+      - name: One-use invites and removing a PC (synthetic; two eef nodes, no model)
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
+        shell: powershell
+        run: |
+          node tools/test-invites.mjs
+          exit $LASTEXITCODE
       - name: Event log and stream (synthetic; two paired eef nodes, no model)
         if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
         shell: powershell
         run: |
           node tools/test-event-stream.mjs
+          exit $LASTEXITCODE
+      - name: Sealed node chat (synthetic; three paired eef nodes, no model)
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
+        shell: powershell
+        run: |
+          node tools/test-chat.mjs
           exit $LASTEXITCODE
       - name: Losing the coordinator (synthetic; killed mid-part and restarted, one paired eef node, no model)
         if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}

@@ -310,6 +310,16 @@ pub async fn model_lifecycle(
             result["success"] = json!(true);
             result["outcome_unknown"] = json!(false);
             result["result"] = reply["data"].clone();
+        } else if reply["prompt_required"] == true || reply["data"]["prompt_required"] == true {
+            // That PC asks the person there first; nothing ran yet.
+            let asked = if reply["prompt_required"] == true {
+                &reply
+            } else {
+                &reply["data"]
+            };
+            result["prompt_required"] = json!(true);
+            result["outcome_unknown"] = json!(false);
+            result["request_id"] = asked["request_id"].clone();
         }
     }
     Ok(result)

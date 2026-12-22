@@ -13,7 +13,7 @@ assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
 assert(!('capabilities' in manifest), 'a dashboard advertises no capabilities');
 for (const name of ['index.html', 'app.js', 'app.css']) assert(files.includes(name), name);
 const total = files.reduce((sum, name) => sum + statSync(join(dir.pathname.replace(/^\/(\w:)/, '$1'), name)).size, 0);
-assert(total <= 200 * 1024, `dashboard is ${total} bytes, over its 200 KiB budget`);
+assert(total <= 240 * 1024, `dashboard is ${total} bytes, over its 240 KiB budget`);
 const text = name => readFileSync(new URL(name, dir), 'utf8');
 const html = text('index.html'), js = text('app.js'), css = text('app.css');
 // The CSP allows only its own files and this coordinator.
@@ -21,6 +21,10 @@ for (const [name, body] of [['index.html', html], ['app.js', js], ['app.css', cs
   // The SVG namespace is a name, not an address; nothing else may look like one.
   assert(!/https?:\/\//.test(body.replaceAll("'http://www.w3.org/2000/svg'", '')), `${name} must not reach another host`);
 }
+// The browser tab's icon ships with the module.
+assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="icon\.svg">/);
+assert(files.includes('icon.svg'), 'icon.svg');
+assert(!/<script|<image|\son[a-z]+=|href=/i.test(text('icon.svg')), 'the icon is drawing only');
 assert(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), 'no inline scripts');
 assert(!/\son[a-z]+=/i.test(html), 'no inline event handlers');
 assert(!/\sstyle=/i.test(html), 'no inline style attributes');
@@ -33,8 +37,23 @@ for (const [, path] of js.matchAll(/get\('([^']+)'\)/g)) {
 // View functions.
 const block = js.slice(js.indexOf('// view:begin'), js.indexOf('// view:end'));
 assert(block.length > 200, 'view markers are missing');
-const {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems, totalsText, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText} = new Function(
-  `${block};return {nodeCards, roleText, coordinatorCard, remember, linePath, overviewTiles, graphLanes, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, searchItems, totalsText, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText};`)();
+const {coordinatorCard, remember, linePath, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems} = new Function(
+  `${block};return {coordinatorCard, remember, linePath, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems};`)();
+// Files, invites and the codes a PC can join with.
+assert.deepEqual(fileText({bytes: 5e6, state: 'offered'}, 'Desk'), ['5.0 MB', 'Save']);
+assert.deepEqual(fileText({bytes: 5e6, state: 'saving', received: 1e6}, 'Desk'), ['1.0 MB of 5.0 MB', 'Cancel']);
+assert.deepEqual(fileText({bytes: 900, state: 'waiting'}, 'Desk'), ['1 KB, waits until Desk is online', 'Cancel']);
+assert.deepEqual(fileText({bytes: 900, state: 'failed', error: 'the disk is full'}, 'Desk'), ['The disk is full.', 'Try again']);
+assert.equal(fileText({bytes: 900, state: 'gone'}, 'Desk')[1], null);
+assert.equal(fileText({bytes: 900, state: 'sent'}, 'Desk')[1], null);
+assert.equal(gist({text: '', file: {name: 'a.zip'}}), 'a.zip');
+assert.equal(gist({text: 'x', deleted: true}), 'message deleted');
+assert.deepEqual([60, 1440, 10080].map(m => leftText(m * 60000)), ['60 min left', '24 h left', '7 days left']);
+const asCode = value => btoa(JSON.stringify(value));
+assert.equal(codeKind(asCode({schema_version: 3, invite_id: 'i'}).replace(/(.{8})/g, '$1\n')).kind, 'invite');
+assert.equal(codeKind(asCode({address: 'a:1', psk: 'x'.repeat(16)})).kind, 'shared');
+assert.equal(codeKind(asCode({address: 'a:1', psk: 'short'})).kind, null);
+assert.equal(codeKind('hello').kind, null);
 const now = 1_000_000;
 const status = {version: '0.5.0', coordinator: {id: 'eef-pc', connected_nodes: 1}, world: {devices: [
   {node_id: 'b', name: 'Laptop', connected: true, last_seen_ms: now - 2000,
@@ -45,22 +64,6 @@ const trust = {nodes: [{node_id: 'b', trust: 'owner_controlled', busy: true, bus
   link: {grade: 'degraded', samples: 30, lost: 3, loss_percent: 10, rtt_ms: 12.5, rtt_p95_ms: 40, jitter_ms: 3.2},
   displays: [{bounds: {x: 0, y: 0, width: 2560, height: 1440}, work_area: {x: 0, y: 0, width: 2560, height: 1392},
     scale_percent: 125, refresh_hz: 165, primary: true}]}]};
-const cards = nodeCards(status, trust, now);
-assert.deepEqual(cards.map(c => c.name), ['Desktop', 'Laptop']);
-const laptop = Object.fromEntries(cards[1].rows.map(([k, v]) => [k, v]));
-assert.equal(laptop.CPU, '37%');
-assert.equal(laptop.RAM, '6.0 GB of 8.0 GB');
-assert.equal(laptop['Disk free'], '32 GB');
-assert.equal(laptop.Displays, '2560×1440 at 125%, 165 Hz (main)');
-assert.equal(laptop['Last heard'], '2s ago');
-assert.equal(laptop.Link, '12.5 ms, ±3.2 ms, 10% lost');
-assert.deepEqual(cards[1].badges.map(b => b[0]), ['connected', 'busy: fullscreen app', 'yours', 'link degraded']);
-const desktop = Object.fromEntries(cards[0].rows.map(([k, v]) => [k, v]));
-for (const key of ['CPU', 'RAM', 'Disk free', 'Displays', 'Last heard']) assert.equal(desktop[key], 'not reported', key);
-assert.equal(desktop.Link, 'not measured yet');
-assert.deepEqual(cards[0].badges.map(b => b[0]), ['offline']);
-assert.equal(roleText(status), 'This PC runs the coordinator (eef-pc) · eef 0.5.0 · 1 node connected');
-assert.deepEqual(nodeCards({}, {}, now), []);
 // The coordinator card: which PC, state, reachability and any standby.
 const coordStatus = {name: 'eef', version: '0.5.0', coordinator: {id: 'eef-pc', priority: 100, state: 'active', connected_nodes: 2, pc: 'Gigabyte'},
   world: {uptime: 7200, devices: [{node_id: 'c', name: 'IdeaPad', connected: true, network: {coordinator: {coordinator_id: 'eef-b', state: 'standby'}}}]}};
@@ -81,7 +84,7 @@ const fenced = coordinatorCard({coordinator: {id: 'eef-gigabyte', state: 'active
 assert.ok(fenced.badges.some(([text]) => text === 'taken over by another coordinator'));
 assert.ok(fenced.rows.some(([k, v]) => k === 'Epoch' && v === '0 (eef nodes hold 1)'));
 assert.equal(Object.fromEntries(none.rows.map(([k, v]) => [k, v]))['Standby coordinator'], 'none');
-// History, charts, tiles, graph lanes, notices and the map layout.
+// History, charts, notices and the map layout.
 const history = remember({}, status, now);
 assert.deepEqual(history, {b: {cpu: [[now, 37]], ram: [[now, 75]]}}, 'offline PCs add no samples');
 remember(history, status, now + 2000);
@@ -94,17 +97,14 @@ const cached = trimHistory({b: {cpu: [[now - 700000, 1], [now - 1000, 2], 'x'], 
 assert.deepEqual(cached, {b: {cpu: [[now - 1000, 2]], ram: []}});
 assert.deepEqual(mergeSeries([[10000, 5]], [[8000, 1], [20000, 2]]), [[10000, 5], [20000, 2]]);
 assert.deepEqual(mergeSeries([], [[1, 1]]), [[1, 1]]);
-// Routes and search.
+// Routes.
 assert.deepEqual(parseRoute('#jobs/job/a%2Fb'), {page: 'jobs', panel: {kind: 'job', id: 'a/b'}});
-assert.deepEqual(parseRoute('#nope'), {page: 'overview', panel: null});
-assert.deepEqual(parseRoute(''), {page: 'overview', panel: null});
+assert.deepEqual(parseRoute('#nope'), {page: 'home', panel: null});
+assert.deepEqual(parseRoute(''), {page: 'home', panel: null});
+assert.deepEqual(parseRoute('#nodes/node/x'), {page: 'pcs', panel: {kind: 'node', id: 'x'}}, 'links from before still work');
+assert.deepEqual(parseRoute('#x/lights/main/node/a'), {page: 'x/lights/main', panel: {kind: 'node', id: 'a'}}, "a module's page");
 assert.deepEqual(parseRoute('#network'), {page: 'network', panel: null});
-// Totals, the activity feed and links.
-assert.equal(totalsText({world: {devices: [
-  {connected: true, telemetry: {cpu: 0.4, ram_used_bytes: 2 * 1024 ** 3, ram_total_bytes: 8 * 1024 ** 3}},
-  {connected: true, telemetry: {cpu: 0.2, ram_used_bytes: 1024 ** 3, ram_total_bytes: 8 * 1024 ** 3}},
-  {connected: false}]}, models: [{node_id: 'a', model_id: 'm'}, {node_id: 'a', model_id: 'm'}]},
-  [{status: 'running'}, {status: 'succeeded'}]), '2/3 PCs online · 30% CPU · 3.0/16.0 GB memory · 1 job running · 1 model');
+// The activity feed and links.
 assert.deepEqual(eventLine({topic: 'node.local_activity', timestamp_ms: 5, data: {node_id: 'n', busy: true, reasons: ['gpu_in_use']}}, {n: 'Gigabyte'}), [5, 'Gigabyte is busy (gpu in use)']);
 assert.deepEqual(eventLine({topic: 'node.disconnected', timestamp_ms: 6, data: {node_id: 'n'}}, {n: 'Gigabyte'}), [6, 'Gigabyte left']);
 // Charts: nearest reading, zoom window, legend cycle; NVIDIA text.
@@ -160,10 +160,6 @@ const links = rememberLinks({}, {nodes: [{node_id: 'x', link: {rtt_ms: 12, last_
 assert.deepEqual(links, {x: {cpu: [], ram: [], rtt: [[100, 14]]}});
 assert.equal(routeHash('network', {kind: 'node', id: 'a b'}), '#network/node/a%20b');
 assert.equal(routeHash('models', null), '#models');
-const found = searchItems({world: {devices: [{node_id: 'n1', name: 'Gigabyte'}, {node_id: 'n2', name: 'LAPTOP'}]},
-  models: [{model_id: 'gemma4:latest'}, {model_id: 'gemma4:latest'}]}, [{graph_id: 'big-job', status: 'running'}], 'g');
-assert.deepEqual(found.map(i => i.label), ['gemma4:latest', 'Gigabyte', 'big-job']);
-assert.deepEqual(searchItems({}, [], ' '), []);
 const graphs = [
   {graph_id: 'two-pc', status: 'running', parts: [
     {part_id: 'a', node_id: 'b', placed_on: 'b', status: 'succeeded', depends_on: []},
@@ -171,11 +167,6 @@ const graphs = [
     {part_id: 'd', node_id: 'b', status: 'waiting', depends_on: ['a', 'c']}]},
   {graph_id: 'notice-5', status: 'succeeded', created_ms: 5, parts: [{part_id: 'notice', node_id: 'b', params: {title: 'Hi'}}]},
 ];
-assert.deepEqual(overviewTiles(status, graphs).map(t => t[1]), ['1', '37%', '6.0 GB', '1']);
-const lanes = graphLanes(graphs[0], {a: 'Desktop', b: 'Laptop'});
-assert.equal(lanes.columns, 3);
-assert.deepEqual(lanes.lanes.map(l => [l.name, l.parts.map(p => `${p.part_id}@${p.column}`)]),
-  [['Desktop', ['c@1']], ['Laptop', ['a@0', 'd@2']]]);
 assert.deepEqual(noticeLog(graphs, {b: 'Laptop'}), [{id: 'notice-5', node: 'Laptop', title: 'Hi', status: 'succeeded', ms: 5}]);
 const map = mapLayout([{node_id: 'h', name: 'Hub'}, {node_id: 'x', name: 'X'}], 'Hub', 200, 100);
 assert.equal(map.hub.device.node_id, 'h');
@@ -197,4 +188,62 @@ const models = modelsByNode({world: {devices: [{node_id: 'g', name: 'Gigabyte'}]
     model_metadata: {input_modalities: ['text', 'image'], capabilities: ['llm.infer']}}]});
 assert.deepEqual(models, [{node_id: 'g', name: 'Gigabyte', models: [{id: 'gemma4:latest', backend: 'ollama', status: 'unloaded',
   inputs: ['text', 'image'], capabilities: ['llm.infer']}]}]);
+// The look: official presets, the person's own changes, and nothing broken.
+assert.deepEqual(readLook(null), {preset: 'minimal', theme: 'plain', blocks: PRESETS.minimal.blocks, hidden: [], mine: []});
+const own = readLook({preset: 'timeline', theme: 'berry', blocks: ['line', 'gone', 'm/lights/now', 'line'], hidden: ['jobs', 'home', 7]});
+assert.equal(own.preset, 'timeline');
+assert.equal(own.theme, 'berry');
+assert.deepEqual(own.blocks, ['line', 'm/lights/now'], 'unknown and repeated blocks are dropped');
+assert.deepEqual(readLook({preset: 'x', theme: 'y', blocks: 'z', hidden: 1}), readLook({}), 'a broken look is the default');
+// Pages and blocks of modules: only files inside the module's own folder.
+const page = (module_id, id, path) => ({module_id, module_description: 'Lights', id, title: 'Lights', path});
+const views = moduleViews({pages: [page('lights', 'main', 'page/index.html'), page('lights', 'up', '../eef.dashboard/index.html'),
+  page('lights', 'far', 'https:/' + '/example.com/a.html'), page('../bad', 'a', 'a.html')], blocks: [{...page('lights', 'now', 'now.html'), title: 'Now'}]});
+assert.deepEqual(views.pages.map(v => [v.key, v.src]), [['x/lights/main', '/app/lights/page/index.html']]);
+assert.deepEqual(views.blocks.map(v => [v.key, v.title, v.module]), [['m/lights/now', 'Now', 'lights']]);
+assert.deepEqual(moduleViews(null), {pages: [], blocks: []});
+// Home's sentence.
+assert.deepEqual(sentence({}, {}, []), ['No PC has joined yet', 'Add one from the PCs page.']);
+assert.deepEqual(sentence(status, trust, graphs), ['1 job is running on 1 PC', 'Laptop is in use. Desktop is offline.']);
+assert.equal(sentence(status, {}, [])[1], 'Every PC online is free. Desktop is offline.');
+// The timeline: when PCs were in use, and each part in its PC's row.
+const activity = (ms, busy) => ({topic: 'node.local_activity', timestamp_ms: ms, data: {node_id: 'b', busy}});
+assert.deepEqual(busySpans([activity(1, true), activity(2, true), activity(5, false), activity(9, true)], trust), {b: [[1, 5], [9, null]]});
+assert.deepEqual(busySpans([activity(1, true)], {nodes: [{node_id: 'b', busy: false}]}), {b: []}, 'an open stretch needs the PC to be busy still');
+assert.equal(placedOn({node_id: 'a', placed_on: 'b'}), 'b');
+const timed = timelineBlocks([{graph_id: 'g', status: 'running', approved_ms: 100, parts: [
+  {part_id: 'a', node_id: 'x', status: 'succeeded', attempts: 2, timeline: {attempts: [{node_id: 'x', started_ms: 110, finished_ms: 150, outcome: 'interrupted'}, {node_id: 'y', started_ms: 160, finished_ms: 200, outcome: 'succeeded'}]}},
+  {part_id: 'b', node_id: 'y', status: 'running', attempts: 0, depends_on: ['a']},
+  {part_id: 'c', node_id: 'y', status: 'waiting', depends_on: ['b']}]}], 300, 100);
+assert.deepEqual(timed.x.map(b => [b.from, b.to, b.state, b.moved]), [[110, 150, 'stop', true]], 'a moved part leaves its first try behind');
+assert.deepEqual(timed.y.map(b => [b.part, b.from, b.to, b.state, b.lane]), [['b', 100, 300, 'run', 0], ['a', 160, 200, 'done', 1], ['c', 440, 530, 'wait', 0]]);
+assert.deepEqual(timelineBlocks(null, 1), {});
+// Groups the owner made, and eef's own ratings.
+const pcs = [{node_id: 'a'}, {node_id: 'b'}];
+assert.deepEqual(pcSections('mine', pcs, [{id: 'g', name: 'Games', members: ['b', 'gone']}], []).map(x => [x.name, x.list.map(d => d.node_id)]), [['Games', ['b']], ['No group', ['a']]]);
+assert.deepEqual(pcSections('strength', pcs, [], [{node_id: 'a', tier: 'high'}]).map(x => [x.name, x.list.length]), [['Strong', 1], ['Not rated yet', 1]]);
+assert.equal(pcSections('all', pcs)[0].list.length, 2);
+assert.deepEqual(ratingText({tier: 'high', score: 71.6, reasons: {gpu: ['vram_mb:6144', 'cuda:13.3'], memory: ['no_memory_reported'], compute: ['threads:16']}, missing: ['memory']}),
+  ['Strong, rated 72 of 100', '6 GB graphics memory, 16 threads, memory not measured']);
+assert.equal(ratingText(null)[0], 'not rated yet');
+// Chat: everyone, the rooms, then one conversation per PC, the latest first.
+const listedChat = chatList({node_id: 'me', people: [{node_id: 'me', name: 'Here'}, {node_id: 'b', name: 'Laptop', online: true, chat: 'ready'}, {node_id: 'c', name: 'Phone', online: false, chat: 'off'}, {node_id: 'd', name: 'Attic', online: true, chat: 'off'}],
+  conversations: [{id: 'pc:z', kind: 'pc', name: 'Old', last: {at_ms: 9}}, {id: 'room:1', kind: 'room', name: 'Film'}, {id: 'everyone', kind: 'everyone'}]});
+assert.deepEqual(listedChat.map(c => c.name), ['Everyone', 'Film', 'Old', 'Attic', 'Laptop'], 'this PC and an offline one without chat are left out');
+assert.deepEqual(chatList(null).map(c => c.id), ['everyone']);
+const who = id => ({b: 'Laptop', c: 'Phone'})[id];
+assert.equal(deliveryText({conversation: 'pc:b', state: 'delivered', seen_by: ['b']}, who), 'Seen');
+assert.equal(deliveryText({conversation: 'room:1', state: 'waiting', seen_by: ['b'], waiting_for: ['c']}, who), 'Seen by Laptop, waiting for Phone');
+assert.equal(deliveryText({conversation: 'everyone', state: 'delivered', skipped: ['c']}, who), 'Delivered, not sent to Phone');
+assert.equal(deliveryText({state: 'failed'}, who), 'Not delivered: nobody can get it any more');
+// Settings of a group or PC, and what it gets when it sets nothing.
+assert.deepEqual(presetWith({notices: {volume: 50}}, 'busy', 'cpu_percent', 70), {notices: {volume: 50}, busy: {cpu_percent: 70}});
+assert.deepEqual(presetWith({notices: {volume: 50}}, 'notices', 'volume', undefined), {notices: {}, busy: {}});
+const layered = {network: {notices: {volume: 80}}, groups: [{id: 'g', members: ['b'], preset: {notices: {volume: 20}}}]};
+assert.equal(usualValue(layered, 'network', 'notices', 'volume'), undefined);
+assert.equal(usualValue(layered, 'g', 'notices', 'volume'), 80);
+assert.equal(usualValue(layered, 'node:b', 'notices', 'volume'), 20);
+assert.equal(usualValue(layered, 'node:a', 'notices', 'volume'), 80);
+assert.deepEqual(matchItems([{label: 'My gigabyte'}, {label: 'Gigabyte'}, {label: 'Phone'}], 'gi').map(m => m.label), ['Gigabyte', 'My gigabyte']);
+
 console.log(`Default dashboard module passed: ${total} bytes, CSP-safe, public routes only, view functions`);

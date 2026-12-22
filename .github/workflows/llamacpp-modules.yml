@@ -1,0 +1,78 @@
+name: llama.cpp modules
+
+# Repack pinned upstream llama.cpp graphics-card builds as eef modules (CI
+# artifact only; never published). Runs on dispatch or on a push to a
+# validation/llamacpp-modules/ branch; the modules need at least the
+# workspace version unless min_engine is given.
+on:
+  push:
+    branches: ['validation/llamacpp-modules/**']
+  workflow_dispatch:
+    inputs:
+      min_engine:
+        description: 'The oldest eef version the modules work with, such as 0.5.0-alpha.6'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  modules:
+    name: llama.cpp modules
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Enable Microsoft Defender on the disposable runner for release scans
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Release validation requires Defender antivirus and real-time protection.
+          # Hosted images ship with real-time monitoring off; turn it ON here (never
+          # off, no exclusions) and refresh signatures before any scan.
+          # The image may turn protection off through Group Policy, which overrides
+          # Set-MpPreference. Show those values, then clear only the ones that
+          # DISABLE protection on this throwaway runner (nothing is excluded).
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender'
+          foreach ($key in @($policy, (Join-Path $policy 'Real-Time Protection'))) {
+              if (Test-Path -LiteralPath $key) {
+                  Write-Output "Policy values at ${key}:"
+                  Get-ItemProperty -LiteralPath $key | Select-Object * -ExcludeProperty PS* | Format-List
+                  foreach ($name in 'DisableAntiSpyware', 'DisableAntiVirus', 'DisableRealtimeMonitoring', 'DisableBehaviorMonitoring', 'DisableOnAccessProtection', 'DisableIOAVProtection') {
+                      Remove-ItemProperty -LiteralPath $key -Name $name -ErrorAction SilentlyContinue
+                  }
+              }
+          }
+          Set-MpPreference -DisableRealtimeMonitoring $false
+          # Defender may still be starting on a fresh runner; try a few times.
+          for ($try = 1; ; $try++) {
+              try { Update-MpSignature; break }
+              catch { if ($try -ge 5) { throw }; Write-Output "Signature update failed ($($_.Exception.Message)); retrying"; Start-Sleep -Seconds 20 }
+          }
+          $deadline = (Get-Date).AddSeconds(60)
+          do { Start-Sleep -Seconds 3; $status = Get-MpComputerStatus } while (-not $status.RealTimeProtectionEnabled -and (Get-Date) -lt $deadline)
+          $status | Select-Object AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion, AMEngineVersion | Format-List
+          if (-not $status.AntivirusEnabled -or -not $status.RealTimeProtectionEnabled) {
+              throw 'Defender antivirus/real-time protection could not be enabled on this runner; modules are not built'
+          }
+      - name: Build the module archives
+        shell: powershell
+        env:
+          MIN_ENGINE: ${{ inputs.min_engine }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:MIN_ENGINE) {
+            $env:MIN_ENGINE = ((Get-Content Cargo.toml) | Select-String -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          }
+          if ($env:MIN_ENGINE -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { throw 'min_engine is not a version' }
+          & ./tools/build-llamacpp-modules.ps1 -MinEngine $env:MIN_ENGINE
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: llamacpp-modules-${{ github.sha }}
+          path: release/llamacpp-modules/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

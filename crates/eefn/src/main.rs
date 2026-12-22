@@ -166,6 +166,24 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::local_activity::Command,
     },
+    /// Chat with the people at the other PCs of this network (needs the
+    /// eef.chat module). Only the PCs in a conversation can read it.
+    Chat {
+        #[command(subcommand)]
+        command: eefn::chat::Command,
+    },
+    /// Look for eef coordinators on the local network that have discovery
+    /// turned on. Finding one grants nothing; pair with its owner's invite.
+    Discover {
+        #[arg(long, default_value_t = 1500)]
+        wait_ms: u64,
+    },
+    /// How settings changes from other PCs are handled here (Disabled, Prompt
+    /// or Always), the requests waiting for an answer, and the change log.
+    Remote {
+        #[command(subcommand)]
+        command: eefn::remote_requests::Action,
+    },
     /// Show notices on this PC's screen, answer them, and change how they show.
     Notify {
         #[command(subcommand)]
@@ -561,6 +579,94 @@ async fn execute_busy(
         bail!(
             "{}",
             value["error"].as_str().unwrap_or("the busy command failed")
+        )
+    }
+    Ok(value)
+}
+
+/// `eefn chat`: sent to the running eef node, which holds the chat store.
+async fn execute_chat(args: &Args, command: &eefn::chat::Command) -> Result<serde_json::Value> {
+    if eefn::setup::instance_lock(&args.config)?.is_some() {
+        bail!("chat needs the running eef node; start it first")
+    }
+    let file = load_file(&args.config)?;
+    let local = file.dashboard.unwrap_or_default();
+    let address = eefn::local_commands::endpoint(
+        &args.config,
+        &file.node_id,
+        &local.host,
+        local.port,
+        local.enabled,
+    )?;
+    let command = eefn::chat::upload_first(address, command).await?;
+    eefn::chat::ask(address, &command).await
+}
+
+async fn execute_remote(
+    args: &Args,
+    command: &eefn::remote_requests::Action,
+) -> Result<serde_json::Value> {
+    use eefn::remote_requests::{Action, report, set_mode};
+    if let Some(_offline_lock) = eefn::setup::instance_lock(&args.config)? {
+        let now = eefn::notifications::now_ms();
+        let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&args.config)?)?;
+        return match command {
+            Action::Show {} => report(&config, &args.config, now),
+            Action::Mode { mode } => {
+                let changed = set_mode(&mut config, *mode)?;
+                if changed {
+                    eefn::setup::write_json(&args.config, &config)?;
+                }
+                let mut value = report(&config, &args.config, now)?;
+                value["changed"] = serde_json::json!(changed);
+                Ok(value)
+            }
+            Action::Disruptive { mode } => {
+                let changed = eefn::disruptive::set_mode(&mut config, *mode)?;
+                if changed {
+                    eefn::setup::write_json(&args.config, &config)?;
+                }
+                let mut value = report(&config, &args.config, now)?;
+                value["changed"] = serde_json::json!(changed);
+                Ok(value)
+            }
+            Action::EndInput {} => {
+                let ended = eefn::disruptive::end_input_session(&args.config)?;
+                let mut value = report(&config, &args.config, now)?;
+                value["ended"] = serde_json::json!(ended);
+                Ok(value)
+            }
+            Action::Accept { .. } | Action::Decline { .. } => {
+                bail!("this eef node is not running; start it to answer requests")
+            }
+        };
+    }
+    let file = load_file(&args.config)?;
+    let local = file.dashboard.unwrap_or_default();
+    let address = eefn::local_commands::endpoint(
+        &args.config,
+        &file.node_id,
+        &local.host,
+        local.port,
+        local.enabled,
+    )?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .post(format!("http://{address}/api/commands/remote"))
+        .timeout(Duration::from_secs(120))
+        .json(command)
+        .send()
+        .await?;
+    let ok = response.status().is_success();
+    let value = eefn::model_manager::bounded_json(response).await?;
+    if !ok {
+        bail!(
+            "{}",
+            value["error"]
+                .as_str()
+                .unwrap_or("the remote settings command failed")
         )
     }
     Ok(value)
@@ -1788,6 +1894,14 @@ async fn execute_connection_command(
     args: &Args,
     action: &eefn::connection_commands::ConnectionAction,
 ) -> Result<serde_json::Value> {
+    if let eefn::connection_commands::ConnectionAction::Join {
+        code,
+        code_file,
+        replace,
+    } = action
+    {
+        return execute_join(args, code.as_deref(), code_file.as_deref(), *replace).await;
+    }
     let Some(command) = action.command() else {
         return execute_stdin_pairing(args).await;
     };
@@ -1832,7 +1946,7 @@ async fn execute_connection_command(
 
 /// Input adapter only. A detached bounded reader allows a stalled pipe to time
 /// out without keeping Tokio's blocking pool (and this CLI process) alive.
-async fn private_stdin_code() -> Result<String> {
+async fn private_stdin_code(limit: usize) -> Result<String> {
     use std::io::{IsTerminal, Read};
     if std::io::stdin().is_terminal() {
         bail!("pair-stdin requires piped private input, not an interactive terminal")
@@ -1845,7 +1959,7 @@ async fn private_stdin_code() -> Result<String> {
             .take(eefn::credential_pairing::MAX_INPUT_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| anyhow::anyhow!("private pairing input could not be read"))
-            .and_then(|_| eefn::credential_pairing::input_code(&bytes));
+            .and_then(|_| eefn::credential_pairing::input_code_within(&bytes, limit));
         let _ = sender.send(input);
     });
     tokio::time::timeout(Duration::from_secs(15), receiver)
@@ -1854,6 +1968,84 @@ async fn private_stdin_code() -> Result<String> {
             anyhow::anyhow!("private pairing input timed out; no pairing command was sent")
         })?
         .map_err(|_| anyhow::anyhow!("private pairing input unavailable"))?
+}
+
+/// Read an invite someone pastes at the prompt.
+async fn pasted_invite() -> Result<String> {
+    use std::io::{BufRead, Read};
+    eprintln!("Paste the invite, then press Enter:");
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = std::io::stdin()
+            .lock()
+            .take(2 * eefn::invites::MAX_CODE_BYTES as u64)
+            .read_line(&mut line);
+        let _ = sender.send(read.map(|_| line));
+    });
+    Ok(receiver.await.context("the invite could not be read")??)
+}
+
+async fn execute_join(
+    args: &Args,
+    code: Option<&str>,
+    code_file: Option<&Path>,
+    replace: bool,
+) -> Result<serde_json::Value> {
+    use std::io::{IsTerminal, Read};
+    if eefn::setup::instance_lock(&args.config)?.is_some() {
+        bail!("Start the eef node first; joining never launches one")
+    }
+    let file = load_file(&args.config)?;
+    let local = file.dashboard.unwrap_or_default();
+    let address = eefn::local_commands::endpoint(
+        &args.config,
+        &file.node_id,
+        &local.host,
+        local.port,
+        local.enabled,
+    )?;
+    let limit = 2 * eefn::invites::MAX_CODE_BYTES;
+    let code = match (code, code_file) {
+        (Some(code), _) => code.to_owned(),
+        (None, Some(path)) => {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)?
+                .take(eefn::credential_pairing::MAX_INPUT_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            eefn::credential_pairing::input_code_within(&bytes, limit)?
+        }
+        (None, None) if std::io::stdin().is_terminal() => pasted_invite().await?,
+        (None, None) => private_stdin_code(limit).await?,
+    };
+    eefn::invites::Invitation::parse(&code)?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .post(format!("http://{address}/api/commands/connection/join"))
+        // Every address in the invite may be tried twice.
+        .timeout(Duration::from_secs(300))
+        .json(&eefn::invites::JoinCommand {
+            schema_version: 1,
+            expected_node_id: file.node_id,
+            code,
+            replace,
+        })
+        .send()
+        .await
+        .context("No answer from this eef node; the same invite can be used again")?;
+    let ok = response.status().is_success();
+    let value = eefn::model_manager::bounded_json(response).await?;
+    if !ok || value["report_type"] != "node_joined" {
+        bail!(
+            "{}",
+            value["error"]
+                .as_str()
+                .unwrap_or("joining is not available; update this eef node")
+        )
+    }
+    Ok(value)
 }
 
 async fn execute_stdin_pairing(args: &Args) -> Result<serde_json::Value> {
@@ -1870,7 +2062,7 @@ async fn execute_stdin_pairing(args: &Args) -> Result<serde_json::Value> {
         local.port,
         local.enabled,
     )?;
-    let code = private_stdin_code().await?;
+    let code = private_stdin_code(eefn::credential_pairing::MAX_CODE_BYTES).await?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -2070,18 +2262,6 @@ async fn execute_restart(args: &Args, wait_seconds: u64) -> Result<serde_json::V
 #[derive(Debug, Subcommand)]
 enum NetworkAction {
     Show,
-    /// Send a chat message to the people at the other PCs (needs eef.chat).
-    Chat {
-        text: String,
-        /// Only to this eef node.
-        #[arg(long)]
-        to: Option<String>,
-    },
-    /// Show this PC's chat history.
-    ChatHistory {
-        #[arg(long, default_value_t = 50)]
-        limit: usize,
-    },
     /// Export a minimal connection report; does not upload anything.
     Diagnose,
     /// Inspect only peers disclosed by eef's owner; does not authorize access.
@@ -3077,10 +3257,26 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     if let Commands::Busy { command } = command {
         return execute_busy(args, command).await;
     }
+    if let Commands::Chat { command } = command {
+        return execute_chat(args, command).await;
+    }
+    if let Commands::Discover { wait_ms } = command {
+        let found =
+            eefn::lan_discovery::discover(Duration::from_millis((*wait_ms).clamp(200, 10_000)))
+                .await?;
+        return Ok(serde_json::json!({"schema_version":1,"found":found,
+            "note":"Coordinators answer only when their owner turned discovery on. To join one, ask its owner for a private invite (eef invite)."}));
+    }
+    if let Commands::Remote { command } = command {
+        return execute_remote(args, command).await;
+    }
     if let Commands::Modules { command } = command {
         // Show (and record) an earlier bundled Python kept by an upgrade.
         if let Ok(layout) = eefn::runtime_layout::RuntimeLayout::current() {
             eefn::modules::keep_earlier_python(&args.config, &layout.earlier_python_folders())?;
+        }
+        if let eefn::modules::Action::Get { id, version } = command {
+            return eefn::module_index::get(&args.config, id, version.as_deref()).await;
         }
         return eefn::modules::execute(&args.config, command, eefn::modules::Origin::Local);
     }
@@ -3195,6 +3391,14 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
             eefn::model_downloads::NodeModelsAction::Selection(action) => {
                 execute_model_command(args, action).await
             }
+            eefn::model_downloads::NodeModelsAction::ScanFolder { folder } => Ok(
+                serde_json::json!({"schema_version":1,"report_type":"gguf_folder",
+                    "folder":folder,"models":eefn::gguf::scan(folder)?,
+                    "note":"Set models.llamacpp.folder to this folder to use them from the next start."}),
+            ),
+            action if action.changes_custom_models() => action
+                .custom_change(&args.config)
+                .expect("custom model change"),
             action => {
                 execute_download_command(args, action.download_command().expect("download action"))
                     .await
@@ -3707,24 +3911,8 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     let Commands::Network { command } = command else {
         unreachable!()
     };
-    if let NetworkAction::ChatHistory { limit } = command {
-        let messages = eefn::chat::History::open(&args.config)?.list()?;
-        let skip = messages.len().saturating_sub(*limit);
-        return Ok(serde_json::json!({"schema_version":1,
-            "enabled":eefn::chat::enabled(&args.config),
-            "messages":messages[skip..]}));
-    }
     let command = match command {
         NetworkAction::Show => NetworkCommand::Show,
-        NetworkAction::ChatHistory { .. } => unreachable!(),
-        NetworkAction::Chat { text, to } => {
-            let post = eefn::chat::Post {
-                text: text.clone(),
-                to: to.clone(),
-            };
-            post.validate()?;
-            NetworkCommand::Chat { post }
-        }
         NetworkAction::Diagnose => NetworkCommand::Diagnose,
         NetworkAction::Peers { node, after, limit } => {
             let query = eefn::network::PeerQuery {
@@ -3973,6 +4161,51 @@ struct LlamaConfig {
     binary: PathBuf,
     #[serde(default)]
     slots: Vec<ModelSlot>,
+    /// A folder of GGUF files: each one becomes a model at start, unless a
+    /// slot above already names that file (docs/MODEL-BACKENDS.md).
+    #[serde(default)]
+    folder: Option<PathBuf>,
+    /// Layers the folder's models put on the graphics card (0: none).
+    #[serde(default)]
+    folder_gpu_layers: i32,
+}
+
+/// Slots for the GGUF files in a models folder that no slot names yet.
+fn folder_slots(
+    existing: &[ModelSlot],
+    config: &Path,
+    found: Vec<eefn::gguf::Found>,
+    gpu_layers: i32,
+) -> Vec<ModelSlot> {
+    let paths: Vec<PathBuf> = existing
+        .iter()
+        .map(|slot| resolve_relative(config, &slot.model_path))
+        .collect();
+    let mut ids: std::collections::BTreeSet<String> =
+        existing.iter().map(|slot| slot.model_id.clone()).collect();
+    let mut port = existing.iter().map(|slot| slot.port).max().unwrap_or(8081);
+    let mut added = Vec::new();
+    for file in found {
+        let Some(info) = file.info else { continue };
+        if paths.contains(&file.path) || !ids.insert(file.model_id.clone()) {
+            continue;
+        }
+        let Some(next) = port.checked_add(1) else {
+            break;
+        };
+        port = next;
+        let context = info.context_length.unwrap_or(4096).clamp(512, 8192);
+        if let Ok(slot) = serde_json::from_value::<ModelSlot>(serde_json::json!({
+            "model_id": file.model_id,
+            "port": port,
+            "model_path": file.path,
+            "context": context,
+            "gpu_layers": gpu_layers,
+        })) {
+            added.push(slot);
+        }
+    }
+    added
 }
 
 fn default_llama_binary() -> PathBuf {
@@ -4434,6 +4667,10 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
         initial["node_id"].as_str().unwrap().into(),
     );
     let interactive = args.is_service();
+    if interactive {
+        let service = dashboard.clone();
+        tokio::spawn(async move { service.chat.run(&service).await });
+    }
     startup_phase("api_start");
     let mut dashboard_task = if dashboard_config.enabled && interactive {
         Some(
@@ -4449,6 +4686,14 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
         None
     };
     startup_phase("api_started");
+    // Helper programs of enabled modules run while eefn runs.
+    let _module_services = tokio::spawn(eefn::module_services::run(args.config.clone()));
+    if dashboard_task.is_some()
+        && let Some(path) = eefn::local_commands::node_advertisement_path()
+        && let Err(error) = eefn::local_commands::advertise_node(&path, &args.config)
+    {
+        warn!(%error, "could not tell the tray where this eef node's settings are");
+    }
     if args.open_dashboard
         && !args.no_ui
         && dashboard_config.ui_enabled
@@ -4730,6 +4975,21 @@ async fn run_node(
     if !matches!(provider.as_str(), "auto" | "ollama" | "llamacpp") {
         bail!("models.provider must be auto, ollama, or llamacpp")
     }
+    // A models folder adds a slot for each GGUF file in it.
+    if let Some(llama) = file.models.as_mut().and_then(|m| m.llamacpp.as_mut()) {
+        if let Some(folder) = llama.folder.clone() {
+            let folder = resolve_relative(&args.config, &folder);
+            match eefn::gguf::scan(&folder) {
+                Ok(found) => {
+                    let added =
+                        folder_slots(&llama.slots, &args.config, found, llama.folder_gpu_layers);
+                    info!(folder = %folder.display(), models = added.len(), "models folder read");
+                    llama.slots.extend(added);
+                }
+                Err(error) => warn!(%error, "models folder not read"),
+            }
+        }
+    }
     let gguf_configured = file
         .models
         .as_ref()
@@ -4756,11 +5016,21 @@ async fn run_node(
                 &default_llama_binary(),
             )
         });
-    // Without a bundled llama-server, an enabled eef.llamacpp module's.
-    let llama_binary = if llama_binary.is_file() {
-        llama_binary
-    } else {
-        eefn::modules::installed_llama_server(&args.config).unwrap_or(llama_binary)
+    // A graphics-card llama.cpp module the person installed wins over the
+    // bundled CPU build; without a bundled one, the eef.llamacpp module's.
+    // A llama-server named in the config always wins.
+    let named = file
+        .models
+        .as_ref()
+        .and_then(|models| models.llamacpp.as_ref())
+        .is_some_and(|config| config.binary != default_llama_binary());
+    let (llama_binary, llama_libraries) = match eefn::modules::installed_llama_server(&args.config)
+    {
+        Some(module) if !named && (module.is_gpu() || !llama_binary.is_file()) => {
+            info!(module = module.module, "llama-server from a module");
+            (module.binary, module.library_dirs)
+        }
+        _ => (llama_binary, Vec::new()),
     };
     let gguf_models = file
         .models
@@ -4772,8 +5042,9 @@ async fn run_node(
             .as_ref()
             .and_then(|models| models.llamacpp.as_ref())
             .map(|config| {
-                ModelServer::new(
+                ModelServer::with_libraries(
                     llama_binary.clone(),
+                    llama_libraries.clone(),
                     config
                         .slots
                         .iter()
@@ -5106,7 +5377,8 @@ async fn run_node(
             .with_grants(&eefn::grants::journal_path(&args.config), file.grants)
             .with_status(dashboard.live.clone())
             .with_registration_runtime(&runtime_id)?
-            .with_submissions(dashboard.submissions.clone()),
+            .with_submissions(dashboard.submissions.clone())
+            .with_module_endpoints(&args.config),
         )
     };
     let client = match (client, peer_runtime) {
@@ -6977,6 +7249,9 @@ mod tests {
             vec!["pair-local"],
             vec!["pair", "--code-file", "private.json"],
             vec!["pair-stdin"],
+            vec!["join"],
+            vec!["join", "code", "--replace"],
+            vec!["join", "--code-file", "invite.txt"],
         ] {
             let args = Args::try_parse_from([vec!["eefn", "connection"], argv].concat()).unwrap();
             let Some(Commands::Connection { command }) = args.command else {
@@ -6987,6 +7262,7 @@ mod tests {
                 matches!(
                     command,
                     eefn::connection_commands::ConnectionAction::PairStdin {}
+                        | eefn::connection_commands::ConnectionAction::Join { .. }
                 )
             );
         }
@@ -6994,6 +7270,7 @@ mod tests {
             vec!["pair-stdin", "--code", "private"],
             vec!["pair-stdin", "private"],
             vec!["pair"],
+            vec!["join", "code", "--code-file", "invite.txt"],
         ] {
             assert!(Args::try_parse_from([vec!["eefn", "connection"], argv].concat()).is_err());
         }

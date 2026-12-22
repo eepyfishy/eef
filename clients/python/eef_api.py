@@ -193,6 +193,14 @@ class EefClient:
         """POST /api/commands/ui (response: schemas/ui-dashboards.json)."""
         return self._call("POST", "/api/commands/ui", query=None, body=body)
 
+    def invites_status(self):
+        """GET /api/commands/invites (shape only)."""
+        return self._call("GET", "/api/commands/invites", query=None)
+
+    def invites_command(self, body):
+        """POST /api/commands/invites (shape only)."""
+        return self._call("POST", "/api/commands/invites", query=None, body=body)
+
     def principals_status(self):
         """GET /api/commands/principals (shape only)."""
         return self._call("GET", "/api/commands/principals", query=None)
@@ -233,13 +241,13 @@ class EefClient:
         """POST /api/commands/node/modules (shape only)."""
         return self._call("POST", "/api/commands/node/modules", query=None, body=body)
 
-    def node_chat_list(self, query=None):
-        """GET /api/node-chat (shape only)."""
-        return self._call("GET", "/api/node-chat", query=query)
+    def chat_command(self, body):
+        """POST /api/commands/chat (shape only)."""
+        return self._call("POST", "/api/commands/chat", query=None, body=body)
 
-    def node_chat_send(self, body):
-        """POST /api/node-chat (shape only)."""
-        return self._call("POST", "/api/node-chat", query=None, body=body)
+    def chat_file(self, body):
+        """POST /api/commands/chat/file (shape only)."""
+        return self._call("POST", "/api/commands/chat/file", query=None, body=body)
 
     def events(self, query=None):
         """GET /api/events (shape only)."""
@@ -460,3 +468,51 @@ class EefClient:
     def world(self):
         """GET /api/world (shape only)."""
         return self._call("GET", "/api/world", query=None)
+
+    def network_sound_status(self):
+        """GET /api/commands/network-sound (shape only)."""
+        return self._call("GET", "/api/commands/network-sound", query=None)
+
+    def network_sound_set(self, body):
+        """PUT /api/commands/network-sound (shape only)."""
+        return self._call("PUT", "/api/commands/network-sound", query=None, body=body)
+
+    def network_sound_clear(self):
+        """DELETE /api/commands/network-sound (shape only)."""
+        return self._call("DELETE", "/api/commands/network-sound", query=None)
+
+    def node_groups_list(self):
+        """GET /api/commands/node-groups (shape only)."""
+        return self._call("GET", "/api/commands/node-groups", query=None)
+
+    def node_groups_change(self, body):
+        """POST /api/commands/node-groups (shape only)."""
+        return self._call("POST", "/api/commands/node-groups", query=None, body=body)
+
+    def node_groups_apply(self, body):
+        """POST /api/commands/node-groups/apply (shape only)."""
+        return self._call("POST", "/api/commands/node-groups/apply", query=None, body=body)
+
+    def node_names_list(self):
+        """GET /api/commands/node-names (shape only)."""
+        return self._call("GET", "/api/commands/node-names", query=None)
+
+    def node_names_change(self, body):
+        """POST /api/commands/node-names (shape only)."""
+        return self._call("POST", "/api/commands/node-names", query=None, body=body)
+
+    def node_ratings_list(self):
+        """GET /api/commands/node-ratings (shape only)."""
+        return self._call("GET", "/api/commands/node-ratings", query=None)
+
+    def node_ratings_change(self, body):
+        """POST /api/commands/node-ratings (shape only)."""
+        return self._call("POST", "/api/commands/node-ratings", query=None, body=body)
+
+    def module_status(self):
+        """GET /api/commands/module-status (shape only)."""
+        return self._call("GET", "/api/commands/module-status", query=None)
+
+    def ui_module_token(self, body):
+        """POST /api/commands/ui/module-token (shape only)."""
+        return self._call("POST", "/api/commands/ui/module-token", query=None, body=body)

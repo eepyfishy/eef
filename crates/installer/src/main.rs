@@ -1835,6 +1835,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn upgrades_keep_settings_files_that_eefn_writes_beside_its_config() {
+        let dir = tempfile::tempdir().unwrap();
+        // Written by eefn at run time, never shipped: notice sound and volume,
+        // modules, the notice journal.
+        let kept = [
+            (
+                "notification-settings.json",
+                &b"{\"sound_path\":\"C:\\\\owner.wav\",\"sound_volume_percent\":100}"[..],
+            ),
+            ("modules.json", &b"{\"schema_version\":1}"[..]),
+            ("notifications.json", &b"[]"[..]),
+        ];
+        for (name, bytes) in kept {
+            fs::write(dir.path().join(name), bytes).unwrap();
+        }
+        let payload = zip_payload("eefn.exe", b"new program");
+        extract_payload(&payload, dir.path(), "eefn", &None).unwrap();
+        for (name, bytes) in kept {
+            assert_eq!(fs::read(dir.path().join(name)).unwrap(), bytes, "{name}");
+        }
+        assert_eq!(
+            fs::read(dir.path().join("eefn.exe")).unwrap(),
+            b"new program"
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn case_variant_config_directory_never_replaces_owner_coordinator_settings() {

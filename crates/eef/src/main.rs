@@ -132,6 +132,11 @@ enum Command {
         #[command(subcommand)]
         command: eef::standing_grants::StandingGrantsCommand,
     },
+    /// One-use invites that add a PC to this network.
+    Invites {
+        #[command(subcommand)]
+        command: eef::invites::InvitesCommand,
+    },
     /// Principals: owner-created automation identities, each bound to one eef node.
     Principals {
         #[command(subcommand)]
@@ -155,10 +160,61 @@ enum Command {
         #[command(subcommand)]
         command: ModulesCommand,
     },
+    /// This coordinator's status: version, role, the eef nodes and what they
+    /// report (the same as /api/status).
+    Status,
+    /// The devices and areas the coordinator knows.
+    World,
+    /// Saved task plans.
+    Tasks,
+    /// Recent coordinator messages (newest last).
+    Logs {
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
+    /// Show or replace this coordinator's settings.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+    /// Whether eef starts when you sign in on this PC.
+    Startup {
+        #[command(subcommand)]
+        command: StartupCommand,
+    },
+    /// This coordinator's own updates: status, check, or apply one now.
+    Update {
+        #[command(subcommand)]
+        command: UpdateCommand,
+    },
+    /// Groups of eef nodes and their presets (notice settings and busy
+    /// limits only; docs/NODE-GROUPS.md).
+    Groups {
+        #[command(subcommand)]
+        command: GroupsCommand,
+    },
+    /// Adding this PC's own eef node during first-run setup.
+    Enrollment {
+        #[command(subcommand)]
+        command: EnrollmentCommand,
+    },
+    /// The eef node on this PC as this coordinator sees it (GET /api/node/status).
+    LocalNode,
+    /// The assistant's response rules.
+    Rules {
+        #[command(subcommand)]
+        command: RulesCommand,
+    },
+    /// The network's default notice sound, used by eef nodes whose person
+    /// chose no sound of their own (docs/NOTIFICATIONS.md).
+    NetworkSound {
+        #[command(subcommand)]
+        command: NetworkSoundCommand,
+    },
     /// Node chat with the people at the other PCs (docs/CHAT.md).
     Chat {
         #[command(subcommand)]
-        command: ChatCommand,
+        command: eefn::chat::Command,
     },
     /// Manage exact, directional peer-discovery grants as the local eef owner.
     Discovery {
@@ -182,8 +238,11 @@ enum Command {
     /// under its own notification settings and quiet hours.
     Notify {
         /// The eef node whose screen shows it.
+        #[arg(long, required_unless_present = "group", conflicts_with = "group")]
+        node: Option<String>,
+        /// Every eef node in this group (eef groups), one notice each.
         #[arg(long)]
-        node: String,
+        group: Option<String>,
         #[arg(long)]
         title: String,
         /// The text; `@path` reads it from a file.
@@ -257,18 +316,113 @@ enum ModulesCommand {
 }
 
 #[derive(Debug, Subcommand)]
-enum ChatCommand {
-    /// Send as this coordinator's PC, to everyone or one eef node.
-    Send {
-        text: String,
+enum ConfigCommand {
+    /// Print the settings (secrets are replaced).
+    Show,
+    /// Replace the settings with a JSON file (validated, a backup is kept).
+    Save { file: PathBuf },
+}
+
+#[derive(Debug, Subcommand)]
+enum StartupCommand {
+    Show,
+    On,
+    Off,
+}
+
+#[derive(Debug, Subcommand)]
+enum UpdateCommand {
+    Status,
+    Check,
+    /// Install the update the last check found.
+    Apply,
+}
+
+#[derive(Debug, Subcommand)]
+enum EnrollmentCommand {
+    /// Where first-run enrollment of this PC's eef node stands.
+    Status,
+    /// Prepare enrollment from a JSON request file (eefn::enrollment::PrepareRequest).
+    Prepare { file: PathBuf },
+    /// Restart the coordinator to finish enrollment, from a JSON request file.
+    Restart { file: PathBuf },
+}
+
+#[derive(Debug, Subcommand)]
+enum GroupsCommand {
+    /// The groups, presets and what each named eef node would get.
+    List,
+    Create {
+        id: String,
         #[arg(long)]
-        to: Option<String>,
+        name: String,
     },
-    /// The newest messages.
-    List {
-        #[arg(long, default_value_t = 50)]
-        limit: usize,
+    Rename {
+        id: String,
+        #[arg(long)]
+        name: String,
     },
+    Delete {
+        id: String,
+    },
+    /// Put an eef node in a group.
+    Add {
+        id: String,
+        node: String,
+    },
+    Remove {
+        id: String,
+        node: String,
+    },
+    /// Replace a preset from a JSON file such as
+    /// {"notices":{"sound_volume":60},"busy":{"gpu":40}}. TARGET is a group
+    /// id, "network" for the defaults, or "node:<id>" for one eef node.
+    Preset {
+        target: String,
+        file: PathBuf,
+    },
+    /// Send connected eef nodes their resolved presets; each PC's remote
+    /// settings mode decides.
+    Apply {
+        #[arg(long)]
+        node: Option<String>,
+    },
+    /// Apply presets to each eef node when it connects (on), or stop (off).
+    OnConnect {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RulesCommand {
+    List,
+    /// Add a rule from a JSON file.
+    Add {
+        file: PathBuf,
+    },
+    Remove {
+        id: String,
+    },
+    /// Turn a rule on or off.
+    Toggle {
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum NetworkSoundCommand {
+    /// The current network sound and its volume.
+    Show,
+    /// Use a WAV file (at most 1 MiB) as the network sound.
+    Set {
+        file: PathBuf,
+        /// 0 to 200 percent of the file; 100 plays it as is.
+        #[arg(long, default_value_t = 100)]
+        volume: u32,
+    },
+    /// Remove the network sound; each PC uses its own setting again.
+    Clear,
 }
 
 #[derive(Debug, Subcommand)]
@@ -335,6 +489,56 @@ enum NodeCommand {
         node: String,
         #[command(subcommand)]
         command: eefn::notifications::SettingsAction,
+    },
+    /// Look at another PC's model backends again now (read-only); the next
+    /// heartbeat carries the report.
+    RecheckBackends {
+        #[arg(long)]
+        node: String,
+    },
+    /// Ask to control another PC's mouse and keyboard for a few minutes
+    /// (input.control). The person there is asked first unless they set
+    /// disruptive actions to Always there.
+    InputSession {
+        #[arg(long)]
+        node: String,
+        /// 1 to 30 minutes.
+        #[arg(long, default_value_t = 10)]
+        minutes: u32,
+        #[arg(long, default_value = "")]
+        reason: String,
+    },
+    /// Restart another PC after a warning. The person at that PC is asked
+    /// first unless they set disruptive actions to Always there.
+    RestartPc {
+        #[arg(long)]
+        node: String,
+        /// Seconds of warning before Windows restarts (30 to 3600).
+        #[arg(long, default_value_t = 60)]
+        delay_s: u32,
+        #[arg(long, default_value = "")]
+        reason: String,
+    },
+    /// End one program on another PC, named by process id and file name.
+    /// The person at that PC is asked first unless they chose Always there.
+    EndProgram {
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        pid: u32,
+        /// The program's file name, like game.exe; it must match the process.
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "")]
+        reason: String,
+    },
+    /// Show another PC's use against its busy limits, or set or clear its busy
+    /// override; changes apply only where that PC allows remote settings.
+    Busy {
+        #[arg(long)]
+        node: String,
+        #[command(subcommand)]
+        command: eefn::local_activity::Command,
     },
     /// Inspect or set a node's workload policy; never start capture or work.
     WorkloadPolicy {
@@ -2653,6 +2857,7 @@ async fn model_run_cli(
         GraphsCommand::Propose {
             graph: graph.clone(),
             spec,
+            alternates_group: None,
         },
     )
     .await?;
@@ -2768,6 +2973,7 @@ async fn notify_cli(
         eef::job_graph::GraphsCommand::Propose {
             graph: graph.clone(),
             spec: spec.clone(),
+            alternates_group: None,
         },
         eef::job_graph::GraphsCommand::Approve {
             graph: graph.clone(),
@@ -3372,6 +3578,44 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         }
         Command::Nodes { command } => {
             command.validate()?;
+            let rename = match command {
+                eef::node_trust::NodesCommand::Rename { node, name } => Some((node, Some(name))),
+                eef::node_trust::NodesCommand::ClearName { node } => Some((node, None)),
+                _ => None,
+            };
+            if let eef::node_trust::NodesCommand::Rating { command } = command {
+                use eef::node_ratings::{Change, RatingCommand};
+                let change = match command {
+                    None => {
+                        let url = format!("{base}/api/commands/node-ratings");
+                        return command_response(client.get(url).send().await?).await;
+                    }
+                    Some(RatingCommand::Set { node, tier }) => Change::Set {
+                        node_id: node.clone(),
+                        tier: *tier,
+                    },
+                    Some(RatingCommand::Clear { node }) => Change::Clear {
+                        node_id: node.clone(),
+                    },
+                    Some(RatingCommand::Policy { file }) => {
+                        Change::Policy(serde_json::from_slice(&std::fs::read(file)?)?)
+                    }
+                };
+                let response = client
+                    .post(format!("{base}/api/commands/node-ratings"))
+                    .json(&change)
+                    .send()
+                    .await?;
+                return command_response(response).await;
+            }
+            if let Some((node, name)) = rename {
+                let response = client
+                    .post(format!("{base}/api/commands/node-names"))
+                    .json(&json!({"node_id":node,"name":name}))
+                    .send()
+                    .await?;
+                return command_response(response).await;
+            }
             let response = client
                 .get(format!("{base}/api/commands/nodes"))
                 .send()
@@ -3418,6 +3662,14 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     none: true,
                 } => None,
                 UiCommand::Use { .. } => bail!("name one dashboard module, or pass --none"),
+                UiCommand::Token { id } => {
+                    let response = client
+                        .post(format!("{base}/api/commands/ui/module-token"))
+                        .json(&json!({ "module_id": id }))
+                        .send()
+                        .await?;
+                    return command_response(response).await;
+                }
                 UiCommand::Remove { id } => {
                     let response = client
                         .post(format!("{base}/api/commands/ui"))
@@ -3447,6 +3699,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         }
         Command::Notify {
             node,
+            group,
             title,
             body,
             needs_response,
@@ -3454,24 +3707,64 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             max_reminders,
             no_sound,
         } => {
-            // Boxed: the debug build's main future would overflow the stack.
-            return Box::pin(notify_cli(
-                &client,
-                &base,
-                node,
-                eefn::notifications::RemoteNotice {
-                    title: title.clone(),
-                    body: body.clone(),
-                    needs_response: *needs_response,
-                    remind_every_s: *remind_every,
-                    max_reminders: *max_reminders,
-                    sound: no_sound.then_some(eefn::notifications::Sound::None),
-                },
-            ))
-            .await;
+            let notice = eefn::notifications::RemoteNotice {
+                title: title.clone(),
+                body: body.clone(),
+                needs_response: *needs_response,
+                remind_every_s: *remind_every,
+                max_reminders: *max_reminders,
+                sound: no_sound.then_some(eefn::notifications::Sound::None),
+            };
+            let nodes: Vec<String> = match (node, group) {
+                (Some(node), _) => vec![node.clone()],
+                (None, Some(group)) => {
+                    let groups = command_response(
+                        client
+                            .get(format!("{base}/api/commands/node-groups"))
+                            .send()
+                            .await?,
+                    )
+                    .await?;
+                    group_members(&groups, group)?
+                }
+                (None, None) => bail!("give --node or --group"),
+            };
+            if nodes.len() == 1 && group.is_none() {
+                // Boxed: the debug build's main future would overflow the stack.
+                return Box::pin(notify_cli(&client, &base, &nodes[0], notice)).await;
+            }
+            let mut sent = Vec::new();
+            for node in &nodes {
+                let result = Box::pin(notify_cli(&client, &base, node, notice.clone())).await;
+                sent.push(match result {
+                    Ok(value) => json!({"node_id":node,"result":value}),
+                    Err(error) => json!({"node_id":node,"error":format!("{error:#}")}),
+                });
+            }
+            return Ok(json!({"schema_version":1,"group":group,"notices":sent}));
         }
         Command::Graphs { command } => {
             command.validate()?;
+            let mut command = command.clone();
+            if let eef::job_graph::GraphsCommand::Propose {
+                spec,
+                alternates_group: group @ Some(_),
+                ..
+            } = &mut command
+            {
+                let id = group.take().unwrap_or_default();
+                let groups = command_response(
+                    client
+                        .get(format!("{base}/api/commands/node-groups"))
+                        .send()
+                        .await?,
+                )
+                .await?;
+                let members = group_members(&groups, &id)?;
+                eef::job_graph::add_alternates(spec, &members);
+                command.validate()?;
+            }
+            let command = &command;
             let response = client
                 .get(format!("{base}/api/commands/graphs"))
                 .send()
@@ -3536,6 +3829,36 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 bail!(
                     "standing grant outcome unconfirmed; inspect eef standing-grants show before retrying. No retry was attempted"
                 )
+            }
+            return Ok(result);
+        }
+        Command::Invites { command } => {
+            command.validate()?;
+            let response = client
+                .get(format!("{base}/api/commands/invites"))
+                .send()
+                .await?;
+            let state = command_response(response).await?;
+            if state["report_type"] != "coordinator_invites" {
+                bail!("coordinator returned an invalid invites report")
+            }
+            if matches!(command, eef::invites::InvitesCommand::Show {}) {
+                return Ok(state);
+            }
+            let runtime_id = state["runtime_id"]
+                .as_str()
+                .context("coordinator returned no runtime ID")?;
+            let response = client
+                .post(format!("{base}/api/commands/invites"))
+                .json(
+                    &json!({"schema_version":1,"expected_runtime_id":runtime_id,"command":command}),
+                )
+                .send()
+                .await?;
+            let result = command_response(response).await?;
+            if result["report_type"] != "coordinator_invites" || result["runtime_id"] != runtime_id
+            {
+                bail!("invite outcome unconfirmed; look at eef invites show before trying again")
             }
             return Ok(result);
         }
@@ -3815,6 +4138,86 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         Command::Node {
             command: NodeCommand::Camera { node, command },
         } => return remote_camera_cli(&client, &base, node, command).await,
+        Command::Node {
+            command: NodeCommand::RecheckBackends { node },
+        } => {
+            eefn::network::validate_remote_node_id(node)?;
+            client
+                .post(format!("{base}/api/devices/{node}/manage"))
+                .json(&json!({"action":"recheck_backends","params":{}}))
+                .send()
+                .await?
+        }
+        Command::Node {
+            command:
+                NodeCommand::InputSession {
+                    node,
+                    minutes,
+                    reason,
+                },
+        } => {
+            eefn::network::validate_remote_node_id(node)?;
+            let params = json!({"minutes":minutes,"reason":reason});
+            eefn::disruptive::validate(eefn::disruptive::INPUT_SESSION, &params)?;
+            client
+                .post(format!("{base}/api/devices/{node}/manage"))
+                .json(&json!({"action":eefn::disruptive::INPUT_SESSION,"params":params}))
+                .send()
+                .await?
+        }
+        Command::Node {
+            command:
+                NodeCommand::RestartPc {
+                    node,
+                    delay_s,
+                    reason,
+                },
+        } => {
+            eefn::network::validate_remote_node_id(node)?;
+            let params = json!({"delay_s":delay_s,"reason":reason});
+            eefn::disruptive::validate(eefn::disruptive::RESTART_PC, &params)?;
+            client
+                .post(format!("{base}/api/devices/{node}/manage"))
+                .json(&json!({"action":eefn::disruptive::RESTART_PC,"params":params}))
+                .send()
+                .await?
+        }
+        Command::Node {
+            command:
+                NodeCommand::EndProgram {
+                    node,
+                    pid,
+                    name,
+                    reason,
+                },
+        } => {
+            eefn::network::validate_remote_node_id(node)?;
+            let params = json!({"pid":pid,"name":name,"reason":reason});
+            eefn::disruptive::validate(eefn::disruptive::END_PROGRAM, &params)?;
+            client
+                .post(format!("{base}/api/devices/{node}/manage"))
+                .json(&json!({"action":eefn::disruptive::END_PROGRAM,"params":params}))
+                .send()
+                .await?
+        }
+        Command::Node {
+            command: NodeCommand::Busy { node, command },
+        } => {
+            eefn::network::validate_remote_node_id(node)?;
+            let body = json!({"schema_version":1,"node_id":node,"command":command});
+            let url = format!("{base}/api/commands/node/busy");
+            let client = client.clone();
+            return Box::pin(async move {
+                let response = client
+                    .post(url)
+                    .timeout(std::time::Duration::from_secs(10))
+                    .json(&body)
+                    .send()
+                    .await?;
+                command_response(response).await
+            })
+            .await;
+        }
         Command::Node {
             command: NodeCommand::NotificationSettings { node, command },
         } => {
@@ -4100,31 +4503,175 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .send()
                 .await?
         }
-        Command::Chat {
-            command: ChatCommand::Send { text, to },
-        } => {
-            let post = eefn::chat::Post {
-                text: text.clone(),
-                to: to.clone(),
-            };
-            post.validate()?;
+        Command::Chat { command } => {
+            let command =
+                &eefn::chat::upload_first(std::net::SocketAddr::new(host, port), command).await?;
             client
-                .post(format!("{base}/api/node-chat"))
-                .json(&post)
+                .post(format!("{base}/api/commands/chat"))
+                .json(command)
                 .send()
                 .await?
         }
-        Command::Chat {
-            command: ChatCommand::List { limit },
-        } => {
+        Command::Status => client.get(format!("{base}/api/status")).send().await?,
+        Command::World => client.get(format!("{base}/api/world")).send().await?,
+        Command::Tasks => client.get(format!("{base}/api/tasks")).send().await?,
+        Command::Logs { limit } => {
             client
-                .get(format!("{base}/api/node-chat"))
+                .get(format!("{base}/api/logs"))
                 .query(&[("limit", limit.to_string())])
                 .send()
                 .await?
         }
+        Command::Config { command } => match command {
+            ConfigCommand::Show => client.get(format!("{base}/api/config")).send().await?,
+            ConfigCommand::Save { file } => {
+                let config: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
+                client
+                    .put(format!("{base}/api/config"))
+                    .json(&json!({"config":config}))
+                    .send()
+                    .await?
+            }
+        },
+        Command::Startup { command } => match command {
+            StartupCommand::Show => client.get(format!("{base}/api/startup")).send().await?,
+            StartupCommand::On | StartupCommand::Off => {
+                client
+                    .put(format!("{base}/api/startup"))
+                    .json(&json!({"enabled":matches!(command, StartupCommand::On)}))
+                    .send()
+                    .await?
+            }
+        },
+        Command::Update { command } => match command {
+            UpdateCommand::Status => {
+                client
+                    .get(format!("{base}/api/update/status"))
+                    .send()
+                    .await?
+            }
+            UpdateCommand::Check => {
+                client
+                    .post(format!("{base}/api/update/check"))
+                    .send()
+                    .await?
+            }
+            UpdateCommand::Apply => {
+                client
+                    .post(format!("{base}/api/update/apply"))
+                    .timeout(std::time::Duration::from_secs(600))
+                    .send()
+                    .await?
+            }
+        },
+        Command::LocalNode => client.get(format!("{base}/api/node/status")).send().await?,
+        Command::Enrollment { command } => match command {
+            EnrollmentCommand::Status => {
+                client
+                    .get(format!("{base}/api/commands/setup/enrollment"))
+                    .send()
+                    .await?
+            }
+            EnrollmentCommand::Prepare { file } | EnrollmentCommand::Restart { file } => {
+                let request: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
+                let path = if matches!(command, EnrollmentCommand::Prepare { .. }) {
+                    format!("{base}/api/commands/setup/enrollment")
+                } else {
+                    format!("{base}/api/commands/setup/restart")
+                };
+                client.post(path).json(&request).send().await?
+            }
+        },
+        Command::Groups { command } => {
+            let change = match command {
+                GroupsCommand::List => None,
+                GroupsCommand::Create { id, name } => Some(json!({"create":{"id":id,"name":name}})),
+                GroupsCommand::Rename { id, name } => Some(json!({"rename":{"id":id,"name":name}})),
+                GroupsCommand::Delete { id } => Some(json!({"delete":{"id":id}})),
+                GroupsCommand::Add { id, node } => Some(json!({"add":{"id":id,"node":node}})),
+                GroupsCommand::Remove { id, node } => Some(json!({"remove":{"id":id,"node":node}})),
+                GroupsCommand::Preset { target, file } => {
+                    let preset: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
+                    Some(json!({"preset":{"target":target,"preset":preset}}))
+                }
+                GroupsCommand::Apply { .. } => None,
+                GroupsCommand::OnConnect { state } => {
+                    Some(json!({"apply_on_connect":{"enabled":state == "on"}}))
+                }
+            };
+            if let GroupsCommand::Apply { node } = command {
+                client
+                    .post(format!("{base}/api/commands/node-groups/apply"))
+                    .json(&json!({"node":node}))
+                    .timeout(std::time::Duration::from_secs(300))
+                    .send()
+                    .await?
+            } else if let Some(change) = change {
+                client
+                    .post(format!("{base}/api/commands/node-groups"))
+                    .json(&change)
+                    .send()
+                    .await?
+            } else {
+                client
+                    .get(format!("{base}/api/commands/node-groups"))
+                    .send()
+                    .await?
+            }
+        }
+        Command::Rules { command } => match command {
+            RulesCommand::List => client.get(format!("{base}/api/rules")).send().await?,
+            RulesCommand::Add { file } => {
+                let rule: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
+                client
+                    .post(format!("{base}/api/rules"))
+                    .json(&rule)
+                    .send()
+                    .await?
+            }
+            RulesCommand::Remove { id } => {
+                client
+                    .delete(format!("{base}/api/rules/{}", urlencoding_path(id)))
+                    .send()
+                    .await?
+            }
+            RulesCommand::Toggle { id } => {
+                client
+                    .post(format!("{base}/api/rules/{}/toggle", urlencoding_path(id)))
+                    .send()
+                    .await?
+            }
+        },
+        Command::NetworkSound { command } => {
+            let url = format!("{base}/api/commands/network-sound");
+            match command {
+                NetworkSoundCommand::Show => client.get(url).send().await?,
+                NetworkSoundCommand::Set { file, volume } => {
+                    let sound = eefn::network_sound::Sound::from_file(file, *volume)?;
+                    client
+                        .put(url)
+                        .timeout(std::time::Duration::from_secs(120))
+                        .json(&sound)
+                        .send()
+                        .await?
+                }
+                NetworkSoundCommand::Clear => client.delete(url).send().await?,
+            }
+        }
     };
     command_response(response).await
+}
+
+/// A rule id as one path segment.
+fn urlencoding_path(id: &str) -> String {
+    id.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// Print logged events as JSON lines until stopped. A dropped connection is
@@ -4239,6 +4786,12 @@ enum UiCommand {
         /// A dashboard module id from eef ui list.
         id: String,
     },
+    /// A short-lived token for a module's dashboard pages, as the dashboard
+    /// gets one (docs/MODULE-PAGES.md).
+    Token {
+        /// A dashboard module id from eef ui list.
+        id: String,
+    },
 }
 
 async fn command_response(response: reqwest::Response) -> Result<serde_json::Value> {
@@ -4311,9 +4864,26 @@ mod command_response_tests {
 }
 
 /// What the tray and --open-dashboard open: the chosen dashboard module,
-/// which falls back to the built-in page when none is chosen. The 0.4 page
-/// stays at /.
+/// which falls back to the built-in page when none is chosen. / leads there
+/// too.
 const DASHBOARD_PAGE: &str = "/app/";
+
+/// The members of a named group, or of a group eef formed (`cap-…`), from
+/// `GET /api/commands/node-groups`.
+fn group_members(groups: &serde_json::Value, id: &str) -> Result<Vec<String>> {
+    let named = groups["groups"]["groups"].as_array().into_iter().flatten();
+    let formed = groups["capability_groups"].as_array().into_iter().flatten();
+    let group = named
+        .chain(formed)
+        .find(|g| g["id"] == id)
+        .with_context(|| format!("no group {id}"))?;
+    Ok(group["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.as_str().map(str::to_owned))
+        .collect())
+}
 
 fn main() -> Result<()> {
     // Argument parsing and the command future are large in debug builds, and
@@ -4831,6 +5401,7 @@ async fn run_application(
         let restart = runtime.restart.clone();
         let shutdown_runtime = runtime.clone();
         let result = axum::serve(listener, eef::api::router_with_ui(runtime.clone(), !args.no_ui && runtime.config.bool("web.ui_enabled", true))
+            .layer(axum::Extension(eefn::local_peer::OwnPort(port)))
             .into_make_service_with_connect_info::<std::net::SocketAddr>())
         .with_graceful_shutdown(async move {
             tokio::select! { _=eefn::console::interruption()=>{}, _=restart.notified()=>{requested.store(true,std::sync::atomic::Ordering::Relaxed);} }

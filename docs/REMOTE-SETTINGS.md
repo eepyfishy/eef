@@ -2,7 +2,8 @@
 
 Owner rule for v0.5 (2026-12-12): remote control of an eef node's settings is
 **disabled by default**. This page records what 0.4 does today and what v0.5
-changes. It is a design, not yet code.
+changes. The three modes below are built in 0.5.0-alpha.6 (section "Built");
+per-peer modes, Prompt mirroring and the remote-updates merge are still design.
 
 ## What counts as a setting
 
@@ -53,7 +54,8 @@ its coordinator; later, other networks or principals):
 | **Prompt** | is shown to the person at that PC (tray notification and the local app) and applied only if they accept; it expires if nobody answers |
 | **Always** | is applied, and logged |
 
-- The mode is set **only locally** on that eef node: the tray, the local
+- The mode is set **only locally** on that eef node: the tray (menu
+  "Settings changes from other PCs": Ask me first, Always allow, Never), the local
   dashboard on that PC, or `eefn` on the command line. No remote request,
   module, renderer, grant or coordinator setting can change it.
 - Every applied remote change is logged on the eef node with who asked and
@@ -83,6 +85,40 @@ friend's PC can see that a change is waiting but cannot accept it.
 The owner may well choose **Always** for their own PCs on their own network
 (the owner said they will not use Prompt there). That is a local choice on
 each eef node; the default for a new or newly paired node stays Disabled.
+
+## Built (0.5.0-alpha.6)
+
+- One mode per eef node (its coordinator is the only peer in 0.5):
+  `eefn remote mode disabled|prompt|always`, the eef node app (Settings,
+  "Settings changes from other PCs"), or `PUT /api/v1/settings/remote` on that
+  PC. No remote request can change it.
+- Stored as the 0.4 switch: Always is `management.allow_remote: true`, so every
+  existing check keeps working and a downgrade keeps behaving the same; Prompt
+  is `management.remote_settings: "prompt"` with that switch off; Disabled is
+  both off. `eefn permissions` turning remote management on still means Always.
+- Every `node.configure` change from the coordinator (permissions, models,
+  model lifecycle and policy, Python, relay, camera, workload policy,
+  bootstrap, notice settings, modules, busy, restarts, model installs) goes
+  through it. Reads answer in every mode. A whole-config "save" still becomes
+  a proposal reviewed in the local app, as in 0.4.
+- Prompt: the refused change is kept in `remote-requests.json` beside the
+  config (at most 16, each for 15 minutes; asking again reuses the waiting
+  request) and a notice that needs an answer appears on that PC. The person
+  accepts or declines it in the eef node app, with `eefn remote accept|decline
+  <id>`, or by answering the notice with the choice `accept` or `decline`. An
+  accepted change runs as if made on that PC. The coordinator gets
+  `prompt_required` with the request id; nothing applies until accepted.
+- Never by prompt: turning on remote management or remote repair consent, and
+  the repair-setup policy. Those stay local actions.
+- Log: every remote change applied under Always and every accepted one is kept
+  in `remote-changes.json` (last 200), shown in the eef node app and by
+  `eefn remote show`.
+- The coordinator hears where each such request stands: the eef node sends
+  it asked, accepted (done or failed) or declined, recorded as
+  `node.remote_request` events and shown in the dashboard's activity feed.
+  The answer itself is only ever given at that PC.
+- Not yet: a notice on the PC the owner is using for those; folding
+  `permissions.remote_updates` into the mode; one mode per peer.
 
 ## Slices 1–3 checked against this rule
 

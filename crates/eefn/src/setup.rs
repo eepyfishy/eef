@@ -139,6 +139,10 @@ pub fn pair_local(path: &Path) -> Result<bool> {
     Ok(false)
 }
 
+/// Marks a request made by a granted `http.request`. It comes from this PC,
+/// but not from its owner, so owner controls refuse it.
+pub const GRANTED_REQUEST_HEADER: &str = "x-eef-granted-request";
+
 /// Restrict owner controls to a real loopback socket peer, then reject cross-site
 /// browser requests/DNS rebinding. Host and forwarding headers are not peer proof.
 pub async fn local_ui_guard(
@@ -181,7 +185,8 @@ pub async fn local_ui_guard(
         .headers()
         .get("sec-fetch-site")
         .is_some_and(|v| v == "cross-site");
-    if !peer_is_local || !local || foreign || cross_site {
+    let granted = request.headers().contains_key(GRANTED_REQUEST_HEADER);
+    if !peer_is_local || !local || foreign || cross_site || granted {
         return (
             StatusCode::FORBIDDEN,
             "Open the app on this PC. Owner controls require a local connection.",
@@ -235,17 +240,42 @@ pub fn open_dashboard(host: &str, port: u16) {
 }
 
 /// Open a page of a local dashboard in the default browser.
+/// Open a local page: in a window of its own (Microsoft Edge's app mode,
+/// which Windows ships) when Edge is there, else in the default browser.
 pub fn open_page(host: &str, port: u16, path: &str) {
     let host = if host == "0.0.0.0" { "127.0.0.1" } else { host };
     let url = format!("http://{host}:{port}{path}");
     #[cfg(windows)]
     {
+        if let Some(edge) = edge_path() {
+            if std::process::Command::new(edge)
+                .arg(format!("--app={url}"))
+                .spawn()
+                .is_ok()
+            {
+                return;
+            }
+        }
         let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
     }
     #[cfg(not(windows))]
     {
         let _ = url;
     }
+}
+
+/// Edge where Windows installs it, if present. `EEF_OPEN_IN_BROWSER=1`
+/// keeps pages in the default browser instead.
+#[cfg(windows)]
+fn edge_path() -> Option<std::path::PathBuf> {
+    if std::env::var_os("EEF_OPEN_IN_BROWSER").is_some_and(|v| v == "1") {
+        return None;
+    }
+    ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|root| std::path::PathBuf::from(root).join(r"Microsoft\Edge\Application\msedge.exe"))
+        .find(|path| path.is_file())
 }
 
 #[cfg(test)]

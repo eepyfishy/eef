@@ -509,6 +509,44 @@ impl NodeEngine {
         }
         self.python.clone().context("Python runtime is unavailable")
     }
+    /// Mouse and keyboard control from other PCs follows this PC's mode for
+    /// disruptive actions: Prompt (the default) needs a session the person
+    /// here accepted, asked for on the first action; Always needs none;
+    /// Disabled refuses. The media switch above still has to be on.
+    async fn input_control_gate(&self) -> Result<()> {
+        // Without a node service (local tools and tests) only the switch decides.
+        let Some(service) = self.service.as_ref() else {
+            return Ok(());
+        };
+        let config = service.read_config().unwrap_or(Value::Null);
+        match crate::disruptive::mode(&config) {
+            crate::disruptive::Mode::Always => Ok(()),
+            crate::disruptive::Mode::Disabled => {
+                bail!("mouse and keyboard control from other PCs is turned off on this PC")
+            }
+            crate::disruptive::Mode::Prompt => {
+                if crate::disruptive::input_session_until(
+                    &service.config_path,
+                    crate::notifications::now_ms(),
+                )
+                .is_some()
+                {
+                    return Ok(());
+                }
+                let asked = service
+                    .remote(
+                        crate::disruptive::INPUT_SESSION,
+                        json!({"minutes":10,"reason":"a job asked to control the mouse and keyboard"}),
+                    )
+                    .await?;
+                bail!(
+                    "The person at this PC was asked to allow mouse and keyboard control for 10 minutes (request {}); nothing was done. Run it again once they accept.",
+                    asked["request_id"].as_str().unwrap_or("unknown")
+                )
+            }
+        }
+    }
+
     fn media_allowed(&self, capability: &str) -> bool {
         match capability {
             "audio.capture" => self.policy.media.microphone,
@@ -1077,6 +1115,9 @@ impl NodeEngine {
         if !self.media_allowed(capability) {
             bail!("Local media permission is disabled")
         }
+        if capability == "input.control" {
+            self.input_control_gate().await?;
+        }
         if crate::pipeline::is_compound(capability) || capability == "peer.transfer" {
             return Err(crate::execution_boundary::ExecutionGrantRequired.into());
         }
@@ -1313,31 +1354,18 @@ impl NodeEngine {
         Ok(json!({"launched": application, "pid": child.id()}))
     }
 
-    /// A chat message relayed by the coordinator: kept in this PC's eef.chat
-    /// history and, unless it is backlog from before a reconnect, shown as a
-    /// notice. Nothing when the owner has not enabled eef.chat.
-    pub(crate) fn chat_received(
-        &self,
-        message: &crate::chat::Message,
-        backlog: bool,
-    ) -> Result<()> {
-        let Some(service) = self.service.as_ref() else {
-            return Ok(());
-        };
-        if !crate::chat::enabled(&service.config_path) {
-            return Ok(());
+    /// The coordinator has something new for node chat (crate::chat).
+    pub(crate) fn chat_wake(&self) {
+        if let Some(service) = &self.service {
+            service.chat.wake();
         }
-        message.validate()?;
-        let added = crate::chat::History::open(&service.config_path)?.add(message)?;
-        if added && !backlog {
-            crate::notifications::execute(
-                &service.config_path,
-                &crate::chat::notice(message),
-                "chat",
-                crate::modules::Origin::Local,
-            )?;
+    }
+
+    /// Another PC asks for a piece of a file this PC sent in chat.
+    pub(crate) fn chat_want(&self, want: crate::chat::Want) {
+        if let Some(service) = &self.service {
+            service.chat.want(want);
         }
-        Ok(())
     }
 
     /// A notice from another PC, under an execution grant for notify.show.
@@ -1520,7 +1548,7 @@ impl NodeEngine {
         {
             bail!("HTTP host '{host}' is not in the node allowlist")
         }
-        let request_client = restricted_http_client(
+        let (request_client, may_be_this_pc) = restricted_http_client(
             &url,
             self.policy.http.allow_private_networks || self.policy.unrestricted("http.request"),
         )
@@ -1541,11 +1569,14 @@ impl NodeEngine {
             bail!("HTTP method '{method}' is not in the node allowlist")
         }
         let mut request = request_client.request(method.parse()?, url);
+        if may_be_this_pc {
+            request = request.header(crate::setup::GRANTED_REQUEST_HEADER, "1");
+        }
         if let Some(headers) = params.get("headers").and_then(Value::as_object) {
             for (name, value) in headers {
                 if matches!(
                     name.to_ascii_lowercase().as_str(),
-                    "host" | "content-length"
+                    "host" | "content-length" | crate::setup::GRANTED_REQUEST_HEADER
                 ) {
                     bail!("the '{name}' header is managed by the HTTP client")
                 }
@@ -2650,37 +2681,48 @@ fn host_is_allowed(host: &str, allowlist: &[String]) -> bool {
     })
 }
 
+/// The client for one granted request, and whether it may reach this PC.
 async fn restricted_http_client(
     url: &reqwest::Url,
     allow_private: bool,
-) -> Result<reqwest::Client> {
-    if allow_private {
-        return reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(Into::into);
-    }
+) -> Result<(reqwest::Client, bool)> {
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
     let host = url.host_str().context("URL has no host")?;
     let port = url.port_or_known_default().context("URL has no port")?;
-    let addresses = tokio::net::lookup_host((host, port)).await?;
-    let mut public = None;
-    for address in addresses {
-        if is_non_public(address.ip()) {
-            bail!("HTTP target resolves to a private or non-routable address")
+    // URLs spell IPv6 addresses in brackets; the resolver does not take them.
+    let name = host.trim_matches(['[', ']']);
+    if allow_private {
+        let found: Vec<_> = tokio::net::lookup_host((name, port))
+            .await
+            .map(Iterator::collect)
+            .unwrap_or_default();
+        // A name only a proxy can resolve is still sent, marked as local.
+        if found.is_empty() {
+            return Ok((client.build()?, true));
         }
-        public.get_or_insert(address);
+        // Pinned, so a second lookup cannot answer differently. All of them,
+        // since `localhost` may name ::1 first for a server on 127.0.0.1.
+        let this_pc = found.iter().any(|address| {
+            let ip = address.ip().to_canonical();
+            ip.is_loopback() || ip.is_unspecified()
+        });
+        return Ok((client.resolve_to_addrs(host, &found).build()?, this_pc));
     }
-    let selected = public.context("HTTP target did not resolve")?;
-    Ok(reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve(host, selected)
-        .build()?)
+    let found: Vec<_> = tokio::net::lookup_host((name, port)).await?.collect();
+    if found.is_empty() {
+        bail!("HTTP target did not resolve")
+    }
+    if found.iter().any(|address| is_non_public(address.ip())) {
+        bail!("HTTP target resolves to a private or non-routable address")
+    }
+    Ok((client.resolve_to_addrs(host, &found).build()?, false))
 }
 
 fn is_non_public(address: IpAddr) -> bool {
-    match address {
+    // An IPv4 address written as IPv6 is judged as the IPv4 address it is.
+    match address.to_canonical() {
         IpAddr::V4(address) => {
-            let [first, second, _, _] = address.octets();
+            let [first, second, third, _] = address.octets();
             address.is_private()
                 || address.is_loopback()
                 || address.is_link_local()
@@ -2689,8 +2731,24 @@ fn is_non_public(address: IpAddr) -> bool {
                 || address == Ipv4Addr::BROADCAST
                 || (first == 100 && (64..=127).contains(&second))
                 || first == 0
+                || first >= 240
+                || (first == 198 && (18..=19).contains(&second))
+                || (first == 192 && second == 0 && third == 0)
         }
         IpAddr::V6(address) => {
+            // NAT64 and 6to4 addresses carry an IPv4 address inside.
+            let [a, b, c, d, e, f, g, h] = address.segments();
+            let inside = match (a, b) {
+                (0x64, 0xff9b) if [c, d, e, f] == [0; 4] => Some((g, h)),
+                (0x2002, _) => Some((b, c)),
+                (0, 0) if [c, d, e, f] == [0; 4] => Some((g, h)),
+                _ => None,
+            };
+            if let Some((high, low)) = inside {
+                let [w, x] = high.to_be_bytes();
+                let [y, z] = low.to_be_bytes();
+                return is_non_public(Ipv4Addr::new(w, x, y, z).into());
+            }
             address.is_loopback()
                 || address.is_unspecified()
                 || address.is_unique_local()
@@ -3491,6 +3549,47 @@ mod tests {
         assert!(!host_is_allowed("api.example.com.attacker.test", &hosts));
     }
 
+    #[tokio::test]
+    async fn a_granted_request_cannot_use_the_owner_controls_on_this_pc() {
+        use axum::{Router, middleware, routing::get};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let guarded = Router::new()
+            .route("/owner", get(|| async { "changed" }))
+            .layer(middleware::from_fn(crate::setup::local_ui_guard))
+            .route("/other", get(|| async { "answered" }))
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
+        let server = tokio::spawn(async move { axum::serve(listener, guarded).await.unwrap() });
+        let owner = reqwest::Client::new();
+        let answer = owner.get(format!("http://127.0.0.1:{port}/owner")).send();
+        assert_eq!(answer.await.unwrap().status(), 200);
+        let policy = NodePolicy {
+            http: HttpPolicy {
+                enabled: true,
+                allowed_hosts: ["127.0.0.1", "localhost"].map(String::from).to_vec(),
+                allow_private_networks: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let engine = NodeEngine::new(false, Vec::new(), std::env::temp_dir())
+            .unwrap()
+            .with_policy(policy)
+            .unwrap();
+        for host in ["127.0.0.1", "localhost"] {
+            let send = |path: &str, headers: Value| {
+                let url = format!("http://{host}:{port}/{path}");
+                engine.http_request("send", json!({"url":url,"headers":headers}))
+            };
+            let refused = send("owner", json!({})).await.unwrap();
+            assert_eq!(refused["status"], 403, "{host}: {refused}");
+            assert_eq!(send("other", json!({})).await.unwrap()["status"], 200);
+            let name = crate::setup::GRANTED_REQUEST_HEADER.to_uppercase();
+            assert!(send("owner", json!({name:""})).await.is_err());
+        }
+        server.abort();
+    }
+
     #[test]
     fn private_and_non_routable_addresses_are_detected() {
         for address in [
@@ -3501,9 +3600,18 @@ mod tests {
             "::1",
             "fe80::1",
             "fc00::1",
+            "::ffff:127.0.0.1",
+            "::ffff:192.168.1.2",
+            "::7f00:1",
+            "64:ff9b::a00:1",
+            "2002:7f00:1::",
+            "198.18.0.1",
+            "240.0.0.1",
         ] {
             assert!(is_non_public(address.parse().unwrap()), "{address}");
         }
+        assert!(!is_non_public("2606:4700:4700::1111".parse().unwrap()));
+        assert!(!is_non_public("64:ff9b::101:101".parse().unwrap()));
         assert!(!is_non_public("1.1.1.1".parse().unwrap()));
     }
 

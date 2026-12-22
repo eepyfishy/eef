@@ -79,7 +79,7 @@ impl Issuance {
         let policy = server.authentication_policy();
         // NodeServer construction already validated independence from its actual
         // legacy secret. It is never a peer encryption/signing credential.
-        let material = eefn::peer::seal_pair(&scope, policy, "", runtime)?;
+        let material = eefn::peer::seal_pair(&scope, &policy, "", runtime)?;
         let issuance = Self {
             schema_version: 1,
             scope,

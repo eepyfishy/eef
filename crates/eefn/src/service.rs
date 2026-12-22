@@ -41,6 +41,8 @@ pub struct NodeService {
     pub(crate) model_runtime:
         Arc<std::sync::Mutex<Option<Arc<crate::model_lifecycle::ModelRuntime>>>>,
     config_lock: Arc<std::sync::Mutex<()>>,
+    /// Node chat (crate::chat); idle unless its module is on.
+    pub chat: Arc<crate::chat::Driver>,
     pub(crate) local_enrollment: Arc<tokio::sync::Mutex<()>>,
     pub(crate) installed_selection: Arc<tokio::sync::Mutex<()>>,
     pub(crate) download_receipts: Arc<std::sync::Mutex<crate::download_receipts::Journal>>,
@@ -151,6 +153,7 @@ impl NodeService {
             submissions: Arc::new(crate::submission::SubmissionMailbox::default()),
             preview: Arc::new(crate::request_preview::PreviewRuntime::default()),
             config_lock: Arc::new(std::sync::Mutex::new(())),
+            chat: Default::default(),
             local_enrollment: Arc::new(tokio::sync::Mutex::new(())),
             installed_selection: Arc::new(tokio::sync::Mutex::new(())),
             download_receipts: Arc::new(std::sync::Mutex::new(download_receipts)),
@@ -509,6 +512,39 @@ impl NodeService {
         expected_runtime: Option<&str>,
         expected_connection: Option<&Value>,
     ) -> Result<bool> {
+        self.save_credentials(
+            &[address.to_owned()],
+            secret,
+            certificate,
+            expected_runtime,
+            expected_connection,
+        )
+    }
+    /// Save the network joined with an invite, unless the connection settings
+    /// changed while the coordinator was asked.
+    pub(crate) fn save_joined(
+        &self,
+        addresses: &[String],
+        secret: &str,
+        certificate: &str,
+        expected_connection: &Value,
+    ) -> Result<bool> {
+        self.save_credentials(
+            addresses,
+            secret,
+            certificate,
+            None,
+            Some(expected_connection),
+        )
+    }
+    fn save_credentials(
+        &self,
+        addresses: &[String],
+        secret: &str,
+        certificate: &str,
+        expected_runtime: Option<&str>,
+        expected_connection: Option<&Value>,
+    ) -> Result<bool> {
         let _guard = self.config_lock.lock().expect("config lock");
         if expected_runtime
             .is_some_and(|runtime| self.live.lock().unwrap()["runtime_id"] != runtime)
@@ -528,7 +564,11 @@ impl NodeService {
         config["auth_mode"] = json!("node_credential");
         config["psk"] = json!(secret);
         config["coordinator_certificate"] = json!(certificate);
-        config["endpoints"] = json!([{"address":address,"priority":100}]);
+        config["endpoints"] = addresses
+            .iter()
+            .zip((0..=100).rev().step_by(10))
+            .map(|(address, priority)| json!({"address":address,"priority":priority}))
+            .collect();
         config["auto_local"] = json!(false);
         config["local_pairing"] = json!(false);
         config["coordinator_name"] = Value::Null;
@@ -672,9 +712,6 @@ impl NodeService {
             crate::network::NetworkCommand::Peers { .. }
         ) {
             bail!("peer inspection requires the running node's eef connection")
-        }
-        if matches!(request.command, crate::network::NetworkCommand::Chat { .. }) {
-            bail!("chat needs the running eef node's connection")
         }
         let _guard = self.config_lock.lock().expect("config lock");
         let mut config = self.read_config()?;
@@ -945,19 +982,6 @@ impl NodeService {
                 .request("network.peers", serde_json::to_value(query)?)
                 .await;
         }
-        if let crate::network::NetworkCommand::Chat { post } = &request.command {
-            if !crate::chat::enabled(&self.config_path) {
-                bail!("chat is off on this PC; the owner can run eefn modules enable eef.chat")
-            }
-            post.validate()?;
-            let message: crate::chat::Message = serde_json::from_value(
-                self.submissions
-                    .request("chat.post", serde_json::to_value(post)?)
-                    .await?,
-            )?;
-            crate::chat::History::open(&self.config_path)?.add(&message)?;
-            return Ok(json!({"schema_version":1,"success":true,"message":message}));
-        }
         self.network_command(request)
     }
 
@@ -1008,6 +1032,21 @@ impl NodeService {
         let _guard = self.config_lock.lock().expect("config lock");
         let config = self.read_config()?;
         require_remote_authority(&config)?;
+        operation(&config)
+    }
+
+    /// Remote authority for a remote request; none needed for one the person
+    /// at this PC accepted.
+    fn with_authority<T>(
+        &self,
+        remote: bool,
+        operation: impl FnOnce(&Value) -> Result<T>,
+    ) -> Result<T> {
+        if remote {
+            return self.with_remote_authority(operation);
+        }
+        let _guard = self.config_lock.lock().expect("config lock");
+        let config = self.read_config()?;
         operation(&config)
     }
 
@@ -1100,10 +1139,227 @@ impl NodeService {
         Ok(())
     }
 
+    /// A `node.configure` request from another PC, under this PC's remote
+    /// settings mode (crate::remote_requests): Always applies and logs a
+    /// change, Prompt keeps a refused change for the person here to accept,
+    /// Disabled refuses it. Reads answer in every mode.
     pub async fn remote(self: &Arc<Self>, action: &str, params: Value) -> Result<Value> {
+        use crate::remote_requests::{self as requests, Mode};
+        let config = self.read_config().unwrap_or(Value::Null);
+        // Restarting this PC or ending a program: asked here first by default.
+        if crate::disruptive::is_disruptive(action) {
+            crate::disruptive::validate(action, &params)?;
+            return match crate::disruptive::mode(&config) {
+                Mode::Disabled => {
+                    bail!("restarting this PC or ending programs from other PCs is turned off here")
+                }
+                Mode::Prompt => self.ask_here(action, params),
+                Mode::Always => {
+                    let result = crate::disruptive::run(&self.config_path, action, &params);
+                    self.log_remote(action, &params, "always", &result);
+                    result
+                }
+            };
+        }
+        let mode = requests::mode(&config);
+        let result = Box::pin(self.dispatch_remote(action, params.clone(), true)).await;
+        match mode {
+            Mode::Always => {
+                if let Ok(value) = &result {
+                    if requests::changed(&params, value) {
+                        self.log_remote(action, &params, "always", &result);
+                    }
+                }
+                result
+            }
+            Mode::Prompt
+                if requests::refused_for_permission(&result)
+                    && !requests::never_by_prompt(action, &params)
+                    && !matches!(action, "save") =>
+            {
+                self.ask_here(action, params)
+            }
+            _ => result,
+        }
+    }
+
+    fn log_remote(&self, action: &str, params: &Value, how: &str, result: &Result<Value>) {
+        let entry = crate::remote_requests::Logged {
+            at_ms: crate::notifications::now_ms(),
+            action: action.into(),
+            summary: crate::remote_requests::summary(action, params),
+            how: how.into(),
+            applied: result.as_ref().is_ok_and(|value| value["success"] != false),
+            error: result.as_ref().err().map(|error| format!("{error:#}")),
+        };
+        if let Err(error) = crate::remote_requests::log(&self.config_path, entry) {
+            tracing::warn!(%error, "could not log a remote settings change");
+        }
+    }
+
+    /// Prompt mode: keep the request and show a notice asking the person here.
+    fn ask_here(&self, action: &str, params: Value) -> Result<Value> {
+        let now = crate::notifications::now_ms();
+        let (pending, new) =
+            crate::remote_requests::queue(&self.config_path, action, &params, now)?;
+        if new {
+            let notice = crate::notifications::execute(
+                &self.config_path,
+                &crate::notifications::Action::Send {
+                    title: crate::disruptive::question(action, &params),
+                    body: Some(format!(
+                        "{}\n\nAccept or decline it in the eef node app (Remote requests), or with: eefn remote accept {}. It expires in 15 minutes.",
+                        pending.summary, pending.id
+                    )),
+                    needs_response: true,
+                    remind_every: None,
+                    max_reminders: None,
+                    sound: None,
+                    media: None,
+                },
+                "eef",
+                crate::modules::Origin::Local,
+            );
+            match notice {
+                Ok(report) => {
+                    if let Some(id) = report.pointer("/notice/id").and_then(Value::as_str) {
+                        crate::remote_requests::set_notice(&self.config_path, &pending.id, id)?;
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "could not show the remote request notice"),
+            }
+            self.tell_coordinator(&pending, "asked", false, None);
+        }
+        Ok(
+            json!({"schema_version":1,"success":false,"applied":false,"changed":false,
+            "prompt_required":true,"error_code":"prompt_required","request_id":pending.id,
+            "expires_ms":pending.expires_ms,"node_id":self.node_id,
+            "note":"This PC asks the person at it first. Nothing changed yet; it applies only if they accept it within 15 minutes."}),
+        )
+    }
+
+    /// Let the coordinator know where a request it sent stands, so the owner
+    /// sees it there. Best effort: an offline coordinator just misses it.
+    fn tell_coordinator(
+        &self,
+        pending: &crate::remote_requests::Pending,
+        state: &str,
+        applied: bool,
+        error: Option<String>,
+    ) {
+        let status = crate::remote_requests::Status {
+            request_id: pending.id.clone(),
+            action: pending.action.clone(),
+            summary: pending.summary.chars().take(400).collect(),
+            state: state.into(),
+            applied,
+            error: error.map(|e| e.chars().take(400).collect()),
+            at_ms: crate::notifications::now_ms(),
+        };
+        let submissions = self.submissions.clone();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        handle.spawn(async move {
+            let payload = serde_json::to_value(&status).unwrap_or_default();
+            if let Err(error) = submissions.request("remote.status", payload).await {
+                tracing::info!(%error, "the request status did not reach eef");
+            }
+        });
+    }
+
+    /// The person at this PC answers a waiting remote request.
+    pub async fn answer_remote(self: &Arc<Self>, id: &str, accept: bool) -> Result<Value> {
+        let now = crate::notifications::now_ms();
+        let pending = crate::remote_requests::take(&self.config_path, id, now)?;
+        if let Some(notice) = &pending.notice {
+            let _ = crate::notifications::execute(
+                &self.config_path,
+                &crate::notifications::Action::Respond {
+                    id: notice.clone(),
+                    text: None,
+                    choice: Some(if accept { "accept" } else { "decline" }.into()),
+                },
+                "local",
+                crate::modules::Origin::Local,
+            );
+        }
+        if !accept {
+            self.tell_coordinator(&pending, "declined", false, None);
+            return Ok(json!({"schema_version":1,"success":true,"applied":false,
+                "declined":pending.id,"summary":pending.summary}));
+        }
+        if crate::remote_requests::never_by_prompt(&pending.action, &pending.params) {
+            bail!("remote settings modes are changed only on this PC, not by accepting a request")
+        }
+        let result = if crate::disruptive::is_disruptive(&pending.action) {
+            crate::disruptive::run(&self.config_path, &pending.action, &pending.params)
+        } else {
+            Box::pin(self.dispatch_remote(&pending.action, pending.params.clone(), false)).await
+        };
+        self.log_remote(&pending.action, &pending.params, "accepted", &result);
+        self.tell_coordinator(
+            &pending,
+            "accepted",
+            result.is_ok(),
+            result.as_ref().err().map(|e| format!("{e:#}")),
+        );
+        let mut value = result?;
+        value["accepted"] = json!(pending.id);
+        Ok(value)
+    }
+
+    /// The local switch: set this PC's remote settings mode.
+    pub fn set_remote_mode(&self, mode: crate::remote_requests::Mode) -> Result<Value> {
+        let _guard = self.config_lock.lock().expect("config lock");
+        let mut config = self.read_config()?;
+        let changed = crate::remote_requests::set_mode(&mut config, mode)?;
+        if changed {
+            self.save_config_locked(config.clone())?;
+        }
+        let mut report = crate::remote_requests::report(
+            &config,
+            &self.config_path,
+            crate::notifications::now_ms(),
+        )?;
+        report["changed"] = json!(changed);
+        Ok(report)
+    }
+
+    /// The local switch for restarting this PC or ending programs remotely.
+    pub fn set_disruptive_mode(&self, mode: crate::remote_requests::Mode) -> Result<Value> {
+        let _guard = self.config_lock.lock().expect("config lock");
+        let mut config = self.read_config()?;
+        let changed = crate::disruptive::set_mode(&mut config, mode)?;
+        if changed {
+            self.save_config_locked(config.clone())?;
+        }
+        let mut report = crate::remote_requests::report(
+            &config,
+            &self.config_path,
+            crate::notifications::now_ms(),
+        )?;
+        report["changed"] = json!(changed);
+        Ok(report)
+    }
+
+    pub fn remote_settings(&self) -> Result<Value> {
+        crate::remote_requests::report(
+            &self.read_config()?,
+            &self.config_path,
+            crate::notifications::now_ms(),
+        )
+    }
+
+    async fn dispatch_remote(
+        self: &Arc<Self>,
+        action: &str,
+        params: Value,
+        remote: bool,
+    ) -> Result<Value> {
         if action == "camera_check" {
             return self
-                .camera_check(serde_json::from_value(params)?, true)
+                .camera_check(serde_json::from_value(params)?, remote)
                 .await;
         }
         if matches!(action, "camera_setup" | "camera_setup_status") {
@@ -1113,7 +1369,7 @@ impl NodeService {
             {
                 bail!("Reserved camera status action mismatch");
             }
-            return self.camera_setup(request, true);
+            return self.camera_setup(request, remote);
         }
         if action == "camera_workload_sources" {
             return self.camera_workload_sources(serde_json::from_value(params)?);
@@ -1126,7 +1382,7 @@ impl NodeService {
         }
         if action == "prepare_model_verification" {
             return self
-                .prepare_model_verification(serde_json::from_value(params)?, true)
+                .prepare_model_verification(serde_json::from_value(params)?, remote)
                 .await;
         }
         if matches!(action, "repair_setup_policy" | "repair_setup_policy_status") {
@@ -1136,7 +1392,7 @@ impl NodeService {
             {
                 bail!("Reserved package policy status action mismatch")
             }
-            return self.repair_setup_policy(request, true).await;
+            return self.repair_setup_policy(request, remote).await;
         }
         if action == "setup_check" {
             return self
@@ -1144,48 +1400,52 @@ impl NodeService {
                 .await;
         }
         let mut config = self.read_config()?;
-        let allowed = config
-            .pointer("/management/allow_remote")
-            .and_then(Value::as_bool)
-            == Some(true);
+        // An accepted request (remote false) was approved by the person here.
+        let allowed = !remote
+            || config
+                .pointer("/management/allow_remote")
+                .and_then(Value::as_bool)
+                == Some(true);
         match action {
             "workload_policy" => {
-                self.workload_policy_command(serde_json::from_value(params)?, true)
+                self.workload_policy_command(serde_json::from_value(params)?, remote)
             }
             "workload_policy_status" => {
                 let request: crate::workload_policy::Request = serde_json::from_value(params)?;
                 if !matches!(request.command, crate::workload_policy::Command::Show {}) {
                     bail!("Reserved workload policy status action mismatch")
                 }
-                self.workload_policy_command(request, true)
+                self.workload_policy_command(request, remote)
             }
             "bootstrap_policy" => {
-                self.model_bootstrap_policy(serde_json::from_value(params)?, true)
+                self.model_bootstrap_policy(serde_json::from_value(params)?, remote)
             }
             "bootstrap_policy_status" => {
                 let request: crate::model_bootstrap::Request = serde_json::from_value(params)?;
                 if !matches!(request.command, crate::model_bootstrap::Command::Show) {
                     bail!("Reserved bootstrap policy status action mismatch")
                 }
-                self.model_bootstrap_policy(request, true)
+                self.model_bootstrap_policy(request, remote)
             }
-            "python_policy" => self.python_policy(serde_json::from_value(params)?, true),
+            "python_policy" => self.python_policy(serde_json::from_value(params)?, remote),
             "python_policy_status" => {
                 let request: crate::python_policy::Request = serde_json::from_value(params)?;
                 if !matches!(request.command, crate::python_policy::Command::Show) {
                     bail!("Reserved Python policy status action mismatch")
                 }
-                self.python_policy(request, true)
+                self.python_policy(request, remote)
             }
-            "relay_command" => self.relay_command(serde_json::from_value(params)?, true),
+            "relay_command" => self.relay_command(serde_json::from_value(params)?, remote),
             "relay_status" => {
                 let request: crate::relay_setup::RelayRequest = serde_json::from_value(params)?;
                 if !matches!(request.command, crate::relay_setup::RelayCommand::Show) {
                     bail!("Reserved relay status action mismatch")
                 }
-                self.relay_command(request, true)
+                self.relay_command(request, remote)
             }
-            "permission_command" => self.permission_command(serde_json::from_value(params)?, true),
+            "permission_command" => {
+                self.permission_command(serde_json::from_value(params)?, remote)
+            }
             "permission_status" => {
                 let request: crate::permission_commands::PermissionRequest =
                     serde_json::from_value(params)?;
@@ -1195,10 +1455,10 @@ impl NodeService {
                 ) {
                     bail!("Reserved permission status action mismatch")
                 }
-                self.permission_command(request, true)
+                self.permission_command(request, remote)
             }
             "model_lifecycle_policy" => {
-                self.model_lifecycle_policy_command(serde_json::from_value(params)?, true, false)
+                self.model_lifecycle_policy_command(serde_json::from_value(params)?, remote, false)
             }
             "model_lifecycle_policy_status" => {
                 let request: crate::model_lifecycle_policy::PolicyRequest =
@@ -1209,14 +1469,14 @@ impl NodeService {
                 ) {
                     bail!("reserved model policy action mismatch")
                 }
-                self.model_lifecycle_policy_command(request, true, false)
+                self.model_lifecycle_policy_command(request, remote, false)
             }
             "model_command" => {
-                self.dispatch_model_command(serde_json::from_value(params)?, true)
+                self.dispatch_model_command(serde_json::from_value(params)?, remote)
                     .await
             }
             "model_lifecycle" => {
-                self.model_lifecycle_command(serde_json::from_value(params)?, true)
+                self.model_lifecycle_command(serde_json::from_value(params)?, remote)
                     .await
             }
             "model_lifecycle_status" | "model_lifecycle_cancel" => {
@@ -1235,7 +1495,7 @@ impl NodeService {
                 {
                     bail!("reserved model control action mismatch")
                 }
-                self.model_lifecycle_command(request, true).await
+                self.model_lifecycle_command(request, remote).await
             }
             // Reading is open to the coordinator; a change follows this PC's
             // remote-settings switch (docs/REMOTE-SETTINGS.md): with remote
@@ -1261,7 +1521,7 @@ impl NodeService {
             "modules" => {
                 use crate::modules::{Action, Origin, RemoteMode};
                 let command: Action = serde_json::from_value(params)?;
-                if matches!(command, Action::Install { .. }) {
+                if matches!(command, Action::Install { .. } | Action::Get { .. }) {
                     bail!("modules are installed only by the person at this PC")
                 }
                 let mode = if allowed {
@@ -1286,6 +1546,31 @@ impl NodeService {
                     },
                 )
             }
+            // The network's default notice sound: used only where the person
+            // here chose no sound of their own, so it follows no remote mode.
+            "network_sound" => {
+                crate::network_sound::execute(&self.config_path, &serde_json::from_value(params)?)
+            }
+            // Shows a fixed notice about another PC's question; it changes no
+            // setting, so it follows no remote mode.
+            "owner_alert" => {
+                let alert: crate::remote_requests::OwnerAlert = serde_json::from_value(params)?;
+                alert.validate()?;
+                let report = crate::notifications::execute(
+                    &self.config_path,
+                    &alert.notice(),
+                    "eef",
+                    crate::modules::Origin::Local,
+                )?;
+                Ok(json!({"schema_version":1,"shown":true,"changed":false,
+                    "notice_id":report.pointer("/notice/id")}))
+            }
+            // Read-only: the backends are looked at again now.
+            "recheck_backends" => {
+                crate::backends::recheck_now();
+                Ok(json!({"schema_version":1,"rechecking":true,"changed":false,
+                    "note":"The next heartbeat carries the new backend report."}))
+            }
             "diagnostics" => Ok(self.diagnostics()),
             "get" => {
                 config["psk"] = json!(SECRET_PLACEHOLDER);
@@ -1294,21 +1579,26 @@ impl NodeService {
             "status" => {
                 let live = self.live.lock().unwrap().clone();
                 Ok(
-                    json!({"control_schema_version":1,"runtime_restart_schema_version":1,"remote_allowed":allowed,"runtime_id":live["runtime_id"],"connection_state":live["connection"]["state"],
+                    json!({"control_schema_version":1,"runtime_restart_schema_version":1,"remote_allowed":allowed,"remote_mode":crate::remote_requests::mode(&config),"runtime_id":live["runtime_id"],"connection_state":live["connection"]["state"],
                     "name":config["name"],"node_id":self.node_id,"version":crate::VERSION,"connection":live["connection"],"hardware":live["hardware"],"permissions":live["permissions"],"models":live["models"],"pending_restart":live["pending_restart"],"download":live["download"],"metadata":live["metadata"],"last_request_context":live["last_request_context"],"last_resource_id":live["last_resource_id"]}),
                 )
             }
             "models" => crate::model_manager::list(self).await,
             "inspect" => crate::model_manager::inspect(self, params).await,
             "save" => self.save_remote_configuration(params.get("config").unwrap_or(&params)),
-            "restart_runtime" => self
-                .with_remote_authority(|_| self.request_restart(serde_json::from_value(params)?)),
-            "restart" => self.with_remote_authority(|_| Ok(self.queue_restart())),
+            "restart_runtime" => self.with_authority(remote, |_| {
+                self.request_restart(serde_json::from_value(params)?)
+            }),
+            "restart" => self.with_authority(remote, |_| Ok(self.queue_restart())),
             "install" => {
-                crate::model_manager::install_remote(self.clone(), params).await?;
+                if remote {
+                    crate::model_manager::install_remote(self.clone(), params).await?;
+                } else {
+                    crate::model_manager::install_accepted(self.clone(), params).await?;
+                }
                 Ok(json!({"started":true}))
             }
-            "cancel" => self.with_remote_authority(|_| {
+            "cancel" => self.with_authority(remote, |_| {
                 Ok(json!({"requested":crate::model_manager::cancel(self, params["id"].as_str())?}))
             }),
             _ => bail!(
@@ -1324,6 +1614,18 @@ fn validate_config_shape(value: &Value) -> Result<()> {
     crate::listening::revision(value)?;
     crate::workload_policy::from_config(value)?;
     crate::workload_policy::revision(value)?;
+    if value
+        .pointer("/management/disruptive_actions")
+        .is_some_and(|mode| mode != "always" && mode != "disabled")
+    {
+        bail!("management.disruptive_actions is \"always\" or \"disabled\"; prompt is the default")
+    }
+    if value
+        .pointer("/management/remote_settings")
+        .is_some_and(|mode| mode != "prompt")
+    {
+        bail!("management.remote_settings may only be \"prompt\"; Always is allow_remote")
+    }
     if value.get("management").is_some_and(|v| !v.is_object())
         || ["allow_remote", "allow_remote_repair_setup_policy"]
             .iter()
@@ -2101,6 +2403,158 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(set["settings"]["quiet_hours"][0]["start"], "23:00");
+    }
+
+    #[tokio::test]
+    async fn prompt_mode_asks_here_and_applies_only_what_the_person_accepts() {
+        use crate::remote_requests::Mode;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        crate::setup::write_json(
+            &path,
+            &json!({"node_id":"stable","psk":"secret","endpoints":[]}),
+        )
+        .unwrap();
+        let service = NodeService::new(path.clone(), "stable".into());
+        let mode = service.set_remote_mode(Mode::Prompt).unwrap();
+        assert_eq!(mode["mode"], "prompt");
+        assert_eq!(mode["changed"], true);
+        // Reads still answer.
+        let shown = service
+            .remote("notification_settings", json!({"show":{}}))
+            .await
+            .unwrap();
+        assert_eq!(shown["settings"]["quiet_hours"], json!([]));
+        // A change waits for the person here, with a notice asking them.
+        let quiet = json!({"set":{"quiet":["mon-fri 23:00-07:30"]}});
+        let asked = service
+            .remote("notification_settings", quiet.clone())
+            .await
+            .unwrap();
+        assert_eq!(asked["prompt_required"], true);
+        assert_eq!(asked["applied"], false);
+        let again = service
+            .remote("notification_settings", quiet.clone())
+            .await
+            .unwrap();
+        assert_eq!(again["request_id"], asked["request_id"], "asked once");
+        let notices = crate::notifications::execute(
+            &path,
+            &crate::notifications::Action::List {},
+            "local",
+            crate::modules::Origin::Local,
+        )
+        .unwrap();
+        let notices = notices["notices"].as_array().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0]["needs_response"], true);
+        let settings = service.remote_settings().unwrap();
+        assert_eq!(settings["waiting"].as_array().unwrap().len(), 1);
+        // Declined: nothing applies. Accepted (by the notice's id): applies and is logged.
+        let id = asked["request_id"].as_str().unwrap();
+        service.answer_remote(id, false).await.unwrap();
+        assert!(service.answer_remote(id, true).await.is_err());
+        let asked = service
+            .remote("notification_settings", quiet.clone())
+            .await
+            .unwrap();
+        let notice = crate::remote_requests::waiting(&path, crate::notifications::now_ms())
+            .unwrap()[0]
+            .notice
+            .clone()
+            .unwrap();
+        assert_ne!(notice, asked["request_id"].as_str().unwrap());
+        let applied = service.answer_remote(&notice, true).await.unwrap();
+        assert_eq!(applied["settings"]["quiet_hours"][0]["start"], "23:00");
+        let log = crate::remote_requests::history(&path).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].how, "accepted");
+        assert!(log[0].applied);
+        // A request can never widen remote access, even if accepted.
+        assert!(crate::remote_requests::never_by_prompt(
+            "repair_setup_policy",
+            &json!({})
+        ));
+        // Always applies directly and logs; Disabled refuses.
+        service.set_remote_mode(Mode::Always).unwrap();
+        let loud = json!({"set":{"quiet":[]}});
+        service
+            .remote("notification_settings", loud.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::remote_requests::history(&path).unwrap()[0].how,
+            "always"
+        );
+        service.set_remote_mode(Mode::Disabled).unwrap();
+        assert!(service.remote("notification_settings", loud).await.is_err());
+        assert!(
+            crate::remote_requests::waiting(&path, crate::notifications::now_ms())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn restarting_a_pc_or_ending_a_program_asks_the_person_there_first() {
+        use crate::remote_requests::Mode;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        crate::setup::write_json(
+            &path,
+            &json!({"node_id":"stable","psk":"secret","endpoints":[],
+                "management":{"allow_remote":true}}),
+        )
+        .unwrap();
+        let service = NodeService::new(path.clone(), "stable".into());
+        // Even with remote settings on Always, these ask first by default.
+        let end = json!({"pid":4_000_000_001u32,"name":"game.exe","reason":"frozen"});
+        let asked = service.remote("end_program", end.clone()).await.unwrap();
+        assert_eq!(asked["prompt_required"], true);
+        let notices = crate::notifications::execute(
+            &path,
+            &crate::notifications::Action::List {},
+            "local",
+            crate::modules::Origin::Local,
+        )
+        .unwrap();
+        assert!(
+            notices["notices"][0]["title"]
+                .as_str()
+                .unwrap()
+                .contains("game.exe")
+        );
+        // Bad requests are refused before anyone is asked.
+        assert!(
+            service
+                .remote("end_program", json!({"pid":4242,"name":"lsass.exe"}))
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .remote("restart_pc", json!({"delay_s":1}))
+                .await
+                .is_err()
+        );
+        // Accepted: it runs (here the process is gone, so nothing ends) and is logged.
+        let id = asked["request_id"].as_str().unwrap();
+        assert!(service.answer_remote(id, true).await.is_err());
+        let log = crate::remote_requests::history(&path).unwrap();
+        assert_eq!(log[0].action, "end_program");
+        assert!(!log[0].applied);
+        // Disabled refuses without asking.
+        service.set_disruptive_mode(Mode::Disabled).unwrap();
+        assert!(service.remote("end_program", end).await.is_err());
+        assert!(
+            crate::remote_requests::waiting(&path, crate::notifications::now_ms())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            service.remote_settings().unwrap()["disruptive_mode"],
+            "disabled"
+        );
     }
 
     #[tokio::test]

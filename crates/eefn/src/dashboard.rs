@@ -4,12 +4,22 @@ pub use crate::service::NodeService as NodeDashboard;
 #[cfg(feature = "dashboard")]
 pub(crate) mod web {
     use crate::{NodeService, api::ApiError};
-    use axum::response::{Html, IntoResponse};
+    use axum::response::IntoResponse;
     use axum::routing::{get, post};
     use axum::{Json, Router};
     use serde_json::{Value, json};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    // The eef node serves the same dashboard module as the coordinator; the
+    // page sees `/api/ui` answer `device` and shows this PC's own pages.
+    const INDEX: &str = include_str!("../../../modules/eef.dashboard/index.html");
+    const SCRIPT: &str = include_str!("../../../modules/eef.dashboard/app.js");
+    const STYLE: &str = include_str!("../../../modules/eef.dashboard/app.css");
+    const ICON: &str = include_str!("../../../modules/eef.dashboard/icon.svg");
+    const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
+        style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; \
+        frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
+
     pub(crate) fn router(enabled: Arc<AtomicBool>) -> Router<Arc<NodeService>> {
         Router::new()
             .route("/", get(index))
@@ -17,7 +27,11 @@ pub(crate) mod web {
             .route("/chat", get(index))
             .route("/app.js", get(script))
             .route("/app.css", get(style))
-            .route("/advanced/legacy", get(legacy))
+            .route("/icon.svg", get(icon))
+            // Addresses of the old pages lead to the dashboard.
+            .route("/advanced/legacy", get(to_dashboard))
+            .route("/app", get(to_dashboard))
+            .route("/app/", get(to_dashboard))
             .route("/api/pick", post(pick))
             .route_layer(axum::middleware::from_fn_with_state(enabled, ui_guard))
     }
@@ -32,27 +46,33 @@ pub(crate) mod web {
             axum::http::StatusCode::NOT_FOUND.into_response()
         }
     }
-    async fn index() -> Html<&'static str> {
-        Html(include_str!("../../../dashboard/app.html"))
-    }
-    async fn legacy() -> Html<&'static str> {
-        Html(include_str!("../../../dashboard/node.html"))
-    }
-
-    async fn script() -> impl IntoResponse {
+    fn page(content_type: &'static str, body: &'static str) -> axum::response::Response {
+        use axum::http::header;
         (
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "text/javascript; charset=utf-8",
-            )],
-            include_str!("../../../dashboard/app.js"),
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            body,
         )
+            .into_response()
     }
-    async fn style() -> impl IntoResponse {
-        (
-            [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
-            include_str!("../../../dashboard/app.css"),
-        )
+    async fn index() -> axum::response::Response {
+        page("text/html; charset=utf-8", INDEX)
+    }
+    async fn script() -> axum::response::Response {
+        page("text/javascript; charset=utf-8", SCRIPT)
+    }
+    async fn style() -> axum::response::Response {
+        page("text/css; charset=utf-8", STYLE)
+    }
+    async fn icon() -> axum::response::Response {
+        page("image/svg+xml", ICON)
+    }
+    async fn to_dashboard() -> axum::response::Redirect {
+        axum::response::Redirect::to("/")
     }
 
     async fn pick(Json(request): Json<Value>) -> Result<Json<Value>, ApiError> {

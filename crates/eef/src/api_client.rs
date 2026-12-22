@@ -500,6 +500,28 @@ impl Client {
         .await
     }
 
+    /// GET /api/commands/invites
+    pub async fn invites_status(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/invites".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/commands/invites
+    pub async fn invites_command(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/invites".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
     /// GET /api/commands/principals
     pub async fn principals_status(&self) -> Result<Value, Error> {
         self.call(
@@ -610,22 +632,22 @@ impl Client {
         .await
     }
 
-    /// GET /api/node-chat
-    pub async fn node_chat_list(&self, query: &[(&str, String)]) -> Result<Value, Error> {
+    /// POST /api/commands/chat
+    pub async fn chat_command(&self, body: &Value) -> Result<Value, Error> {
         self.call(
-            reqwest::Method::GET,
-            "/api/node-chat".to_owned(),
-            query,
-            None,
+            reqwest::Method::POST,
+            "/api/commands/chat".to_owned(),
+            &[],
+            Some(body),
         )
         .await
     }
 
-    /// POST /api/node-chat
-    pub async fn node_chat_send(&self, body: &Value) -> Result<Value, Error> {
+    /// POST /api/commands/chat/file
+    pub async fn chat_file(&self, body: &Value) -> Result<Value, Error> {
         self.call(
             reqwest::Method::POST,
-            "/api/node-chat".to_owned(),
+            "/api/commands/chat/file".to_owned(),
             &[],
             Some(body),
         )
@@ -1175,6 +1197,138 @@ impl Client {
     pub async fn world(&self) -> Result<Value, Error> {
         self.call(reqwest::Method::GET, "/api/world".to_owned(), &[], None)
             .await
+    }
+
+    /// GET /api/commands/network-sound
+    pub async fn network_sound_status(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/network-sound".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// PUT /api/commands/network-sound
+    pub async fn network_sound_set(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::PUT,
+            "/api/commands/network-sound".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
+    /// DELETE /api/commands/network-sound
+    pub async fn network_sound_clear(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::DELETE,
+            "/api/commands/network-sound".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// GET /api/commands/node-groups
+    pub async fn node_groups_list(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/node-groups".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/commands/node-groups
+    pub async fn node_groups_change(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/node-groups".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
+    /// POST /api/commands/node-groups/apply
+    pub async fn node_groups_apply(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/node-groups/apply".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
+    /// GET /api/commands/node-names
+    pub async fn node_names_list(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/node-names".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/commands/node-names
+    pub async fn node_names_change(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/node-names".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
+    /// GET /api/commands/node-ratings
+    pub async fn node_ratings_list(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/node-ratings".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/commands/node-ratings
+    pub async fn node_ratings_change(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/node-ratings".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
+    /// GET /api/commands/module-status
+    pub async fn module_status(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/module-status".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/commands/ui/module-token
+    pub async fn ui_module_token(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/ui/module-token".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
     }
 }
 

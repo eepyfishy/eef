@@ -42,6 +42,21 @@ run 49537861178 (validation/v0.5/slice3-python-module):
 
 The eef node budget was lowered to match (34 MB installer, 80 MB installed).
 
+### eef.exe over its budget in 0.5 test.7 (fixed by full LTO)
+
+`eef.exe` reached 28,109,824 bytes (26.8 MiB) in CI run 49862471676
+(0.5.0-alpha.7), past its 28 MB budget, after the coordinator gained node
+groups and presets, the remaining owner CLI commands, owner alerts, input
+control sessions and job-graph alternates. The core must not grow, so the
+budget stays at 28 MB: test.7 shipped as a test build with a temporary raise.
+Full LTO in the release profile (CI run 50931064946, e51cb2e) brought
+`eef.exe` to 27,286,528 bytes and `eefn.exe` to 24,880,128 with no change in
+behaviour. That leaves eef.exe only 0.7 MB of room: the next coordinator
+features should go into modules, not the core (input control sessions belong
+with the input module; node groups and owner alerts are candidates too). The installers stayed within theirs
+(`eef-installer.exe` 25.8 MB, `eefn-installer.exe` 31.7 MB, `eefn.exe`
+25.7 MB).
+
 ## Running (Gigabyte, 0.4.1 test.1)
 
 Measured on 2026-12-10 on the Gigabyte (13th Gen Intel Core i5-13420H, 32 GB),
@@ -63,6 +78,31 @@ Start-up, from process start to the line in its log:
 
 The IdeaPad has not been measured yet. 0.4.0's running figures were not taken
 before the upgrade; its applications differ from 0.4.1 only by the tray.
+
+## SQLite
+
+`eef` and `eefn` each contain SQLite. It is built for size, and without
+full-text search, R-trees, `dbstat` and `soundex`, which nothing here uses
+(`Cargo.toml`, `.cargo/config.toml`). Measured on Linux on 2026-12-22 without
+link-time optimization, this made each program 1.18 MB smaller. To use one of
+those parts, take it out of `LIBSQLITE3_FLAGS`.
+
+Measured in Windows CI with full link-time optimization (run 51052629436),
+the SQLite change made `eef.exe` 922,112 bytes and `eefn.exe` 926,208 bytes
+smaller, after node chat had taken both past their budgets.
+
+## eef's and eefn's own code
+
+The `eef` and `eefn` crates are built for size (`opt-level = "s"` in
+`Cargo.toml`); their dependencies, such as `ring`, `rustls`, `aes-gcm`,
+`hyper` and `tokio`, keep full optimization. Measured in Windows CI on
+2026-12-22 (run 51054219089), this made `eef.exe` 1,195,520 bytes and
+`eefn.exe` 630,272 bytes smaller. Run 51054517748 timed the native
+fixtures that depend on timing (coordinator loss, chat, stored results with a
+job graph, event stream, invites, principals, node output and process
+lifetime) three times each against release builds with and without it: all
+passed, and none was slower. `opt-level = "z"` would save about 2.3 MB more
+on each, at more cost in speed, so it is not used.
 
 ## Model backends
 

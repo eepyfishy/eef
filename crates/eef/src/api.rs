@@ -6,7 +6,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::trace::TraceLayer;
@@ -181,9 +181,18 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             "/api/commands/ui",
             get(ui_dashboards).post(ui_dashboards_command),
         )
+        .route("/api/commands/module-status", get(module_status))
+        .route(
+            "/api/commands/ui/module-token",
+            post(ui_module_token).layer(axum::extract::DefaultBodyLimit::max(1024)),
+        )
         .route(
             "/api/commands/graphs",
             get(graphs_status).post(graphs_command),
+        )
+        .route(
+            "/api/commands/invites",
+            get(invites_status).post(invites_command),
         )
         .route(
             "/api/commands/principals",
@@ -370,11 +379,32 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
                 )),
         )
         .route(
-            "/api/node-chat",
-            get(node_chat_list)
-                .post(node_chat_send)
-                .layer(axum::extract::DefaultBodyLimit::max(8192)),
+            "/api/commands/node-groups",
+            get(node_groups_list).post(node_groups_change),
         )
+        .route("/api/commands/node-groups/apply", post(node_groups_apply))
+        .route(
+            "/api/commands/node-names",
+            get(node_names_list).post(node_names_change),
+        )
+        .route(
+            "/api/commands/node-ratings",
+            get(node_ratings_list).post(node_ratings_change),
+        )
+        .route(
+            "/api/commands/network-sound",
+            get(network_sound_status)
+                .put(network_sound_set)
+                .delete(network_sound_clear)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    eefn::network_sound::MAX_BYTES * 4 / 3 + 4096,
+                )),
+        )
+        .route(
+            "/api/commands/chat",
+            post(chat_command).layer(axum::extract::DefaultBodyLimit::max(32 * 1024)),
+        )
+        .route("/api/commands/chat/file", post(chat_file))
         .route("/api/capabilities", get(capabilities))
         .route("/api/assistant/status", get(assistant_status))
         .route("/api/assistant/execute", post(assistant_execute))
@@ -386,8 +416,13 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         .route("/api/update/status", get(update_status))
         .route("/api/update/check", post(update_check))
         .route("/api/update/apply", post(update_apply))
+        .layer(axum::middleware::from_fn_with_state(
+            runtime.clone(),
+            module_page_gate,
+        ))
         .layer(TraceLayer::new_for_http())
         .layer(axum::middleware::from_fn(eefn::setup::local_ui_guard))
+        .layer(axum::middleware::from_fn(module_file_loads))
         .with_state(runtime)
 }
 
@@ -1017,6 +1052,167 @@ fn present<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(deserializer).map(Some)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleTokenRequest {
+    module_id: String,
+}
+/// A short-lived token for one module's dashboard pages
+/// (crate::module_tokens, docs/MODULE-PAGES.md). Owner only: a call that
+/// carries a module token never reaches this route.
+async fn ui_module_token(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<ModuleTokenRequest>,
+) -> ApiResult<Value> {
+    let installed = crate::ui_modules::installed(&runtime.ui_modules);
+    let Some(module) = installed.iter().find(|m| m.id == request.module_id) else {
+        return Err(
+            anyhow::anyhow!("no dashboard module {} is installed", request.module_id).into(),
+        );
+    };
+    if module.pages.is_empty() && module.blocks.is_empty() {
+        return Err(anyhow::anyhow!("{} adds no pages or blocks", module.id).into());
+    }
+    let now = eefn::protocol::now_ms();
+    let (token, expires_ms) = runtime.module_tokens.issue(&module.id, now);
+    Ok(Json(json!({"schema_version":1,"module_id":module.id,
+        "principal_id":crate::module_tokens::principal_id(module),
+        "token":token,"expires_ms":expires_ms,"header":crate::module_tokens::HEADER})))
+}
+
+/// A sandboxed module page has an origin of its own, so the browser marks
+/// the loads of its own scripts, styles, images and fonts cross-site. Those
+/// plain file reads under /app/, referred by a page of this coordinator,
+/// are let through to the local guard as same-origin; anything else from
+/// such a page (API calls, form posts, fetches) is not, and the guard still
+/// checks the peer and the Host. Other sites' pages are not referred by
+/// this coordinator and are refused as before.
+async fn module_file_loads(
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use axum::http::{HeaderValue, Method, header};
+    let headers = request.headers();
+    let file_load = matches!(*request.method(), Method::GET | Method::HEAD)
+        && request.uri().path().starts_with("/app/")
+        && request.uri().query().is_none()
+        && headers
+            .get("sec-fetch-mode")
+            .is_some_and(|v| v == "no-cors")
+        && headers
+            .get("sec-fetch-dest")
+            .is_some_and(|v| matches!(v.to_str(), Ok("script" | "style" | "image" | "font")))
+        && headers
+            .get(header::ORIGIN)
+            .is_none_or(|origin| origin == "null")
+        && !headers.contains_key(crate::module_tokens::HEADER)
+        && referred_here(headers);
+    if file_load {
+        let headers = request.headers_mut();
+        headers.remove(header::ORIGIN);
+        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+    }
+    next.run(request).await
+}
+
+/// Whether the Referer is a page under /app/ on this same Host.
+fn referred_here(headers: &axum::http::HeaderMap) -> bool {
+    use axum::http::header;
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    headers
+        .get(header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|referer| referer.strip_prefix("http://"))
+        .and_then(|rest| rest.strip_prefix(host))
+        .is_some_and(|path| path == "/" || path.starts_with("/app/"))
+}
+
+/// The short status a module page may read without a grant: whether the
+/// coordinator runs, its version, and how many eef nodes are connected. No
+/// names, addresses, notices or chat.
+async fn module_status(State(runtime): State<Arc<Runtime>>) -> Json<Value> {
+    let world = runtime.world.summary().await;
+    let devices = world["devices"].as_array().map_or(0, Vec::len);
+    let online = world["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["connected"] == true)
+        .count();
+    Json(
+        json!({"schema_version":1,"running":true,"version":eefn::VERSION,
+        "eef_nodes":devices,"eef_nodes_online":online,"time_ms":eefn::protocol::now_ms()}),
+    )
+}
+
+/// Calls made for a module's page carry its token: they go through only on
+/// routes the module lists and the owner granted (crate::module_tokens).
+/// Calls without one are the owner's and pass unchanged.
+async fn module_page_gate(
+    State(runtime): State<Arc<Runtime>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(token) = request.headers().get(crate::module_tokens::HEADER) else {
+        return next.run(request).await;
+    };
+    let now = eefn::protocol::now_ms();
+    let module = token
+        .to_str()
+        .ok()
+        .and_then(|token| runtime.module_tokens.module(token, now));
+    let Some(module) = module else {
+        let refusal = "the module token is unknown or expired";
+        return (StatusCode::UNAUTHORIZED, refusal).into_response();
+    };
+    let manifest = crate::ui_modules::installed(&runtime.ui_modules)
+        .into_iter()
+        .find(|m| m.id == module);
+    let principal = manifest
+        .as_ref()
+        .map(crate::module_tokens::principal_id)
+        .unwrap_or_default();
+    let granted = runtime
+        .engine
+        .store
+        .standing_grants()
+        .is_ok_and(|(_, grants)| {
+            grants.iter().any(|grant| {
+                grant.active(now)
+                    && grant.principal_id == principal
+                    && grant.class == crate::standing_grants::Class::ModuleApi
+            })
+        });
+    let path = request.uri().path().to_owned();
+    let method = request.method().as_str().to_owned();
+    match crate::module_tokens::allowed(manifest.as_ref(), &method, &path, granted) {
+        Ok(()) => next.run(request).await,
+        Err(refusal) => (StatusCode::FORBIDDEN, refusal).into_response(),
+    }
+}
+
+/// Revoke every active standing grant held by a module's principal.
+fn revoke_module_grants(
+    store: &crate::jobs::JobStore,
+    module: &eefn::modules::Manifest,
+    now: u64,
+) -> Result<usize> {
+    let principal = crate::module_tokens::principal_id(module);
+    let (_, grants) = store.standing_grants()?;
+    let mut revoked = 0;
+    for grant in grants
+        .iter()
+        .filter(|g| g.principal_id == principal && g.active(now))
+    {
+        if store.grant_revoke(&grant.grant_id, now)? {
+            revoked += 1;
+        }
+    }
+    Ok(revoked)
+}
+
 async fn ui_dashboards(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
     Ok(Json(crate::ui_modules::report(&runtime.ui_modules, false)))
 }
@@ -1032,7 +1228,17 @@ async fn ui_dashboards_command(
         (Some(active), None) => {
             crate::ui_modules::set_active(&runtime.ui_modules, active.as_deref())?
         }
-        (None, Some(id)) => crate::ui_modules::remove(&runtime.ui_modules, &id)?,
+        (None, Some(id)) => {
+            // Its pages lose their grants with it.
+            let module = crate::ui_modules::installed(&runtime.ui_modules)
+                .into_iter()
+                .find(|m| m.id == id);
+            crate::ui_modules::remove(&runtime.ui_modules, &id)?;
+            if let Some(module) = module {
+                let now = eefn::protocol::now_ms();
+                revoke_module_grants(&runtime.engine.store, &module, now)?;
+            }
+        }
         _ => {
             return Err(anyhow::anyhow!("send exactly one of active or remove").into());
         }
@@ -1056,6 +1262,20 @@ async fn graphs_command(
     Json(request): Json<crate::job_graph::GraphsRequest>,
 ) -> ApiResult<Value> {
     Ok(Json(runtime.graphs_command(request).await?))
+}
+async fn invites_status(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let request = crate::invites::InvitesRequest {
+        schema_version: 1,
+        expected_runtime_id: runtime.instance_id.clone(),
+        command: crate::invites::InvitesCommand::Show {},
+    };
+    Ok(Json(runtime.invite_command(request).await?))
+}
+async fn invites_command(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<crate::invites::InvitesRequest>,
+) -> ApiResult<Value> {
+    Ok(Json(runtime.invite_command(request).await?))
 }
 async fn principals_status(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
     Ok(Json(runtime.principals_command(
@@ -1093,7 +1313,7 @@ async fn credential_command(
     State(runtime): State<Arc<Runtime>>,
     Json(request): Json<crate::credentials::CredentialRequest>,
 ) -> ApiResult<Value> {
-    Ok(Json(runtime.credential_command(request)?))
+    Ok(Json(runtime.credential_command(request).await?))
 }
 async fn enrollment_prepare(
     State(runtime): State<Arc<Runtime>>,
@@ -1588,7 +1808,8 @@ async fn device_manage(
             Duration::from_secs(30),
         )
         .await?;
-    if response["success"].as_bool() == Some(false) {
+    // A request waiting for the person at that PC is an answer, not a failure.
+    if response["success"].as_bool() == Some(false) && response["prompt_required"] != true {
         return Err(anyhow::anyhow!(
             "{}",
             response["error"]
@@ -1598,13 +1819,6 @@ async fn device_manage(
         .into());
     }
     Ok(Json(response.get("data").cloned().unwrap_or(response)))
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChatQuery {
-    limit: Option<usize>,
-    node: Option<String>,
 }
 
 /// Backup coordinator: this coordinator's epoch and the highest eef nodes
@@ -1698,27 +1912,176 @@ async fn standby_copy_store(
         "coordinator_id":snapshot.coordinator_id,"taken_at_ms":snapshot.taken_at_ms})))
 }
 
-/// Node chat: the coordinator's journal, newest last (docs/CHAT.md).
-async fn node_chat_list(
-    State(runtime): State<Arc<Runtime>>,
-    Query(query): Query<ChatQuery>,
-) -> Json<Value> {
-    let limit = query.limit.unwrap_or(100).min(crate::chat::MAX_JOURNAL);
-    Json(
-        json!({"schema_version":1,"coordinator":runtime.coordinator_id,
-        "messages":runtime.chat.list(query.node.as_deref(), limit)}),
-    )
+/// The network's default notice sound (crate::network_sound), without its bytes.
+/// Node groups and presets (crate::node_groups).
+async fn node_groups_list(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let groups = runtime.node_groups.load()?;
+    let plans = groups
+        .named_nodes()
+        .iter()
+        .map(|node| crate::node_groups::plan(&groups, node))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let world = runtime.world.summary().await;
+    let mut formed =
+        crate::node_groups::capability_groups(world["devices"].as_array().into_iter().flatten());
+    let tiers = runtime.node_ratings.tiers();
+    formed.extend(crate::node_ratings::tier_groups(&tiers));
+    Ok(Json(
+        json!({"schema_version":1,"groups":groups,"capability_groups":formed,"nodes":plans,
+        "note":"Presets hold notice settings and busy limits only; they never grant permissions. Applying follows each PC's remote settings mode."}),
+    ))
 }
 
-/// Post to node chat as the person at the coordinator's PC.
-async fn node_chat_send(
+async fn node_groups_change(
     State(runtime): State<Arc<Runtime>>,
-    Json(post): Json<eefn::chat::Post>,
+    Json(change): Json<crate::node_groups::Change>,
 ) -> ApiResult<Value> {
-    let message = runtime
-        .chat_post(&runtime.coordinator_id.clone(), post)
-        .await?;
-    Ok(Json(json!({"schema_version":1,"message":message})))
+    let groups = runtime.node_groups.change(&change)?;
+    Ok(Json(json!({"schema_version":1,"groups":groups})))
+}
+
+/// The owner's display names for eef nodes (crate::node_names).
+async fn node_names_list(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    Ok(Json(
+        json!({"schema_version":1,"names":runtime.node_names.load()?.names,
+        "note":"Shown wherever the coordinator lists eef nodes; each eef node keeps its own name (node_name)."}),
+    ))
+}
+
+async fn node_names_change(
+    State(runtime): State<Arc<Runtime>>,
+    Json(rename): Json<crate::node_names::Rename>,
+) -> ApiResult<Value> {
+    let (name, names) = runtime.node_names.rename(&rename)?;
+    let event = json!({"node_id": rename.node_id, "name": name});
+    runtime.bus.publish("node.renamed", event).await;
+    Ok(Json(
+        json!({"schema_version":1,"node_id":rename.node_id,"name":name,"names":names.names}),
+    ))
+}
+
+/// Hardware ratings and tiers (crate::node_ratings, docs/RESOURCE-GROUPS.md).
+async fn node_ratings_list(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let saved = runtime.node_ratings.load()?;
+    let world = runtime.world.summary().await;
+    let trust = runtime.registry.node_trust();
+    let nodes: Vec<Value> = world["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|node| {
+            let id = node["node_id"].as_str()?;
+            let free = node["telemetry"]["disk_free_gb"].as_u64();
+            let link = trust.link(id);
+            let mut view = runtime.node_ratings.view(&saved, id, link.as_ref(), free);
+            view["name"] = node["name"].clone();
+            Some(view)
+        })
+        .collect();
+    Ok(Json(
+        json!({"schema_version":1,"policy":saved.policy,"nodes":nodes}),
+    ))
+}
+
+async fn node_ratings_change(
+    State(runtime): State<Arc<Runtime>>,
+    Json(change): Json<crate::node_ratings::Change>,
+) -> ApiResult<Value> {
+    // This loopback API is the local owner's; clients come through
+    // Runtime::client_rating with a grant.
+    let owner = crate::node_ratings::Caller::Owner;
+    let saved = runtime
+        .node_ratings
+        .change(&change, &owner, eefn::protocol::now_ms())?;
+    runtime.sync_tiers();
+    let event = json!({"change": change, "by": "owner"});
+    runtime.bus.publish("node.rating_changed", event).await;
+    Ok(Json(json!({"schema_version":1,"policy":saved.policy,
+        "overrides":saved.overrides,"tiers":runtime.node_ratings.tiers()})))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplyGroups {
+    #[serde(default)]
+    node: Option<String>,
+}
+
+async fn node_groups_apply(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<ApplyGroups>,
+) -> ApiResult<Value> {
+    Ok(Json(
+        runtime.apply_node_groups(request.node.as_deref()).await?,
+    ))
+}
+
+async fn network_sound_status(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let sound = runtime.network_sound.load()?;
+    Ok(Json(json!({"schema_version":1,
+        "sound":crate::network_sound::view(sound.as_ref()),
+        "note":"eef nodes use it where the person at that PC chose no sound of their own."})))
+}
+
+/// Set the network sound and share it with every connected eef node.
+async fn network_sound_set(
+    State(runtime): State<Arc<Runtime>>,
+    Json(sound): Json<eefn::network_sound::Sound>,
+) -> ApiResult<Value> {
+    sound.bytes()?;
+    Ok(Json(runtime.set_network_sound(Some(sound)).await?))
+}
+
+/// Remove the network sound; eef nodes go back to their own setting.
+async fn network_sound_clear(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    Ok(Json(runtime.set_network_sound(None).await?))
+}
+
+/// Node chat as the person at this PC: passed to this PC's own eef node,
+/// which holds the keys. The coordinator itself can read nothing.
+async fn chat_command(
+    connection: axum::extract::ConnectInfo<std::net::SocketAddr>,
+    port: Option<Extension<eefn::local_peer::OwnPort>>,
+    Json(command): Json<eefn::chat::Command>,
+) -> std::result::Result<Response, ApiError> {
+    let Some(Extension(port)) = port else {
+        return Err(anyhow::anyhow!("chat could not check which program is asking").into());
+    };
+    eefn::chat::check_caller(connection.0, port.0)?;
+    let Some(address) = eefn::local_commands::advertised_node() else {
+        return Ok(Json(json!({"schema_version":2,"available":false,
+            "reason":"no eef node runs on this PC; chat is between eef nodes"}))
+        .into_response());
+    };
+    let value = eefn::chat::ask(address, &command).await?;
+    let status = if value["code"].is_null() {
+        StatusCode::OK
+    } else {
+        StatusCode::CONFLICT
+    };
+    Ok((status, Json(value)).into_response())
+}
+
+/// A file to send in chat, passed to this PC's own eef node as it arrives.
+async fn chat_file(
+    connection: axum::extract::ConnectInfo<std::net::SocketAddr>,
+    port: Option<Extension<eefn::local_peer::OwnPort>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> std::result::Result<Response, ApiError> {
+    let port = port.context("chat could not check which program is asking")?;
+    eefn::chat::check_caller(connection.0, port.0.0)?;
+    let bytes = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse().ok())
+        .context("the size of the file is missing")?;
+    let address = eefn::local_commands::advertised_node()
+        .context("no eef node runs on this PC; chat is between eef nodes")?;
+    eefn::chat::check_own(address)?;
+    let body = reqwest::Body::wrap_stream(body.into_data_stream());
+    let url = format!("http://{address}{}", eefn::chat::FILE_PATH);
+    let (status, value) = eefn::chat::send_upload(url, bytes, body).await?;
+    Ok((status, Json(value)).into_response())
 }
 
 async fn update_status(State(runtime): State<Arc<Runtime>>) -> Json<Value> {
@@ -1957,4 +2320,66 @@ mod workload_full_native_acceptance {
     use eefn::workload_leases::definition::{EnergyParameters, Template};
     include!("workload_full_native_tests.rs");
     include!("workload_vision_full_native_tests.rs");
+}
+
+#[cfg(test)]
+mod module_page_tests {
+    use super::*;
+
+    #[test]
+    fn removing_a_module_revokes_its_grants() {
+        use crate::standing_grants::{Class, StandingGrant};
+        let store = crate::jobs::JobStore::in_memory().unwrap();
+        let module: eefn::modules::Manifest = serde_json::from_value(json!({
+            "schema_version":1,"id":"someone.camera","version":"1.0.0",
+            "kind":"ui.dashboard","min_engine":"0.5.0",
+            "api_routes":[{"method":"GET","path":"/api/status"}]}))
+        .unwrap();
+        let grant = |id: &str, principal: String| StandingGrant {
+            grant_id: id.into(),
+            principal_id: principal,
+            class: Class::ModuleApi,
+            node_id: None,
+            created_ms: 1,
+            expires_ms: 1_000,
+            max_runs: None,
+            runs: 0,
+            revoked_ms: None,
+        };
+        let mine = crate::module_tokens::principal_id(&module);
+        let other = uuid::Uuid::new_v4().to_string();
+        let first = uuid::Uuid::new_v4().to_string();
+        let second = uuid::Uuid::new_v4().to_string();
+        store.standing_grant_add(&grant(&first, mine)).unwrap();
+        store.standing_grant_add(&grant(&second, other)).unwrap();
+        assert_eq!(revoke_module_grants(&store, &module, 5).unwrap(), 1);
+        let (_, grants) = store.standing_grants().unwrap();
+        let active = |id: &str| grants.iter().any(|g| g.grant_id == id && g.active(5));
+        assert!(!active(&first) && active(&second));
+    }
+
+    #[test]
+    fn only_pages_of_this_coordinator_refer_module_file_loads() {
+        let headers = |referer: Option<&str>| {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert("host", "127.0.0.1:51334".parse().unwrap());
+            if let Some(referer) = referer {
+                headers.insert("referer", referer.parse().unwrap());
+            }
+            headers
+        };
+        assert!(referred_here(&headers(Some("http://127.0.0.1:51334/"))));
+        assert!(referred_here(&headers(Some(
+            "http://127.0.0.1:51334/app/someone.camera/camera.html"
+        ))));
+        assert!(!referred_here(&headers(None)));
+        assert!(!referred_here(&headers(Some("http://evil.example/"))));
+        assert!(!referred_here(&headers(Some(
+            "http://127.0.0.1:51334.evil/"
+        ))));
+        assert!(!referred_here(&headers(Some("http://127.0.0.1:513345/"))));
+        assert!(!referred_here(&headers(Some(
+            "http://127.0.0.1:51334/api/x"
+        ))));
+    }
 }

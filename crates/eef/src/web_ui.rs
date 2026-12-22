@@ -64,20 +64,42 @@ async fn serve_module(runtime: &Runtime, id: &str, path: &str) -> Response {
     let Some(file) = crate::ui_modules::resolve(&runtime.ui_modules, id, path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    use crate::ui_modules::{
+        CONTENT_SECURITY_POLICY, PAGE_MODULE_PERMISSIONS, PAGE_MODULE_POLICY, sandboxed,
+    };
+    // The chosen dashboard's files are for this origin only. Other modules
+    // run sandboxed; their own frames load these files cross-origin, which
+    // the local guard checks (crate::api::module_file_loads).
+    let (policy, permissions, resources) = if sandboxed(&runtime.ui_modules, id) {
+        (PAGE_MODULE_POLICY, PAGE_MODULE_PERMISSIONS, "cross-origin")
+    } else {
+        (CONTENT_SECURITY_POLICY, "", "same-origin")
+    };
     match tokio::fs::read(&file).await {
-        Ok(bytes) => (
-            [
-                (header::CONTENT_TYPE, crate::ui_modules::content_type(&file)),
-                (
-                    header::CONTENT_SECURITY_POLICY,
-                    crate::ui_modules::CONTENT_SECURITY_POLICY,
-                ),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            bytes,
-        )
-            .into_response(),
+        Ok(bytes) => {
+            let mut response = (
+                [
+                    (header::CONTENT_TYPE, crate::ui_modules::content_type(&file)),
+                    (header::CONTENT_SECURITY_POLICY, policy),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                bytes,
+            )
+                .into_response();
+            let headers = response.headers_mut();
+            headers.insert(
+                "cross-origin-resource-policy",
+                header::HeaderValue::from_static(resources),
+            );
+            if !permissions.is_empty() {
+                headers.insert(
+                    "permissions-policy",
+                    header::HeaderValue::from_static(permissions),
+                );
+            }
+            response
+        }
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }

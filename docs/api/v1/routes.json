@@ -326,6 +326,22 @@
       "contract": "published"
     },
     {
+      "operation": "invites_status",
+      "method": "GET",
+      "path": "/api/commands/invites",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "invites_command",
+      "method": "POST",
+      "path": "/api/commands/invites",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "principals_status",
       "method": "GET",
       "path": "/api/commands/principals",
@@ -406,21 +422,17 @@
       "contract": "shape_only"
     },
     {
-      "operation": "node_chat_list",
-      "method": "GET",
-      "path": "/api/node-chat",
-      "query": {
-        "limit": {},
-        "node": {}
-      },
-      "request": null,
+      "operation": "chat_command",
+      "method": "POST",
+      "path": "/api/commands/chat",
+      "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
     },
     {
-      "operation": "node_chat_send",
+      "operation": "chat_file",
       "method": "POST",
-      "path": "/api/node-chat",
+      "path": "/api/commands/chat/file",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -909,6 +921,102 @@
       "response": "schemas/object.json",
       "contract": "shape_only",
       "probe": true
+    },
+    {
+      "operation": "network_sound_status",
+      "method": "GET",
+      "path": "/api/commands/network-sound",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "network_sound_set",
+      "method": "PUT",
+      "path": "/api/commands/network-sound",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "network_sound_clear",
+      "method": "DELETE",
+      "path": "/api/commands/network-sound",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_groups_list",
+      "method": "GET",
+      "path": "/api/commands/node-groups",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_groups_change",
+      "method": "POST",
+      "path": "/api/commands/node-groups",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_groups_apply",
+      "method": "POST",
+      "path": "/api/commands/node-groups/apply",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_names_list",
+      "method": "GET",
+      "path": "/api/commands/node-names",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_names_change",
+      "method": "POST",
+      "path": "/api/commands/node-names",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_ratings_list",
+      "method": "GET",
+      "path": "/api/commands/node-ratings",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_ratings_change",
+      "method": "POST",
+      "path": "/api/commands/node-ratings",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "module_status",
+      "method": "GET",
+      "path": "/api/commands/module-status",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "ui_module_token",
+      "method": "POST",
+      "path": "/api/commands/ui/module-token",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
     }
   ]
 }

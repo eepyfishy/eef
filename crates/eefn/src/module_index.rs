@@ -38,8 +38,8 @@ pub struct Entry {
     pub archive: String,
     pub sha256: String,
     pub size_bytes: u64,
-    /// Where the archive is published, for the person to fetch it; eefn
-    /// never downloads it.
+    /// Where the archive is published (https): `eefn modules get` downloads
+    /// it when the person at that PC asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
 }
@@ -290,7 +290,8 @@ pub fn available(config: &Path) -> Result<serde_json::Value> {
                 for entry in &loaded.body.modules {
                     modules.push(serde_json::json!({"entry":entry,"index":loaded.body.name,
                         "trust":loaded.trust,
-                        "install":format!("eefn modules install {} --sha256 {}", entry.archive, entry.sha256)}));
+                        "install":format!("eefn modules install {} --sha256 {}", entry.archive, entry.sha256),
+                        "get":entry.url.as_ref().map(|_| format!("eefn modules get {} --version {}", entry.id, entry.version))}));
                 }
             }
             Err(error) => {
@@ -301,8 +302,125 @@ pub fn available(config: &Path) -> Result<serde_json::Value> {
     Ok(
         serde_json::json!({"schema_version":1,"report_type":"module_index",
         "official_keys":keys.keys.len(),"indexes":indexes,"modules":modules,
-        "note":"Nothing is downloaded. Fetch an archive yourself, then install it with the command shown; its hash is checked."}),
+        "note":"Nothing downloads on its own. eefn modules get <id> downloads an entry with an https address and checks its size and hash; or fetch the archive yourself and install it with the command shown."}),
     )
+}
+
+fn version_key(version: &str) -> Vec<u64> {
+    version
+        .split('.')
+        .map(|part| part.parse().unwrap_or(0))
+        .collect()
+}
+
+/// The entry for a module across the added indexes: the given version, or
+/// the newest one offered.
+pub fn find(config: &Path, id: &str, version: Option<&str>) -> Result<(Entry, Trust)> {
+    let keys = shipped_keys();
+    let mut best: Option<(Entry, Trust)> = None;
+    for file in load_sources(config)?.files {
+        let Ok(loaded) = load(&file, &keys) else {
+            continue;
+        };
+        for entry in loaded.body.modules {
+            if entry.id != id || version.is_some_and(|v| v != entry.version) {
+                continue;
+            }
+            if best
+                .as_ref()
+                .is_none_or(|(b, _)| version_key(&entry.version) > version_key(&b.version))
+            {
+                best = Some((entry, loaded.trust.clone()));
+            }
+        }
+    }
+    best.with_context(|| match version {
+        Some(version) => format!("no added module index offers {id} {version}"),
+        None => format!("no added module index offers {id}"),
+    })
+}
+
+/// Download an index entry's archive (https only, at most its listed size,
+/// checked against its SHA-256) into `module-downloads/` beside the config.
+/// Asked for by the person at this PC; nothing downloads on its own.
+pub async fn download(config: &Path, entry: &Entry) -> Result<PathBuf> {
+    let url = entry
+        .url
+        .as_deref()
+        .with_context(|| format!("{} {} lists no download address", entry.id, entry.version))?;
+    let artifact = crate::model_manifest::GgufArtifact::from_catalog(
+        &serde_json::json!({"url":url,"sha256":entry.sha256,"bytes":entry.size_bytes}),
+    )
+    .context("the module's download address must be https without credentials")?;
+    let directory = config.with_file_name("module-downloads");
+    std::fs::create_dir_all(&directory)?;
+    let destination = directory.join(&entry.archive);
+    let partial = directory.join(format!("{}.partial", entry.archive));
+    let mut file = tokio::fs::File::create(&partial).await?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() > 8
+                || attempt.url().scheme() != "https"
+                || !attempt.url().username().is_empty()
+                || attempt.url().password().is_some()
+            {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
+        .build()?;
+    let received = crate::artifact_transfer::receive(
+        &client,
+        &artifact,
+        &mut file,
+        |remaining| {
+            if fs2::available_space(&directory)? < remaining.saturating_add(64 << 20) {
+                bail!("not enough free space for this module")
+            }
+            Ok(())
+        },
+        |_, _, _| Ok(()),
+    )
+    .await;
+    drop(file);
+    match received {
+        Ok(digest) if digest == entry.sha256 => {
+            std::fs::rename(&partial, &destination)?;
+            Ok(destination)
+        }
+        Ok(_) => {
+            let _ = std::fs::remove_file(&partial);
+            bail!("the downloaded module does not match its SHA-256")
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&partial);
+            Err(error)
+        }
+    }
+}
+
+/// `eefn modules get`: find, download, check and install a module an added
+/// index offers. Only for the person at this PC (the command line or the
+/// local app); never from another PC.
+pub async fn get(config: &Path, id: &str, version: Option<&str>) -> Result<serde_json::Value> {
+    let (entry, trust) = find(config, id, version)?;
+    let archive = download(config, &entry).await?;
+    let install = crate::modules::Action::Install {
+        archive: archive.clone(),
+        sha256: Some(entry.sha256.clone()),
+    };
+    let config_path = config.to_owned();
+    let mut report = tokio::task::spawn_blocking(move || {
+        crate::modules::execute(&config_path, &install, crate::modules::Origin::Local)
+    })
+    .await?;
+    let _ = std::fs::remove_file(&archive);
+    if let Ok(report) = &mut report {
+        report["downloaded"] = serde_json::json!({"id":entry.id,"version":entry.version,
+            "bytes":entry.size_bytes,"index_trust":trust});
+    }
+    report
 }
 
 #[cfg(test)]
@@ -317,6 +435,34 @@ mod tests {
             "min_engine":"0.5.0","archive":"someone.weather-1.2.0.zip",
             "sha256":"a".repeat(64),"size_bytes":1000,
             "url":"https://example.com/someone.weather-1.2.0.zip"}]})
+    }
+
+    #[test]
+    fn get_finds_the_newest_offered_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let mut newer = body();
+        newer["modules"][0]["version"] = json!("1.10.0");
+        newer["name"] = json!("newer index");
+        for (name, value) in [("a.json", body()), ("b.json", newer)] {
+            let file = dir.path().join(name);
+            std::fs::write(&file, serde_json::to_vec(&json!({"body":value})).unwrap()).unwrap();
+            add_source(&config, &file).unwrap();
+        }
+        let (entry, trust) = find(&config, "someone.weather", None).unwrap();
+        assert_eq!(entry.version, "1.10.0");
+        assert_eq!(trust, Trust::Local);
+        let (entry, _) = find(&config, "someone.weather", Some("1.2.0")).unwrap();
+        assert_eq!(entry.version, "1.2.0");
+        assert!(find(&config, "someone.weather", Some("9.0.0")).is_err());
+        assert!(find(&config, "someone.else", None).is_err());
+        let report = available(&config).unwrap();
+        assert!(
+            report["modules"][0]["get"]
+                .as_str()
+                .unwrap()
+                .starts_with("eefn modules get someone.weather")
+        );
     }
 
     #[test]

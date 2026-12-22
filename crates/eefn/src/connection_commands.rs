@@ -60,6 +60,17 @@ pub enum ConnectionAction {
     },
     /// Read a PRIVATE invitation from piped stdin, never an argument or public file.
     PairStdin {},
+    /// Join a network with a one-use invite from its owner.
+    Join {
+        /// The invite. Leave it out to paste it, or to pipe it in.
+        #[arg(conflicts_with = "code_file")]
+        code: Option<String>,
+        #[arg(long)]
+        code_file: Option<std::path::PathBuf>,
+        /// Leave the network this eef node belongs to now.
+        #[arg(long)]
+        replace: bool,
+    },
 }
 impl ConnectionAction {
     pub fn command(&self) -> Option<ConnectionCommand> {
@@ -75,7 +86,7 @@ impl ConnectionAction {
             Self::Pair { code_file } => ConnectionCommand::Pair {
                 code_file: code_file.clone(),
             },
-            Self::PairStdin {} => return None,
+            Self::PairStdin {} | Self::Join { .. } => return None,
         })
     }
 }

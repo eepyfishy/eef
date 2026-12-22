@@ -184,6 +184,9 @@ pub struct NodeClient {
     engine: Arc<NodeEngine>,
     http: reqwest::Client,
     status: Arc<std::sync::Mutex<Value>>,
+    /// Where enabled modules' helpers offer extra endpoints
+    /// (crate::module_services), tried after the configured ones.
+    module_endpoints: Option<std::path::PathBuf>,
     submissions: Arc<crate::submission::SubmissionMailbox>,
 }
 
@@ -250,7 +253,32 @@ impl NodeClient {
             http: reqwest::Client::new(),
             status: Arc::new(std::sync::Mutex::new(json!({}))),
             submissions: Arc::new(crate::submission::SubmissionMailbox::default()),
+            module_endpoints: None,
         })
+    }
+
+    /// Also try endpoints that enabled modules' helpers offer, after the
+    /// configured ones.
+    pub fn with_module_endpoints(mut self, config: &std::path::Path) -> Self {
+        self.module_endpoints = Some(config.to_owned());
+        self
+    }
+
+    fn endpoints(&self) -> Vec<CoordinatorEndpoint> {
+        let mut endpoints = self.config.endpoints.clone();
+        if let Some(config) = &self.module_endpoints {
+            for (module, address) in crate::module_services::module_endpoints(config) {
+                let address = address.to_string();
+                if endpoints.iter().all(|e| e.address != address) {
+                    info!(%module, %address, "trying a module's coordinator endpoint");
+                    endpoints.push(CoordinatorEndpoint::new(
+                        address,
+                        crate::module_services::ENDPOINT_PRIORITY,
+                    ));
+                }
+            }
+        }
+        endpoints
     }
 
     pub fn with_status(mut self, status: Arc<std::sync::Mutex<Value>>) -> Self {
@@ -408,7 +436,7 @@ impl NodeClient {
 
     pub async fn connect_once(&self) -> Result<()> {
         let mut last = None;
-        for endpoint in &self.config.endpoints {
+        for endpoint in &self.endpoints() {
             self.connection_status("checking", &endpoint.address, None, 0.0);
             // Keep the session's large protocol state out of caller/main-thread
             // future frames as optional control handlers grow.
@@ -510,6 +538,8 @@ impl NodeClient {
         let (host, port) = parse_endpoint(&endpoint.address)?;
         let stream = timeout(Duration::from_secs(5), async {
             let mut stream = TcpStream::connect((host.as_str(), port)).await?;
+            // Small answers must not wait for the network's acknowledgement.
+            let _ = stream.set_nodelay(true);
             let local_ip = stream.local_addr()?.ip();
             let stream: crate::tls::NodeStream = if let Some(config) = &self.tls_config {
                 crate::authentication::write_selector(&mut stream, &self.config.node_id).await?;
@@ -739,6 +769,10 @@ impl NodeClient {
             self.config.local_activity.clone(),
         )));
         let gpu_sensors = Arc::new(std::sync::Mutex::new(crate::gpu_sensors::Sampler::default()));
+        // Graphics adapters do not change while eefn runs: read them once.
+        let adapters = tokio::task::spawn_blocking(crate::adapters::current)
+            .await
+            .unwrap_or_default();
         // Backends are checked beside the heartbeat, never in its way: a slow
         // Ollama or llama-server only delays its own report.
         let backends = Arc::new(std::sync::Mutex::new(None));
@@ -755,7 +789,7 @@ impl NodeClient {
             loop {
                 let report = detector.sample(&http, true).await;
                 *latest_backends.lock().expect("backend report") = Some(report);
-                tokio::time::sleep(crate::backends::RECHECK).await;
+                crate::backends::until_next_check().await;
             }
         }));
         let mut heartbeat = AbortTask(tokio::spawn(async move {
@@ -797,6 +831,9 @@ impl NodeClient {
                 .await
                 {
                     message["gpus"] = json!(gpus);
+                }
+                if !adapters.is_empty() {
+                    message["adapters"] = json!(adapters);
                 }
                 if let Some(report) = backends.lock().expect("backend report").clone() {
                     message["backends"] = json!(report);
@@ -1010,14 +1047,14 @@ impl NodeClient {
                 }
                 continue;
             }
-            if message["type"] == "chat" {
-                // Only kept and shown while the owner has eef.chat enabled.
-                if let Ok(chat) =
-                    serde_json::from_value::<crate::chat::Message>(message["message"].clone())
-                    && let Err(error) = self.engine.chat_received(&chat, message["backlog"] == true)
-                {
-                    warn!(%error, "chat message not kept");
+            if message["type"] == crate::chat::WANT {
+                if let Ok(want) = serde_json::from_value(message["want"].clone()) {
+                    self.engine.chat_want(want);
                 }
+                continue;
+            }
+            if message["type"] == crate::chat::WAKE {
+                self.engine.chat_wake();
                 continue;
             }
             if message["type"] == "submission_result" {

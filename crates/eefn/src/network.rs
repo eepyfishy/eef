@@ -182,16 +182,8 @@ impl NetworkChanges {
 pub enum NetworkCommand {
     Show,
     Diagnose,
-    Set {
-        changes: NetworkChanges,
-    },
-    Peers {
-        query: PeerQuery,
-    },
-    /// Node chat through the coordinator (crate::chat); needs eef.chat.
-    Chat {
-        post: crate::chat::Post,
-    },
+    Set { changes: NetworkChanges },
+    Peers { query: PeerQuery },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -227,6 +219,37 @@ pub fn validate_node_id(id: &str) -> Result<()> {
 /// Remote identities cannot alias the coordinator's internal executor or a
 /// query wildcard. Never normalize signed IDs before policy lookup/signature
 /// verification: those must use exactly the same bytes.
+/// This PC's addresses another PC may reach `port` on, as host:port.
+/// `host` is what the port is bound to.
+pub fn own_addresses(host: &str, port: u16, limit: usize) -> Vec<String> {
+    use std::net::{IpAddr, SocketAddr};
+    if let Ok(ip) = host.parse::<IpAddr>()
+        && !ip.is_unspecified()
+    {
+        return vec![SocketAddr::new(ip, port).to_string()];
+    }
+    let mut found = sysinfo::Networks::new_with_refreshed_list()
+        .iter()
+        .flat_map(|(_, network)| network.ip_networks().iter().map(|entry| entry.addr))
+        .filter_map(|ip| match ip {
+            IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() => {
+                Some(ip)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    found.sort();
+    found.dedup();
+    found.truncate(limit.saturating_sub(1));
+    let mut addresses = found
+        .into_iter()
+        .map(|ip| SocketAddr::new(ip.into(), port).to_string())
+        .collect::<Vec<_>>();
+    addresses.push(format!("{}:{port}", crate::setup::hostname()));
+    addresses.retain(|address| validate_address(address, true).is_ok());
+    addresses
+}
+
 pub fn validate_remote_node_id(id: &str) -> Result<()> {
     validate_node_id(id)?;
     if matches!(id, "local" | "*") {

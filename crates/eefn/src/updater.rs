@@ -857,6 +857,22 @@ async fn fetch(url: &str, timeout: Duration, limit: usize) -> Result<Vec<u8>> {
     fetch_with_policy(url, timeout, limit, false).await
 }
 
+/// Updates are programs: never read them over a connection others can change.
+/// Plain HTTP is only for a server on this PC.
+fn validate_feed(url: &reqwest::Url) -> Result<()> {
+    let this_pc = url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    if url.scheme() != "https" && !(url.scheme() == "http" && this_pc) {
+        bail!("updates need an https address")
+    }
+    Ok(())
+}
+
 pub(crate) async fn fetch_with_policy(
     url: &str,
     timeout: Duration,
@@ -896,7 +912,16 @@ pub(crate) async fn fetch_with_policy(
             }))
             .build()?
     } else {
-        reqwest::Client::new()
+        validate_feed(&reqwest::Url::parse(url)?)?;
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 || validate_feed(attempt.url()).is_err() {
+                    attempt.error("unsafe update redirect")
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .build()?
     };
     let mut response = client
         .get(url)
@@ -1390,6 +1415,25 @@ mod tests {
             );
         }
         server.abort();
+    }
+
+    #[test]
+    fn updates_are_not_read_over_plain_http_from_elsewhere() {
+        let check = |url: &str| validate_feed(&reqwest::Url::parse(url).unwrap());
+        for good in [
+            "https://example.com/a",
+            "http://127.0.0.1:1/a",
+            "http://[::1]:1/a",
+        ] {
+            assert!(check(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "http://example.com/a",
+            "http://192.168.1.2/a",
+            "ftp://127.0.0.1/a",
+        ] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
     }
 
     #[tokio::test]

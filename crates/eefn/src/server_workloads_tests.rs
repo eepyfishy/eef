@@ -91,7 +91,7 @@ async fn fixture() -> (NodeServer, Definition, mpsc::Receiver<Value>) {
     let d = definition(&identity.fingerprint().unwrap(), &session.to_string());
     let (sender, receiver) = mpsc::channel(64);
     server.inner.connections.write().await.insert("owner".into(), Connection {
-        credential_transport: true, session_id: session,
+        credential_transport: true, close: Default::default(), session_id: session,
         info: ConnectionInfo { node_id: "owner".into(), source_ip: "127.0.0.1".into(), source_port: 1, connected_since_ms: now_ms() },
         sender, advertisement: None, last_seen: Instant::now(),
         state: Some(NodeStateSnapshot { registration: json!({"node_id":"owner", "capabilities":[CAPABILITY],

@@ -139,7 +139,7 @@ impl Runtime {
         crate::jobs::OwnerPolicyAuthority {
             runtime: self.instance_id.clone(),
             config: self.config.clone(),
-            applied: self.node_server.authentication_policy().clone(),
+            applied: self.node_server.authentication_policy(),
             changes: self.engine.stop_changes.clone(),
         }
     }
