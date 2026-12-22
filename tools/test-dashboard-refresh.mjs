@@ -67,6 +67,9 @@ const api = {
   '/api/commands/ui': () => ({active: 'eef.dashboard', dashboards: [{id: 'eef.dashboard', version: '0.5.0'}, {id: 'someone.dark', version: '1.0.0', description: 'A dark one'}, {id: 'lights', version: '1.0.0'}], pages: [{module_id: 'lights', id: 'main', title: 'Lights', path: 'index.html'}], blocks: [{module_id: 'lights', id: 'now', title: 'Lights now', path: 'now.html'}]}),
   '/api/events': after => ({events: after ? [] : [{topic: 'node.local_activity', timestamp_ms: T0 - 200e3, data: {node_id: 'node-a', busy: true, reasons: ['gpu_in_use']}}], latest_seq: 1, next_after: 1}),
   '/api/commands/node-groups': () => ({schema_version: 1, groups, nodes: []}),
+  '/api/commands/modules/catalogue': () => ({schema_version: 1, report_type: 'module_catalogue', success: true, modules: [
+    {id: 'eef.chat', description: 'Text chat', requires: [], capabilities: ['chat.message'], permissions: []},
+    {id: 'eef.connect', description: 'Connects PCs', requires: [], capabilities: [], permissions: []}]}),
   '/api/commands/node-ratings': () => ({schema_version: 1, nodes: [{node_id: 'node-b', tier: 'high', score: 74, auto_score: 74, source: 'eef', reasons: {gpu: ['vram_mb:6144'], memory: ['ram_mb:32768'], compute: []}, missing: []},
     {node_id: 'node-a', tier: 'low', score: 21, auto_score: 21, source: 'eef', reasons: {gpu: ['no_gpu_reported'], memory: ['ram_mb:8192'], compute: []}, missing: ['gpu']}]}),
 };
@@ -403,7 +406,12 @@ try {
   // Every page builds, in every official layout and theme.
   const menuPages = await run(`[...document.querySelectorAll('#nav a')].map(a => a.dataset.page)`);
   assert.deepEqual(menuPages.slice(0, 9), ['home', 'pcs', 'network', 'jobs', 'models', 'modules', 'chat', 'notices', 'settings']);
-  for (const page of [...menuPages.slice(0, 9), 'x/lights/main', 'pcs/node/node-a', 'pcs/add/pc', 'jobs/job/movie-night', 'modules/module/eef.media']) {
+  // The Modules page lists what eef says it ships, and does not claim to
+  // know about a module that no PC reports.
+  await run(`location.hash = '#modules'`);
+  await until(() => run(`document.querySelectorAll('#view .grid tbody tr').length === 2`), 'the modules eef ships');
+  assert.deepEqual(await run(`[...document.querySelectorAll('#view .grid tbody tr')].map(r => r.querySelector('td').textContent)`), ['not on', 'not reported']);
+  for (const page of [...menuPages.slice(0, 9), 'x/lights/main', 'pcs/node/node-a', 'pcs/add/pc', 'jobs/job/movie-night', 'modules/module/eef.connect']) {
     await run(`location.hash = '#${page}'`);
     await until(() => run(`document.querySelector('#view .page, #view iframe') !== null && !document.querySelector('#view').textContent.includes('reading…')`), `the ${page} page`);
     if (page.split('/')[0] !== 'x' && page.includes('/')) assert(await run(`!document.querySelector('#panel').hidden && document.querySelector('#panel').textContent.length > 20`), `the ${page} panel`);

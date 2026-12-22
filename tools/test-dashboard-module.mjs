@@ -37,8 +37,8 @@ for (const [, path] of js.matchAll(/get\('([^']+)'\)/g)) {
 // View functions.
 const block = js.slice(js.indexOf('// view:begin'), js.indexOf('// view:end'));
 assert(block.length > 200, 'view markers are missing');
-const {coordinatorRows, remember, linePath, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems} = new Function(
-  `${block};return {coordinatorRows, remember, linePath, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems};`)();
+const {coordinatorRows, remember, linePath, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, moduleSeen, moduleList, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems} = new Function(
+  `${block};return {coordinatorRows, remember, linePath, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, moduleSeen, moduleList, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems};`)();
 // Files, invites and the codes a PC can join with.
 assert.deepEqual(fileText({bytes: 5e6, state: 'offered'}, 'Desk'), ['5.0 MB', 'Save']);
 assert.deepEqual(fileText({bytes: 5e6, state: 'saving', received: 1e6}, 'Desk'), ['1.0 MB of 5.0 MB', 'Cancel']);
@@ -133,18 +133,26 @@ const gh = remember({}, {world: {devices: [{node_id: 'g', connected: true, telem
 assert.deepEqual(gh.g.gpu, [[5, 8]]);
 assert.deepEqual(gh.g.temp, [[5, 73]]);
 // Modules: what runs where, and a plan from a queue.
-const on = modulesOn([{node_id: 'a', capabilities: ['tts.speak']}, {node_id: 'b', capabilities: ['system.info']}]);
-assert.deepEqual(on, {'eef.python': ['a'], 'eef.media': ['a'], 'eef.llamacpp': [], 'eef.input': []});
-const plan = modulePlan([{id: 'eef.input', node: 'b', action: 'enable'}], on);
-assert.deepEqual(plan.steps.map(s => s.command), ['eefn modules enable eef.python', 'eefn modules enable eef.input']);
+const shipped = (id, requires = [], capabilities = [], permissions = []) => ({id, requires, capabilities, permissions});
+const catalogue = [shipped('eef.python'), shipped('eef.media', ['eef.python'], ['tts.speak']), shipped('eef.llamacpp'), shipped('eef.connect'),
+  shipped('eef.input', ['eef.python'], ['input.control'], ['media.input_control'])];
+assert.deepEqual(catalogue.filter(m => moduleSeen(m, {})).map(m => m.id), ['eef.media', 'eef.llamacpp', 'eef.input'], 'the others do not show in a report');
+const on = modulesOn([{node_id: 'a', capabilities: ['tts.speak']}, {node_id: 'b', capabilities: ['system.info']}], catalogue);
+assert.deepEqual(on, {'eef.python': ['a'], 'eef.media': ['a'], 'eef.llamacpp': [], 'eef.connect': [], 'eef.input': []});
+const listed = {node_id: 'c', telemetry: {modules: ['eef.connect', 'eef.llamacpp-cuda', 'someone.weather'], backends: {llamacpp: {installed: true}}}};
+assert(catalogue.every(m => moduleSeen(m, listed)), 'a PC that lists its modules leaves nothing unknown');
+assert.deepEqual(moduleList([listed], catalogue).slice(5).map(m => m.id), ['eef.llamacpp-cuda', 'someone.weather'], 'modules eef does not ship are listed too');
+const there = modulesOn([listed], moduleList([listed], catalogue));
+assert.deepEqual([there['eef.connect'], there['someone.weather'], there['eef.llamacpp'], there['eef.input']], [['c'], ['c'], [], []], 'the build in use is the one shown');
+const plan = modulePlan([{id: 'eef.input', node: 'b', action: 'enable'}], on, catalogue);
+assert.deepEqual(plan.steps.map(s => `${s.action} ${s.id}`), ['enable eef.python', 'enable eef.input']);
 assert.equal(plan.steps[0].why, 'needed by eef.input');
 assert.deepEqual(plan.permissions, ['media.input_control']);
-const off = modulePlan([{id: 'eef.python', node: 'a', action: 'disable'}], on);
+const off = modulePlan([{id: 'eef.python', node: 'a', action: 'disable'}], on, catalogue);
 assert.deepEqual(off.steps.map(s => `${s.action} ${s.id}`), ['disable eef.media', 'disable eef.python'], 'dependents go first');
-assert.deepEqual(modulePlan([{id: 'eef.media', node: 'a', action: 'enable'}], on).steps, [], 'already running');
-assert.deepEqual(modulePlan([{id: 'x.y', node: 'a', action: 'enable'}], on).notes, ['x.y is not a known module']);
-assert.equal(CATALOGUE.length, 4);
-assert.deepEqual(modulesOn([{node_id: 'g', telemetry: {backends: {llamacpp: {installed: true}}}}])['eef.llamacpp'], ['g'], 'llama.cpp shows where it is installed');
+assert.deepEqual(modulePlan([{id: 'eef.media', node: 'a', action: 'enable'}], on, catalogue).steps, [], 'already running');
+assert.deepEqual(modulePlan([{id: 'x.y', node: 'a', action: 'enable'}], on, catalogue).notes, ['x.y is not a known module']);
+assert.deepEqual(modulesOn([{node_id: 'g', telemetry: {backends: {llamacpp: {installed: true}}}}], catalogue)['eef.llamacpp'], ['g'], 'llama.cpp shows where it is installed');
 assert.equal(eventLine({topic: 'node.state_reconciled', timestamp_ms: 7, data: {}}, {}), null);
 assert.equal(eventLine({topic: 'runtime.started', data: {}}, {}), null, 'no time, no line');
 assert.deepEqual(graphChanges([{graph_id: 'a', status: 'running'}], [{graph_id: 'a', status: 'succeeded', updated_ms: 9}, {graph_id: 'b', status: 'proposed', updated_ms: 8}], 1),

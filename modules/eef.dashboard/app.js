@@ -254,40 +254,41 @@ function rememberLinks(history, trust, now) {
   }
   return history;
 }
-// The modules eef ships (the same manifests as crates/eefn/src/modules.rs).
-// There is no module index to download from yet; this is the catalogue.
-const CATALOGUE = [
-  {id: 'eef.python', name: 'Python runtime', kind: 'runtime', description: 'Bundled Python runtime for plugins', requires: [], capabilities: [], permissions: [], platforms: ['windows']},
-  {id: 'eef.media', name: 'Media', kind: 'capabilities', description: 'Camera, microphone, screen capture, audio output and speech', requires: ['eef.python'],
-    capabilities: ['audio.capture', 'audio.play', 'camera.capture', 'screen.capture', 'tts.speak'],
-    permissions: ['media.audio_output', 'media.camera', 'media.microphone', 'media.screen_capture', 'media.tts'], platforms: ['windows']},
-  {id: 'eef.llamacpp', name: 'llama.cpp', kind: 'runtime', description: 'llama.cpp server for GGUF models, the default model backend', requires: [], capabilities: [], permissions: [], platforms: ['windows'], backend: 'llamacpp'},
-  {id: 'eef.input', name: 'Input control', kind: 'capabilities', description: 'Keyboard and mouse control', requires: ['eef.python'],
-    capabilities: ['input.control', 'keyboard'], permissions: ['media.input_control'], platforms: ['windows']},
-];
-// Which PCs show a module running, from what they advertise. eef.python
-// counts where any module needing it runs.
-function modulesOn(devices, catalogue = CATALOGUE) {
+// Names for the modules eef ships; the list itself comes from eef.
+const MODULE_NAMES = {'eef.python': 'Python runtime', 'eef.media': 'Media', 'eef.chat': 'Chat', 'eef.connect': 'Connect from anywhere', 'eef.input': 'Input control',
+  'eef.llamacpp': 'llama.cpp', 'eef.llamacpp-cuda': 'llama.cpp for NVIDIA', 'eef.llamacpp-vulkan': 'llama.cpp for Vulkan', 'eef.cuda-runtime': 'CUDA libraries'};
+// The modules eef ships, then any others that a PC reports.
+function moduleList(devices, shipped) {
+  const more = new Set((devices ?? []).flatMap(d => d.telemetry?.modules ?? []));
+  for (const m of shipped) more.delete(m.id);
+  return [...shipped, ...[...more].sort().map(id => ({id, description: 'Added at a PC', requires: [], capabilities: [], permissions: []}))];
+}
+// Whether this PC's report can show that it runs a module. An older eef node
+// does not list its modules; only what they offer shows.
+const moduleSeen = (m, d) => !!d.telemetry?.modules || m.capabilities.length > 0 || m.id === 'eef.llamacpp';
+// Which PCs have a module on: listed as enabled, or seen from what the PC
+// offers. eef.python counts where any module needing it runs.
+function modulesOn(devices, catalogue) {
   const on = Object.fromEntries(catalogue.map(m => [m.id, []]));
   for (const d of devices ?? []) {
-    const caps = new Set(d.capabilities ?? []);
-    for (const m of catalogue) if (m.capabilities.some(c => caps.has(c)) || (m.backend && d.telemetry?.backends?.[m.backend]?.installed)) on[m.id].push(d.node_id);
+    const caps = new Set(d.capabilities ?? []), own = d.telemetry?.modules ?? [];
+    for (const m of catalogue) if (own.includes(m.id) || m.capabilities.some(c => caps.has(c))
+      || (m.id === 'eef.llamacpp' && d.telemetry?.backends?.llamacpp?.installed && !own.some(id => id.startsWith('eef.llamacpp-')))) on[m.id].push(d.node_id);
   }
   for (const m of catalogue) if (on[m.id].length) for (const r of m.requires) for (const n of on[m.id]) if (!on[r]?.includes(n)) on[r]?.push(n);
   return on;
 }
 // A queue of changes ({id, node, action: 'enable'|'disable'}) turned into a
-// plan: requirements added, things that depend on a disabled module
-// disabled with it, permissions the change asks for, and the eefn command
-// for each step (only the person at that PC can change its modules).
-function modulePlan(queue, on, catalogue = CATALOGUE) {
+// plan: requirements added, dependents of a disabled module disabled with
+// it, and the permissions the change asks for.
+function modulePlan(queue, on, catalogue) {
   const byId = Object.fromEntries(catalogue.map(m => [m.id, m]));
   const steps = new Map(), notes = [];
   const add = (id, node, action, why) => {
     const key = `${node}|${id}`;
     const had = steps.get(key);
     if (had && had.action !== action) { notes.push(`${id}: both enable and disable asked on one PC; left out`); steps.delete(key); return; }
-    if (!had) steps.set(key, {id, node, action, why, command: `eefn modules ${action} ${id}`});
+    if (!had) steps.set(key, {id, node, action, why});
   };
   for (const q of queue ?? []) {
     const m = byId[q.id];
@@ -1714,14 +1715,15 @@ ACT['apply-models'] = async () => {
 const moduleQueue = () => [...queue.modules.values()].map(q => ({...q, action: q.action === 'turn on' ? 'enable' : 'disable'}));
 function modulesPage() {
   const allViews = [...views().pages, ...views().blocks];
-  const on = modulesOn(devicesNow()), plan = modulePlan(moduleQueue(), on), dashboards = (state.ui?.dashboards ?? []).filter(d => d.id === state.ui.active || !allViews.some(v => v.module === d.id)), added = Object.values(Object.groupBy(allViews, v => v.module));
+  const list = moduleList(devicesNow(), state.catalogue ?? []), on = modulesOn(devicesNow(), list), plan = modulePlan(moduleQueue(), on, list), dashboards = (state.ui?.dashboards ?? []).filter(d => d.id === state.ui.active || !allViews.some(v => v.module === d.id)), added = Object.values(Object.groupBy(allViews, v => v.module));
   const along = plan.steps.filter(s => s.why);
   return h('div', {class: 'page'}, h('p', {class: 'dim'}, 'Press a square to turn a module on or off there. You see the whole plan before anything changes.'),
-    grid('modules', 'Module', CATALOGUE.map(m => ({id: m.id, head: btn(m.name, 'open', {'data-kind': 'module', 'data-id': m.id}, 'title'), note: m.description})), (m, d) => {
+    state.catalogue ? null : empty('Reading…'),
+    grid('modules', 'Module', list.map(m => ({...m, head: btn(MODULE_NAMES[m.id] ?? m.id, 'open', {'data-kind': 'module', 'data-id': m.id}, 'title'), note: m.description})), (m, d) => {
       if (!d.connected) return {text: 'offline', class: 'none'};
       const here = on[m.id].includes(d.node_id), step = along.find(s => s.id === m.id && s.node === d.node_id);
       if (step) return {text: `${step.action === 'enable' ? 'on' : 'off'} as well`, class: 'queue'};
-      return here ? {text: 'on', class: 'loaded', act: 'turn off'} : {text: 'not on', class: 'none', act: 'turn on'};
+      return here ? {text: 'on', class: 'loaded', act: 'turn off'} : {text: moduleSeen(m, d) ? 'not on' : 'not reported', class: 'none', act: 'turn on'};
     }),
     planBar('modules', `${plan.steps.length} step${plan.steps.length === 1 ? '' : 's'} ready`, [h('ol', null, plan.steps.map(s => h('li', null, `${names()[s.node]}: turn ${s.action === 'enable' ? 'on' : 'off'} ${s.id}${s.why ? `, ${s.why}` : ''}`))),
       plan.permissions.length ? h('p', null, `Asks for: ${plan.permissions.join(', ')}`) : null, plan.notes.map(n => h('p', null, n)), h('p', null, 'It starts at each PC’s next restart of eefn.')]),
@@ -1736,7 +1738,7 @@ function modulesPage() {
     h('p', {class: 'dim small'}, 'A dashboard is a module too. It works fully only while it is the one in use; the command switches to it.'));
 }
 ACT['apply-modules'] = async () => {
-  const plan = modulePlan(moduleQueue(), modulesOn(devicesNow())), notes = [];
+  const list = moduleList(devicesNow(), state.catalogue), plan = modulePlan(moduleQueue(), modulesOn(devicesNow(), list), list), notes = [];
   for (const node of new Set(plan.steps.map(s => s.node))) {
     const steps = plan.steps.filter(s => s.node === node), ids = action => steps.filter(s => s.action === action).map(s => s.id);
     try {
@@ -1749,12 +1751,12 @@ ACT['apply-modules'] = async () => {
   render();
 };
 function modulePanel(id) {
-  const m = CATALOGUE.find(x => x.id === id);
-  if (!m) return ['Module', empty('eef does not know this module.')];
-  const on = modulesOn(devicesNow())[id];
-  return [m.name, [h('p', {class: 'dim'}, m.description), line('id', id), line('on', on.map(n => names()[n]).join(', ') || 'no PC'), line('needs', m.requires.join(', ') || 'nothing'),
-    line('needed by', CATALOGUE.filter(o => o.requires.includes(id)).map(o => o.id).join(', ') || 'nothing'), line('adds', m.capabilities.map(capabilityName).join(', ') || 'nothing of its own'),
-    line('permissions', m.permissions.join(', ') || 'none'), line('runs on', m.platforms.join(', ')), h('code', {class: 'cmd'}, `eef modules plan --node <id> --enable ${id}`)]];
+  const list = state.catalogue && moduleList(devicesNow(), state.catalogue), m = list?.find(x => x.id === id);
+  if (!m) return ['Module', empty(list ? 'eef does not know this module.' : 'Reading…')];
+  const on = modulesOn(devicesNow(), list)[id];
+  return [MODULE_NAMES[id] ?? id, [h('p', {class: 'dim'}, m.description), line('id', id), line('on', on.map(n => names()[n]).join(', ') || (devicesNow().every(d => moduleSeen(m, d)) ? 'no PC' : 'not reported')), line('needs', m.requires.join(', ') || 'nothing'),
+    line('needed by', list.filter(o => o.requires.includes(id)).map(o => o.id).join(', ') || 'nothing'), line('adds', m.capabilities.map(capabilityName).join(', ') || 'nothing of its own'),
+    line('permissions', m.permissions.join(', ') || 'none'), h('code', {class: 'cmd'}, `eef modules plan --node <id> --enable ${id}`)]];
 }
 
 // ---- Chat
@@ -2409,6 +2411,7 @@ async function refresh() {
       slow || state.graphs.some(g => g.status === 'running') ? get('/api/commands/graphs') : null, slow ? get('/api/commands/ui') : null,
       slow ? readGroups() : null, slow || state.page === 'chat' ? readChat() : null,
       state.panel?.kind === 'add' ? readInvites() : null,
+      state.catalogue ? null : get('/api/commands/modules/catalogue').then(r => { state.catalogue = r.modules; }, () => {}),
     ]);
     state.status = status;
     state.trust = trust;
