@@ -880,13 +880,8 @@ impl Runtime {
             let timeline = self.engine.store.graph_timeline(&graph.graph_id)?;
             timelines.insert(graph.graph_id.clone(), timeline);
         }
-        let mut report = crate::job_graph::report(
-            &self.instance_id,
-            &graphs,
-            &placement,
-            &timelines,
-            changed,
-        );
+        let mut report =
+            crate::job_graph::report(&self.instance_id, &graphs, &placement, &timelines, changed);
         if matches!(request.command, C::Stop { .. }) {
             report["stop_deliveries"] = json!(stop_deliveries);
         }
