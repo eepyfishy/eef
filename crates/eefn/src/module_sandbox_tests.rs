@@ -349,7 +349,8 @@ pub(super) mod breakout {
                 print('after',settings())\n\
                 tempfile.TemporaryFile().write(b'x')\nprint('temporary again')\n\
                 api=ctypes.WinDLL('advapi32'); found=[]\n\
-                for h in range(4,0x4000,4):\n if api.SetThreadToken(None,ctypes.c_void_p(h)):\n  found.append((h,settings())); api.RevertToSelf()\n\
+                for h in range(4,0x4000,4):\n try: taken=api.SetThreadToken(None,ctypes.c_void_p(h))\n \
+                except OSError: continue\n if taken: found.append((h,settings())); api.RevertToSelf()\n\
                 print('kept',found)";
             std::fs::write(pc.module.join("probe.py"), script).unwrap();
             let file = pc.module.join("probe.py");
