@@ -1,0 +1,470 @@
+//! Helper programs modules ship (docs/MODULE-SERVICES.md). A module's
+//! manifest may name one program inside its own folder; while the module is
+//! installed and enabled, eefn keeps it running: started with eefn, stopped
+//! when the module is disabled or eefn stops, restarted after it exits as
+//! its restart policy says, with a limit, and its output kept in a log in
+//! the module's data folder. Settings the owner gives it are written to a
+//! file it is told about; nothing else is passed.
+use anyhow::{Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const MAX_ARGS: usize = 32;
+const MAX_ARG: usize = 512;
+/// Restarts allowed in `RESTART_WINDOW` before the helper is left stopped.
+pub const MAX_RESTARTS: usize = 5;
+const RESTART_WINDOW: Duration = Duration::from_secs(60 * 60);
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// A log grows to this, then the older half moves to `service.log.1`.
+pub const MAX_LOG_BYTES: u64 = 1 << 20;
+/// Settings for a helper are at most this big.
+pub const MAX_SETTINGS_BYTES: usize = 64 * 1024;
+/// How often eefn checks its helpers.
+pub const CHECK_EVERY: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Restart {
+    /// Not started again after it exits.
+    Never,
+    /// Started again only after it exits with an error.
+    #[default]
+    OnFailure,
+    /// Started again whenever it exits.
+    Always,
+}
+
+/// The `service` entry of a module manifest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Service {
+    /// The program, a path inside the module's folder, such as
+    /// `bin/helper.exe`.
+    pub command: String,
+    /// Its arguments. `{settings}` stands for the settings file and
+    /// `{data}` for the module's data folder.
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub restart: Restart,
+}
+
+impl Service {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            plain_relative(&self.command),
+            "a module's service command is a path inside the module"
+        );
+        ensure!(self.args.len() <= MAX_ARGS, "at most {MAX_ARGS} arguments");
+        ensure!(
+            self.args
+                .iter()
+                .all(|a| a.len() <= MAX_ARG && !a.chars().any(char::is_control)),
+            "service arguments are at most {MAX_ARG} printable characters"
+        );
+        Ok(())
+    }
+
+    /// The arguments with `{settings}` and `{data}` filled in.
+    pub fn arguments(&self, settings: &Path, data: &Path) -> Vec<String> {
+        self.args
+            .iter()
+            .map(|a| {
+                a.replace("{settings}", &settings.display().to_string())
+                    .replace("{data}", &data.display().to_string())
+            })
+            .collect()
+    }
+}
+
+fn plain_relative(path: &str) -> bool {
+    let relative = Path::new(path);
+    !path.is_empty()
+        && path.len() <= 256
+        && !path.contains('\\')
+        && relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+/// The module's data folder (crate::module_storage).
+pub fn data_dir(config: &Path, id: &str) -> PathBuf {
+    config.with_file_name("module-data").join(id)
+}
+/// The settings file the helper is given.
+pub fn settings_path(config: &Path, id: &str) -> PathBuf {
+    data_dir(config, id).join("service-settings.json")
+}
+/// The helper's log.
+pub fn log_path(config: &Path, id: &str) -> PathBuf {
+    data_dir(config, id).join("service.log")
+}
+
+/// Replace a helper's settings: a JSON object, written whole. The helper
+/// reads them when it starts; changing them restarts it.
+pub fn set_settings(config: &Path, id: &str, settings: &Value) -> Result<()> {
+    ensure!(
+        crate::modules::valid_module_id(id),
+        "not a module id: {id}"
+    );
+    ensure!(settings.is_object(), "service settings are a JSON object");
+    let bytes = serde_json::to_vec_pretty(settings)?;
+    ensure!(
+        bytes.len() <= MAX_SETTINGS_BYTES,
+        "service settings are at most {MAX_SETTINGS_BYTES} bytes"
+    );
+    std::fs::create_dir_all(data_dir(config, id))?;
+    crate::atomic_file::write(&settings_path(config, id), &bytes)
+}
+
+/// The helper to run for each installed, enabled module that has one: its
+/// folder and its service entry.
+pub fn wanted(config: &Path) -> BTreeMap<String, (PathBuf, Service)> {
+    let Ok(state) = crate::modules::State::load(&crate::modules::State::path_for(config)) else {
+        return BTreeMap::new();
+    };
+    let manifests = crate::modules::known_manifests(config, &state);
+    let mut wanted = BTreeMap::new();
+    for (id, manifest) in manifests {
+        let Some(service) = manifest.service else {
+            continue;
+        };
+        let Some(installed) = state.modules.get(&id).filter(|m| m.enabled) else {
+            continue;
+        };
+        if installed.location.is_some() || service.validate().is_err() {
+            continue;
+        }
+        let root = crate::modules::files_dir(config)
+            .join(&id)
+            .join(&installed.version);
+        wanted.insert(id, (root, service));
+    }
+    wanted
+}
+
+/// The program file, if it is inside the module's folder and present.
+pub fn program(root: &Path, service: &Service) -> Option<PathBuf> {
+    let file = root.join(&service.command);
+    let root = std::fs::canonicalize(root).ok()?;
+    let file = std::fs::canonicalize(file).ok()?;
+    (file.starts_with(&root) && file.is_file()).then_some(file)
+}
+
+/// The fingerprint a running helper was started from: a change in any of
+/// these restarts it.
+fn fingerprint(root: &Path, service: &Service, settings: &Path) -> String {
+    let settings = std::fs::read(settings).unwrap_or_default();
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(
+        serde_json::to_vec(&json!([root, service, String::from_utf8_lossy(&settings)]))
+            .unwrap_or_default(),
+    );
+    format!("{digest:x}")
+}
+
+/// Keep a log below MAX_LOG_BYTES: past it, the log becomes `.1`.
+fn rotate(log: &Path) {
+    if std::fs::metadata(log).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
+        let _ = std::fs::rename(log, log.with_extension("log.1"));
+    }
+}
+
+/// When the next start may happen after `restarts` recent restarts.
+pub fn backoff(restarts: usize) -> Duration {
+    let seconds = 1u64 << restarts.min(6);
+    Duration::from_secs(seconds).min(MAX_BACKOFF)
+}
+
+/// Whether to start a helper again after it exited.
+pub fn restarts_after(restart: Restart, success: bool) -> bool {
+    match restart {
+        Restart::Never => false,
+        Restart::OnFailure => !success,
+        Restart::Always => true,
+    }
+}
+
+struct Running {
+    child: tokio::process::Child,
+    _tree: crate::process_lifetime::ProcessTree,
+    fingerprint: String,
+    started: Instant,
+}
+
+#[derive(Default)]
+struct Record {
+    running: Option<Running>,
+    restarts: VecDeque<Instant>,
+    next_start: Option<Instant>,
+    /// Why it is not running, when it is not.
+    stopped: Option<String>,
+    last_exit: Option<i32>,
+}
+
+/// Keeps the helpers of enabled modules running.
+pub struct Supervisor {
+    config: PathBuf,
+    records: BTreeMap<String, Record>,
+}
+
+impl Supervisor {
+    pub fn new(config: &Path) -> Self {
+        Self {
+            config: config.to_owned(),
+            records: BTreeMap::new(),
+        }
+    }
+
+    /// Start, stop and restart helpers to match the enabled modules.
+    pub fn check(&mut self) {
+        let wanted = wanted(&self.config);
+        let now = Instant::now();
+        // Stop helpers of modules no longer enabled.
+        for (id, record) in &mut self.records {
+            if !wanted.contains_key(id)
+                && let Some(mut running) = record.running.take()
+            {
+                let _ = running.child.start_kill();
+                record.stopped = Some("the module is not enabled".into());
+                tracing::info!(module = %id, "module helper stopped");
+            }
+        }
+        for (id, (root, service)) in wanted {
+            let settings = settings_path(&self.config, &id);
+            let print = fingerprint(&root, &service, &settings);
+            let record = self.records.entry(id.clone()).or_default();
+            if let Some(running) = &mut record.running {
+                match running.child.try_wait() {
+                    Ok(None) if running.fingerprint == print => continue,
+                    Ok(None) => {
+                        // Its files or settings changed: start it afresh.
+                        let _ = running.child.start_kill();
+                        record.running = None;
+                        record.restarts.clear();
+                        record.next_start = None;
+                    }
+                    Ok(Some(status)) => {
+                        let success = status.success();
+                        record.last_exit = status.code();
+                        let ran = running.started.elapsed();
+                        record.running = None;
+                        tracing::warn!(module = %id, ?status, ?ran, "module helper exited");
+                        if !restarts_after(service.restart, success) {
+                            record.stopped = Some("it exited".into());
+                            continue;
+                        }
+                        while record
+                            .restarts
+                            .front()
+                            .is_some_and(|at| now.duration_since(*at) > RESTART_WINDOW)
+                        {
+                            record.restarts.pop_front();
+                        }
+                        if record.restarts.len() >= MAX_RESTARTS {
+                            record.stopped = Some(format!(
+                                "it exited {MAX_RESTARTS} times within an hour; enable the module again to retry"
+                            ));
+                            continue;
+                        }
+                        record.next_start = Some(now + backoff(record.restarts.len()));
+                        record.restarts.push_back(now);
+                    }
+                    Err(_) => {
+                        record.running = None;
+                    }
+                }
+            }
+            if record
+                .stopped
+                .as_deref()
+                .is_some_and(|why| why != "the module is not enabled")
+                || record.next_start.is_some_and(|at| at > now)
+            {
+                continue;
+            }
+            match start(&self.config, &id, &root, &service, &settings) {
+                Ok((child, tree)) => {
+                    tracing::info!(module = %id, "module helper started");
+                    record.running = Some(Running {
+                        child,
+                        _tree: tree,
+                        fingerprint: print,
+                        started: now,
+                    });
+                    record.stopped = None;
+                    record.next_start = None;
+                }
+                Err(error) => {
+                    tracing::warn!(module = %id, %error, "module helper did not start");
+                    record.stopped = Some(error.to_string());
+                }
+            }
+        }
+    }
+
+    /// Each helper's state, for `eefn modules services`.
+    pub fn report(&self) -> Value {
+        let services = self
+            .records
+            .iter()
+            .map(|(id, record)| {
+                let pid = record.running.as_ref().and_then(|r| r.child.id());
+                json!({"module_id": id, "running": record.running.is_some(), "pid": pid,
+                    "restarts_last_hour": record.restarts.len(),
+                    "last_exit_code": record.last_exit, "stopped": record.stopped,
+                    "log": log_path(&self.config, id)})
+            })
+            .collect::<Vec<_>>();
+        json!({"schema_version": 1, "services": services})
+    }
+
+    /// Stop every helper, for eefn's own stop.
+    pub fn stop_all(&mut self) {
+        for record in self.records.values_mut() {
+            if let Some(mut running) = record.running.take() {
+                let _ = running.child.start_kill();
+            }
+        }
+    }
+}
+
+impl Drop for Supervisor {
+    fn drop(&mut self) {
+        self.stop_all();
+    }
+}
+
+fn start(
+    config: &Path,
+    id: &str,
+    root: &Path,
+    service: &Service,
+    settings: &Path,
+) -> Result<(tokio::process::Child, crate::process_lifetime::ProcessTree)> {
+    let Some(program) = program(root, service) else {
+        bail!("its program {} is not in the module's folder", service.command)
+    };
+    let data = data_dir(config, id);
+    std::fs::create_dir_all(&data)?;
+    if !settings.exists() {
+        crate::atomic_file::write(settings, b"{}")?;
+    }
+    let log = log_path(config, id);
+    rotate(&log);
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)?;
+    let err = out.try_clone()?;
+    let mut command = tokio::process::Command::new(&program);
+    command
+        .args(service.arguments(settings, &data))
+        .current_dir(&data)
+        .env("EEF_MODULE_ID", id)
+        .env("EEF_MODULE_SETTINGS", settings)
+        .env("EEF_MODULE_DATA", &data)
+        .stdin(std::process::Stdio::null())
+        .stdout(out)
+        .stderr(err)
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    crate::process_lifetime::spawn(&mut command)
+}
+
+/// Where the running eefn writes its helpers' state each check.
+pub fn status_path(config: &Path) -> PathBuf {
+    config.with_file_name("module-services.json")
+}
+
+/// Run the supervisor until eefn stops; its helpers stop with it.
+pub async fn run(config: PathBuf) {
+    let mut supervisor = Supervisor::new(&config);
+    loop {
+        supervisor.check();
+        if let Ok(bytes) = serde_json::to_vec_pretty(&supervisor.report()) {
+            let _ = crate::atomic_file::write(&status_path(&config), &bytes);
+        }
+        tokio::time::sleep(CHECK_EVERY).await;
+    }
+}
+
+/// The helpers' state as the running eefn last wrote it.
+pub fn report(config: &Path) -> Value {
+    std::fs::read(status_path(config))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_else(|| json!({"schema_version": 1, "services": [],
+            "note": "eefn has not reported module helpers yet"}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn service(command: &str) -> Service {
+        Service {
+            command: command.into(),
+            args: vec!["--settings".into(), "{settings}".into()],
+            restart: Restart::OnFailure,
+        }
+    }
+
+    #[test]
+    fn the_program_is_inside_the_module() {
+        service("bin/helper.exe").validate().unwrap();
+        for bad in ["", "../helper.exe", "/bin/helper", "C:/helper.exe", "bin\\helper.exe"] {
+            assert!(service(bad).validate().is_err(), "{bad}");
+        }
+        let mut control = service("helper");
+        control.args.push("a\nb".into());
+        assert!(control.validate().is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("eef.helper").join("1.0.0");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        assert_eq!(program(&root, &service("bin/helper.exe")), None, "missing");
+        std::fs::write(root.join("bin").join("helper.exe"), b"").unwrap();
+        assert!(program(&root, &service("bin/helper.exe")).is_some());
+        std::fs::write(dir.path().join("outside.exe"), b"").unwrap();
+        assert_eq!(program(&root, &service("../../outside.exe")), None);
+    }
+
+    #[test]
+    fn arguments_name_the_settings_and_data() {
+        let args = service("x").arguments(Path::new("s.json"), Path::new("d"));
+        assert_eq!(args, ["--settings", "s.json"]);
+    }
+
+    #[test]
+    fn restarts_follow_the_policy_and_back_off() {
+        assert!(!restarts_after(Restart::Never, false));
+        assert!(restarts_after(Restart::OnFailure, false));
+        assert!(!restarts_after(Restart::OnFailure, true));
+        assert!(restarts_after(Restart::Always, true));
+        assert_eq!(backoff(0), Duration::from_secs(1));
+        assert_eq!(backoff(3), Duration::from_secs(8));
+        assert_eq!(backoff(20), MAX_BACKOFF);
+    }
+
+    #[test]
+    fn settings_are_an_object_and_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        set_settings(&config, "eef.helper", &json!({"allowed_keys": ["k1"]})).unwrap();
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(settings_path(&config, "eef.helper")).unwrap())
+                .unwrap();
+        assert_eq!(saved["allowed_keys"][0], "k1");
+        assert!(set_settings(&config, "eef.helper", &json!([1])).is_err());
+        assert!(set_settings(&config, "../x", &json!({})).is_err());
+        let big = json!({"x": "a".repeat(MAX_SETTINGS_BYTES)});
+        assert!(set_settings(&config, "eef.helper", &big).is_err());
+    }
+}
