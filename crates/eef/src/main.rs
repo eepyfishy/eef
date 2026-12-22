@@ -3689,17 +3689,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                             .await?,
                     )
                     .await?;
-                    let members = groups["groups"]["groups"]
-                        .as_array()
-                        .and_then(|all| all.iter().find(|g| g["id"] == group.as_str()))
-                        .with_context(|| format!("no group {group}"))?["members"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default();
-                    members
-                        .iter()
-                        .filter_map(|m| m.as_str().map(str::to_owned))
-                        .collect()
+                    group_members(&groups, group)?
                 }
                 (None, None) => bail!("give --node or --group"),
             };
@@ -3734,18 +3724,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                         .await?,
                 )
                 .await?;
-                let members: Vec<String> = groups["groups"]["groups"]
-                    .as_array()
-                    .and_then(|all| all.iter().find(|g| g["id"] == id.as_str()))
-                    .with_context(|| format!("no group {id}"))?["members"]
-                    .as_array()
-                    .map(|members| {
-                        members
-                            .iter()
-                            .filter_map(|m| m.as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let members = group_members(&groups, &id)?;
                 eef::job_graph::add_alternates(spec, &members);
                 command.validate()?;
             }
@@ -4830,6 +4809,23 @@ mod command_response_tests {
 /// which falls back to the built-in page when none is chosen. / leads there
 /// too.
 const DASHBOARD_PAGE: &str = "/app/";
+
+/// The members of a named group, or of a group eef formed (`cap-…`), from
+/// `GET /api/commands/node-groups`.
+fn group_members(groups: &serde_json::Value, id: &str) -> Result<Vec<String>> {
+    let named = groups["groups"]["groups"].as_array().into_iter().flatten();
+    let formed = groups["capability_groups"].as_array().into_iter().flatten();
+    let group = named
+        .chain(formed)
+        .find(|g| g["id"] == id)
+        .with_context(|| format!("no group {id}"))?;
+    Ok(group["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.as_str().map(str::to_owned))
+        .collect())
+}
 
 fn main() -> Result<()> {
     // Argument parsing and the command future are large in debug builds, and

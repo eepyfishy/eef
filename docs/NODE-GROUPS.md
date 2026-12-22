@@ -45,6 +45,22 @@ node's groups, resolved preset and the requests applying would send. Changes
 are `POST /api/commands/node-groups` with one of `create`, `rename`,
 `delete`, `add`, `remove` or `preset`.
 
+## Groups eef forms
+
+Beside the owner's groups, `eef groups list` shows `capability_groups`:
+groups eef forms from what each known eef node reports, read-only and
+following the reports:
+
+- `cap-nvidia`: an NVIDIA GPU is measured;
+- `cap-cuda`: a CUDA driver is found;
+- `cap-llamacpp`, `cap-ollama`: that model backend is installed;
+- `cap-<capability>`: the eef node advertises that capability, dots as
+  dashes (`cap-llm-infer`).
+
+They pick PCs like named groups (`eef notify --group cap-cuda`,
+`eef graphs propose --alternates-group cap-llm-infer`); they hold no presets.
+Group ids starting with `cap-` are eef's, so an owner cannot create one.
+
 ## Applying
 
 `eef groups apply` (`POST /api/commands/node-groups/apply`) sends each

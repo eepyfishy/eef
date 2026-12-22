@@ -195,7 +195,11 @@ mod tests {
         let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(value["schema_version"], 1);
         assert_eq!(value["config"], config.to_str().unwrap());
-        assert_eq!(value.as_object().unwrap().len(), 2, "no secrets or addresses");
+        assert_eq!(
+            value.as_object().unwrap().len(),
+            2,
+            "no secrets or addresses"
+        );
     }
     #[test]
     fn owner_advertisement_is_bounded_local_metadata_not_a_legacy_secret() {

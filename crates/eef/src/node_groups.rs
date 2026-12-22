@@ -280,6 +280,10 @@ impl Store {
         };
         match change {
             Change::Create { id, name } => {
+                ensure!(
+                    !id.starts_with(CAPABILITY_PREFIX),
+                    "group ids starting with {CAPABILITY_PREFIX} are formed by eef"
+                );
                 if groups.groups.iter().any(|g| g.id == *id) {
                     bail!("group {id} exists")
                 }
@@ -331,6 +335,52 @@ impl Store {
         eefn::atomic_file::write(&self.path, &serde_json::to_vec_pretty(&groups)?)?;
         Ok(groups)
     }
+}
+
+/// Ids of the groups eef forms itself start with this; owners cannot create
+/// one.
+pub const CAPABILITY_PREFIX: &str = "cap-";
+
+/// Groups eef forms from what each known eef node reports (docs/NODE-GROUPS.md):
+/// `cap-nvidia` (an NVIDIA GPU measured), `cap-cuda` (a CUDA driver),
+/// `cap-llamacpp` and `cap-ollama` (the model backend is installed), and
+/// `cap-<capability>` for each advertised capability, dots as dashes. They
+/// are read-only and follow the reports; like named groups they pick PCs
+/// (`--alternates-group`, `eef notify --group`), and they carry no presets.
+pub fn capability_groups<'a>(nodes: impl IntoIterator<Item = &'a Value>) -> Vec<Value> {
+    let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for node in nodes {
+        let Some(id) = node["node_id"].as_str() else {
+            continue;
+        };
+        let telemetry = &node["telemetry"];
+        let mut add = |group: String| {
+            if valid_id(&group) {
+                found.entry(group).or_default().insert(id.to_owned());
+            }
+        };
+        if telemetry["gpus"]["gpus"].as_array().is_some_and(|gpus| !gpus.is_empty()) {
+            add("cap-nvidia".into());
+        }
+        if telemetry["gpus"]["cuda_driver"].is_string() {
+            add("cap-cuda".into());
+        }
+        for backend in ["llamacpp", "ollama"] {
+            if telemetry["backends"][backend]["installed"] == true {
+                add(format!("cap-{backend}"));
+            }
+        }
+        for capability in node["capabilities"].as_array().into_iter().flatten() {
+            if let Some(name) = capability.as_str() {
+                add(format!("{CAPABILITY_PREFIX}{}", name.replace('.', "-")));
+            }
+        }
+    }
+    found
+        .into_iter()
+        .take(MAX_GROUPS)
+        .map(|(id, members)| json!({"id":id,"name":id,"members":members,"formed_by":"eef"}))
+        .collect()
 }
 
 /// What `apply` would send to one eef node.
@@ -407,5 +457,37 @@ mod tests {
             assert!(bad.validate().is_err());
         }
         assert!(serde_json::from_value::<Preset>(json!({"permissions":{"camera":true}})).is_err());
+    }
+
+    #[test]
+    fn eef_forms_read_only_groups_from_what_nodes_report() {
+        let nodes = [
+            json!({"node_id":"gigabyte","capabilities":["llm.infer","system.ping","Bad Name"],
+                "telemetry":{"gpus":{"schema_version":1,"cuda_driver":"12.4",
+                    "gpus":[{"name":"NVIDIA GeForce RTX 4050 Laptop GPU"}]},
+                    "backends":{"llamacpp":{"installed":true},"ollama":{"installed":true}}}}),
+            json!({"node_id":"ideapad","capabilities":["system.ping"],
+                "telemetry":{"gpus":{"schema_version":1,"gpus":[]},
+                    "backends":{"llamacpp":{"installed":true},"ollama":{"installed":false}}}}),
+            json!({"capabilities":["system.ping"]}),
+        ];
+        let groups = capability_groups(&nodes);
+        let of = |id: &str| groups.iter().find(|g| g["id"] == id).map(|g| g["members"].clone());
+        assert_eq!(of("cap-nvidia"), Some(json!(["gigabyte"])));
+        assert_eq!(of("cap-cuda"), Some(json!(["gigabyte"])));
+        assert_eq!(of("cap-ollama"), Some(json!(["gigabyte"])));
+        assert_eq!(of("cap-llamacpp"), Some(json!(["gigabyte", "ideapad"])));
+        assert_eq!(of("cap-llm-infer"), Some(json!(["gigabyte"])));
+        assert_eq!(of("cap-system-ping"), Some(json!(["gigabyte", "ideapad"])));
+        assert_eq!(groups.len(), 6, "invalid names form no group: {groups:?}");
+        assert!(groups.iter().all(|g| g["formed_by"] == "eef"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("node-groups.json"));
+        let owned = store.change(&Change::Create {
+            id: "cap-cuda".into(),
+            name: "Mine".into(),
+        });
+        assert!(owned.is_err(), "cap- ids are eef's");
     }
 }
