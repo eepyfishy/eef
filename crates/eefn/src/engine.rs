@@ -2706,17 +2706,20 @@ async fn restricted_http_client(
     let name = host.trim_matches(['[', ']']);
     if allow_private {
         // A name only a proxy can resolve is still sent, marked as local.
-        let Some(address) = tokio::net::lookup_host((name, port))
+        let found: Vec<std::net::SocketAddr> = tokio::net::lookup_host((name, port))
             .await
-            .ok()
-            .and_then(|mut found| found.next())
-        else {
+            .map(Iterator::collect)
+            .unwrap_or_default();
+        if found.is_empty() {
             return Ok((client.build()?, true));
-        };
-        // Pinned, so a second lookup cannot answer differently.
-        let ip = address.ip().to_canonical();
-        let this_pc = ip.is_loopback() || ip.is_unspecified();
-        return Ok((client.resolve(host, address).build()?, this_pc));
+        }
+        // Pinned, so a second lookup cannot answer differently. Every address
+        // is kept, so a name such as localhost also reaches an IPv4-only service.
+        let this_pc = found.iter().any(|address| {
+            let ip = address.ip().to_canonical();
+            ip.is_loopback() || ip.is_unspecified()
+        });
+        return Ok((client.resolve_to_addrs(host, &found).build()?, this_pc));
     }
     let addresses = tokio::net::lookup_host((name, port)).await?;
     let mut public = None;
