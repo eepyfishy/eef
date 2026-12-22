@@ -1242,6 +1242,28 @@ impl Client {
         )
         .await
     }
+
+    /// GET /api/commands/node-names
+    pub async fn node_names_list(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/node-names".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/commands/node-names
+    pub async fn node_names_change(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/node-names".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
 }
 
 #[cfg(test)]

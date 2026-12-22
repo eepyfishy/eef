@@ -3588,6 +3588,19 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         }
         Command::Nodes { command } => {
             command.validate()?;
+            let rename = match command {
+                eef::node_trust::NodesCommand::Rename { node, name } => Some((node, Some(name))),
+                eef::node_trust::NodesCommand::ClearName { node } => Some((node, None)),
+                _ => None,
+            };
+            if let Some((node, name)) = rename {
+                let response = client
+                    .post(format!("{base}/api/commands/node-names"))
+                    .json(&json!({"node_id":node,"name":name}))
+                    .send()
+                    .await?;
+                return command_response(response).await;
+            }
             let response = client
                 .get(format!("{base}/api/commands/nodes"))
                 .send()

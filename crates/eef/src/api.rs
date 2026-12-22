@@ -375,6 +375,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         )
         .route("/api/commands/node-groups/apply", post(node_groups_apply))
         .route(
+            "/api/commands/node-names",
+            get(node_names_list).post(node_names_change),
+        )
+        .route(
             "/api/commands/network-sound",
             get(network_sound_status)
                 .put(network_sound_set)
@@ -1737,6 +1741,22 @@ async fn node_groups_change(
 ) -> ApiResult<Value> {
     let groups = runtime.node_groups.change(&change)?;
     Ok(Json(json!({"schema_version":1,"groups":groups})))
+}
+
+/// The owner's display names for eef nodes (crate::node_names).
+async fn node_names_list(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    Ok(Json(json!({"schema_version":1,"names":runtime.node_names.load()?.names,
+        "note":"Shown wherever the coordinator lists eef nodes; each eef node keeps its own name (node_name)."})))
+}
+
+async fn node_names_change(
+    State(runtime): State<Arc<Runtime>>,
+    Json(rename): Json<crate::node_names::Rename>,
+) -> ApiResult<Value> {
+    let (name, names) = runtime.node_names.rename(&rename)?;
+    let event = json!({"node_id": rename.node_id, "name": name});
+    runtime.bus.publish("node.renamed", event).await;
+    Ok(Json(json!({"schema_version":1,"node_id":rename.node_id,"name":name,"names":names.names})))
 }
 
 #[derive(Debug, Deserialize)]

@@ -86,6 +86,8 @@ pub struct Runtime {
     pub network_sound: Arc<crate::network_sound::Store>,
     /// Node groups and presets (crate::node_groups).
     pub node_groups: Arc<crate::node_groups::Store>,
+    /// The owner's display names for eef nodes (crate::node_names).
+    pub node_names: Arc<crate::node_names::Store>,
     pub epoch: Arc<crate::takeover::Epoch>,
     initialized: AtomicBool,
     node_event_loss_count: AtomicU64,
@@ -467,6 +469,13 @@ impl Runtime {
                 Path::new("data/node-groups.json"),
             ),
         ));
+        let node_names = Arc::new(crate::node_names::Store::new(
+            layout.default_data_directory(
+                config.source().unwrap_or_else(|| Path::new("")),
+                Path::new("config/default_identity.yaml"),
+                Path::new("data/node-names.json"),
+            ),
+        ));
         // Backup coordinator: the epoch eef nodes fence on (crate::takeover).
         let epoch = Arc::new(crate::takeover::Epoch::new(layout.default_data_directory(
             config.source().unwrap_or_else(|| Path::new("")),
@@ -549,6 +558,7 @@ impl Runtime {
             chat,
             network_sound,
             node_groups,
+            node_names,
             epoch,
             initialized: AtomicBool::new(false),
             node_event_loss_count: AtomicU64::new(0),
@@ -696,6 +706,9 @@ impl Runtime {
         request.command.validate()?;
         let changed = match &request.command {
             NodesCommand::Show {} => false,
+            NodesCommand::Rename { .. } | NodesCommand::ClearName { .. } => {
+                bail!("display names are set through /api/commands/node-names")
+            }
             NodesCommand::Trust { node, owned, .. } => {
                 let trust = if *owned {
                     Trust::OwnerControlled
@@ -1156,6 +1169,10 @@ impl Runtime {
 
     async fn start(self: &Arc<Self>, start_brain: bool) -> Result<()> {
         let mut background = self.background.lock().await;
+        match self.node_names.load() {
+            Ok(names) => self.world.set_display_names(names.names).await,
+            Err(error) => tracing::warn!(%error, "eef node display names could not be read"),
+        }
         background.push(self.world.start(&self.bus));
         background.push(self.assistant.start_event_listener());
         background.push(self.start_node_event_listener());

@@ -957,6 +957,22 @@
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
+    },
+    {
+      "operation": "node_names_list",
+      "method": "GET",
+      "path": "/api/commands/node-names",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "node_names_change",
+      "method": "POST",
+      "path": "/api/commands/node-names",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
     }
   ]
 }

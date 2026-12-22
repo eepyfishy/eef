@@ -349,6 +349,14 @@ pub enum NodesCommand {
         #[serde(default)]
         borrowed: bool,
     },
+    /// Give an eef node a display name on this coordinator, shown at once
+    /// everywhere the coordinator lists it; the eef node keeps its own name
+    /// (POST /api/commands/node-names).
+    #[serde(skip)]
+    Rename { node: String, name: String },
+    /// Show the eef node's own name again.
+    #[serde(skip)]
+    ClearName { node: String },
 }
 impl NodesCommand {
     pub fn validate(&self) -> Result<()> {

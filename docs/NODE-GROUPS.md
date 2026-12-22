@@ -45,6 +45,22 @@ node's groups, resolved preset and the requests applying would send. Changes
 are `POST /api/commands/node-groups` with one of `create`, `rename`,
 `delete`, `add`, `remove` or `preset`.
 
+## Display names
+
+The owner can give any eef node a name on the coordinator, kept in
+`data/node-names.json`. It shows at once wherever the coordinator lists eef
+nodes (`name`); nothing is sent to that PC, and the eef node's own name stays
+beside it as `node_name`.
+
+```powershell
+eef nodes rename <node-id> "Living room PC"
+eef nodes clear-name <node-id>
+```
+
+`GET /api/commands/node-names` lists them; `POST /api/commands/node-names`
+with `{"node_id":…,"name":…}` sets one, or clears it with `"name":null`.
+Names are 1 to 64 characters, trimmed. Each change is a `node.renamed` event.
+
 ## Groups eef forms
 
 Beside the owner's groups, `eef groups list` shows `capability_groups`:

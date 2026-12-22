@@ -484,3 +484,11 @@ class EefClient:
     def node_groups_apply(self, body):
         """POST /api/commands/node-groups/apply (shape only)."""
         return self._call("POST", "/api/commands/node-groups/apply", query=None, body=body)
+
+    def node_names_list(self):
+        """GET /api/commands/node-names (shape only)."""
+        return self._call("GET", "/api/commands/node-names", query=None)
+
+    def node_names_change(self, body):
+        """POST /api/commands/node-names (shape only)."""
+        return self._call("POST", "/api/commands/node-names", query=None, body=body)

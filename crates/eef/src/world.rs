@@ -18,6 +18,8 @@ struct State {
     event_loss_count: u64,
     applications: BTreeMap<String, Value>,
     nodes: BTreeMap<String, Value>,
+    /// The owner's display names (crate::node_names), over each eef node's own.
+    display_names: BTreeMap<String, String>,
     tasks: BTreeMap<String, Value>,
     sensors: BTreeMap<String, Value>,
     gpio: BTreeMap<String, Value>,
@@ -82,12 +84,21 @@ impl WorldState {
             }
             "node.connected" => {
                 if let Some(id) = event.data.get("node_id").and_then(Value::as_str) {
-                    state.nodes.insert(id.into(), json!({
-                    "node_id": id, "name": event.data.get("name").and_then(Value::as_str).unwrap_or(id),
+                    let own = event.data["name"].as_str().unwrap_or(id);
+                    let name = state.display_names.get(id).map_or(own, String::as_str);
+                    let node = json!({
+                    "node_id": id, "name": name, "node_name": own,
                     "network":event.data.get("network"),
                     "capabilities": event.data.get("capabilities").cloned().unwrap_or_else(|| json!([])), "connected": true,
                     "last_seen_ms":eefn::protocol::now_ms(),"connected_since_ms":eefn::protocol::now_ms(),"specs":event.data.get("specs"),"models":event.data.get("models"),"metadata":event.data.get("metadata"),
-                }));
+                });
+                    state.nodes.insert(id.into(), node);
+                }
+            }
+            "node.renamed" => {
+                if let Some(id) = event.data.get("node_id").and_then(Value::as_str) {
+                    let name = event.data.get("name").and_then(Value::as_str);
+                    rename(&mut state, id, name.map(str::to_owned));
                 }
             }
             "node.updated" => {
@@ -182,6 +193,14 @@ impl WorldState {
         }
     }
 
+    /// Start from the saved display names (crate::node_names).
+    pub async fn set_display_names(&self, names: BTreeMap<String, String>) {
+        let mut state = self.state.write().await;
+        for (id, name) in names {
+            rename(&mut state, &id, Some(name));
+        }
+    }
+
     pub async fn event_loss_count(&self) -> u64 {
         self.state.read().await.event_loss_count
     }
@@ -203,6 +222,18 @@ impl WorldState {
             "network_status": state.network_status,
             "uptime": self.started.elapsed().as_secs_f64(),
         })
+    }
+}
+
+/// Show the owner's display name for an eef node, or its own name again.
+fn rename(state: &mut State, id: &str, name: Option<String>) {
+    match &name {
+        Some(name) => state.display_names.insert(id.into(), name.clone()),
+        None => state.display_names.remove(id),
+    };
+    if let Some(node) = state.nodes.get_mut(id) {
+        let own = node["node_name"].as_str().unwrap_or(id).to_owned();
+        node["name"] = json!(name.unwrap_or(own));
     }
 }
 
@@ -328,6 +359,43 @@ mod tests {
         );
     }
     use super::*;
+
+    #[tokio::test]
+    async fn the_owners_display_name_shows_over_the_eef_nodes_own() {
+        let world = WorldState::new();
+        let event = |topic: &str, data: Value| Event {
+            topic: topic.into(),
+            data,
+            timestamp_ms: 1,
+        };
+        let names = BTreeMap::from([("pc-2".into(), "Living room".into())]);
+        world.set_display_names(names).await;
+        for id in ["pc-1", "pc-2"] {
+            let data = json!({"node_id": id, "name": format!("{id} own")});
+            world.apply(event("node.connected", data)).await;
+        }
+        let shown = |summary: &Value, id: &str| {
+            let nodes = summary["devices"].as_array().unwrap();
+            let node = nodes.iter().find(|n| n["node_id"] == id).unwrap();
+            let name = node["name"].as_str().unwrap();
+            format!("{name} / {}", node["node_name"].as_str().unwrap())
+        };
+        let summary = world.summary().await;
+        assert_eq!(shown(&summary, "pc-1"), "pc-1 own / pc-1 own");
+        assert_eq!(shown(&summary, "pc-2"), "Living room / pc-2 own");
+        let renamed = json!({"node_id": "pc-1", "name": "Gaming PC"});
+        world.apply(event("node.renamed", renamed)).await;
+        let cleared = json!({"node_id": "pc-2", "name": null});
+        world.apply(event("node.renamed", cleared)).await;
+        let summary = world.summary().await;
+        assert_eq!(shown(&summary, "pc-1"), "Gaming PC / pc-1 own");
+        assert_eq!(shown(&summary, "pc-2"), "pc-2 own / pc-2 own");
+        // A reconnect keeps the display name.
+        let again = json!({"node_id": "pc-1", "name": "pc-1 own"});
+        world.apply(event("node.connected", again)).await;
+        let summary = world.summary().await;
+        assert_eq!(shown(&summary, "pc-1"), "Gaming PC / pc-1 own");
+    }
     #[tokio::test]
     async fn observer_survives_event_loss_and_continues_with_later_updates() {
         let bus = EventBus::new(8);
