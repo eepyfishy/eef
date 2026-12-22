@@ -2705,29 +2705,30 @@ async fn restricted_http_client(
     // URLs spell IPv6 addresses in brackets; the resolver does not take them.
     let name = host.trim_matches(['[', ']']);
     if allow_private {
-        // A name only a proxy can resolve is still sent, marked as local.
-        let Some(address) = tokio::net::lookup_host((name, port))
+        let found: Vec<_> = tokio::net::lookup_host((name, port))
             .await
-            .ok()
-            .and_then(|mut found| found.next())
-        else {
+            .map(Iterator::collect)
+            .unwrap_or_default();
+        // A name only a proxy can resolve is still sent, marked as local.
+        if found.is_empty() {
             return Ok((client.build()?, true));
-        };
-        // Pinned, so a second lookup cannot answer differently.
-        let ip = address.ip().to_canonical();
-        let this_pc = ip.is_loopback() || ip.is_unspecified();
-        return Ok((client.resolve(host, address).build()?, this_pc));
-    }
-    let addresses = tokio::net::lookup_host((name, port)).await?;
-    let mut public = None;
-    for address in addresses {
-        if is_non_public(address.ip()) {
-            bail!("HTTP target resolves to a private or non-routable address")
         }
-        public.get_or_insert(address);
+        // Pinned, so a second lookup cannot answer differently. All of them,
+        // since `localhost` may name ::1 first for a server on 127.0.0.1.
+        let this_pc = found.iter().any(|address| {
+            let ip = address.ip().to_canonical();
+            ip.is_loopback() || ip.is_unspecified()
+        });
+        return Ok((client.resolve_to_addrs(host, &found).build()?, this_pc));
     }
-    let selected = public.context("HTTP target did not resolve")?;
-    Ok((client.resolve(host, selected).build()?, false))
+    let found: Vec<_> = tokio::net::lookup_host((name, port)).await?.collect();
+    if found.is_empty() {
+        bail!("HTTP target did not resolve")
+    }
+    if found.iter().any(|address| is_non_public(address.ip())) {
+        bail!("HTTP target resolves to a private or non-routable address")
+    }
+    Ok((client.resolve_to_addrs(host, &found).build()?, false))
 }
 
 fn is_non_public(address: IpAddr) -> bool {
