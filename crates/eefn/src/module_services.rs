@@ -89,6 +89,8 @@ fn plain_relative(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 256
         && !path.contains('\\')
+        // Drive letters and stream names, which Linux would read as plain names.
+        && !path.contains(':')
         && relative
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
