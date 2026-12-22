@@ -42,6 +42,7 @@ fn identity(module: &str) -> String {
 pub fn prepare(module: &str, read: &[&Path], write: &[&Path]) -> Result<()> {
     #[cfg(windows)]
     {
+        windows::register(module, &identity(module))?;
         let sid = windows::Identity::new(&identity(module))?;
         for path in read {
             windows::allow(path, &sid, windows::READ)?;
@@ -56,6 +57,15 @@ pub fn prepare(module: &str, read: &[&Path], write: &[&Path]) -> Result<()> {
         let _ = (module, read, write);
         bail!("sandboxed modules need Windows")
     }
+}
+
+/// Remove what Windows keeps for a module that is gone. While its program
+/// still runs, or when nothing was kept, nothing happens.
+pub fn forget(module: &str) {
+    #[cfg(windows)]
+    windows::unregister(&identity(module));
+    #[cfg(not(windows))]
+    let _ = module;
 }
 
 /// Let every sandboxed module read a runtime they share.
@@ -171,8 +181,8 @@ mod windows {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{
-        ERROR_SUCCESS, GENERIC_ALL, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree,
-        SetHandleInformation, WAIT_OBJECT_0,
+        ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_ALL, HANDLE, HANDLE_FLAG_INHERIT,
+        INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -180,7 +190,10 @@ mod windows {
         SDDL_REVISION_1, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID,
         TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
     };
-    use windows_sys::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
+    use windows_sys::Win32::Security::Isolation::{
+        CreateAppContainerProfile, DeleteAppContainerProfile,
+        DeriveAppContainerSidFromAppContainerName,
+    };
     use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION,
         DeriveCapabilitySidsFromName, EqualSid, FreeSid, GetAce, INHERIT_ONLY_ACE,
@@ -224,6 +237,62 @@ mod windows {
     }
     fn last_error(operation: &'static str) -> anyhow::Error {
         anyhow::Error::from(std::io::Error::last_os_error()).context(operation)
+    }
+
+    /// Windows starts programs only as identities it has on record. With the
+    /// record comes a small folder and registry branch of the module's own.
+    pub fn register(module: &str, name: &str) -> Result<()> {
+        let (name, title) = (wide(name), wide(format!("eef module {module}")));
+        let mut sid: PSID = null_mut();
+        // SAFETY: terminated strings, no permissions, and an output freed
+        // by the wrapper when Windows set it.
+        let result = unsafe {
+            CreateAppContainerProfile(
+                name.as_ptr(),
+                title.as_ptr(),
+                title.as_ptr(),
+                null(),
+                0,
+                &mut sid,
+            )
+        };
+        if !sid.is_null() {
+            drop(Sid(sid));
+        }
+        // HRESULT_FROM_WIN32.
+        if result < 0 && result as u32 != 0x8007_0000 | ERROR_ALREADY_EXISTS {
+            bail!("Windows did not record the sandbox identity ({result:#x})")
+        }
+        Ok(())
+    }
+    pub fn unregister(name: &str) {
+        // SAFETY: a terminated string.
+        unsafe { DeleteAppContainerProfile(wide(name).as_ptr()) };
+    }
+
+    /// Windows points the program's TEMP and LOCALAPPDATA below the
+    /// launcher's LOCALAPPDATA, but makes no folders there.
+    fn personal_folders(name: &str) -> Result<()> {
+        let Some(mut folder) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+        else {
+            return Ok(());
+        };
+        for part in ["Packages", name, "AC", "Temp"] {
+            folder.push(part);
+            // The module can change this folder: follow no link it left.
+            match std::fs::symlink_metadata(&folder) {
+                Ok(found)
+                    if !found.is_dir()
+                        || found.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 =>
+                {
+                    bail!("{} is not a folder", folder.display())
+                }
+                Ok(_) => {}
+                Err(_) => std::fs::create_dir(&folder)
+                    .with_context(|| format!("make {}", folder.display()))?,
+            }
+        }
+        Ok(())
     }
 
     /// A module's identity; Windows derives the same one from the same name.
@@ -566,6 +635,7 @@ mod windows {
         strict: bool,
     ) -> Result<i32> {
         let identity = Identity::new(name)?;
+        personal_folders(name)?;
         let desktop = empty_desktop(&identity)?;
         let mut desktop = wide(desktop);
         // SAFETY: reads this process's own handles.

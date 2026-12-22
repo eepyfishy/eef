@@ -77,7 +77,24 @@ pub(super) mod breakout {
         [part, "--exact", "--ignored", "--nocapture", "--"]
     }
 
+    impl Drop for Pc {
+        fn drop(&mut self) {
+            forget(self.module.file_name().unwrap().to_str().unwrap());
+        }
+    }
+
     async fn run(id: &str, pc: &Pc, program: &Path, arguments: &[&str], strict: bool) -> String {
+        let (worked, text) = attempt(id, pc, program, arguments, strict).await;
+        assert!(worked, "{text}");
+        text
+    }
+    async fn attempt(
+        id: &str,
+        pc: &Pc,
+        program: &Path,
+        arguments: &[&str],
+        strict: bool,
+    ) -> (bool, String) {
         let mut command = command_with(
             &std::env::current_exe().unwrap(),
             &launcher_arguments(strict),
@@ -103,8 +120,7 @@ pub(super) mod breakout {
             String::from_utf8_lossy(&output.stderr)
         );
         println!("{id}: {:?} in {:?}", output.status, started.elapsed());
-        assert!(output.status.success(), "{text}");
-        text
+        (output.status.success(), text)
     }
 
     fn after_dashes() -> impl Iterator<Item = OsString> {
@@ -239,6 +255,7 @@ pub(super) mod breakout {
     async fn a_sandboxed_program_cannot_get_out() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let other = pc("someone.other");
+        let mut problems = Vec::new();
         for (id, strict) in [("someone.strict", true), ("someone.looser", false)] {
             let pc = pc(id);
             std::fs::write(
@@ -252,8 +269,14 @@ pub(super) mod breakout {
             let inside = format!("{HERE}::inside");
             let arguments = [&inside, "--exact", "--ignored", "--nocapture"];
             let program = pc.module.join("helper.exe");
-            let text = run(id, &pc, &program, &arguments, strict).await;
-            let found = std::fs::read(pc.files.join("result.json")).expect(&text);
+            let (worked, text) = attempt(id, &pc, &program, &arguments, strict).await;
+            let Some(found) = std::fs::read(pc.files.join("result.json"))
+                .ok()
+                .filter(|_| worked)
+            else {
+                problems.push(format!("{id} did not finish: {text}"));
+                continue;
+            };
             let found: Value = serde_json::from_slice(&found).unwrap();
             println!("{id}: {found:#}");
             let all = |kind: &str, worked: bool| {
@@ -265,9 +288,14 @@ pub(super) mod breakout {
                     .map(|(name, _)| name.clone())
                     .collect::<Vec<_>>()
             };
-            assert_eq!(all("allowed", true), [""; 0], "{id} needs these");
-            assert_eq!(all("refused", false), [""; 0], "{id} got these");
+            for name in all("allowed", true) {
+                problems.push(format!("{id} could not {name}"));
+            }
+            for name in all("refused", false) {
+                problems.push(format!("{id} could {name}"));
+            }
         }
+        assert_eq!(problems, [""; 0]);
     }
 
     #[tokio::test]

@@ -76,7 +76,9 @@ that has none of the person's rights:
 
 - **Files.** It reads its own module folder and settings, and changes only
   `module-data/<id>/files/`. Other files, other modules' included, are closed,
-  apart from the parts of Windows every program needs.
+  apart from the parts of Windows every program needs. Windows also keeps a
+  small folder and registry branch for each identity, which go when the
+  module's data is removed.
 - **Network.** None: not the internet, not the home network, not this PC's
   own ports. So it cannot offer a coordinator endpoint either.
 - **Programs.** It cannot start others, and cannot open eefn or the person's
