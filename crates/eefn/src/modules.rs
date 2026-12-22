@@ -408,6 +408,14 @@ pub fn catalogue() -> BTreeMap<String, Manifest> {
             &[],
         ),
         entry(
+            crate::connect_helper::MODULE,
+            Kind::Runtime,
+            "Connects PCs on different home networks without router settings",
+            &[],
+            &[],
+            &[],
+        ),
+        entry(
             "eef.llamacpp",
             Kind::Runtime,
             "llama.cpp server for GGUF models, the default model backend",
