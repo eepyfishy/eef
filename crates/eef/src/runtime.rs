@@ -1403,21 +1403,14 @@ impl Runtime {
                 let Some(runtime) = runtime.upgrade() else {
                     break;
                 };
-                let since = runtime
-                    .node_server
-                    .connected_nodes()
-                    .await
-                    .into_iter()
-                    .map(|(id, info)| (id, info.connected_since_ms))
-                    .collect();
+                let held = runtime.node_server.without_main_ms().await;
                 let Ok(own) = runtime.epoch.load() else {
                     continue;
                 };
                 let seen = runtime.node_server.coordinator_epoch_seen();
                 let now = eefn::notifications::now_ms();
-                if !crate::takeover::should_take_over(
-                    &witnesses, &since, own.epoch, seen, delay_ms, now,
-                ) {
+                if !crate::takeover::should_take_over(&witnesses, &held, own.epoch, seen, delay_ms)
+                {
                     continue;
                 }
                 match runtime.epoch.take_over(own.epoch, seen, now) {

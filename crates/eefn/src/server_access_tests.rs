@@ -253,3 +253,44 @@ async fn waiting_connections_are_bounded_and_the_port_keeps_answering() {
     .unwrap();
     server.stop().await;
 }
+
+/// An eef node that uses a backup asks its main for the epoch, and one that
+/// refuses the backup still counts as a witness.
+#[tokio::test]
+async fn a_check_is_no_session_and_a_refusing_node_still_counts() {
+    let identity = crate::tls::CoordinatorIdentity::generate().unwrap();
+    let (server, at) = started(policy(&identity, &[("a", Some('a'))])).await;
+    server.set_coordinator_epoch("main", 1);
+    let mut events = server.subscribe();
+    let crypto = NodeCrypto::new(SHARED).unwrap();
+    for (key, answered) in [(SHARED, true), ("not-the-network-secret", false)] {
+        let mut stream = TcpStream::connect(at).await.unwrap();
+        let theirs = NodeCrypto::new(key).unwrap();
+        let mut auth = crate::protocol::build_auth(&theirs, "old", crate::VERSION);
+        auth["check"] = json!(true);
+        auth["coordinator_epoch_seen"] = json!(2);
+        write_message(&theirs, &mut stream, &auth).await.unwrap();
+        let mut reader = BufReader::new(stream);
+        let reply = timeout(WAIT, read_message(&crypto, &mut reader)).await;
+        let reply = reply.unwrap().ok().flatten();
+        assert_eq!(reply.is_some_and(|r| r["coordinator_epoch"] == 1), answered);
+        if answered {
+            let next = timeout(WAIT, read_message(&crypto, &mut reader)).await;
+            assert!(!matches!(next.unwrap(), Ok(Some(_))), "it ends there");
+        }
+    }
+    assert_eq!(server.coordinator_epoch_seen(), 2);
+    assert!(server.connected_nodes().await.is_empty());
+    assert!(server.without_main_ms().await.is_empty());
+    assert!(events.try_recv().is_err(), "no eef node came or went");
+
+    // This one holds epoch 2, so it leaves, and tries again a little later.
+    for _ in 0..2 {
+        let wire = sign_in(at, &identity.certificate, "a", Some('a'), Some(2)).await;
+        drop(wire.unwrap());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let held = server.without_main_ms().await;
+    assert!(held["a"] >= 50, "{held:?}");
+    server.stop().await;
+}

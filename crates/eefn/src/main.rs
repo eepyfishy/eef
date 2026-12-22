@@ -5445,6 +5445,14 @@ async fn run_node(
         (Some(client), Some(runtime)) => Some(client.with_peer_runtime(runtime)?),
         (client, _) => client,
     };
+    // A bad list must not keep this eef node from its main coordinator.
+    let backups = eefn::backup::load_saved(&args.config).unwrap_or_else(|error| {
+        warn!(%error, "backup coordinators are not used");
+        vec![]
+    });
+    let client = client
+        .map(|client| client.with_backups(&backups))
+        .transpose()?;
     // Scoped futures, not detached tasks: runtime restart drops model startup
     // and process monitoring before another runtime begins.
     let model_startup = async {

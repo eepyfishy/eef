@@ -93,27 +93,27 @@ pub fn status(coordinator_id: &str, own: &Record, seen: u64) -> serde_json::Valu
 /// `coordinator.auto_takeover`). The witnesses are eef nodes the owner names.
 /// An eef node connects to the highest-priority coordinator it can reach, so
 /// one that has stayed connected to this standby for the delay cannot reach
-/// the main. A strict majority of the named witnesses doing so is the
-/// agreement; with two PCs that means both, so a lost link alone never
-/// triggers it. It acts only while no eef node has reported an epoch below
-/// this coordinator's, so it takes over once per outage.
+/// the main. After a handback it refuses this standby until the takeover, but
+/// goes on trying it, which counts the same. A strict majority of the named
+/// witnesses doing so is the agreement; with two PCs that means both, so a
+/// lost link alone never triggers it. Nothing happens while this coordinator
+/// already holds the highest epoch, so it takes over once per outage.
 pub fn should_take_over(
     witnesses: &[String],
-    connected_since_ms: &std::collections::HashMap<String, u64>,
+    without_main_ms: &std::collections::HashMap<String, u64>,
     own_epoch: u64,
     epoch_seen: u64,
     delay_ms: u64,
-    now_ms: u64,
 ) -> bool {
-    if witnesses.is_empty() || own_epoch > epoch_seen {
+    if witnesses.is_empty() || (own_epoch > 0 && own_epoch >= epoch_seen) {
         return false;
     }
     let agreeing = witnesses
         .iter()
         .filter(|id| {
-            connected_since_ms
+            without_main_ms
                 .get(*id)
-                .is_some_and(|since| now_ms.saturating_sub(*since) >= delay_ms)
+                .is_some_and(|time| *time >= delay_ms)
         })
         .count();
     agreeing * 2 > witnesses.len()
@@ -224,26 +224,20 @@ mod tests {
         assert_eq!(epoch.load().unwrap().epoch, 5);
         let shown = status("gigabyte", &epoch.load().unwrap(), 6);
         let witnesses = vec!["gigabyte".to_owned(), "ideapad".to_owned()];
-        let mut since = std::collections::HashMap::from([("ideapad".to_owned(), 0)]);
+        let mut held = std::collections::HashMap::from([("ideapad".to_owned(), 120_000)]);
+        let decide = |held: &_, own, seen| should_take_over(&witnesses, held, own, seen, 60_000);
+        assert!(!decide(&held, 0, 0), "1 of 2");
+        held.insert("gigabyte".into(), 20_000);
+        assert!(!decide(&held, 0, 0), "too recent");
+        held.insert("gigabyte".into(), 60_000);
+        assert!(decide(&held, 0, 0));
+        assert!(!decide(&held, 1, 0), "once");
         assert!(
-            !should_take_over(&witnesses, &since, 0, 0, 60_000, 120_000),
-            "1 of 2"
+            !decide(&held, 1, 1),
+            "once, also after they signed in again"
         );
-        since.insert("gigabyte".into(), 100_000);
-        assert!(
-            !should_take_over(&witnesses, &since, 0, 0, 60_000, 120_000),
-            "too recent"
-        );
-        assert!(should_take_over(&witnesses, &since, 0, 0, 60_000, 160_000));
-        assert!(
-            !should_take_over(&witnesses, &since, 1, 0, 60_000, 160_000),
-            "once"
-        );
-        assert!(
-            should_take_over(&witnesses, &since, 1, 2, 60_000, 160_000),
-            "next outage"
-        );
-        assert!(!should_take_over(&[], &since, 0, 0, 0, 160_000));
+        assert!(decide(&held, 1, 2), "next outage");
+        assert!(!should_take_over(&[], &held, 0, 0, 0));
         let path = snapshot_path(&default_path(dir.path()));
         let mut parts = serde_json::Map::new();
         parts.insert("nodes".into(), serde_json::json!({"nodes":[]}));

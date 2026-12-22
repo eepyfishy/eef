@@ -170,18 +170,25 @@ pub(crate) struct CredentialSelector {
 
 impl crate::NodeService {
     pub(crate) fn pair_with_credential_file(&self, path: &std::path::Path) -> Result<()> {
+        let invitation = self.read_invitation(path)?;
+        self.save_credential_pair(
+            &invitation.address,
+            &invitation.psk,
+            &invitation.coordinator_certificate,
+        )
+    }
+
+    pub(crate) fn read_invitation(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<crate::credential_pairing::Invitation> {
         use std::io::Read;
         let mut bytes = Vec::new();
         std::fs::File::open(path)?
             .take(crate::credential_pairing::MAX_INPUT_BYTES as u64 + 1)
             .read_to_end(&mut bytes)?;
         let code = crate::credential_pairing::input_code(&bytes)?;
-        let invitation = crate::credential_pairing::Invitation::parse(&code, &self.node_id)?;
-        self.save_credential_pair(
-            &invitation.address,
-            &invitation.psk,
-            &invitation.coordinator_certificate,
-        )
+        crate::credential_pairing::Invitation::parse(&code, &self.node_id)
     }
 }
 
