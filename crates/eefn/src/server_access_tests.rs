@@ -205,8 +205,10 @@ async fn the_helper_port_never_accepts_the_shared_key() {
     assert_eq!(server.start_connect_listener().await.unwrap(), helper);
     assert!(sign_in(helper, &cert, "old", None, None).await.is_none());
     let mut wire = sign_in(helper, &cert, "a", Some('a'), None).await.unwrap();
+    assert_eq!(server.connection_counts().await.connected_node_count, 1);
     server.stop_connect_listener().await;
     assert!(ended(&mut wire).await);
+    assert_eq!(server.connection_counts().await.connected_node_count, 0);
     assert!(TcpStream::connect(helper).await.is_err());
     server.stop().await;
 }

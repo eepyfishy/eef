@@ -1,0 +1,110 @@
+name: Connect helper
+
+on:
+  push:
+    branches: ['validation/v0.5/connect*', 'validation/connect-check/**']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+
+defaults:
+  run:
+    working-directory: crates/eef-connect
+    shell: pwsh
+
+jobs:
+  test:
+    if: ${{ !startsWith(github.ref, 'refs/heads/validation/connect-check/') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.98.1 --profile minimal --component rustfmt
+          rustup default 1.98.1
+          exit $LASTEXITCODE
+      - run: cargo fmt --check
+      - run: cargo test --locked
+
+  windows:
+    if: ${{ !startsWith(github.ref, 'refs/heads/validation/connect-check/') }}
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      RUSTFLAGS: '-C target-feature=+crt-static'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+          exit $LASTEXITCODE
+      - run: cargo build --release --locked
+      - run: |
+          $file = Get-Item target/release/eef-connect.exe
+          "$($file.Length) bytes"
+          (Get-FileHash $file -Algorithm SHA256).Hash
+      - run: |
+          node ../../tools/build-connect-module.mjs target/release/eef-connect.exe target/release/eef.connect-module.zip
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: eef-connect-windows
+          path: |
+            crates/eef-connect/target/release/eef-connect.exe
+            crates/eef-connect/target/release/eef.connect-module.zip
+          retention-days: 14
+
+  # Real eef and eefn joining through the helper, on a private lookup network.
+  with-eef:
+    if: ${{ !startsWith(github.ref, 'refs/heads/validation/connect-check/') }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+          exit $LASTEXITCODE
+      - run: cargo build --locked --bins --examples
+      - run: cargo build --locked --bins
+        working-directory: .
+      - run: |
+          node tools/test-connect.mjs
+          exit $LASTEXITCODE
+        working-directory: .
+
+  # Far end of a check against a PC on another internet connection. The codes
+  # are repository secrets because a code also opens the address record.
+  internet-check:
+    if: ${{ startsWith(github.ref, 'refs/heads/validation/connect-check/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: cargo build --locked
+      - name: Without a relay
+        if: ${{ always() }}
+        env:
+          CODE: ${{ secrets.CONNECT_CHECK_DIRECT }}
+        run: ./target/debug/eef-connect check join $env:CODE --seconds 120
+      - name: With iroh's public relays allowed
+        if: ${{ always() }}
+        env:
+          CODE: ${{ secrets.CONNECT_CHECK_RELAY }}
+        run: ./target/debug/eef-connect check join $env:CODE --public-relay --seconds 120

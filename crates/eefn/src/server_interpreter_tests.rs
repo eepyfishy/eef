@@ -26,6 +26,7 @@ async fn fixture() -> NodeServer {
         Connection {
             session_id: Uuid::new_v4(),
             credential_transport: true,
+            through_helper: false,
             close: Default::default(),
             sender,
             info: ConnectionInfo {
