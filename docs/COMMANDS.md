@@ -1800,6 +1800,10 @@ to apply the change, including other pending settings. This does not restart
 Windows or shut down the local command API. Inspect the returned saved policy
 separately from live connection state; acknowledgement is not reconnection.
 
+`eefn connection add-backup --code-file FILE` adds a backup coordinator, and
+`eefn connection remove-backup --fingerprint FINGERPRINT` removes one
+([BACKUP-COORDINATOR.md](BACKUP-COORDINATOR.md)). Both request a node restart.
+
 `pair-local` explicitly clears selected eef endpoints and enables automatic
 same-user local pairing. It is an owner configuration change, not a network scan
 or trust grant for arbitrary peers. It must not be used merely to inspect status.

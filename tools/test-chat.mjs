@@ -212,6 +212,14 @@ try {
   await until(async () => (await file(ploy, `pc:${mika.id}`, shortcut)).state === 'saved', 'shortcut saved');
   assert.equal((await file(ploy, `pc:${mika.id}`, shortcut)).path, join(received, 'test.url.download'));
   assert(await fromElsewhere(join(received, 'test.url.download')));
+  // A name Windows keeps for a device, with dots and spaces at the end, gets a safe name.
+  await writeFile(source, plain);
+  const device = (await cli('eefn', mika.config, ['chat', 'send', `pc:${ploy.id}`, '--file', source, '--file-name', 'CON. .'])).message.id;
+  await until(async () => (await file(ploy, `pc:${mika.id}`, device))?.state === 'offered', 'device name offered');
+  await cli('eefn', ploy.config, ['chat', 'file-save', device]);
+  await until(async () => (await file(ploy, `pc:${mika.id}`, device)).state === 'saved', 'device name saved');
+  assert.equal((await file(ploy, `pc:${mika.id}`, device)).path, join(received, '_CON'));
+  assert((await readFile(join(received, '_CON'))).equals(plain));
   await rm(received, {recursive: true});
   await rm(source);
 
@@ -231,7 +239,7 @@ try {
     await chat(mika, {operation: 'send', conversation: `pc:${ploy.id}`, text: 'meet at nine again', client_id: id});
   await until(async () => (await readFile(join(await relayFolder(), 'chat-relay.json'), 'utf8')).includes(ploy.id), 'waiting at the coordinator');
   ploy.process = launch('eefn', ['--config', ploy.config, '--no-ui']);
-  await until(async () => (await texts(ploy, `pc:${mika.id}`)).length === 2, 'delivered after a restart, once');
+  await until(async () => (await texts(ploy, `pc:${mika.id}`)).filter(text => text === 'meet at nine again').length === 1, 'delivered after a restart, once');
 
   // Turning chat off withdraws the PC. A failure says which side did not follow.
   const chatNow = async () => JSON.stringify({ploy: await state(ploy), mika: {problem: (await state(mika)).problem},
@@ -249,8 +257,20 @@ try {
   await until(async () => (await state(mika)).people.find(p => p.node_id === ploy.id).chat === 'off', 'chat off is seen after a start', chatNow);
 
   // Removing a PC takes effect at once: its card and what waits for it go.
+  // A file it was sending is dropped, and nothing half-finished is left.
+  const unfinished = join(scratch, 'unfinished');
+  await mkdir(unfinished, {recursive: true});
+  await chat(mika, {operation: 'settings', changes: {files_to: unfinished}});
+  // Straight to desk: the coordinator's page now uses ploy, started last.
+  const {file: lastFile} = await upload(desk.api, big);
+  const lastId = (await chat(desk, {operation: 'send', conversation: `pc:${mika.id}`, text: '', file: lastFile, file_name: 'last.bin'})).message.id;
+  const lastOne = () => file(mika, `pc:${desk.id}`, lastId);
+  await until(async () => (await lastOne())?.state === 'offered', 'last file offered');
+  await chat(mika, {operation: 'file_save', message: lastId});
+  await until(async () => (await lastOne()).received > 0, 'last file under way');
   desk.process.kill();
   await desk.process.result;
+  await until(async () => (await lastOne()).state === 'waiting', 'last file waits for the sender');
   const last = await chat(mika, {operation: 'send', conversation: `pc:${desk.id}`, text: 'meet at nine, desk'});
   const relay = async () => readFile(join(await relayFolder(), 'chat-relay.json'), 'utf8');
   await until(async () => (await relay()).includes(last.message.id), 'waiting for the removed PC');
@@ -258,6 +278,9 @@ try {
   const cards = async () => Object.keys(JSON.parse(await relay()).cards);
   await until(async () => !(await cards()).includes(desk.id), 'the removed PC has no card');
   await until(async () => (await state(mika)).people.find(p => p.node_id === desk.id).chat === 'off', 'removal is seen');
+  await until(async () => !['waiting', 'saving', 'saved'].includes((await lastOne())?.state), 'the removed PC\'s file is dropped',
+    async () => JSON.stringify(await lastOne()));
+  await until(async () => (await readdir(unfinished)).length === 0, 'no part is left', async () => JSON.stringify(await readdir(unfinished)));
   await until(async () => (await chat(mika, {operation: 'messages', conversation: `pc:${desk.id}`})).messages.at(-1).state === 'failed', 'not called delivered');
 
   // Nothing readable anywhere at the coordinator, nor on any PC's disk.

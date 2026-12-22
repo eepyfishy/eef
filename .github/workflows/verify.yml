@@ -310,6 +310,12 @@ jobs:
         run: |
           node tools/test-coordinator-loss.mjs
           exit $LASTEXITCODE
+      - name: Backup coordinator (synthetic; takeover, jobs during an outage and handing back, two paired eef nodes, no model)
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
+        shell: powershell
+        run: |
+          node tools/test-failover.mjs
+          exit $LASTEXITCODE
       - name: Local API conformance (published schemas and Python client; no eef nodes or model)
         if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
         shell: powershell

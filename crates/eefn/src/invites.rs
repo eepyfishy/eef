@@ -627,10 +627,6 @@ impl crate::NodeService {
             &invitation.coordinator_certificate,
             &crate::enrollment::connection_snapshot(&before),
         )?;
-        if before["coordinator_certificate"] != invitation.coordinator_certificate {
-            // A takeover in the network this PC left says nothing about here.
-            crate::coordinator_epoch::forget(&self.config_path)?;
-        }
         if let Some(helper) = Helper::installed(&self.config_path)
             && let Err(error) = leave_others(&helper, &invitation.invite_id).await
         {

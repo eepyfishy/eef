@@ -1,0 +1,269 @@
+// The backup coordinator (docs/BACKUP-COORDINATOR.md) with the real
+// applications on one PC: a main coordinator, a backup and two eef nodes that
+// are paired with both, each by its own credential. No model. It checks:
+// - a short outage: both eef nodes use the backup and return by themselves;
+// - a takeover by hand while the main is down, with a job on the main;
+// - jobs on the backup during the outage;
+// - the old main, started again, gets no eef node and runs nothing again;
+// - handing back, without a restart of the backup;
+// - an automatic takeover: never while the main works or for a minority of
+//   the witnesses, once per outage, and also after a handback;
+// - chat waits during the outage and arrives afterwards.
+import {readLoopbackCoordinatorTemplate, coordinatorTemplatePorts} from './local-test-network.mjs';
+import assert from 'node:assert/strict';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {dirname, join, resolve} from 'node:path';
+import {spawn} from 'node:child_process';
+import {createServer} from 'node:net';
+import {randomUUID} from 'node:crypto';
+
+const root = resolve(import.meta.dirname, '..');
+await mkdir(join(root, '.validation'), {recursive: true});
+const scratch = await mkdtemp(join(root, '.validation/failover-'));
+const bin = resolve(process.env.EEF_TEST_BINARY_DIR || join(root, 'target/debug'));
+const suffix = process.platform === 'win32' ? '.exe' : '';
+const children = [], observed = {};
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+function launch(name, args, extra = {}) {
+  const env = {...process.env, EEF_NODE_PSK: '', APPDATA: join(scratch, 'appdata'),
+    EEF_DISCOVERY_DIR: join(scratch, 'discovery'), ...extra};
+  // A coordinator keeps data under its working directory, so each has its own.
+  const child = spawn(join(bin, name + suffix), args, {cwd: dirname(args[1]), windowsHide: true, env, stdio: ['ignore', 'pipe', 'pipe']});
+  child.name = `${name} ${args[1]}`;
+  child.out = child.errors = '';
+  child.stdout.on('data', data => child.out += data);
+  child.stderr.on('data', data => child.errors += data);
+  child.result = new Promise((done, fail) => {
+    child.on('error', fail);
+    child.on('close', code => done(code));
+  });
+  children.push(child);
+  return child;
+}
+// A hard kill, like a crash or a power loss.
+async function kill(child) {
+  child.kill('SIGKILL');
+  await child.result;
+}
+async function cli(name, config, args) {
+  const child = launch(name, ['--config', config, '--json', ...args]);
+  const timer = setTimeout(() => child.kill(), 30000);
+  const code = await child.result;
+  clearTimeout(timer);
+  assert.equal(code, 0, `${name} ${args.join(' ')}: ${child.errors}${child.out}`);
+  return child.out ? JSON.parse(child.out) : null;
+}
+async function until(check, label, ms = 45000) {
+  const started = Date.now();
+  let last;
+  while (Date.now() - started < ms) {
+    try { if (await check()) return Date.now() - started; } catch (error) { last = error; }
+    await sleep(150);
+  }
+  throw Error(`Timeout: ${label} ${last ?? ''}`);
+}
+const used = new Set();
+async function port() {
+  for (;;) {
+    const server = createServer();
+    await new Promise(done => server.listen(0, '127.0.0.1', done));
+    const {port} = server.address();
+    await new Promise(done => server.close(done));
+    if (!used.has(port)) return used.add(port), port;
+  }
+}
+async function get(url) {
+  const response = await fetch(url, {signal: AbortSignal.timeout(5000)});
+  assert(response.ok, url);
+  return response.json();
+}
+const step = text => console.log('Failover: ' + text);
+
+async function newCoordinator(name) {
+  const folder = join(scratch, name), config = join(folder, 'eef.yaml');
+  const web = await port(), gateway = await port();
+  await mkdir(folder);
+  await writeFile(config, coordinatorTemplatePorts(await readLoopbackCoordinatorTemplate(), web, gateway)
+    .replace('policy: prompt', 'policy: off').replace('id: ""', `id: "${name}"`));
+  const api = `http://127.0.0.1:${web}`, key = randomUUID();
+  const it = {
+    name, folder, config, gateway,
+    eef: (...args) => cli('eef', config, args),
+    async start() {
+      it.process = launch('eef', ['--config', config, '--database', join(folder, 'eef.db'), '--no-brain', '--no-ui'], {EEF_NODE_PSK: key});
+      await until(async () => (await get(api + '/api/diagnostics')).initialized, name + ' starts');
+    },
+    epoch: () => it.eef('coordinator', 'status'),
+    async takeOver() {
+      const {epoch} = await it.epoch();
+      return it.eef('coordinator', 'takeover', '--expected-epoch', String(epoch), '--yes');
+    },
+    graph: async id => (await it.eef('graphs', 'show', '--graph', id)).graphs[0],
+    async run(id, part) {
+      const spec = join(folder, id + '.json');
+      await writeFile(spec, JSON.stringify({parts: [{part_id: 'part', capability: 'system.info', action: 'run',
+        max_execution_ms: 5000, yield_to_user: false, ...part}]}));
+      await it.eef('graphs', 'propose', '--graph', id, '--spec', '@' + spec);
+      await it.eef('graphs', 'approve', '--graph', id);
+    },
+  };
+  return it;
+}
+
+async function newNode(name) {
+  const folder = join(scratch, name), config = join(folder, 'config.json'), apiPort = await port();
+  await mkdir(folder);
+  const {node_id: id} = await cli('eefn', config, ['network', 'set', '--name', name]);
+  await writeFile(config, JSON.stringify({node_id: id, name, psk: '', endpoints: [], auto_local: false, local_pairing: false,
+    heartbeat_seconds: 0.5, dashboard: {enabled: true, host: '127.0.0.1', port: apiPort}, permissions: {remote_updates: false},
+    models: {provider: 'llamacpp', llamacpp: {slots: []}}, update: {policy: 'off'}}));
+  const api = `http://127.0.0.1:${apiPort}`;
+  return {
+    name, id, config, folder,
+    async start() {
+      this.process = launch('eefn', ['--config', config, '--no-ui']);
+      await until(async () => (await get(api + '/api/status')).node_id === id, name + ' starts');
+    },
+    connection: async () => (await get(api + '/api/status')).connection,
+    async chat(command) {
+      const response = await fetch(api + '/api/commands/chat', {method: 'POST', body: JSON.stringify(command),
+        headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(20000)});
+      assert(response.ok, JSON.stringify(command));
+      return response.json();
+    },
+  };
+}
+
+let passed = false;
+try {
+  const main = await newCoordinator('main'), backup = await newCoordinator('backup');
+  const a = await newNode('a'), b = await newNode('b'), nodes = [a, b];
+  const isOn = async (node, coordinator) => {
+    const connection = await node.connection();
+    return connection?.state === 'connected' && connection.address === `127.0.0.1:${coordinator.gateway}`
+      && (connection.backup === true) === (coordinator === backup);
+  };
+  const allOn = (coordinator, label, ms) =>
+    until(async () => (await Promise.all(nodes.map(node => isOn(node, coordinator)))).every(Boolean), label, ms);
+
+  step('pair both eef nodes with the main and with the backup');
+  await Promise.all([main, backup].map(async coordinator => {
+    await coordinator.start();
+    for (const node of nodes) {
+      const code = await coordinator.eef('credentials', 'provision', '--node', node.id, '--address', `127.0.0.1:${coordinator.gateway}`);
+      await writeFile(join(node.folder, coordinator.name + '.json'), JSON.stringify(code));
+      await coordinator.eef('nodes', 'trust', '--node', node.id, '--owned');
+    }
+    const before = (await coordinator.eef('diagnostics')).runtime_id;
+    await coordinator.eef('restart');
+    await until(async () => (await coordinator.eef('diagnostics')).runtime_id !== before, 'credentials applied');
+  }));
+  for (const node of nodes) {
+    await cli('eefn', node.config, ['modules', 'enable', 'eef.chat']);
+    await node.start();
+    await cli('eefn', node.config, ['connection', 'pair', '--code-file', join(node.folder, 'main.json')]);
+    await until(() => isOn(node, main), 'eef node on the main');
+    const added = await cli('eefn', node.config, ['connection', 'add-backup', '--code-file', join(node.folder, 'backup.json')]);
+    assert.equal(added.backup_coordinators.length, 1);
+    const {psk} = JSON.parse(await readFile(join(node.folder, 'backup-coordinators.json'), 'utf8')).backups[0];
+    assert(!JSON.stringify(added).includes(psk), 'no secret in the answer');
+  }
+  await allOn(main, 'both on the main');
+  const seesB = async () => (await a.chat({operation: 'state'})).people.some(p => p.node_id === b.id && p.chat === 'ready');
+  await until(seesB, 'chat works on the main');
+
+  step('a short outage, without a takeover');
+  await kill(main.process);
+  observed.to_backup_ms = await allOn(backup, 'both on the backup');
+  await main.start();
+  observed.back_to_main_ms = await allOn(main, 'both back on the main by themselves');
+  assert.equal((await backup.epoch()).epoch, 0);
+
+  step('the main fails during a job, and the backup takes over');
+  await main.run('watch', {node_id: a.id, repeat_safe: true, max_execution_ms: 2000,
+    continuous: {session_ms: 600000, interval_ms: 300}});
+  await until(async () => (await main.graph('watch')).parts[0].windows >= 2, 'the job runs on the main');
+  await kill(main.process);
+  await allOn(backup, 'both on the backup again');
+  const taken = await backup.takeOver();
+  assert.equal(taken.epoch, 1);
+  for (const node of nodes)
+    await until(async () => JSON.parse(await readFile(join(node.folder, 'coordinator-epoch.json'), 'utf8')).epoch === 1, 'takeover recorded');
+
+  step('jobs on the backup during the outage');
+  for (const node of nodes) {
+    await backup.run('during-' + node.name, {node_id: node.id});
+    await until(async () => (await backup.graph('during-' + node.name)).status === 'succeeded', 'a job on the backup');
+  }
+  await a.chat({operation: 'send', conversation: `pc:${b.id}`, text: 'sent during the outage'});
+  await until(async () => (await a.chat({operation: 'state'})).problem === 'offline', 'chat waits');
+
+  step('the old main comes back and gets nothing');
+  await main.start();
+  await until(async () => (await main.epoch()).superseded, 'the main knows that it was replaced');
+  await until(async () => (await main.graph('watch')).status === 'interrupted', 'its job is interrupted');
+  const {windows, attempts} = (await main.graph('watch')).parts[0];
+  for (let i = 0; i < 12; i++) {
+    await sleep(1000);
+    for (const node of nodes) assert(await isOn(node, backup), node.name + ' stays on the backup');
+  }
+  const after = (await main.graph('watch')).parts[0];
+  assert.deepEqual([after.windows, after.attempts], [windows, attempts], 'nothing ran again');
+
+  step('hand back to the main');
+  assert.equal((await main.takeOver()).epoch, 2);
+  observed.handed_back_ms = await allOn(main, 'both on the main after the handback');
+  await main.run('after', {node_id: b.id});
+  await until(async () => (await main.graph('after')).status === 'succeeded', 'a job on the main again');
+  await until(async () => (await b.chat({operation: 'messages', conversation: `pc:${a.id}`}))
+    .messages.some(m => m.text === 'sent during the outage'), 'the message arrives');
+
+  step('no automatic takeover while the main works, or for one of two');
+  await kill(backup.process);
+  await writeFile(backup.config, (await readFile(backup.config, 'utf8')).replace(/^coordinator:\r?\n/m,
+    `coordinator:\n  auto_takeover:\n    enabled: true\n    witnesses: [${a.id}, ${b.id}]\n    delay_seconds: 10\n`));
+  await backup.start();
+  await sleep(17000);
+  assert.equal((await backup.epoch()).epoch, 1);
+  for (const node of nodes) assert(await isOn(node, main), node.name + ' stays on the main');
+  await kill(b.process);
+  await kill(main.process);
+  await sleep(25000);
+  assert.equal((await backup.epoch()).epoch, 1, 'one of two is no majority');
+
+  step('an automatic takeover after a handback, once');
+  await b.start();
+  observed.automatic_ms = await until(async () => (await backup.epoch()).epoch === 3, 'automatic takeover', 60000);
+  await allOn(backup, 'both on the backup after the automatic takeover');
+  await sleep(17000);
+  assert.equal((await backup.epoch()).epoch, 3, 'once per outage');
+
+  step('hand back again');
+  await main.start();
+  await until(async () => (await main.epoch()).superseded, 'the main knows that it was replaced again');
+  assert.equal((await main.takeOver()).epoch, 4);
+  await allOn(main, 'both on the main at the end');
+
+  step('a removed backup that took over last does not keep the main away');
+  await kill(main.process);
+  await until(async () => (await backup.epoch()).epoch === 5, 'the last automatic takeover', 60000);
+  await until(() => isOn(a, backup), 'on the backup');
+  await main.start();
+  const [{coordinator_fingerprint: fingerprint}] = (await cli('eefn', a.config, ['connection', 'show'])).backup_coordinators;
+  const removed = await cli('eefn', a.config, ['connection', 'remove-backup', '--fingerprint', fingerprint]);
+  assert.deepEqual(removed.backup_coordinators, []);
+  await until(() => isOn(a, main), 'on the main, which is at a lower epoch');
+  passed = true;
+  console.log('Failover passed: ' + JSON.stringify(observed));
+} catch (error) {
+  console.error(error);
+  for (const child of children.filter(child => child.name.match(/(eef\.yaml|config\.json)$/)))
+    if (child.out.length + child.errors.length > 0 && child.spawnargs.includes('--no-ui'))
+      console.error(`--- ${child.name}\n${(child.out + child.errors).slice(-3000)}`);
+  process.exitCode = 1;
+} finally {
+  for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  await Promise.race([Promise.allSettled(children.map(child => child.result)), sleep(10000)]);
+  if (passed) await rm(scratch, {recursive: true, force: true, maxRetries: 5, retryDelay: 500});
+}

@@ -175,9 +175,10 @@ impl Runtime {
                     "node":node,"file":want.file,"piece":want.piece}});
                 let sender = want.node.clone();
                 let answer = match self.chat.fetch(node, want)? {
+                    // A removed PC does not come back, so nobody waits for it.
+                    _ if !trusted(&sender) => eefn::chat::Fetched::Gone,
                     Some(fetching)
-                        if trusted(&sender)
-                            && self.node_server.send_to_node(&sender, push).await.is_ok() =>
+                        if self.node_server.send_to_node(&sender, push).await.is_ok() =>
                     {
                         fetching.answer().await
                     }
@@ -1406,21 +1407,14 @@ impl Runtime {
                 let Some(runtime) = runtime.upgrade() else {
                     break;
                 };
-                let since = runtime
-                    .node_server
-                    .connected_nodes()
-                    .await
-                    .into_iter()
-                    .map(|(id, info)| (id, info.connected_since_ms))
-                    .collect();
+                let held = runtime.node_server.without_main_ms().await;
                 let Ok(own) = runtime.epoch.load() else {
                     continue;
                 };
                 let seen = runtime.node_server.coordinator_epoch_seen();
                 let now = eefn::notifications::now_ms();
-                if !crate::takeover::should_take_over(
-                    &witnesses, &since, own.epoch, seen, delay_ms, now,
-                ) {
+                if !crate::takeover::should_take_over(&witnesses, &held, own.epoch, seen, delay_ms)
+                {
                     continue;
                 }
                 match runtime.epoch.take_over(own.epoch, seen, now) {

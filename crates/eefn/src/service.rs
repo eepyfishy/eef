@@ -354,6 +354,8 @@ impl NodeService {
                 | ConnectionCommand::Resume {}
                 | ConnectionCommand::PairLocal {}
                 | ConnectionCommand::Pair { .. }
+                | ConnectionCommand::AddBackup { .. }
+                | ConnectionCommand::RemoveBackup { .. }
         );
         match request.command {
             ConnectionCommand::Show {} => {}
@@ -372,6 +374,22 @@ impl NodeService {
             ConnectionCommand::Pair { code_file } => {
                 self.pair_with_credential_file(&code_file)?;
             }
+            ConnectionCommand::AddBackup { code_file } => {
+                let invitation = self.read_invitation(&code_file)?;
+                let backup = crate::backup::Backup {
+                    address: invitation.address.clone(),
+                    psk: invitation.psk.clone(),
+                    coordinator_certificate: invitation.coordinator_certificate.clone(),
+                };
+                self.change_backups(|settings| {
+                    crate::backup::add(&self.config_path, settings, backup)
+                })?;
+            }
+            ConnectionCommand::RemoveBackup { fingerprint } => {
+                self.change_backups(|settings| {
+                    crate::backup::remove(&self.config_path, settings, &fingerprint)
+                })?;
+            }
         }
         let _guard = self.config_lock.lock().expect("config lock");
         let config = self.read_config()?;
@@ -384,6 +402,7 @@ impl NodeService {
             "saved_auth_mode":config["auth_mode"].as_str().unwrap_or("legacy"),
             "saved_coordinator_fingerprint":config["coordinator_certificate"].as_str()
                 .and_then(|certificate|crate::tls::certificate_fingerprint(certificate).ok()),
+            "backup_coordinators":crate::backup::list(&self.config_path,&config).ok(),
             "connection":live["connection"],"restart_requested":restart_requested,
             "note":"Saved connection policy is not completed reconnection. Local commands remain available; the requested node runtime restart also applies pending settings."}),
         )
@@ -551,6 +570,14 @@ impl NodeService {
             Some(expected_connection),
         )
     }
+    /// Change the list of backup coordinators, then restart to use it.
+    fn change_backups(&self, change: impl FnOnce(&Value) -> Result<()>) -> Result<()> {
+        let _guard = self.config_lock.lock().expect("config lock");
+        change(&self.read_config()?)?;
+        self.live.lock().unwrap()["pending_restart"] = json!(true);
+        self.restart.notify_one();
+        Ok(())
+    }
     fn save_credentials(
         &self,
         addresses: &[String],
@@ -574,6 +601,10 @@ impl NodeService {
         let connection_enabled = config["connection_enabled"].as_bool().unwrap_or(true);
         if expected_runtime.is_some() && config["node_id"] != self.node_id {
             bail!("saved node identity changed; pairing was not applied")
+        }
+        if config["coordinator_certificate"] != certificate {
+            // A takeover in the network this PC leaves says nothing about the next.
+            crate::coordinator_epoch::forget(&self.config_path)?;
         }
         config["auth_mode"] = json!("node_credential");
         config["psk"] = json!(secret);

@@ -90,6 +90,10 @@ pub enum NodeEvent {
     GrantAccepted(Value),
 }
 
+/// An eef node that refuses this coordinator tries again within this time: its
+/// longest wait, and the checks of a few addresses of its main.
+const STILL_TRYING_MS: u64 = 30_000;
+
 #[derive(Clone)]
 pub struct NodeServer {
     inner: Arc<Inner>,
@@ -102,6 +106,9 @@ struct Inner {
     epoch: std::sync::Mutex<Option<(String, u64)>>,
     /// The highest epoch any eef node said it holds.
     epoch_seen: std::sync::atomic::AtomicU64,
+    /// eef nodes that hold a higher epoch and so refuse this coordinator, but
+    /// go on trying it: when that began and when it was last seen.
+    refusing: std::sync::Mutex<HashMap<String, (u64, u64)>>,
     host: String,
     port: AtomicU16,
     /// The network-wide key given at start. Which sessions it may open is
@@ -285,6 +292,7 @@ impl NodeServer {
                 runtime_id: Uuid::new_v4().to_string(),
                 epoch: std::sync::Mutex::new(None),
                 epoch_seen: std::sync::atomic::AtomicU64::new(0),
+                refusing: std::sync::Mutex::default(),
                 host: host.into(),
                 port: AtomicU16::new(port),
                 crypto: if authentication.allow_legacy {
@@ -555,6 +563,39 @@ impl NodeServer {
             let _ = request.sender.send(json!({"type": "response", "id": id, "success": false, "error": "node gateway stopped"}));
         }
         *gateway = None;
+    }
+
+    /// How long, in milliseconds, each eef node has had no other coordinator:
+    /// it is connected here, or it refuses this one for its epoch and still
+    /// keeps trying it. An eef node tries a backup only while its main fails.
+    pub async fn without_main_ms(&self) -> HashMap<String, u64> {
+        let now = now_ms();
+        let mut held: HashMap<String, u64> = {
+            let refusing = self.inner.refusing.lock().expect("refusing eef nodes");
+            let trying = refusing
+                .iter()
+                .filter(|(_, (_, last))| now.saturating_sub(*last) <= STILL_TRYING_MS);
+            // Only what was seen: it may have found its main since.
+            trying
+                .map(|(id, (since, last))| (id.clone(), last.saturating_sub(*since)))
+                .collect()
+        };
+        for (id, info) in self.connected_nodes().await {
+            let connected = now.saturating_sub(info.connected_since_ms);
+            let held = held.entry(id).or_default();
+            *held = connected.max(*held);
+        }
+        held
+    }
+
+    fn note_refusing(&self, node_id: &str) {
+        let now = now_ms();
+        let mut refusing = self.inner.refusing.lock().expect("refusing eef nodes");
+        let entry = refusing.entry(node_id.into()).or_insert((now, now));
+        if now.saturating_sub(entry.1) > STILL_TRYING_MS {
+            entry.0 = now;
+        }
+        entry.1 = now;
     }
 
     pub async fn connected_nodes(&self) -> HashMap<String, ConnectionInfo> {
@@ -1804,6 +1845,32 @@ impl NodeServer {
                 return Err(error);
             }
         };
+        let reports_epoch = {
+            let reporters = self.inner.epoch_reporters.read().expect("epoch reporters");
+            reporters
+                .as_ref()
+                .is_none_or(|accepts| accepts(node_id.as_str()))
+        };
+        let seen = auth["coordinator_epoch_seen"]
+            .as_u64()
+            .filter(|seen| reports_epoch && *seen <= crate::coordinator_epoch::MAX_EPOCH);
+        if let Some(seen) = seen {
+            self.inner.epoch_seen.fetch_max(seen, Ordering::Relaxed);
+        }
+        if auth["check"] == true {
+            // It uses a backup and asks whether this main can be used again.
+            let mut answer = json!({"type":"ok","protocol":PROTOCOL_VERSION});
+            if let Some((id, epoch)) = self.coordinator_epoch() {
+                answer["coordinator_id"] = json!(id);
+                answer["coordinator_epoch"] = json!(epoch);
+            }
+            return write_message(&crypto, &mut writer, &answer).await;
+        }
+        if let (Some(seen), Some((_, own))) = (seen, self.coordinator_epoch())
+            && seen > own
+        {
+            self.note_refusing(&node_id);
+        }
         let reserved = self
             .inner
             .active_ids
@@ -1820,18 +1887,6 @@ impl NodeServer {
             node_id: node_id.clone(),
         };
         let session_id = Uuid::new_v4();
-        if let Some(seen) = auth["coordinator_epoch_seen"]
-            .as_u64()
-            .filter(|seen| *seen <= crate::coordinator_epoch::MAX_EPOCH)
-            .filter(|_| {
-                let reporters = self.inner.epoch_reporters.read().expect("epoch reporters");
-                reporters
-                    .as_ref()
-                    .is_none_or(|accepts| accepts(node_id.as_str()))
-            })
-        {
-            self.inner.epoch_seen.fetch_max(seen, Ordering::Relaxed);
-        }
         let mut accepted = json!({"type": "ok", "protocol": PROTOCOL_VERSION,"grant_session_id":session_id.to_string(),
             "coordinator_runtime_id":self.inner.runtime_id,
             "model_admission_updates":{"schema_version":1},

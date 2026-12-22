@@ -29,6 +29,7 @@ impl RequestLimits {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct RequestBudget {
     work: Arc<Semaphore>,
     control: Arc<Semaphore>,

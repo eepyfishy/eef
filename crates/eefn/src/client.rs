@@ -170,6 +170,10 @@ const STABLE_SESSION: Duration = Duration::from_secs(10);
 /// sleep or comes back after an outage; one failed attempt every few seconds
 /// costs a single connection try.
 const MAX_RETRY_SECONDS: f64 = 8.0;
+/// How often an eef node that uses a backup looks for its main. Well below the
+/// shortest delay of an automatic takeover, so a main that was away only for a
+/// moment is not taken over.
+const MAIN_CHECK: Duration = Duration::from_secs(5);
 
 pub struct NodeClient {
     #[cfg(test)]
@@ -187,6 +191,9 @@ pub struct NodeClient {
     /// Where enabled modules' helpers offer extra endpoints
     /// (crate::module_services), tried after the configured ones.
     module_endpoints: Option<std::path::PathBuf>,
+    /// One client for each backup coordinator, tried when the main fails.
+    backups: Vec<NodeClient>,
+    is_backup: bool,
     submissions: Arc<crate::submission::SubmissionMailbox>,
 }
 
@@ -254,7 +261,37 @@ impl NodeClient {
             status: Arc::new(std::sync::Mutex::new(json!({}))),
             submissions: Arc::new(crate::submission::SubmissionMailbox::default()),
             module_endpoints: None,
+            backups: vec![],
+            is_backup: false,
         })
+    }
+
+    /// Sign in to these backup coordinators, in this order, while the main
+    /// cannot be used. Call this last: each gets a copy of these settings.
+    pub fn with_backups(mut self, backups: &[crate::backup::Backup]) -> Result<Self> {
+        self.backups = backups
+            .iter()
+            .map(|backup| self.for_backup(backup))
+            .collect::<Result<_>>()?;
+        Ok(self)
+    }
+
+    /// The same eef node, for another coordinator.
+    fn for_backup(&self, backup: &crate::backup::Backup) -> Result<Self> {
+        let mut config = self.config.clone();
+        config.auth_mode = crate::authentication::AuthMode::NodeCredential;
+        config.psk = backup.psk.clone();
+        config.coordinator_certificate = Some(backup.coordinator_certificate.clone());
+        config.endpoints = vec![CoordinatorEndpoint::new(&backup.address, 0)];
+        let mut client = Self::new(config, self.engine.clone())?;
+        client.is_backup = true;
+        client.registration_runtime = self.registration_runtime.clone();
+        client.grant_ledger = self.grant_ledger.clone();
+        client.request_budget = self.request_budget.clone();
+        client.peer_runtime = self.peer_runtime.clone();
+        client.status = self.status.clone();
+        client.submissions = self.submissions.clone();
+        Ok(client)
     }
 
     /// Also try endpoints that enabled modules' helpers offer, after the
@@ -377,6 +414,9 @@ impl NodeClient {
         }
         status["connection"] = json!({"state":state,"address":address,"last_error":error,"retry_seconds":retry,
                 "auth_mode":self.config.auth_mode,"transport":if self.tls_config.is_some(){"pinned_tls13"}else{"legacy_shared_key"}});
+        if self.is_backup {
+            status["connection"]["backup"] = json!(true);
+        }
         status["registration_observation"] = Value::Null;
         if state != "connected" {
             status["peer_transfer"] = Value::Null;
@@ -454,7 +494,58 @@ impl NodeClient {
                 }
             }
         }
+        for backup in &self.backups {
+            tokio::select! {
+                result = Box::pin(backup.connect_once()) => match result {
+                    Ok(()) => return Ok(()),
+                    Err(error) => last = Some(error),
+                },
+                () = self.main_is_back() => {
+                    info!("the main coordinator can be used again; leaving the backup");
+                    return Ok(());
+                }
+            }
+        }
         Err(last.unwrap_or_else(|| anyhow::anyhow!("all coordinator endpoints failed")))
+    }
+
+    /// Ends once the main would be accepted, while a backup is used. Without
+    /// this an eef node would stay with the backup until that one stops.
+    async fn main_is_back(&self) {
+        loop {
+            sleep(MAIN_CHECK).await;
+            for endpoint in &self.endpoints() {
+                match timeout(Duration::from_secs(10), self.would_accept(endpoint)).await {
+                    Ok(Ok(true)) => return,
+                    Ok(Ok(false)) => {}
+                    Ok(Err(error)) => tracing::debug!(%error, "the main is not back"),
+                    Err(_) => tracing::debug!("the main is not back: it did not answer"),
+                }
+            }
+        }
+    }
+
+    /// Ask the coordinator at `endpoint` for its epoch, without a session.
+    async fn would_accept(&self, endpoint: &CoordinatorEndpoint) -> Result<bool> {
+        let config = self.config.epoch_fence.as_ref();
+        let fence = config
+            .map(|config| crate::coordinator_epoch::load(config))
+            .transpose()?
+            .unwrap_or_default();
+        let (mut stream, _) = self.open_endpoint(endpoint).await?;
+        let mut auth = build_auth(&self.crypto, &self.config.node_id, crate::VERSION);
+        auth["coordinator_epoch_seen"] = json!(fence.epoch);
+        auth["check"] = json!(true);
+        write_message(&self.crypto, &mut stream, &auth).await?;
+        let reply = read_message(&self.crypto, &mut BufReader::new(stream))
+            .await?
+            .context("coordinator closed during the check")?;
+        if reply["type"] != "ok" {
+            bail!("the coordinator refused this eef node")
+        }
+        let epoch = reply["coordinator_epoch"].as_u64().unwrap_or(0);
+        let id = reply["coordinator_id"].as_str();
+        Ok(crate::coordinator_epoch::decide(&fence, id, epoch).is_ok())
     }
 
     fn registration(
@@ -535,8 +626,17 @@ impl NodeClient {
         endpoint: &CoordinatorEndpoint,
     ) -> Result<(crate::tls::NodeStream, std::net::IpAddr)> {
         self.connection_status("checking", &endpoint.address, None, 0.0);
+        let stream = self.open_endpoint(endpoint).await?;
+        self.connection_status("connecting", &endpoint.address, None, 0.0);
+        Ok(stream)
+    }
+
+    async fn open_endpoint(
+        &self,
+        endpoint: &CoordinatorEndpoint,
+    ) -> Result<(crate::tls::NodeStream, std::net::IpAddr)> {
         let (host, port) = parse_endpoint(&endpoint.address)?;
-        let stream = timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(5), async {
             let mut stream = TcpStream::connect((host.as_str(), port)).await?;
             // Small answers must not wait for the network's acknowledgement.
             let _ = stream.set_nodelay(true);
@@ -587,9 +687,7 @@ impl NodeClient {
             bail!("eef returned an invalid reachability response")
         })
         .await
-        .context("eef unavailable: reachability check timed out after five seconds")??;
-        self.connection_status("connecting", &endpoint.address, None, 0.0);
-        Ok(stream)
+        .context("eef unavailable: reachability check timed out after five seconds")?
     }
 
     async fn serve_endpoint(&self, endpoint: &CoordinatorEndpoint) -> Result<()> {

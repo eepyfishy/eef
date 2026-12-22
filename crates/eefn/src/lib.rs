@@ -15,6 +15,7 @@ pub mod automation;
 pub mod automation_occurrence;
 pub mod automation_policy;
 pub mod backends;
+pub mod backup;
 pub mod bundle_selection;
 pub mod bypass;
 pub mod camera_check;

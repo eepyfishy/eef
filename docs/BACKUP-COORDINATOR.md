@@ -1,22 +1,63 @@
-# Backup coordinator (manual takeover)
+# Backup coordinator
 
-Status: first increment, on `validation/v0.5/chat`. Design and the reasons
-behind it: `docs/V0.5-COORDINATOR-FAILOVER-CHECK.md`. This page covers what
-is built: an epoch fence on every eef node and a takeover the owner starts
-by hand, an automatic takeover by witness majority (off by default), and a
-read-only copy of the main's setup on the backup. A graceful handback is not
-built.
+A second PC can stand in while the main coordinator is down. Design and the
+reasons behind it: `docs/V0.5-COORDINATOR-FAILOVER-CHECK.md`. Built: each eef
+node can be paired with a backup, an epoch fence on every eef node, a takeover
+the owner starts by hand, an automatic takeover by witness majority (off by
+default), handing back, and a read-only copy of the main's setup on the
+backup. `tools/test-failover.mjs` runs all of it in CI with simulated PCs.
 
 ## Setup
 
-- The backup (for example the IdeaPad) runs its own `eef` coordinator with
-  its own coordinator id, and the owner pairs each eef node with it like with
-  the main. Credentials are never copied between coordinators.
-- On each eef node, list both coordinators as endpoints, the main with the
-  higher priority. An eef node tries endpoints highest first, so it is back on
-  the main whenever the main answers and the fence allows it.
-- The backup starts empty: no job history, grants, schedules or trust records
-  from the main.
+1. The backup (for example the IdeaPad) runs its own `eef` coordinator with
+   its own coordinator id. It starts empty: no job history, grants, schedules
+   or trust records from the main.
+2. Pair each eef node with the main, as always.
+3. Give each eef node a credential of the backup. On the backup PC:
+
+   ```powershell
+   eef credentials provision --node NODE_ID --address BACKUP_ADDRESS:51335 --json > code.json
+   eef nodes trust --node NODE_ID --owned
+   eef restart
+   ```
+
+   On the eef node's PC, with that private file:
+
+   ```powershell
+   eefn connection add-backup --code-file code.json
+   ```
+
+   Delete the file afterwards. The one-use invites of the dashboard work for
+   the main only.
+
+`eefn connection show` lists the backups by address and certificate
+fingerprint, and `eefn connection remove-backup --fingerprint ...` removes
+one. If the list is `null`, its file cannot be read: delete it and add the
+backups again. An eef node has at most three, tried in the order they were added. Their
+credentials are in `backup-coordinators.json` beside the eef node's config,
+never in the config or in a report. They belong to the main they were added
+for: after pairing with another main they are not used. Removing a backup also
+makes the eef node forget the epoch it took, so the main is accepted again.
+
+**Removing a PC from the network has to be done on both coordinators.** A PC
+that only the main has removed is refused there, moves to the backup and stays
+signed in with it.
+
+Credentials are never copied between coordinators. With the network-wide key
+of 0.4 it is enough to list both addresses as endpoints, the main with the
+higher priority. Such an eef node does not leave a working backup by itself,
+though, so give each eef node its own credential.
+
+## What an eef node does
+
+- It uses the main whenever it can. Only when the main does not answer, or the
+  fence refuses it, does it try the backups.
+- While it uses a backup it asks the main every 5 seconds whether that would
+  accept it again, and returns by itself as soon as it can. That question opens
+  no session: the main shows no eef node coming and going.
+- Its status shows `connection.backup: true` meanwhile.
+- Chat belongs to the main's network. On a backup it shows as offline; what is
+  written then is sent when the main is back.
 
 ## Read-only copy of the main's setup
 
@@ -90,32 +131,42 @@ coordinator:
     delay_seconds: 60
 ```
 
-The witnesses are eef nodes the owner names. Each eef node connects to the
-highest-priority coordinator it can reach, so a witness that has stayed
-connected to the backup for the delay cannot reach the main. When a strict
-majority of the witnesses has, the backup takes over as above, once per
-outage. With two PCs that means both eef nodes, so the main must be down
-while the Gigabyte's eef node still runs; if the whole Gigabyte is off, only
-one of two agrees and the takeover stays manual. That is why manual is the
-default with two PCs.
+The witnesses are eef nodes the owner names, each paired with the main and
+with this backup. A witness uses the backup only while it cannot use the main.
+It counts once that has lasted for the delay. After a handback the witnesses
+refuse the backup, but go on trying it while the main is away, and for the
+owner's own PCs that counts the same. A borrowed witness counts only while it is
+connected to the backup. When a strict majority of the witnesses agrees, the backup takes
+over as above, once per outage. A main that is back within the delay is not
+taken over.
+
+With two PCs a majority means both eef nodes, so the main must be down while
+the Gigabyte's eef node still runs; if the whole Gigabyte is off, only one of
+two agrees and the takeover stays manual. That is why manual is the default
+with two PCs.
 
 ## Handback (main back)
 
 When the main starts again, eef nodes that know the higher epoch refuse it,
 and `eef coordinator status` on the main shows `superseded: true`. To hand
-back:
+back, on the main:
 
-1. On the main: `eef coordinator takeover --expected-epoch <its epoch> --yes`.
-   Its new epoch is above the backup's.
-2. On the backup: `eef restart`. Its sessions end; each eef node tries the
-   main first, accepts the higher epoch and from then on refuses the backup.
+```powershell
+eef coordinator takeover --expected-epoch 0 --yes
+```
+
+with the epoch its status shows. Wait for `superseded: true` first, which
+takes a few seconds: only then does the main know which epoch to go above.
+The eef nodes notice by themselves, return to the main and from then on refuse
+the backup. Nothing has to be restarted. A job that runs on the backup at that
+moment ends like one on a lost coordinator, so let it finish first.
 
 ## Two-PC test plan (with the owner, brief)
 
-1. Pair the IdeaPad's eef node and the Gigabyte's eef node with both
-   coordinators; Gigabyte's coordinator has the higher priority.
+1. Pair both eef nodes with the Gigabyte's coordinator as the main, and add
+   the IdeaPad's as the backup (Setup, above).
 2. Stop the Gigabyte coordinator (only the one we started). Both eef nodes
-   move to the IdeaPad coordinator within about 10 s (epoch 0, as today).
+   move to the IdeaPad coordinator within about 10 s.
 3. On the IdeaPad: `eef coordinator takeover --expected-epoch 0 --yes`. Both
    connected eef nodes record epoch 1 at once.
 4. Run one short job (a notice) through the IdeaPad coordinator.
@@ -124,6 +175,12 @@ back:
 6. Hand back as above. Both eef nodes are on the Gigabyte at epoch 2 and
    refuse the IdeaPad.
 
-The unit tests cover the fence rule and the takeover arithmetic
-(`eefn::coordinator_epoch`, `eef::takeover`); the CI coordinator-loss test
-covers the reconnect timing today.
+## Tests
+
+`tools/test-failover.mjs` runs two real coordinators and two real eef nodes on
+one PC: a short outage, a takeover by hand with a job on the main, jobs on the
+backup, the old main coming back, handing back, and the automatic takeover
+with its limits. `tools/test-coordinator-loss.mjs` covers what happens to a
+running program when the coordinator is lost. Unit tests cover the fence rule,
+the takeover arithmetic and the list of backups. Not covered: two real PCs, and
+a network that fails in one direction only.

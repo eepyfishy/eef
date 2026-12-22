@@ -24,6 +24,16 @@ pub enum ConnectionCommand {
         #[arg(long)]
         code_file: std::path::PathBuf,
     },
+    /// Add a backup coordinator, used while the main cannot be.
+    AddBackup {
+        #[arg(long)]
+        code_file: std::path::PathBuf,
+    },
+    /// Remove a backup coordinator.
+    RemoveBackup {
+        #[arg(long)]
+        fingerprint: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -58,6 +68,17 @@ pub enum ConnectionAction {
         #[arg(long)]
         code_file: std::path::PathBuf,
     },
+    /// Add a backup coordinator, used while the main cannot be. The code comes
+    /// from `eef credentials provision` on the backup's PC.
+    AddBackup {
+        #[arg(long)]
+        code_file: std::path::PathBuf,
+    },
+    /// Remove a backup coordinator. `connection show` lists the fingerprints.
+    RemoveBackup {
+        #[arg(long)]
+        fingerprint: String,
+    },
     /// Read a PRIVATE invitation from piped stdin, never an argument or public file.
     PairStdin {},
     /// Join a network with a one-use invite from its owner.
@@ -85,6 +106,12 @@ impl ConnectionAction {
             Self::PairLocal {} => ConnectionCommand::PairLocal {},
             Self::Pair { code_file } => ConnectionCommand::Pair {
                 code_file: code_file.clone(),
+            },
+            Self::AddBackup { code_file } => ConnectionCommand::AddBackup {
+                code_file: code_file.clone(),
+            },
+            Self::RemoveBackup { fingerprint } => ConnectionCommand::RemoveBackup {
+                fingerprint: fingerprint.clone(),
             },
             Self::PairStdin {} | Self::Join { .. } => return None,
         })

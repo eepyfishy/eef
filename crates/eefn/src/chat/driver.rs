@@ -67,6 +67,17 @@ fn network(service: &NodeService) -> Option<String> {
     crate::tls::certificate_fingerprint(config["coordinator_certificate"].as_str()?).ok()
 }
 
+/// Submit to the main coordinator. Chat belongs to its network: a backup knows
+/// neither the people nor what still waits there, so meanwhile this counts as
+/// not connected and everything is sent once the main is back.
+async fn submit(service: &NodeService, kind: &str, payload: Value) -> Result<Value> {
+    if lock(&service.live)["connection"]["backup"] == true {
+        let text = "chat waits for the main coordinator";
+        return Err(SubmissionFailure::NotSent(text.into()).into());
+    }
+    service.submissions.request(kind, payload).await
+}
+
 impl Driver {
     /// Something may have changed at the coordinator or here.
     pub fn wake(&self) {
@@ -118,10 +129,7 @@ impl Driver {
         }
         if let Command::Delete { message } = &command {
             // Whatever still waits at the coordinator goes at once.
-            let _ = service
-                .submissions
-                .request(DROP, json!({"id":message}))
-                .await;
+            let _ = submit(service, DROP, json!({"id":message})).await;
         }
         if let Command::FileSave { message } = command
             && let Some(download) = self.with(service, |chat| Ok(chat.saving(&message)))?
@@ -163,7 +171,7 @@ impl Driver {
                 if published && tokio::time::Instant::now() >= next {
                     // Withdraw this PC's card: nothing more is sealed to it.
                     let withdraw = json!(SyncRequest::default());
-                    published = match service.submissions.request(SYNC, withdraw).await {
+                    published = match submit(service, SYNC, withdraw).await {
                         Ok(_) => false,
                         // Not connected costs nothing to try again.
                         Err(error)
@@ -233,7 +241,7 @@ impl Driver {
                 ask: ask.clone(),
             };
             let confirmed = !request.received.is_empty();
-            let reply = service.submissions.request(SYNC, json!(request)).await?;
+            let reply = submit(service, SYNC, json!(request)).await?;
             let reply: SyncReply = serde_json::from_value(reply)
                 .map_err(|_| anyhow::anyhow!("the coordinator's chat answer is malformed"))?;
             let more = reply.more;
@@ -259,7 +267,7 @@ impl Driver {
         let envelopes = self.with(service, |chat| chat.outgoing(now_ms()))?;
         let any = !envelopes.is_empty();
         for envelope in envelopes {
-            match service.submissions.request(SEND, json!(envelope)).await {
+            match submit(service, SEND, json!(envelope)).await {
                 Ok(reply) => {
                     let reply: SendReply = serde_json::from_value(reply)
                         .map_err(|_| anyhow::anyhow!("the coordinator's answer is malformed"))?;
@@ -364,7 +372,7 @@ impl Driver {
     ) -> Result<Value> {
         let mut tries = 0;
         loop {
-            let result = service.submissions.request(kind, payload.clone()).await;
+            let result = submit(service, kind, payload.clone()).await;
             match &result {
                 Err(error)
                     if tries < 20
