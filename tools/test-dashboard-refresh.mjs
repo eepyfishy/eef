@@ -281,6 +281,9 @@ try {
   await asked('file_cancel', b => b.message === 'f1');
   talk.problem = 'storage';
   await shown('cannot store messages', '.room');
+  talk.problem = 'offline';
+  await shown('is sent when it is back', '.room');
+  assert.equal(await run(`document.querySelector('.chat-form textarea').disabled`), false, 'writing goes on while offline');
   talk.problem = null;
   // A changed key stops sending until the person accepts exactly the code shown.
   talk.key = 'key_changed'; revision += 1;

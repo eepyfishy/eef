@@ -43,6 +43,7 @@ const {coordinatorCard, remember, linePath, noticeLog, mapLayout, historySeries,
 assert.deepEqual(fileText({bytes: 5e6, state: 'offered'}, 'Desk'), ['5.0 MB', 'Save']);
 assert.deepEqual(fileText({bytes: 5e6, state: 'saving', received: 1e6}, 'Desk'), ['1.0 MB of 5.0 MB', 'Cancel']);
 assert.deepEqual(fileText({bytes: 900, state: 'waiting'}, 'Desk'), ['1 KB, waits until Desk is online', 'Cancel']);
+assert.deepEqual(fileText({bytes: 900, state: 'failed', error: 'the disk is full'}, 'Desk'), ['The disk is full.', 'Try again']);
 assert.equal(fileText({bytes: 900, state: 'gone'}, 'Desk')[1], null);
 assert.equal(fileText({bytes: 900, state: 'sent'}, 'Desk')[1], null);
 assert.equal(gist({text: '', file: {name: 'a.zip'}}), 'a.zip');
