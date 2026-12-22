@@ -1,0 +1,385 @@
+//! What the helper remembers: its own key and the PCs it may talk to.
+
+use crate::{protect, record::Role};
+use anyhow::{Context, Result, bail};
+use hkdf::Hkdf;
+use iroh::{EndpointId, SecretKey};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use std::{
+    fs,
+    io::Write,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+const MAX_PEERS: usize = 256;
+
+/// Whether traffic may pass through a relay. Off unless the owner asks.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Relay {
+    #[default]
+    Off,
+    /// iroh's free relays, meant for testing and hobby use.
+    Public,
+    Custom(String),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Peer {
+    pub name: String,
+    /// The part this PC plays towards the peer.
+    pub role: Role,
+    pub secret: [u8; 32],
+    /// Unset on a host until the invited PC has joined.
+    pub id: Option<EndpointId>,
+    /// Set until eef confirms its own pairing. A PC that joined but was never
+    /// confirmed is dropped at this time.
+    pub expires_ms: Option<u64>,
+    /// Addresses from the invite, tried before any lookup has finished.
+    #[serde(default)]
+    pub hints: Vec<SocketAddr>,
+    /// Loopback port a guest offers to eefn.
+    #[serde(default)]
+    pub listen: Option<SocketAddr>,
+}
+
+impl Peer {
+    pub fn usable(&self, now_ms: u64) -> bool {
+        self.expires_ms.is_none_or(|expires| now_ms < expires)
+    }
+
+    /// Proves to the host that `guest` holds the invite, for this pair only.
+    pub fn join_proof(&self, host: &EndpointId, guest: &EndpointId) -> [u8; 32] {
+        let salt = [host.as_bytes().as_slice(), guest.as_bytes()].concat();
+        let mut proof = [0; 32];
+        Hkdf::<Sha256>::new(Some(&salt), &self.secret)
+            .expand(b"eef-connect join proof v1", &mut proof)
+            .expect("32 bytes is a valid HKDF length");
+        proof
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct State {
+    pub version: u32,
+    pub key: [u8; 32],
+    /// Kept between runs so a router keeps recognising the traffic.
+    pub port: u16,
+    #[serde(default)]
+    pub relay: Relay,
+    #[serde(default)]
+    pub peers: Vec<Peer>,
+}
+
+impl State {
+    pub fn new() -> Self {
+        Self {
+            version: 1,
+            key: SecretKey::generate().to_bytes(),
+            port: rand::random_range(20_000..60_000),
+            relay: Relay::Off,
+            peers: Vec::new(),
+        }
+    }
+
+    pub fn secret_key(&self) -> SecretKey {
+        SecretKey::from_bytes(&self.key)
+    }
+
+    pub fn add(&mut self, peer: Peer) -> Result<()> {
+        if peer.name.is_empty() || peer.name.len() > 128 || peer.name.chars().any(char::is_control)
+        {
+            bail!("a peer needs a name of 1 to 128 plain characters");
+        }
+        if self.peers.iter().any(|known| known.name == peer.name) {
+            bail!("a peer named {} already exists", peer.name);
+        }
+        if self.peers.iter().any(|known| known.secret == peer.secret) {
+            bail!("this invite is already in use");
+        }
+        if self.peers.len() >= MAX_PEERS {
+            bail!("too many peers");
+        }
+        if peer.role == Role::Guest && peer.id.is_none() {
+            bail!("a guest must know which host it joins");
+        }
+        if peer.listen.is_some_and(|listen| !listen.ip().is_loopback()) {
+            bail!("the helper only listens on this PC");
+        }
+        if peer
+            .listen
+            .is_some_and(|listen| self.peers.iter().any(|known| known.listen == Some(listen)))
+        {
+            bail!("another peer already uses that port");
+        }
+        self.peers.push(peer);
+        Ok(())
+    }
+
+    /// Ties a waiting invite to the first PC that proves it holds it.
+    /// Returns the peer's name, or `None` when nothing matches.
+    pub fn claim(&mut self, name: &str, id: EndpointId, now_ms: u64) -> Option<String> {
+        if id == self.secret_key().public() || self.peers.iter().any(|peer| peer.id == Some(id)) {
+            return None;
+        }
+        let peer = self
+            .peers
+            .iter_mut()
+            .find(|peer| peer.name == name && peer.role == Role::Host && peer.id.is_none())?;
+        if !peer.usable(now_ms) {
+            return None;
+        }
+        peer.id = Some(id);
+        Some(peer.name.clone())
+    }
+
+    /// Keeps a PC for good once eef has accepted it.
+    pub fn confirm(&mut self, name: &str, now_ms: u64) -> Result<()> {
+        let peer = self
+            .peers
+            .iter_mut()
+            .find(|peer| peer.name == name && peer.usable(now_ms))
+            .with_context(|| format!("no PC named {name}"))?;
+        if peer.id.is_none() {
+            bail!("{name} has not joined yet");
+        }
+        peer.expires_ms = None;
+        Ok(())
+    }
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Where the state lives. A connection check keeps it in memory only.
+#[derive(Clone)]
+pub enum Store {
+    Memory(Arc<Mutex<State>>),
+    Folder(PathBuf),
+}
+
+impl Store {
+    pub fn load(&self) -> Result<State> {
+        match self {
+            Self::Memory(state) => Ok(state.lock().unwrap().clone()),
+            Self::Folder(folder) => {
+                let _lock = lock(folder)?;
+                read(folder)
+            }
+        }
+    }
+
+    /// Changes the state under a lock shared with other helper commands.
+    pub fn change<T>(&self, edit: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
+        match self {
+            Self::Memory(state) => edit(&mut state.lock().unwrap()),
+            Self::Folder(folder) => {
+                let _lock = lock(folder)?;
+                let mut state = read(folder)?;
+                let result = edit(&mut state)?;
+                write(folder, &state)?;
+                Ok(result)
+            }
+        }
+    }
+}
+
+impl Store {
+    /// Tells eefn which local port leads to its coordinator, once eef has
+    /// confirmed the pairing. Without a confirmed coordinator the file goes.
+    pub fn offer_endpoint(&self, state: &State) -> Result<()> {
+        let Self::Folder(folder) = self else {
+            return Ok(());
+        };
+        let path = folder.join("endpoint.json");
+        let address = state
+            .peers
+            .iter()
+            .filter(|peer| peer.role == Role::Guest && peer.expires_ms.is_none())
+            .find_map(|peer| peer.listen);
+        let Some(address) = address else {
+            return match fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    Err(error).context("could not withdraw the endpoint")
+                }
+                _ => Ok(()),
+            };
+        };
+        let wanted = serde_json::to_vec(&serde_json::json!({ "address": address }))?;
+        if fs::read(&path).is_ok_and(|current| current == wanted) {
+            return Ok(());
+        }
+        let draft = folder.join("endpoint.new");
+        fs::write(&draft, wanted)?;
+        fs::rename(draft, path).context("could not offer the endpoint")
+    }
+}
+
+fn lock(folder: &Path) -> Result<fs::File> {
+    fs::create_dir_all(folder)?;
+    let file = private(folder.join("state.lock"))?;
+    file.lock().context("could not lock the helper's state")?;
+    Ok(file)
+}
+
+fn private(path: PathBuf) -> Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(&path)
+        .with_context(|| format!("could not open {}", path.display()))
+}
+
+fn read(folder: &Path) -> Result<State> {
+    match fs::read(folder.join("state.bin")) {
+        Ok(bytes) => {
+            let state: State = serde_json::from_slice(&protect::open(&bytes)?)
+                .context("the helper's state is damaged")?;
+            if state.version != 1 {
+                bail!("the helper's state was written by a newer version");
+            }
+            Ok(state)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let state = State::new();
+            write(folder, &state)?;
+            Ok(state)
+        }
+        Err(error) => Err(error).context("could not read the helper's state"),
+    }
+}
+
+fn write(folder: &Path, state: &State) -> Result<()> {
+    let sealed = protect::seal(&serde_json::to_vec(state)?)?;
+    let draft = folder.join("state.new");
+    let mut file = private(draft.clone())?;
+    file.write_all(&sealed)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(draft, folder.join("state.bin")).context("could not save the helper's state")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn waiting(name: &str) -> Peer {
+        Peer {
+            name: name.into(),
+            role: Role::Host,
+            secret: rand::random(),
+            id: None,
+            expires_ms: Some(100),
+            hints: vec![],
+            listen: None,
+        }
+    }
+
+    #[test]
+    fn an_invite_works_once_and_only_before_it_expires() {
+        let mut state = State::new();
+        state.add(waiting("a")).unwrap();
+        state.add(waiting("b")).unwrap();
+        let (first, second) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        assert!(state.claim("a", first, 100).is_none());
+        assert_eq!(state.claim("a", first, 99).as_deref(), Some("a"));
+        assert!(state.claim("a", second, 99).is_none());
+        assert!(
+            state.claim("b", first, 99).is_none(),
+            "one PC cannot take two places"
+        );
+    }
+
+    #[test]
+    fn a_joined_pc_is_dropped_unless_confirmed_in_time() {
+        let mut state = State::new();
+        state.add(waiting("a")).unwrap();
+        assert!(state.confirm("a", 1).is_err(), "nobody has joined");
+        state.claim("a", SecretKey::generate().public(), 1).unwrap();
+        assert!(!state.peers[0].usable(100));
+        assert!(state.confirm("a", 100).is_err(), "too late");
+        state.confirm("a", 99).unwrap();
+        assert!(state.peers[0].usable(u64::MAX));
+    }
+
+    #[test]
+    fn a_proof_is_bound_to_both_pcs() {
+        let peer = waiting("a");
+        let ids: Vec<_> = (0..3).map(|_| SecretKey::generate().public()).collect();
+        assert_ne!(
+            peer.join_proof(&ids[0], &ids[1]),
+            peer.join_proof(&ids[0], &ids[2])
+        );
+        assert_ne!(
+            peer.join_proof(&ids[0], &ids[1]),
+            peer.join_proof(&ids[1], &ids[0])
+        );
+    }
+
+    #[test]
+    fn saved_state_is_private_and_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::Folder(folder.path().into());
+        let key = store.load().unwrap().key;
+        store.change(|state| state.add(waiting("a"))).unwrap();
+        assert!(store.change(|state| state.add(waiting("a"))).is_err());
+        let state = store.load().unwrap();
+        assert_eq!((state.key, state.peers.len()), (key, 1));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(folder.path().join("state.bin"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn the_endpoint_is_offered_only_while_a_coordinator_is_confirmed() {
+        let folder = tempfile::tempdir().unwrap();
+        let (store, file) = (
+            Store::Folder(folder.path().into()),
+            folder.path().join("endpoint.json"),
+        );
+        let mut state = store.load().unwrap();
+        let mut peer = waiting("coordinator");
+        peer.role = Role::Guest;
+        peer.id = Some(SecretKey::generate().public());
+        peer.listen = Some("127.0.0.1:51390".parse().unwrap());
+        state.add(peer).unwrap();
+        store.offer_endpoint(&state).unwrap();
+        assert!(!file.exists(), "not confirmed yet");
+        state.confirm("coordinator", 1).unwrap();
+        store.offer_endpoint(&state).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            r#"{"address":"127.0.0.1:51390"}"#
+        );
+        state.peers.clear();
+        store.offer_endpoint(&state).unwrap();
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn only_loopback_ports_are_offered() {
+        let mut state = State::new();
+        let mut peer = waiting("a");
+        peer.listen = Some("0.0.0.0:9000".parse().unwrap());
+        assert!(state.add(peer).is_err());
+    }
+}

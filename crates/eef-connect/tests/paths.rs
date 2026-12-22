@@ -1,0 +1,312 @@
+//! Runs real helpers on this PC against a private lookup network.
+
+use eef_connect::{
+    check,
+    engine::{Engine, Event, Options},
+    lookup::Lookup,
+    now_ms,
+    record::Role,
+    state::{Peer, State, Store},
+};
+use iroh::EndpointId;
+use std::{
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::mpsc::UnboundedReceiver,
+};
+
+fn network() -> (mainline::Testnet, Lookup) {
+    let network = mainline::Testnet::builder(6).build().unwrap();
+    let lookup = Lookup {
+        bootstrap: network.bootstrap.clone(),
+    };
+    (network, lookup)
+}
+
+fn memory() -> Store {
+    Store::Memory(Arc::new(Mutex::new(State::new())))
+}
+
+fn id(store: &Store) -> EndpointId {
+    store.load().unwrap().secret_key().public()
+}
+
+fn invite(host: &Store, name: &str, secret: [u8; 32], life_ms: u64) {
+    host.change(|state| {
+        state.add(Peer {
+            name: name.into(),
+            role: Role::Host,
+            secret,
+            id: None,
+            expires_ms: Some(now_ms() + life_ms),
+            hints: vec![],
+            listen: None,
+        })
+    })
+    .unwrap();
+}
+
+fn accept_invite(
+    guest: &Store,
+    host: EndpointId,
+    secret: [u8; 32],
+    listen: SocketAddr,
+    hints: Vec<SocketAddr>,
+) {
+    guest
+        .change(|state| {
+            state.add(Peer {
+                name: "coordinator".into(),
+                role: Role::Guest,
+                secret,
+                id: Some(host),
+                expires_ms: Some(now_ms() + 60_000),
+                hints,
+                listen: Some(listen),
+            })
+        })
+        .unwrap();
+}
+
+async fn free_port() -> SocketAddr {
+    TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+}
+
+async fn echo() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (mut read, mut write) = stream.split();
+                let _ = tokio::io::copy(&mut read, &mut write).await;
+            });
+        }
+    });
+    address
+}
+
+async fn start(
+    store: &Store,
+    target: Option<SocketAddr>,
+    lookup: &Lookup,
+) -> (Engine, UnboundedReceiver<Event>) {
+    Engine::start(Options {
+        store: store.clone(),
+        target,
+        lookup: lookup.clone(),
+        measure: false,
+    })
+    .await
+    .unwrap()
+}
+
+async fn until(
+    events: &mut UnboundedReceiver<Event>,
+    seconds: u64,
+    wanted: impl Fn(&Event) -> bool,
+) -> bool {
+    tokio::time::timeout(Duration::from_secs(seconds), async {
+        while let Some(event) = events.recv().await {
+            if wanted(&event) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false)
+}
+
+fn connected(event: &Event) -> bool {
+    matches!(event, Event::Connected { .. })
+}
+
+async fn round_trip(address: SocketAddr) -> std::io::Result<Vec<u8>> {
+    let mut stream = TcpStream::connect(address).await?;
+    stream.write_all(b"hello").await?;
+    stream.shutdown().await?;
+    let mut answer = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await??;
+    Ok(answer)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pc_joins_without_any_address_and_is_cut_off_when_removed() {
+    let (_network, lookup) = network();
+    let (host, guest) = (memory(), memory());
+    let (secret, listen) = (rand::random(), free_port().await);
+    invite(&host, "laptop", secret, 60_000);
+    accept_invite(&guest, id(&host), secret, listen, vec![]);
+    let (_host, mut host_events) = start(&host, Some(echo().await), &lookup).await;
+    let (_guest, mut guest_events) = start(&guest, None, &lookup).await;
+    assert!(until(&mut guest_events, 60, connected).await);
+    assert_eq!(round_trip(listen).await.unwrap(), b"hello");
+    assert!(
+        until(
+            &mut host_events,
+            5,
+            |event| matches!(event, Event::TunnelOpened { peer, .. } if peer == "laptop")
+        )
+        .await
+    );
+    assert_eq!(host.load().unwrap().peers[0].id, Some(id(&guest)));
+    // Joining alone does not outlast the invite; eef confirms each side.
+    assert!(host.load().unwrap().peers[0].expires_ms.is_some());
+    host.change(|state| state.confirm("laptop", now_ms()))
+        .unwrap();
+    guest
+        .change(|state| state.confirm("coordinator", now_ms()))
+        .unwrap();
+
+    // An open connection ends too, and the PC cannot come back.
+    let mut open = TcpStream::connect(listen).await.unwrap();
+    open.write_all(b"x").await.unwrap();
+    open.read_u8().await.unwrap();
+    host.change(|state| {
+        state.peers.clear();
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        until(&mut host_events, 5, |event| matches!(
+            event,
+            Event::Removed { .. }
+        ))
+        .await
+    );
+    let ended = tokio::time::timeout(Duration::from_secs(5), open.read_u8())
+        .await
+        .unwrap();
+    assert!(ended.is_err());
+    assert!(!until(&mut guest_events, 8, connected).await);
+    assert!(
+        round_trip(listen)
+            .await
+            .map_or(true, |answer| answer.is_empty())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_reused_and_expired_invites_are_refused() {
+    let (_network, lookup) = network();
+    let host = memory();
+    let (good, old): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
+    invite(&host, "laptop", good, 60_000);
+    invite(&host, "late", old, 0);
+    let (host_engine, _host_events) = start(&host, Some(echo().await), &lookup).await;
+    let hints = host_engine.addresses();
+    let mut late = Vec::new();
+    for secret in [rand::random(), old] {
+        let stranger = memory();
+        accept_invite(
+            &stranger,
+            id(&host),
+            secret,
+            free_port().await,
+            hints.clone(),
+        );
+        late.push(start(&stranger, None, &lookup).await);
+    }
+    let first = memory();
+    accept_invite(&first, id(&host), good, free_port().await, hints.clone());
+    let (_first, mut first_events) = start(&first, None, &lookup).await;
+    assert!(until(&mut first_events, 60, connected).await);
+    let second = memory();
+    let second_listen = free_port().await;
+    accept_invite(&second, id(&host), good, second_listen, hints);
+    late.push(start(&second, None, &lookup).await);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let peers = host.load().unwrap().peers;
+    let known: Vec<_> = peers.iter().filter_map(|peer| peer.id).collect();
+    assert_eq!(known, [id(&first)]);
+    assert!(
+        round_trip(second_listen)
+            .await
+            .map_or(true, |answer| answer.is_empty())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_helper_reconnects_by_itself() {
+    let (_network, lookup) = network();
+    let (host, guest) = (memory(), memory());
+    let (secret, listen, target) = (rand::random(), free_port().await, echo().await);
+    invite(&host, "laptop", secret, 60_000);
+    accept_invite(&guest, id(&host), secret, listen, vec![]);
+    let (host_engine, _host_events) = start(&host, Some(target), &lookup).await;
+    let (_guest, mut guest_events) = start(&guest, None, &lookup).await;
+    assert!(until(&mut guest_events, 60, connected).await);
+    host_engine.stop().await;
+    assert!(
+        until(&mut guest_events, 40, |event| matches!(
+            event,
+            Event::Disconnected { .. }
+        ))
+        .await
+    );
+    let (_host, _events) = start(&host, Some(target), &lookup).await;
+    assert!(until(&mut guest_events, 60, connected).await);
+    assert_eq!(round_trip(listen).await.unwrap(), b"hello");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_measures_and_gives_no_access() {
+    let (_network, lookup) = network();
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let host = tokio::spawn({
+        let lookup = lookup.clone();
+        async move { check::host(false, lookup, |code| send.send(code.to_owned()).unwrap()).await }
+    });
+    let code = receive.await.unwrap();
+    let outcome = check::guest(&code, false, lookup, Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert!(outcome.download_mbit > 1.0 && outcome.upload_mbit > 1.0);
+    tokio::time::timeout(Duration::from_secs(40), host)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unconfirmed_pc_loses_its_path_when_the_invite_ends() {
+    let (_network, lookup) = network();
+    let (host, guest) = (memory(), memory());
+    let (secret, listen) = (rand::random(), free_port().await);
+    invite(&host, "laptop", secret, 25_000);
+    accept_invite(&guest, id(&host), secret, listen, vec![]);
+    let (_host, mut host_events) = start(&host, Some(echo().await), &lookup).await;
+    let (_guest, mut guest_events) = start(&guest, None, &lookup).await;
+    assert!(until(&mut guest_events, 24, connected).await);
+    assert_eq!(round_trip(listen).await.unwrap(), b"hello");
+    assert!(
+        until(&mut host_events, 27, |event| matches!(
+            event,
+            Event::Removed { .. }
+        ))
+        .await
+    );
+    assert!(
+        until(&mut guest_events, 5, |event| matches!(
+            event,
+            Event::Disconnected { .. }
+        ))
+        .await
+    );
+    assert!(
+        round_trip(listen)
+            .await
+            .map_or(true, |answer| answer.is_empty())
+    );
+}
