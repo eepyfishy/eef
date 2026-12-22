@@ -1205,11 +1205,18 @@ mod tests {
         };
         let mut plain = Overlay::create(&settings, false).expect("overlay window");
         plain.add(&[serde_json::json!({"id":"a","title":"Job finished","body":"Both parts ran."})]);
-        assert_eq!(affinity(plain.window), WDA_NONE, "an ordinary notice is not hidden");
+        assert_eq!(
+            affinity(plain.window),
+            WDA_NONE,
+            "an ordinary notice is not hidden"
+        );
         let mut private = Overlay::create(&settings, false).expect("overlay window");
         private.add(&[serde_json::json!({"id":"b","title":"mika","private":true,
             "body":"meet at nine by the old pier"})]);
-        let shown = private.pages.iter().any(|page| page.body.contains("old pier"));
+        let shown = private
+            .pages
+            .iter()
+            .any(|page| page.body.contains("old pier"));
         match affinity(private.window) {
             WDA_EXCLUDEFROMCAPTURE => assert!(shown, "the text shows on this screen"),
             other => {
