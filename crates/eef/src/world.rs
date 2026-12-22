@@ -306,6 +306,13 @@ pub fn heartbeat_telemetry(heartbeat: &Value, received_ms: u64) -> Value {
     {
         telemetry.insert("backends".into(), json!(backends));
     }
+    // Modules recorded as enabled on that PC (its modules.json).
+    if let Some(modules) = heartbeat
+        .get("modules")
+        .and_then(eefn::modules::ids_from_value)
+    {
+        telemetry.insert("modules".into(), json!(modules));
+    }
     // The person's own use against the eef node's busy limits, and any override.
     if let Some(usage) = heartbeat
         .get("local_usage")
@@ -343,6 +350,15 @@ mod tests {
             super::heartbeat_telemetry(&json!({}), 3),
             json!({"received_ms":3})
         );
+    }
+    #[test]
+    fn heartbeat_telemetry_keeps_a_valid_module_list_only() {
+        let shown = super::heartbeat_telemetry(&json!({"modules":["eef.chat"]}), 6);
+        assert_eq!(shown, json!({"received_ms":6,"modules":["eef.chat"]}));
+        let none = super::heartbeat_telemetry(&json!({"modules":[]}), 6);
+        assert_eq!(none, json!({"received_ms":6,"modules":[]}));
+        let bad = super::heartbeat_telemetry(&json!({"modules":["Bad Id"]}), 6);
+        assert_eq!(bad, json!({"received_ms":6}));
     }
     #[test]
     fn heartbeat_telemetry_keeps_valid_displays_only() {

@@ -797,6 +797,7 @@ impl NodeClient {
                 crate::backends::until_next_check().await;
             }
         }));
+        let modules_config = self.module_endpoints.clone();
         let mut heartbeat = AbortTask(tokio::spawn(async move {
             loop {
                 let started = Instant::now();
@@ -842,6 +843,12 @@ impl NodeClient {
                 }
                 if let Some(report) = backends.lock().expect("backend report").clone() {
                     message["backends"] = json!(report);
+                }
+                if let Some(path) = modules_config.clone() {
+                    let read = move || crate::modules::enabled_ids(&path);
+                    if let Ok(Some(ids)) = tokio::task::spawn_blocking(read).await {
+                        message["modules"] = json!(ids);
+                    }
                 }
                 if write_session_frame(
                     &heartbeat_crypto,

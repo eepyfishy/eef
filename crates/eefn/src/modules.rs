@@ -371,6 +371,21 @@ impl State {
     }
 }
 
+/// The modules `modules.json` beside `config` records as enabled, sorted by
+/// id: what an eef node reports in its heartbeat. None when the file cannot
+/// be read; an empty list when nothing is recorded.
+pub fn enabled_ids(config: &Path) -> Option<Vec<String>> {
+    let state = State::load(&State::path_for(config)).ok()?;
+    let enabled = state.modules.iter().filter(|(_, m)| m.enabled);
+    Some(enabled.map(|(id, _)| id.clone()).collect())
+}
+
+/// A heartbeat's `modules` list, when it is one: at most 64 well-formed ids.
+pub fn ids_from_value(value: &serde_json::Value) -> Option<Vec<String>> {
+    let list: Vec<String> = serde_json::from_value(value.clone()).ok()?;
+    (list.len() <= MAX_LIST && list.iter().all(|id| valid_id(id))).then_some(list)
+}
+
 /// The modules this eef version knows how to provide today. Their files are
 /// still bundled; slice 3 later ships them separately.
 pub fn catalogue() -> BTreeMap<String, Manifest> {
@@ -1369,6 +1384,39 @@ mod tests {
         assert!(State::load(&path).is_err());
         std::fs::write(&path, b"not json").unwrap();
         assert!(State::load(&path).is_err());
+    }
+
+    #[test]
+    fn the_heartbeat_reports_only_enabled_modules() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        assert_eq!(enabled_ids(&config), Some(Vec::new()));
+        let mut state = State::default();
+        for (id, enabled) in [("eef.python", true), ("eef.media", false), ("eef.chat", true)] {
+            let kind = Kind::Capabilities;
+            let version = "0.5.0".into();
+            let installed = Installed {
+                version,
+                kind,
+                enabled,
+                location: None,
+            };
+            state.modules.insert(id.into(), installed);
+        }
+        state.save(&State::path_for(&config)).unwrap();
+        let ids = enabled_ids(&config).unwrap();
+        assert_eq!(ids, ["eef.chat", "eef.python"]);
+        assert_eq!(ids_from_value(&serde_json::json!(ids)), Some(ids));
+        std::fs::write(State::path_for(&config), b"not json").unwrap();
+        assert_eq!(enabled_ids(&config), None);
+        for bad in [
+            serde_json::json!("eef.chat"),
+            serde_json::json!(["Not An Id"]),
+            serde_json::json!([1]),
+            serde_json::json!(vec!["eef.chat"; 65]),
+        ] {
+            assert_eq!(ids_from_value(&bad), None, "{bad}");
+        }
     }
 
     #[test]

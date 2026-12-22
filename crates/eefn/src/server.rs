@@ -2410,6 +2410,14 @@ impl NodeServer {
                             .expect("heartbeat object")
                             .remove("backends");
                     }
+                    if let Some(raw) = message.get("modules")
+                        && crate::modules::ids_from_value(raw).is_none()
+                    {
+                        message
+                            .as_object_mut()
+                            .expect("heartbeat object")
+                            .remove("modules");
+                    }
                     if let Some(connection) = self
                         .inner
                         .connections
@@ -2435,6 +2443,7 @@ impl NodeServer {
                                     "local_usage",
                                     "gpus",
                                     "backends",
+                                    "modules",
                                 ],
                                 received_at_ms,
                             ));

@@ -47,6 +47,16 @@ The regressions use equal candidates with conflicting load and collection time.
 Source `ae3d324` passed all four jobs in
 [hosted run 44474685923](https://github.com/eepyfishy/eef/actions/runs/44474685923).
 
+## Enabled modules (0.5)
+
+Each heartbeat carries `modules`: the ids that the eef node's `modules.json`
+records as enabled, sorted, at most 64 (`[]` when none is recorded). It is
+left out when that file cannot be read. The coordinator keeps the list only
+when every id is well formed, and shows it as `telemetry.modules` for the PC
+in `/api/world` and `/api/status`. A module with no record (part of the
+bundle, as in 0.4) is not listed. An older eef node sends no list; its
+telemetry has no `modules` field rather than an empty one.
+
 ## Available host RAM and placement (development)
 
 The existing CPU/RAM sample now reports optional `memory_availability` with
