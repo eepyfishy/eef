@@ -56,8 +56,8 @@ const api = {
     {id: '3', at_ms: T0 - 30e3, from_node: 'node-a', from_name: 'Laptop', to: 'node-b', text: 'only for you'}, {id: '4', at_ms: T0 - 20e3, from_node: 'node-a', from_name: 'Laptop', to: 'node-c', text: 'not yours'}]}),
   '/api/commands/module-status': () => ({running: true, version: '0.5.0-test', eef_nodes: 3, eef_nodes_online: 2, time_ms: Date.now()}),
   '/api/commands/node-groups': () => ({schema_version: 1, groups, nodes: []}),
-  '/api/commands/node-ratings': () => ({schema_version: 1, nodes: [{node_id: 'node-b', tier: 'high', score: 74, auto_score: 74, source: 'eef', reasons: ['vram_mb:6144', 'ram_mb:32768'], missing: []},
-    {node_id: 'node-a', tier: 'low', score: 21, auto_score: 21, source: 'eef', reasons: ['ram_mb:8192', 'no_gpu_reported'], missing: ['gpu']}]}),
+  '/api/commands/node-ratings': () => ({schema_version: 1, nodes: [{node_id: 'node-b', tier: 'high', score: 74, auto_score: 74, source: 'eef', reasons: {gpu: ['vram_mb:6144'], memory: ['ram_mb:32768'], compute: []}, missing: []},
+    {node_id: 'node-a', tier: 'low', score: 21, auto_score: 21, source: 'eef', reasons: {gpu: ['no_gpu_reported'], memory: ['ram_mb:8192'], compute: []}, missing: ['gpu']}]}),
 };
 const replies = {
   '/api/chat': () => ({reply: 'Done.'}),
