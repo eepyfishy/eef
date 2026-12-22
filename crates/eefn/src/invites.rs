@@ -3,6 +3,7 @@
 //! credential and sends it once, inside TLS pinned to the coordinator's
 //! certificate from the invite, so a used, expired or cancelled invite is
 //! worth nothing to whoever finds it later.
+use crate::connect_helper::Helper;
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::future::BoxFuture;
@@ -174,7 +175,7 @@ fn validate_secret(secret: &str) -> Result<()> {
     Ok(())
 }
 /// 32 bytes, in the one spelling eef writes.
-fn lower_hex(value: &str) -> bool {
+pub(crate) fn lower_hex(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
@@ -343,20 +344,17 @@ async fn ask(address: &str, invitation: &Invitation, request: &JoinRequest) -> R
     Ok(answer)
 }
 
-/// Use an invite at the first of its addresses that answers. Repeating the
-/// same request is safe: the coordinator ties an invite to its first user.
-pub async fn redeem(invitation: &Invitation, request: &JoinRequest) -> Result<String> {
-    invitation.validate()?;
-    request.validate()?;
+/// Ask each address in turn, twice. `Ok(Err(_))` is the coordinator's refusal.
+async fn redeem_at(
+    addresses: &[String],
+    invitation: &Invitation,
+    request: &JoinRequest,
+) -> Result<std::result::Result<String, Refusal>> {
     let mut failure = anyhow::anyhow!("no address answered");
     for _ in 0..2 {
-        for address in &invitation.addresses {
+        for address in addresses {
             match ask(address, invitation, request).await {
-                Ok(Answer { reason: None, .. }) => return Ok(address.clone()),
-                Ok(Answer {
-                    reason: Some(refusal),
-                    ..
-                }) => bail!("{refusal}"),
+                Ok(answer) => return Ok(answer.reason.map_or(Ok(address.clone()), Err)),
                 Err(error) => {
                     tracing::warn!(%address, %error, "invite address did not answer");
                     failure = error;
@@ -367,6 +365,122 @@ pub async fn redeem(invitation: &Invitation, request: &JoinRequest) -> Result<St
     Err(failure.context(
         "the coordinator could not be reached at any address in this invite; check the network and try the same invite again",
     ))
+}
+
+/// Use an invite at the first of its addresses that answers. Repeating the
+/// same request is safe: the coordinator ties an invite to its first user.
+pub async fn redeem(invitation: &Invitation, request: &JoinRequest) -> Result<String> {
+    invitation.validate()?;
+    request.validate()?;
+    redeem_at(&invitation.addresses, invitation, request)
+        .await?
+        .map_err(|refusal| anyhow::anyhow!("{refusal}"))
+}
+
+/// How long the connect helper may take to find the coordinator.
+const HELPER_WAIT: Duration = Duration::from_secs(120);
+
+/// Joining through the connect helper on this PC.
+struct HelperJoin {
+    helper: Helper,
+    /// This PC's helper key, sent with the request.
+    id: String,
+    host: String,
+    listen: std::net::SocketAddr,
+}
+impl HelperJoin {
+    /// None when the invite or this PC has no connect helper.
+    async fn prepare(config: &Path, invitation: &Invitation) -> Option<Self> {
+        let host = crate::connect_helper::invited_by(invitation.connect.as_ref())?;
+        let helper = Helper::installed(config)?;
+        let prepared = async {
+            let id = helper.id().await?;
+            // A repeated try starts over; the coordinator knows this PC's key.
+            let _ = helper.remove(&invitation.invite_id).await;
+            let listen =
+                std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?.local_addr()?;
+            let key = hex::encode(join_key(&invitation.secret)?);
+            helper
+                .join(
+                    &invitation.invite_id,
+                    &key,
+                    invitation.expires_ms,
+                    &host,
+                    listen,
+                )
+                .await?;
+            anyhow::Ok((id, listen))
+        };
+        match prepared.await {
+            Ok((id, listen)) => Some(Self {
+                helper,
+                id,
+                host,
+                listen,
+            }),
+            Err(error) => {
+                tracing::warn!(
+                    error = format!("{error:#}"),
+                    "joining without the connect helper"
+                );
+                None
+            }
+        }
+    }
+
+    /// Ask through the helper until it has found the coordinator.
+    async fn redeem(
+        &self,
+        invitation: &Invitation,
+        request: &JoinRequest,
+    ) -> Result<std::result::Result<String, Refusal>> {
+        let address = self.listen.to_string();
+        let attempts = async {
+            loop {
+                if let Ok(answer) = ask(&address, invitation, request).await {
+                    return answer.reason.map_or(Ok(address.clone()), Err);
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        };
+        timeout(HELPER_WAIT, attempts)
+            .await
+            .context("the connect helper did not find the coordinator's PC; it may be off, or one of the two networks may block direct connections")
+    }
+}
+
+/// Drop the pairings for networks this PC left.
+async fn leave_others(helper: &Helper, invite_id: &str) -> Result<()> {
+    for place in helper.places().await? {
+        if place.role == "guest" && place.name != invite_id {
+            helper.remove(&place.name).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Try the invite's addresses and the helper at once; the first answer wins.
+async fn redeem_either(
+    helper: Option<&HelperJoin>,
+    invitation: &Invitation,
+    request: &JoinRequest,
+) -> Result<std::result::Result<String, Refusal>> {
+    let direct = redeem_at(&invitation.addresses, invitation, request);
+    let Some(helper) = helper else {
+        return direct.await;
+    };
+    let through = helper.redeem(invitation, request);
+    tokio::pin!(direct, through);
+    tokio::select! {
+        answer = &mut direct => match answer {
+            Ok(answer) => Ok(answer),
+            Err(error) => through.await.map_err(|other| error.context(other)),
+        },
+        answer = &mut through => match answer {
+            Ok(answer) => Ok(answer),
+            Err(_) => direct.await,
+        },
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -447,16 +561,43 @@ impl crate::NodeService {
             )
         }
         let path = pending_path(&self.config_path);
+        let helper = HelperJoin::prepare(&self.config_path, &invitation).await;
         let request = JoinRequest {
             schema_version: 1,
             secret: invitation.secret.clone(),
             node_id: self.node_id.clone(),
             credential: offered_credential(&path, &invitation.invite_id, &self.node_id)?,
-            connect_key: None,
+            connect_key: helper.as_ref().map(|helper| helper.id.clone()),
         };
-        let address = redeem(&invitation, &request).await?;
-        // The address that answered is tried first from now on.
-        let mut addresses = vec![address.clone()];
+        let answer = redeem_either(helper.as_ref(), &invitation, &request).await;
+        let address = match answer {
+            Ok(Ok(address)) => address,
+            other => {
+                if let Some(helper) = &helper {
+                    let _ = helper.helper.remove(&invitation.invite_id).await;
+                }
+                let error = match other {
+                    Ok(Err(refusal)) => anyhow::anyhow!("{refusal}"),
+                    Ok(Ok(_)) => unreachable!("handled above"),
+                    Err(error) => error,
+                };
+                if helper.is_none() && invitation.connect.is_some() {
+                    return Err(error.context(
+                        "this invite also works between different home networks when the eef.connect module is installed and enabled on this PC",
+                    ));
+                }
+                return Err(error);
+            }
+        };
+        // The address that answered is tried first from now on. The helper's
+        // own port is not saved: it offers that itself while it runs.
+        let through_helper = helper
+            .as_ref()
+            .is_some_and(|helper| helper.listen.to_string() == address);
+        let mut addresses = Vec::new();
+        if !through_helper {
+            addresses.push(address.clone());
+        }
         addresses.extend(
             invitation
                 .addresses
@@ -464,6 +605,22 @@ impl crate::NodeService {
                 .filter(|a| **a != address)
                 .cloned(),
         );
+        if let Some(helper) = &helper
+            && let Err(error) = helper
+                .helper
+                .confirm(&invitation.invite_id, Some(&helper.host))
+                .await
+        {
+            if through_helper {
+                return Err(error.context(
+                    "the connect helper could not keep the connection; try the same invite again",
+                ));
+            }
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "the connect helper is not up to date"
+            );
+        }
         let enabled = self.save_joined(
             &addresses,
             &request.credential,
@@ -474,12 +631,20 @@ impl crate::NodeService {
             // A takeover in the network this PC left says nothing about here.
             crate::coordinator_epoch::forget(&self.config_path)?;
         }
+        if let Some(helper) = Helper::installed(&self.config_path)
+            && let Err(error) = leave_others(&helper, &invitation.invite_id).await
+        {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "the connect helper is not up to date"
+            );
+        }
         if let Err(error) = std::fs::remove_file(&path) {
             tracing::warn!(%error, "could not remove the finished join record");
         }
         Ok(
             json!({"schema_version":1,"report_type":"node_joined","success":true,
-            "node_id":self.node_id,"address":address,
+            "node_id":self.node_id,"address":address,"through_connect_helper":through_helper,
             "saved_coordinator_fingerprint":
                 crate::tls::certificate_fingerprint(&invitation.coordinator_certificate)?,
             "saved_connection_enabled":enabled,"restart_requested":true,"execution_authorized":false,

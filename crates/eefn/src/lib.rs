@@ -25,6 +25,7 @@ mod capture_ownership;
 pub mod chat;
 pub mod client;
 pub mod conditional_pipeline;
+pub mod connect_helper;
 pub mod connection_commands;
 pub mod console;
 pub mod context;

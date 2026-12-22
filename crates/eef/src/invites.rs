@@ -79,7 +79,8 @@ pub enum InvitesCommand {
         #[arg(long, requires = "node")]
         #[serde(default)]
         rejoin: bool,
-        /// Settings from the connect helper, passed on unread.
+        /// Settings for the connect helper, passed on unread. Left out, they
+        /// come from the eef.connect module on this PC when it is enabled.
         #[arg(skip)]
         #[serde(default)]
         connect: Option<Value>,
@@ -180,9 +181,10 @@ impl crate::Runtime {
                 result["cancelled"] = json!(self.engine.store.invite_cancel(&id, now)?);
             }
             create @ InvitesCommand::Create { .. } => {
-                let (invite, code) = self.create_invite(create, now).await?;
+                let (invite, code, connect) = self.create_invite(create, now).await?;
                 result["created"] = json!(invite);
                 result["code"] = json!(code);
+                result["connect_from_anywhere"] = json!(connect);
                 result["private"] = json!(true);
                 result["next_step"] = json!(
                     "On the other PC run eefn connection join and paste the code. Send it privately: whoever uses it first joins."
@@ -193,7 +195,11 @@ impl crate::Runtime {
         Ok(result)
     }
 
-    async fn create_invite(&self, command: InvitesCommand, now: u64) -> Result<(Invite, String)> {
+    async fn create_invite(
+        &self,
+        command: InvitesCommand,
+        now: u64,
+    ) -> Result<(Invite, String, bool)> {
         let InvitesCommand::Create {
             minutes,
             addresses,
@@ -214,6 +220,20 @@ impl crate::Runtime {
             )
         } else {
             addresses
+        };
+        let connect = match (connect, eefn::connect_helper::Helper::on_this_pc()) {
+            (None, Some(helper)) => match helper.id().await {
+                Ok(id) => Some(eefn::connect_helper::invite_settings(&id)),
+                Err(error) => {
+                    // The invite's addresses still work.
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "invite made without the connect helper"
+                    );
+                    None
+                }
+            },
+            (connect, _) => connect,
         };
         let _changing = self.credential_changes.lock().await;
         let known = node.clone();
@@ -278,7 +298,7 @@ impl crate::Runtime {
             join_key.as_deref(),
             now,
         )?;
-        Ok((invite, code))
+        Ok((invite, code, join_key.is_some()))
     }
 
     /// Open invites made with connect settings: id and join key (hex).

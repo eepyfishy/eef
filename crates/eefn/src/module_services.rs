@@ -18,7 +18,7 @@ const MAX_ARG: usize = 512;
 pub const MAX_RESTARTS: usize = 5;
 const RESTART_WINDOW: Duration = Duration::from_secs(60 * 60);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
-/// A log grows to this, then the older half moves to `service.log.1`.
+/// A log grows to about this, then moves to `service.log.1`.
 pub const MAX_LOG_BYTES: u64 = 1 << 20;
 /// Settings for a helper are at most this big.
 pub const MAX_SETTINGS_BYTES: usize = 64 * 1024;
@@ -209,10 +209,19 @@ fn fingerprint(root: &Path, service: &Service, settings: &Path) -> String {
     format!("{digest:x}")
 }
 
-/// Keep a log below MAX_LOG_BYTES: past it, the log becomes `.1`.
+/// Past MAX_LOG_BYTES a log's text moves to `.1`. The file itself stays, since
+/// a running helper keeps writing to it.
 fn rotate(log: &Path) {
     if std::fs::metadata(log).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
-        let _ = std::fs::rename(log, log.with_extension("log.1"));
+        let _ = std::fs::copy(log, log.with_extension("log.1"));
+        // Also when the copy failed, as on a full disk.
+        if let Err(error) = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(log)
+        {
+            tracing::warn!(%error, "a module helper's log could not be shortened");
+        }
     }
 }
 
@@ -279,6 +288,8 @@ impl Supervisor {
         for (id, (root, service)) in wanted {
             let settings = settings_path(&self.config, &id);
             let print = fingerprint(&root, &service, &settings);
+            // What a helper logs can depend on other PCs, so not only at a start.
+            rotate(&log_path(&self.config, &id));
             let record = self.records.entry(id.clone()).or_default();
             if let Some(running) = &mut record.running {
                 match running.child.try_wait() {
@@ -464,6 +475,26 @@ mod tests {
             restart: Restart::OnFailure,
             endpoint: false,
         }
+    }
+
+    #[test]
+    fn a_log_in_use_is_shortened() {
+        use std::io::Write;
+        let folder = tempfile::tempdir().unwrap();
+        let log = folder.path().join("service.log");
+        let mut helper = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .unwrap();
+        helper.write_all(&vec![b'x'; 2 << 20]).unwrap();
+        rotate(&log);
+        helper.write_all(b"next").unwrap();
+        assert_eq!(std::fs::read(&log).unwrap(), b"next");
+        let moved = folder.path().join("service.log.1");
+        assert_eq!(std::fs::metadata(moved).unwrap().len(), 2 << 20);
+        rotate(&log);
+        assert_eq!(std::fs::read(&log).unwrap(), b"next", "small enough");
     }
 
     #[test]
