@@ -3,9 +3,10 @@
 //! The dashboard asks for a token when it opens a module's page in a
 //! sandboxed frame and attaches it to every call it makes for that page.
 //! A call carrying a token is let through only on a route the module's
-//! manifest lists, never on an owner-only route, and, apart from a few
-//! read-only status routes, only while the owner has granted the module's
-//! principal the `module_api` class.
+//! manifest lists (from a fixed list of reads), and beyond a short status
+//! only while the owner has granted the module's principal `module_api`.
+//! That principal is derived from the module's id and its route list, so a
+//! grant does not carry over to a module that lists other routes.
 use eefn::module_pages::{self, Method};
 use eefn::modules::Manifest;
 use sha2::{Digest, Sha256};
@@ -18,10 +19,12 @@ pub const HEADER: &str = "x-eef-module-token";
 pub const TTL_MS: u64 = 10 * 60 * 1000;
 const MAX_TOKENS: usize = 256;
 
-/// The principal a module's pages act as: a UUID derived from its id, so
-/// standing grants can name it (`eef standing-grants add --principal ...`).
-pub fn principal_id(module_id: &str) -> String {
-    let digest = Sha256::digest(format!("eef module principal:{module_id}"));
+/// The principal a module's pages act as: a UUID derived from its id and
+/// its route list, so standing grants can name it (`eef standing-grants add
+/// --principal ...`) and a changed route list needs a new grant.
+pub fn principal_id(manifest: &Manifest) -> String {
+    let routes = module_pages::routes_digest(&manifest.api_routes);
+    let digest = Sha256::digest(format!("eef module principal:{}:{routes}", manifest.id));
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     // A version 8 (custom) UUID with the RFC 4122 variant.
@@ -93,17 +96,15 @@ pub fn allowed(
         "POST" => Method::Post,
         _ => return Err("module pages only read and post"),
     };
-    if module_pages::never(path) {
-        return Err("module pages never call this route");
-    }
-    let declared = manifest
-        .api_routes
-        .iter()
-        .any(|route| route.method == method && module_pages::matches(&route.path, path));
+    let declared = manifest.api_routes.iter().any(|route| {
+        route.method == method
+            && module_pages::listable(route)
+            && module_pages::matches(&route.path, path)
+    });
     if !declared {
         return Err("the module's manifest does not list this route");
     }
-    let default = method == Method::Get && module_pages::DEFAULT_READ.contains(&path);
+    let default = method == Method::Get && path == module_pages::STATUS_ROUTE;
     if !default && !granted {
         return Err("the owner has not granted this module module_api");
     }
@@ -119,9 +120,9 @@ mod tests {
         serde_json::from_value(json!({"schema_version":1,"id":"someone.camera",
             "version":"1.0.0","kind":"ui.dashboard","min_engine":"0.5.0",
             "pages":[{"id":"camera","title":"Camera","path":"camera.html"}],
-            "api_routes":[{"method":"GET","path":"/api/status"},
-                {"method":"GET","path":"/api/jobs/{id}"},
-                {"method":"POST","path":"/api/node-chat"}]}))
+            "api_routes":[{"method":"GET","path":"/api/commands/module-status"},
+                {"method":"GET","path":"/api/status"},
+                {"method":"GET","path":"/api/jobs/{id}"}]}))
         .unwrap()
     }
 
@@ -130,18 +131,30 @@ mod tests {
         let m = module();
         m.validate().unwrap();
         let m = Some(&m);
-        // Read-only status needs no grant; the rest needs module_api.
-        assert_eq!(allowed(m, "GET", "/api/status", false), Ok(()));
+        // The short status needs no grant; the rest needs module_api.
+        let status = "/api/commands/module-status";
+        assert_eq!(allowed(m, "GET", status, false), Ok(()));
+        assert!(allowed(m, "GET", "/api/status", false).is_err());
         assert!(allowed(m, "GET", "/api/jobs/j1", false).is_err());
         assert_eq!(allowed(m, "GET", "/api/jobs/j1", true), Ok(()));
-        assert_eq!(allowed(m, "POST", "/api/node-chat", true), Ok(()));
-        // Not declared, the wrong method, or owner-only: never.
+        assert_eq!(allowed(m, "GET", "/api/status", true), Ok(()));
+        // Not declared, the wrong method, or never listable: never.
         assert!(allowed(m, "GET", "/api/world", true).is_err());
+        assert!(allowed(m, "GET", "/api/events", true).is_err());
+        assert!(allowed(m, "GET", "/api/jobs/j1/x", true).is_err());
         assert!(allowed(m, "POST", "/api/status", true).is_err());
         assert!(allowed(m, "DELETE", "/api/jobs/j1", true).is_err());
         assert!(allowed(m, "POST", "/api/commands/ui/module-token", true).is_err());
         assert!(allowed(m, "POST", "/api/commands/standing-grants", true).is_err());
         assert!(allowed(None, "GET", "/api/status", true).is_err());
+        // A manifest that slipped an unlistable route past validation
+        // still reaches nothing through it.
+        let mut wide = module();
+        wide.api_routes.push(eefn::module_pages::Route {
+            method: Method::Get,
+            path: "/api/{any}".into(),
+        });
+        assert!(allowed(Some(&wide), "GET", "/api/events", true).is_err());
     }
 
     #[test]
@@ -161,10 +174,19 @@ mod tests {
     }
 
     #[test]
-    fn module_principals_are_stable_uuids() {
-        let id = principal_id("someone.camera");
+    fn module_principals_follow_the_id_and_route_list() {
+        let m = module();
+        let id = principal_id(&m);
         eefn::principal::validate_id(&id).unwrap();
-        assert_eq!(id, principal_id("someone.camera"));
-        assert_ne!(id, principal_id("someone.other"));
+        assert_eq!(id, principal_id(&module()));
+        let mut other = module();
+        other.id = "someone.other".into();
+        assert_ne!(id, principal_id(&other));
+        let mut wider = module();
+        wider.api_routes.push(eefn::module_pages::Route {
+            method: Method::Get,
+            path: "/api/world".into(),
+        });
+        assert_ne!(id, principal_id(&wider), "a changed list needs a new grant");
     }
 }

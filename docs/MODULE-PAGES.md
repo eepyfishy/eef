@@ -23,12 +23,21 @@ A `ui.dashboard` module's `module.json` may list:
 - `id`: lowercase letters, digits and `-`, unique within pages or blocks;
   `title`: 1 to 64 printable characters; `path`: an `.html` file inside
   the module. At most 16 pages and 16 blocks.
-- `api_routes`: at most 32 coordinator routes, `GET` or `POST`, starting
-  with `/api/`. A `{name}` segment stands for any one plain segment.
+- `api_routes`: the coordinator routes its pages call, each written exactly
+  as one of the routes module pages may ever call. New routes start closed;
+  all of these are reads:
+
+  | Route | Needs a grant |
+  | --- | --- |
+  | `GET /api/commands/module-status` | no |
+  | `GET /api/status`, `/api/world`, `/api/node/status`, `/api/capabilities` | yes |
+  | `GET /api/update/status`, `/api/assistant/status` | yes |
+  | `GET /api/jobs`, `/api/jobs/{id}`, `/api/tasks`, `/api/commands/graphs` | yes |
+  | `GET /api/commands/node-groups`, `/node-names`, `/node-ratings` | yes |
+
+  Nothing else can be listed: not events or chat, not anything that
+  changes settings, grants, PCs, models, modules or requests.
 - Only dashboard modules list these.
-- Some routes are never listed and never reached: standing grants,
-  principals, credentials, choosing dashboards and page tokens
-  (`/api/commands/ui`), restart, updates, invitations and setup.
 
 `eef ui list` and `GET /api/commands/ui` list every installed module's
 `pages` and `blocks`: `module_id`, `module_description`, `principal_id`,
@@ -46,31 +55,38 @@ A `ui.dashboard` module's `module.json` may list:
 3. The coordinator lets a call that carries a token through only when:
    - the token is known and has not expired;
    - the module is installed and its `api_routes` list that method and path;
-   - the route is not one of the never-reached routes; and
-   - the route is one of the read-only status routes (`GET /api/status`,
-     `/api/events`, `/api/world`, `/api/node/status`, `/api/capabilities`,
-     `/api/ui`, `/api/update/status`, `/api/assistant/status`), or the owner
-     gave the module's principal a standing grant of class `module_api`:
+   - the route is `GET /api/commands/module-status`, or the owner gave the
+     module's principal a standing grant of class `module_api`:
      `eef standing-grants add --principal <principal_id> --class module_api`.
 
    Otherwise it answers 401 (unknown or expired token) or 403 (with why).
    A call without a token is the dashboard's own, the owner's, and passes
    as before.
 
-The module's principal is a UUID derived from its id, so it stays the same
-across reinstalls; revoking the grant stops the module's calls at once.
+`/api/commands/module-status` says only that the coordinator runs, its
+version, how many eef nodes it knows and how many are connected, and the
+time: no names, addresses, notices or chat.
+
+The module's principal is a UUID derived from its id and its route list. It
+stays the same across reinstalls of the same list; a module that lists
+other routes is another principal and needs a new grant. Removing a module
+(`eef ui remove`) revokes its grants.
 
 ## Sandboxing
 
-A module that adds pages or blocks, and is not the dashboard `/app/`
-opens, has its files served with a policy that puts them in a sandbox of
-their own (`sandbox allow-scripts`), with no network access of their own
-(`connect-src 'none'`), no remote hosts, and `frame-ancestors 'self'`.
-This holds even when a page is opened directly, outside the dashboard: such
-a page has no origin of its own to call the coordinator from, so the local
-guard refuses its calls.
+Every module except the dashboard `/app/` opens has its files served with
+a policy that puts them in a sandbox of their own (`sandbox allow-scripts`),
+with no network access of their own (`connect-src 'none'`), no frames,
+workers, media or WebRTC, no remote hosts, `frame-ancestors 'self'`, and no
+camera, microphone, screen, location or other device features. This holds
+even when a page is opened directly, outside the dashboard: such a page has
+no origin of its own to call the coordinator from, so the local guard
+refuses its calls.
 
 Its own scripts, styles, images and fonts still load: plain no-cors file
-loads under `/app/` from such a page are treated as same-origin by the
-local guard, which still checks that the caller is on this PC. Use plain
-`<script src>`; module scripts (`type="module"`) do not load from a sandbox.
+loads under `/app/` referred by a page of this coordinator are treated as
+same-origin by the local guard, which still checks that the caller is on
+this PC. Use plain `<script src>`; module scripts (`type="module"`) do not
+load from a sandbox. Other sites' pages cannot load these files. The chosen
+dashboard's own files are for its origin only
+(`Cross-Origin-Resource-Policy: same-origin`).

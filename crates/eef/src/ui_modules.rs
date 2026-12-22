@@ -11,24 +11,24 @@ use std::path::{Path, PathBuf};
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
     style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; \
     frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
-/// For a module that adds pages or blocks and is not the chosen dashboard:
-/// its files always run sandboxed, in an origin of their own, even when
-/// opened directly, so they reach the API only through the dashboard
-/// (docs/MODULE-PAGES.md).
+/// For every module but the chosen dashboard: its files always run
+/// sandboxed, in an origin of their own, even when opened directly, so they
+/// reach the API only through the dashboard (docs/MODULE-PAGES.md).
 pub const PAGE_MODULE_POLICY: &str = "default-src 'self'; script-src 'self'; \
     style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; \
+    media-src 'none'; worker-src 'none'; frame-src 'none'; webrtc 'block'; \
     frame-ancestors 'self'; base-uri 'none'; form-action 'none'; sandbox allow-scripts";
+/// No camera, microphone, screen, location or other device features for
+/// sandboxed module files.
+pub const PAGE_MODULE_PERMISSIONS: &str = "camera=(), microphone=(), display-capture=(), \
+    geolocation=(), usb=(), serial=(), hid=(), bluetooth=(), payment=(), \
+    clipboard-read=(), clipboard-write=()";
 const MAX_MODULES: usize = 64;
 
-/// The Content-Security-Policy for a module's files.
-pub fn policy(root: &Path, id: &str) -> &'static str {
-    let adds_pages =
-        manifest(&root.join(id)).is_some_and(|m| !m.pages.is_empty() || !m.blocks.is_empty());
-    if adds_pages && active(root).as_deref() != Some(id) {
-        PAGE_MODULE_POLICY
-    } else {
-        CONTENT_SECURITY_POLICY
-    }
+/// Whether a module's files are served sandboxed: every module but the
+/// chosen dashboard.
+pub fn sandboxed(root: &Path, id: &str) -> bool {
+    active(root).as_deref() != Some(id)
 }
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -345,7 +345,7 @@ pub fn report(root: &Path, changed: bool) -> serde_json::Value {
             .flat_map(|m| {
                 pick(m).iter().map(move |entry| {
                     serde_json::json!({"module_id":m.id,"module_description":m.description,
-                        "principal_id":crate::module_tokens::principal_id(&m.id),
+                        "principal_id":crate::module_tokens::principal_id(m),
                         "id":entry.id,"title":entry.title,"path":entry.path,
                         "url":format!("/app/{}/{}", m.id, entry.path),"api_routes":m.api_routes})
                 })
@@ -392,6 +392,21 @@ mod tests {
             .map(|m| m.id)
             .collect::<Vec<_>>();
         assert_eq!(ids, ["someone.dark"]);
+    }
+
+    #[test]
+    fn every_module_but_the_chosen_dashboard_is_sandboxed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install(root, "someone.dark", "someone.dark", "ui.dashboard");
+        install(root, "someone.camera", "someone.camera", "ui.dashboard");
+        assert!(sandboxed(root, "someone.dark") && sandboxed(root, "someone.camera"));
+        set_active(root, Some("someone.dark")).unwrap();
+        assert!(!sandboxed(root, "someone.dark"));
+        assert!(sandboxed(root, "someone.camera"), "no pages, still sandboxed");
+        assert!(PAGE_MODULE_POLICY.contains("sandbox allow-scripts"));
+        assert!(PAGE_MODULE_POLICY.contains("connect-src 'none'"));
+        assert!(!PAGE_MODULE_POLICY.contains("allow-same-origin"));
     }
 
     #[test]

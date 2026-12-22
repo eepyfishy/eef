@@ -181,6 +181,7 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             "/api/commands/ui",
             get(ui_dashboards).post(ui_dashboards_command),
         )
+        .route("/api/commands/module-status", get(module_status))
         .route(
             "/api/commands/ui/module-token",
             post(ui_module_token).layer(axum::extract::DefaultBodyLimit::max(1024)),
@@ -1072,15 +1073,17 @@ async fn ui_module_token(
     let now = eefn::protocol::now_ms();
     let (token, expires_ms) = runtime.module_tokens.issue(&module.id, now);
     Ok(Json(json!({"schema_version":1,"module_id":module.id,
-        "principal_id":crate::module_tokens::principal_id(&module.id),
+        "principal_id":crate::module_tokens::principal_id(module),
         "token":token,"expires_ms":expires_ms,"header":crate::module_tokens::HEADER})))
 }
 
 /// A sandboxed module page has an origin of its own, so the browser marks
 /// the loads of its own scripts, styles, images and fonts cross-site. Those
-/// plain file reads under /app/ are let through to the local guard as
-/// same-origin; anything else from such a page (API calls, form posts,
-/// fetches) is not, and the guard still checks the peer and the Host.
+/// plain file reads under /app/, referred by a page of this coordinator,
+/// are let through to the local guard as same-origin; anything else from
+/// such a page (API calls, form posts, fetches) is not, and the guard still
+/// checks the peer and the Host. Other sites' pages are not referred by
+/// this coordinator and are refused as before.
 async fn module_file_loads(
     mut request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -1099,13 +1102,44 @@ async fn module_file_loads(
         && headers
             .get(header::ORIGIN)
             .is_none_or(|origin| origin == "null")
-        && !headers.contains_key(crate::module_tokens::HEADER);
+        && !headers.contains_key(crate::module_tokens::HEADER)
+        && referred_here(headers);
     if file_load {
         let headers = request.headers_mut();
         headers.remove(header::ORIGIN);
         headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
     }
     next.run(request).await
+}
+
+/// Whether the Referer is a page under /app/ on this same Host.
+fn referred_here(headers: &axum::http::HeaderMap) -> bool {
+    use axum::http::header;
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    headers
+        .get(header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|referer| referer.strip_prefix("http://"))
+        .and_then(|rest| rest.strip_prefix(host))
+        .is_some_and(|path| path == "/" || path.starts_with("/app/"))
+}
+
+/// The short status a module page may read without a grant: whether the
+/// coordinator runs, its version, and how many eef nodes are connected. No
+/// names, addresses, notices or chat.
+async fn module_status(State(runtime): State<Arc<Runtime>>) -> Json<Value> {
+    let world = runtime.world.summary().await;
+    let devices = world["devices"].as_array().map_or(0, Vec::len);
+    let online = world["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["connected"] == true)
+        .count();
+    Json(json!({"schema_version":1,"running":true,"version":eefn::VERSION,
+        "eef_nodes":devices,"eef_nodes_online":online,"time_ms":eefn::protocol::now_ms()}))
 }
 
 /// Calls made for a module's page carry its token: they go through only on
@@ -1131,7 +1165,10 @@ async fn module_page_gate(
     let manifest = crate::ui_modules::installed(&runtime.ui_modules)
         .into_iter()
         .find(|m| m.id == module);
-    let principal = crate::module_tokens::principal_id(&module);
+    let principal = manifest
+        .as_ref()
+        .map(crate::module_tokens::principal_id)
+        .unwrap_or_default();
     let granted = runtime
         .engine
         .store
@@ -1151,6 +1188,26 @@ async fn module_page_gate(
     }
 }
 
+/// Revoke every active standing grant held by a module's principal.
+fn revoke_module_grants(
+    store: &crate::jobs::JobStore,
+    module: &eefn::modules::Manifest,
+    now: u64,
+) -> Result<usize> {
+    let principal = crate::module_tokens::principal_id(module);
+    let (_, grants) = store.standing_grants()?;
+    let mut revoked = 0;
+    for grant in grants
+        .iter()
+        .filter(|g| g.principal_id == principal && g.active(now))
+    {
+        if store.grant_revoke(&grant.grant_id, now)? {
+            revoked += 1;
+        }
+    }
+    Ok(revoked)
+}
+
 async fn ui_dashboards(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
     Ok(Json(crate::ui_modules::report(&runtime.ui_modules, false)))
 }
@@ -1166,7 +1223,17 @@ async fn ui_dashboards_command(
         (Some(active), None) => {
             crate::ui_modules::set_active(&runtime.ui_modules, active.as_deref())?
         }
-        (None, Some(id)) => crate::ui_modules::remove(&runtime.ui_modules, &id)?,
+        (None, Some(id)) => {
+            // Its pages lose their grants with it.
+            let module = crate::ui_modules::installed(&runtime.ui_modules)
+                .into_iter()
+                .find(|m| m.id == id);
+            crate::ui_modules::remove(&runtime.ui_modules, &id)?;
+            if let Some(module) = module {
+                let now = eefn::protocol::now_ms();
+                revoke_module_grants(&runtime.engine.store, &module, now)?;
+            }
+        }
         _ => {
             return Err(anyhow::anyhow!("send exactly one of active or remove").into());
         }
@@ -2217,4 +2284,62 @@ mod workload_full_native_acceptance {
     use eefn::workload_leases::definition::{EnergyParameters, Template};
     include!("workload_full_native_tests.rs");
     include!("workload_vision_full_native_tests.rs");
+}
+
+#[cfg(test)]
+mod module_page_tests {
+    use super::*;
+
+    #[test]
+    fn removing_a_module_revokes_its_grants() {
+        use crate::standing_grants::{Class, StandingGrant};
+        let store = crate::jobs::JobStore::in_memory().unwrap();
+        let module: eefn::modules::Manifest = serde_json::from_value(json!({
+            "schema_version":1,"id":"someone.camera","version":"1.0.0",
+            "kind":"ui.dashboard","min_engine":"0.5.0",
+            "api_routes":[{"method":"GET","path":"/api/status"}]}))
+        .unwrap();
+        let grant = |id: &str, principal: String| StandingGrant {
+            grant_id: id.into(),
+            principal_id: principal,
+            class: Class::ModuleApi,
+            node_id: None,
+            created_ms: 1,
+            expires_ms: 1_000,
+            max_runs: None,
+            runs: 0,
+            revoked_ms: None,
+        };
+        let mine = crate::module_tokens::principal_id(&module);
+        let other = uuid::Uuid::new_v4().to_string();
+        let first = uuid::Uuid::new_v4().to_string();
+        let second = uuid::Uuid::new_v4().to_string();
+        store.standing_grant_add(&grant(&first, mine)).unwrap();
+        store.standing_grant_add(&grant(&second, other)).unwrap();
+        assert_eq!(revoke_module_grants(&store, &module, 5).unwrap(), 1);
+        let (_, grants) = store.standing_grants().unwrap();
+        let active = |id: &str| grants.iter().any(|g| g.grant_id == id && g.active(5));
+        assert!(!active(&first) && active(&second));
+    }
+
+    #[test]
+    fn only_pages_of_this_coordinator_refer_module_file_loads() {
+        let headers = |referer: Option<&str>| {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert("host", "127.0.0.1:51334".parse().unwrap());
+            if let Some(referer) = referer {
+                headers.insert("referer", referer.parse().unwrap());
+            }
+            headers
+        };
+        assert!(referred_here(&headers(Some("http://127.0.0.1:51334/"))));
+        assert!(referred_here(&headers(Some(
+            "http://127.0.0.1:51334/app/someone.camera/camera.html"
+        ))));
+        assert!(!referred_here(&headers(None)));
+        assert!(!referred_here(&headers(Some("http://evil.example/"))));
+        assert!(!referred_here(&headers(Some("http://127.0.0.1:51334.evil/"))));
+        assert!(!referred_here(&headers(Some("http://127.0.0.1:513345/"))));
+        assert!(!referred_here(&headers(Some("http://127.0.0.1:51334/api/x"))));
+    }
 }

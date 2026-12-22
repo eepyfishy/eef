@@ -1287,6 +1287,17 @@ impl Client {
         .await
     }
 
+    /// GET /api/commands/module-status
+    pub async fn module_status(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/module-status".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
     /// POST /api/commands/ui/module-token
     pub async fn ui_module_token(&self, body: &Value) -> Result<Value, Error> {
         self.call(

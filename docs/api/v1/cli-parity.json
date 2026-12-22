@@ -11,6 +11,7 @@
     "ui_info": "ui"
   },
   "exceptions": {
+    "module_status": "the short status module pages read through the dashboard; eef status shows more",
     "assistant_execute": "used by an installed assistant module, not typed by a person",
     "assistant_status": "used by an installed assistant module, not typed by a person",
     "memory": "the assistant's memory, read through the assistant module",

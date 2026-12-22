@@ -991,6 +991,14 @@
       "contract": "shape_only"
     },
     {
+      "operation": "module_status",
+      "method": "GET",
+      "path": "/api/commands/module-status",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "ui_module_token",
       "method": "POST",
       "path": "/api/commands/ui/module-token",

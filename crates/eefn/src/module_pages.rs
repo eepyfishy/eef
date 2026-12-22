@@ -1,15 +1,15 @@
 //! What a dashboard module adds to the dashboard: pages, smaller blocks,
 //! and the coordinator API routes those pages call (docs/MODULE-PAGES.md).
 //! The dashboard shows each page in a sandboxed frame; the coordinator lets
-//! a page's calls through only on routes listed here, and only those the
-//! owner granted, apart from a few read-only status routes.
-use anyhow::{Result, bail, ensure};
+//! a page's calls through only on routes listed here, which must come from
+//! a fixed list of reads, and beyond a short status only those the owner
+//! granted.
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 const MAX_ENTRIES: usize = 16;
 const MAX_ROUTES: usize = 32;
 const MAX_TITLE: usize = 64;
-const MAX_SEGMENTS: usize = 12;
 
 /// A page or block: shown under `title`, loaded from `path` in the module.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,31 +44,47 @@ pub struct Route {
     pub path: String,
 }
 
-/// Routes a module page never reaches, granted or not: granting, sign-in
-/// material, choosing dashboards and minting page tokens, restarting and
-/// updating, and invitations.
-pub const NEVER: &[&str] = &[
-    "/api/commands/standing-grants",
-    "/api/commands/principals",
-    "/api/commands/credentials",
-    "/api/commands/ui",
-    "/api/restart",
-    "/api/update",
-    "/api/network/invite",
-    "/api/commands/setup",
+/// Every route a module page may ever call; new routes start closed. All
+/// are reads. A module lists the ones it needs, exactly as written here.
+pub const ROUTES: &[(Method, &str)] = &[
+    (Method::Get, STATUS_ROUTE),
+    (Method::Get, "/api/status"),
+    (Method::Get, "/api/world"),
+    (Method::Get, "/api/node/status"),
+    (Method::Get, "/api/capabilities"),
+    (Method::Get, "/api/update/status"),
+    (Method::Get, "/api/assistant/status"),
+    (Method::Get, "/api/jobs"),
+    (Method::Get, "/api/jobs/{id}"),
+    (Method::Get, "/api/tasks"),
+    (Method::Get, "/api/commands/graphs"),
+    (Method::Get, "/api/commands/node-groups"),
+    (Method::Get, "/api/commands/node-names"),
+    (Method::Get, "/api/commands/node-ratings"),
 ];
 
-/// Read-only status routes every module page may call without a grant.
-pub const DEFAULT_READ: &[&str] = &[
-    "/api/status",
-    "/api/events",
-    "/api/world",
-    "/api/node/status",
-    "/api/capabilities",
-    "/api/ui",
-    "/api/update/status",
-    "/api/assistant/status",
-];
+/// The one route a module page may call without a grant: a short status
+/// with no names, addresses or notices.
+pub const STATUS_ROUTE: &str = "/api/commands/module-status";
+
+/// Whether a module may list this route.
+pub fn listable(route: &Route) -> bool {
+    ROUTES
+        .iter()
+        .any(|(method, path)| *method == route.method && *path == route.path)
+}
+
+/// A digest of a module's route list, in a fixed order: a grant made for
+/// one list does not carry over to a changed one.
+pub fn routes_digest(routes: &[Route]) -> String {
+    use sha2::Digest;
+    let mut sorted = routes
+        .iter()
+        .map(|r| format!("{} {}", r.method.as_str(), r.path))
+        .collect::<Vec<_>>();
+    sorted.sort();
+    format!("{:x}", sha2::Sha256::digest(sorted.join("\n")))
+}
 
 fn plain(segment: &str) -> bool {
     !segment.is_empty()
@@ -90,16 +106,6 @@ fn parameter(segment: &str) -> bool {
         })
 }
 
-/// Whether `path` is one of the never-reachable routes or below one.
-pub fn never(path: &str) -> bool {
-    NEVER.iter().any(|n| {
-        path == *n
-            || path
-                .strip_prefix(n)
-                .is_some_and(|rest| rest.starts_with('/'))
-    })
-}
-
 /// Whether a request path fits a declared route template.
 pub fn matches(template: &str, path: &str) -> bool {
     let (mut template, mut path) = (template.split('/'), path.split('/'));
@@ -115,16 +121,12 @@ pub fn matches(template: &str, path: &str) -> bool {
 
 impl Route {
     fn validate(&self) -> Result<()> {
-        let Some(rest) = self.path.strip_prefix("/api/") else {
-            bail!("module API routes start with /api/")
-        };
-        let segments = rest.split('/').collect::<Vec<_>>();
         ensure!(
-            segments.len() <= MAX_SEGMENTS && segments.iter().all(|s| plain(s) || parameter(s)),
-            "module API route {} is not a plain route",
+            listable(self),
+            "module pages cannot call {} {}",
+            self.method.as_str(),
             self.path
         );
-        ensure!(!never(&self.path), "module pages never call {}", self.path);
         Ok(())
     }
 }
@@ -194,29 +196,62 @@ mod tests {
     }
 
     #[test]
-    fn routes_are_plain_and_never_reach_owner_only_ones() {
+    fn modules_list_only_allowed_routes_exactly() {
         assert!(matches("/api/jobs/{id}", "/api/jobs/abc-1"));
         assert!(!matches("/api/jobs/{id}", "/api/jobs/abc/def"));
         assert!(!matches("/api/jobs/{id}", "/api/jobs/"));
         assert!(!matches("/api/jobs", "/api/jobs/x"));
         assert!(!matches("/api/jobs/{id}", "/api/jobs/.."));
-        assert!(never("/api/commands/ui/module-token"));
-        assert!(never("/api/update/apply"));
-        assert!(!never("/api/update-notes"));
         let ok = [route(Method::Get, "/api/jobs/{id}")];
         validate(&[], &[], &ok).unwrap();
         for bad in [
             route(Method::Post, "/api/commands/standing-grants"),
             route(Method::Get, "/api/commands/ui"),
             route(Method::Post, "/api/commands/ui/module-token"),
+            route(Method::Get, "/api/events"),
+            route(Method::Get, "/api/node-chat"),
+            route(Method::Post, "/api/jobs/{id}"),
+            route(Method::Get, "/api/jobs/{job}"),
+            route(Method::Get, "/api/{any}"),
+            route(Method::Get, "/api/{a}/{b}"),
+            route(Method::Get, "/api/jobs/"),
             route(Method::Get, "/app/x"),
-            route(Method::Get, "/api/../restart"),
-            route(Method::Get, "/api/jobs/{Id}"),
         ] {
             assert!(validate(&[], &[], &[bad.clone()]).is_err(), "{bad:?}");
         }
         let twice = [ok[0].clone(), ok[0].clone()];
         assert!(validate(&[], &[], &twice).is_err());
+    }
+
+    #[test]
+    fn every_allowed_route_is_a_registered_read() {
+        let spec: serde_json::Value =
+            serde_json::from_str(include_str!("../../../docs/api/v1/routes.json")).unwrap();
+        let registered = spec["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["method"].as_str().unwrap(), r["path"].as_str().unwrap()))
+            .collect::<Vec<_>>();
+        for (method, path) in ROUTES {
+            assert_eq!(*method, Method::Get, "{path}");
+            assert!(registered.contains(&(method.as_str(), path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_changed_route_list_has_another_digest() {
+        let one = [route(Method::Get, "/api/status")];
+        let two = [
+            route(Method::Get, "/api/world"),
+            route(Method::Get, "/api/status"),
+        ];
+        let same = [
+            route(Method::Get, "/api/status"),
+            route(Method::Get, "/api/world"),
+        ];
+        assert_ne!(routes_digest(&one), routes_digest(&two));
+        assert_eq!(routes_digest(&two), routes_digest(&same), "order does not matter");
     }
 
     #[test]
