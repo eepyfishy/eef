@@ -205,7 +205,7 @@ One file per message, from 1 byte to 100 MB, with or without text.
 - **Who gets it.** The sender's eef node decides: only PCs that the message was
   sealed for and that were not skipped, only while their key is the accepted
   one, and only until the message is deleted or 7 days old. A PC that was
-  removed gets nothing at once. A replaced PC never has the file's key.
+  removed gets nothing at once, and a file it was sending counts as gone. A replaced PC never has the file's key.
 - **Where it goes.** The folder in `files_to`, else this account's Downloads
   folder. Only the person at this PC can set it or start a download, through
   the same caller check as the rest of chat. The file has a `.part` name until its
