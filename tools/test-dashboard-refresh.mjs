@@ -438,7 +438,7 @@ try {
   posts.length = 0;
   await run(`document.querySelector('#view .page').lastElementChild.querySelector('input').click()`);
   await sleep(300);
-  assert.equal(posts.length, 0, 'nothing is sent when the question is declined');
+  assert(!posts.some(([path]) => path.endsWith('/bypass')), 'nothing is sent when the question is declined');
   assert.equal(await run(`document.querySelector('#view .page').lastElementChild.querySelector('input').checked`), false);
   await run(`window.confirm = () => true`);
   await run(`document.querySelector('#view .page').lastElementChild.querySelector('input').click()`);

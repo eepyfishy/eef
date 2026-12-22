@@ -753,44 +753,24 @@ async function send(method, path, body) {
 // The network's default notice sound: a WAV file every eef node uses unless
 // the person at that PC chose their own (docs/NOTIFICATIONS.md).
 function networkSoundForm() {
-  const form = element('div', 'form');
-  const now = element('div', 'facts');
-  const show = s => now.replaceChildren(s
-    ? line('sound', `${(s.bytes / 1024).toFixed(0)} KB · ${s.volume_percent}% · ${s.sha256.slice(0, 12)}`)
-    : line('sound', 'none: each PC uses its own'));
-  now.append(missing('reading…'));
+  const now = h('div', {class: 'facts'}, missing('reading…')), shown = num('100%');
+  const show = s => now.replaceChildren(line('sound', s ? `${(s.bytes / 1024).toFixed(0)} KB · ${s.volume_percent}% · ${s.sha256.slice(0, 12)}` : 'none: each PC uses its own'));
   get('/api/commands/network-sound').then(v => show(v.sound)).catch(() => now.replaceChildren(missing('not available')));
-  const file = element('input'); file.type = 'file'; file.accept = '.wav,audio/wav';
-  const volume = element('input'); volume.type = 'range'; volume.min = 0; volume.max = 200; volume.step = 5; volume.value = 100;
-  const shown = num('100%');
+  const file = entry({type: 'file', accept: '.wav,audio/wav'}), volume = entry({type: 'range', min: 0, max: 200, step: 5, value: 100});
   volume.addEventListener('input', () => { shown.textContent = `${volume.value}%`; });
-  const save = element('button', 'go', 'Use for the network'); save.type = 'button';
-  const clear = element('button', '', 'Remove'); clear.type = 'button';
-  save.addEventListener('click', async () => {
-    const chosen = file.files?.[0];
-    if (!chosen) { toast('Choose a WAV file first.', 'bad'); return; }
-    if (chosen.size > 1024 * 1024) { toast('The sound is larger than 1 MiB.', 'bad'); return; }
-    try {
-      const bytes = new Uint8Array(await chosen.arrayBuffer());
-      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return h('div', {class: 'form'}, now, h('label', {class: 'inline'}, 'wav file', file), h('label', {class: 'inline'}, 'volume', volume, shown),
+    button('Use for the network', async () => {
+      const chosen = file.files?.[0];
+      if (!chosen) throw new Error('Choose a WAV file first.');
+      if (chosen.size > 1024 * 1024) throw new Error('The sound is larger than 1 MiB.');
+      const bytes = new Uint8Array(await chosen.arrayBuffer()), digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
       let binary = '';
       for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      const reply = await send('PUT', '/api/commands/network-sound', {
-        sha256: [...digest].map(b => b.toString(16).padStart(2, '0')).join(''),
-        volume_percent: Number(volume.value), wav_base64: btoa(binary)});
+      const reply = await send('PUT', '/api/commands/network-sound', {sha256: [...digest].map(b => b.toString(16).padStart(2, '0')).join(''), volume_percent: Number(volume.value), wav_base64: btoa(binary)});
       show(reply.sound);
       toast(`Shared with ${(reply.nodes ?? []).filter(n => !n.error).length} connected eef node(s).`);
-    } catch (error) { toast(error.message, 'bad'); }
-  });
-  clear.addEventListener('click', async () => {
-    try { show((await send('DELETE', '/api/commands/network-sound')).sound); toast('Removed; each PC uses its own sound.'); }
-    catch (error) { toast(error.message, 'bad'); }
-  });
-  const pickFile = element('label', 'inline', 'wav file'); pickFile.append(file);
-  const pickVolume = element('label', 'inline', 'volume'); pickVolume.append(volume, shown);
-  form.append(now, pickFile, pickVolume, save, clear,
-    element('p', 'dim small', 'A PC whose person chose their own sound keeps it; sound turned off on a PC stays off.'));
-  return form;
+    }, 'go'), button('Remove', async () => { show((await send('DELETE', '/api/commands/network-sound')).sound); toast('Removed; each PC uses its own sound.'); }, ''),
+    h('p', {class: 'dim small'}, 'A PC whose person chose their own sound keeps it; sound turned off on a PC stays off.'));
 }
 async function putConfig(config) {
   const response = await fetch('/api/config', {method: 'PUT', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify({config})});
@@ -799,20 +779,13 @@ async function putConfig(config) {
   return value;
 }
 function jobStorageForm() {
-  const form = element('form', 'form job-storage');
-  const count = element('input'), size = element('input');
+  const count = entry({type: 'number', min: 1}), size = entry({type: 'number', min: 1}), status = element('span', 'dim', 'reading…');
   count.dataset.field = 'jobs.max_count';
   size.dataset.field = 'jobs.max_bytes';
-  count.type = size.type = 'number';
-  count.min = size.min = '1';
-  const status = element('span', 'dim', 'reading…');
-  const save = element('button', 'chip on', 'save');
-  const restart = element('button', 'chip', 'restart the coordinator to apply');
-  save.type = 'submit';
-  restart.type = 'button';
+  const save = h('button', {type: 'submit', class: 'chip on'}, 'save');
+  const restart = button('restart the coordinator to apply', async () => { await post('/api/restart', {}); status.textContent = 'restarting…'; });
   restart.hidden = true;
-  const field = (label, control) => { const box = element('label', 'field'); box.append(element('span', 'k', label), control); return box; };
-  form.append(field('jobs kept', count), field('space (MiB)', size), save, restart, status);
+  const form = h('form', {class: 'form job-storage'}, field('jobs kept', count), field('space (MiB)', size), save, restart, status);
   let config = null;
   get('/api/config').then(reply => {
     config = reply.config ?? reply;
@@ -820,29 +793,21 @@ function jobStorageForm() {
     size.value = config.jobs?.max_bytes ? Math.round(config.jobs.max_bytes / 1048576) : '';
     status.textContent = '';
   }).catch(error => { status.textContent = error.message; save.disabled = true; });
-  for (const control of [count, size]) control.addEventListener('input', () => form.classList.add('editing'));
+  form.addEventListener('input', () => form.classList.add('editing'));
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (!config) return;
     save.disabled = true;
     try {
       const next = structuredClone(config);
-      next.jobs ??= {};
-      next.jobs.max_count = Number(count.value);
-      next.jobs.max_bytes = Number(size.value) * 1048576;
+      next.jobs = {...next.jobs, max_count: Number(count.value), max_bytes: Number(size.value) * 1048576};
       await putConfig(next);
       config = next;
       form.classList.remove('editing');
       status.textContent = 'saved';
       restart.hidden = false;
-    } catch (error) {
-      status.textContent = error.message;
-    }
+    } catch (error) { status.textContent = error.message; }
     save.disabled = false;
-  });
-  restart.addEventListener('click', async () => {
-    restart.disabled = true;
-    try { await post('/api/restart', {}); status.textContent = 'restarting…'; } catch (error) { status.textContent = error.message; restart.disabled = false; }
   });
   return form;
 }
@@ -984,6 +949,9 @@ function h(tag, props, ...children) {
   return node;
 }
 const btn = (text, act, props = {}, className = 'btn') => h('button', {type: 'button', class: className, 'data-do': act, ...props}, text);
+// An input with these properties, and a table row that keeps its place.
+const entry = props => Object.assign(element('input'), props);
+const keyRow = key => h('div', {class: 'trow', 'data-key': key});
 const options = (list, value) => list.map(([v, text]) => h('option', {value: v, selected: String(v) === String(value)}, text));
 const ACT = {};
 function acted(event, name) {
@@ -1837,7 +1805,6 @@ const chatCan = feature => (chat.state?.features ?? []).includes(feature);
 const chatName = id => id === chat.state?.node_id ? 'You' : chatPerson(id)?.name ?? (NODE.on ? null : names()[id]) ?? id;
 const senderOf = m => chatPerson(m.from_node)?.name ?? m.from_name ?? m.from_node;
 const pcOf = talk => talk?.id.startsWith('pc:') ? talk.id.slice(3) : '';
-const openTalk = () => chatList(chat.state).find(c => c.id === chat.open);
 function goTalk(id) {
   chat.open = id;
   location.hash = '#chat';
@@ -2222,98 +2189,66 @@ const manage = (nodeId, action, params = {}) => post(`/api/devices/${encodeURICo
 // Restart that PC or end one program on it. The person at that PC is asked
 // first unless they chose Always there (docs/OWNER-CONTROL.md).
 function disruptiveForm(d) {
-  const form = element('div', 'form');
-  const ask = async (action, params) => {
-    try {
-      const reply = await send('POST', `/api/devices/${encodeURIComponent(d.node_id)}/manage`, {action, params});
-      toast(reply.prompt_required ? 'Asked the person at that PC; it happens only if they accept within 15 minutes.' : 'Done on that PC.');
-    } catch (error) { toast(error.message, 'bad'); }
-  };
-  const delay = element('input'); delay.type = 'number'; delay.min = 30; delay.max = 3600; delay.value = 60;
-  const restart = element('button', '', 'Restart this PC'); restart.type = 'button';
-  restart.addEventListener('click', () => {
-    if (confirm(`Restart ${d.name || d.node_id} after ${delay.value} seconds? Unsaved work there may be lost.`)) ask('restart_pc', {delay_s: Number(delay.value), reason: 'asked from the eef dashboard'});
-  });
-  const pid = element('input'); pid.type = 'number'; pid.min = 1; pid.placeholder = 'process id';
-  const name = element('input'); name.placeholder = 'game.exe';
-  const end = element('button', '', 'End this program'); end.type = 'button';
-  end.addEventListener('click', () => {
-    if (!pid.value || !name.value.trim()) { toast('Give the process id and the program file name.', 'bad'); return; }
-    if (confirm(`End ${name.value.trim()} (${pid.value}) on ${d.name || d.node_id}? Unsaved work in it is lost.`)) ask('end_program', {pid: Number(pid.value), name: name.value.trim(), reason: 'asked from the eef dashboard'});
-  });
-  const minutes = element('input'); minutes.type = 'number'; minutes.min = 1; minutes.max = 30; minutes.value = 10;
-  const control = element('button', '', 'Ask for mouse and keyboard'); control.type = 'button';
-  control.addEventListener('click', () => ask('input_control_session', {minutes: Number(minutes.value), reason: 'asked from the eef dashboard'}));
-  const session = element('label', 'inline', 'minutes'); session.append(minutes);
-  const warn = element('label', 'inline', 'warning, seconds'); warn.append(delay);
-  const which = element('label', 'inline', 'program'); which.append(pid, name);
-  form.append(warn, restart, which, end, session, control, element('p', 'dim small', 'The person at that PC is asked first unless they chose Always there.'));
-  return form;
+  const who = d.name || d.node_id, reason = 'asked from the eef dashboard';
+  const act = (text, prepare) => button(text, async () => {
+    const [action, params, question] = prepare();
+    if (question && !confirm(question)) return;
+    const reply = await send('POST', `/api/devices/${encodeURIComponent(d.node_id)}/manage`, {action, params: {...params, reason}});
+    toast(reply.prompt_required ? 'Asked the person at that PC; it happens only if they accept within 15 minutes.' : 'Done on that PC.');
+  }, '');
+  const delay = entry({type: 'number', min: 30, max: 3600, value: 60}), minutes = entry({type: 'number', min: 1, max: 30, value: 10});
+  const pid = entry({type: 'number', min: 1, placeholder: 'process id'}), name = entry({placeholder: 'game.exe'});
+  const label = (text, ...controls) => h('label', {class: 'inline'}, text, controls);
+  return h('div', {class: 'form'}, label('warning, seconds', delay),
+    act('Restart this PC', () => ['restart_pc', {delay_s: Number(delay.value)}, `Restart ${who} after ${delay.value} seconds? Unsaved work there may be lost.`]),
+    label('program', pid, name), act('End this program', () => {
+      const program = name.value.trim();
+      if (!pid.value || !program) throw new Error('Give the process id and the program file name.');
+      return ['end_program', {pid: Number(pid.value), name: program}, `End ${program} (${pid.value}) on ${who}? Unsaved work in it is lost.`];
+    }), label('minutes', minutes), act('Ask for mouse and keyboard', () => ['input_control_session', {minutes: Number(minutes.value)}]),
+    h('p', {class: 'dim small'}, 'The person at that PC is asked first unless they chose Always there.'));
 }
 function configureForm(d) {
-  const form = element('form', 'form configure');
-  form.dataset.node = d.node_id;
-  const status = element('span', 'dim', 'Loads this PC\'s settings when opened.');
-  const fields = element('div', 'fields');
-  const load = element('button', 'chip', 'configure this PC');
-  load.type = 'button';
-  form.append(load, status, fields);
-  load.addEventListener('click', async () => {
-    load.disabled = true;
+  const status = element('span', 'dim', 'Loads this PC\'s settings when opened.'), fields = element('div', 'fields');
+  const close = () => { form.classList.remove('editing'); render(true); };
+  const load = button('configure this PC', async () => {
     form.classList.add('editing');
     status.textContent = 'asking the PC…';
+    let config;
     try {
       const reply = await manage(d.node_id, 'get');
-      const config = reply.config ?? reply;
-      const input = (label, field, value) => {
-        const box = element('label', 'field');
-        const control = element('input');
-        control.dataset.field = field;
-        control.value = value ?? '';
-        control.addEventListener('input', () => form.classList.add('editing'));
-        box.append(element('span', 'k', label), control);
-        fields.append(box);
-        return control;
-      };
-      fields.replaceChildren();
-      input('name', 'name', config.name);
-      input('area, outer first (Home / Study)', 'metadata.area', (config.metadata?.area ?? []).join(' / '));
-      (config.metadata?.resources ?? []).forEach((r, i) => input(`${r.capability ?? 'resource'} ${r.id ?? i + 1}`, `metadata.resources.${i}.name`, r.name));
-      const save = element('button', 'chip on', 'save on this PC');
-      const cancel = element('button', 'chip', 'cancel');
-      save.type = 'submit';
-      cancel.type = 'button';
-      cancel.addEventListener('click', () => { form.classList.remove('editing'); render(true); });
-      fields.append(save, cancel);
-      form.onsubmit = async event => {
-        event.preventDefault();
-        save.disabled = true;
-        try {
-          const next = structuredClone(config);
-          for (const control of fields.querySelectorAll('input[data-field]')) {
-            const path = control.dataset.field.split('.');
-            let item = next;
-            for (const key of path.slice(0, -1)) item = item[key] ??= {};
-            const value = control.value.trim();
-            item[path.at(-1)] = path.join('.') === 'metadata.area' ? value.split('/').map(a => a.trim()).filter(Boolean) : value;
-          }
-          await manage(d.node_id, 'save', {config: next});
-          status.textContent = 'saved; restarting that eef node to apply…';
-          await manage(d.node_id, 'restart').catch(() => {});
-          form.classList.remove('editing');
-          toast(`Saved on ${d.name || d.node_id}.`);
-        } catch (error) {
-          status.textContent = error.message;
-          save.disabled = false;
-        }
-      };
-      status.textContent = 'Change and save; that PC restarts its eef node to apply.';
+      config = reply.config ?? reply;
     } catch (error) {
       status.textContent = error.message;
-      load.disabled = false;
-      setTimeout(() => { form.classList.remove('editing'); render(true); }, 4000);
+      setTimeout(close, 4000);
+      return;
     }
+    const input = (label, path, value) => { const control = entry({value: value ?? ''}); control.dataset.field = path; return field(label, control); };
+    const save = h('button', {type: 'submit', class: 'chip on'}, 'save on this PC');
+    fields.replaceChildren(input('name', 'name', config.name), input('area, outer first (Home / Study)', 'metadata.area', (config.metadata?.area ?? []).join(' / ')),
+      ...(config.metadata?.resources ?? []).map((r, i) => input(`${r.capability ?? 'resource'} ${r.id ?? i + 1}`, `metadata.resources.${i}.name`, r.name)), save, button('cancel', close));
+    load.hidden = true;
+    status.textContent = 'Change and save; that PC restarts its eef node to apply.';
+    form.onsubmit = async event => {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        const next = structuredClone(config);
+        for (const {dataset, value} of fields.querySelectorAll('input[data-field]')) {
+          pathSet(next, dataset.field, dataset.field === 'metadata.area' ? value.split('/').map(a => a.trim()).filter(Boolean) : value.trim());
+        }
+        await manage(d.node_id, 'save', {config: next});
+        status.textContent = 'saved; restarting that eef node to apply…';
+        await manage(d.node_id, 'restart').catch(() => {});
+        form.classList.remove('editing');
+        toast(`Saved on ${d.name || d.node_id}.`);
+      } catch (error) {
+        status.textContent = error.message;
+        save.disabled = false;
+      }
+    };
   });
+  const form = h('form', {class: 'form configure', 'data-node': d.node_id}, load, status, fields);
   return form;
 }
 
@@ -2400,14 +2335,6 @@ function morphChildren(from, to) {
   });
 }
 // Fill a part of the page that loads on its own, in place.
-function fill(el, ...children) {
-  const target = live(el);
-  const fresh = document.createElement(target.tagName);
-  fresh.append(...children);
-  morphChildren(target, fresh);
-  return target;
-}
-
 // Pages with settings are built once (again when the first data arrives), so
 // typing is never lost; the others follow every refresh.
 const LIVE = new Set(['home', 'pcs', 'network', 'jobs', 'models', 'modules', 'chat', 'notices']);
@@ -2596,19 +2523,14 @@ function field(label, control, help) {
   return box;
 }
 function cfgText(label, path, {placeholder = '', area = false, max = 200, help = '', type = 'text'} = {}) {
-  const input = element('input');
-  input.type = type;
-  input.placeholder = placeholder;
-  input.maxLength = max;
+  const input = entry({type, placeholder, maxLength: max});
   const v = pathGet(NODE.config, path);
   input.value = area ? (Array.isArray(v) ? v.join(' / ') : '') : (v ?? '');
   input.addEventListener('input', () => nodeEdit(path, area ? input.value.split('/').map(s => s.trim()).filter(Boolean) : input.value));
   return field(label, input, help);
 }
-function cfgSelect(label, path, options, help) {
-  const select = element('select');
-  for (const [v, text] of options) { const o = element('option', '', text); o.value = v; select.append(o); }
-  select.value = pathGet(NODE.config, path) ?? options[0][0];
+function cfgSelect(label, path, list, help) {
+  const select = h('select', null, options(list, pathGet(NODE.config, path) ?? list[0][0]));
   select.addEventListener('change', () => nodeEdit(path, select.value));
   return field(label, select, help);
 }
@@ -2617,9 +2539,7 @@ const FEATURE_GRANTS = {'filesystem.read': 'filesystem.read', 'filesystem.write'
   'applications.enabled': 'application.control', 'http.enabled': 'http.request', 'wake_on_lan.enabled': 'network.wol'};
 function cfgSwitch(label, path, help, risk = false) {
   const row = element('label', 'switch');
-  const tick = element('input');
-  tick.type = 'checkbox';
-  tick.checked = pathGet(NODE.config, path) === true;
+  const tick = entry({type: 'checkbox', checked: pathGet(NODE.config, path) === true});
   const grant = FEATURE_GRANTS[path.replace(/^permissions\./, '')];
   tick.addEventListener('change', () => {
     nodeEdit(path, tick.checked);
@@ -2792,8 +2712,7 @@ function nodeModelsPage() {
   const list = element('div', 'table');
   for (const model of installed) {
     const chosen = selected.some(s => s.model_id === model.id);
-    const row = element('div', 'trow');
-    row.dataset.key = model.id;
+    const row = keyRow(model.id);
     row.append(element('span', 'title', model.name ?? model.id),
       element('span', 'dim', `${model.source ?? 'local file'}${model.size || model.bytes ? ` · ${gb(model.size || model.bytes)}` : ''}`),
       element('span', `status${chosen ? ' ok' : ''}`, model.available === false ? 'file missing' : chosen ? 'offered' : 'not offered'),
@@ -2814,16 +2733,12 @@ function nodeModelsPage() {
       element('p', 'dim', m.storage ? `${m.storage.free_bytes != null ? `${gb(m.storage.free_bytes)} free. ` : ''}${m.storage.message ?? ''}` : '')],
     {actions: [button('check again', nodeLoadModels)]}));
   // Catalogue: nothing downloads until Install.
-  const search = element('input');
-  search.type = 'search';
-  search.placeholder = 'find a model';
-  search.value = NODE.modelSearch;
+  const search = entry({type: 'search', placeholder: 'find a model', value: NODE.modelSearch});
   search.addEventListener('input', () => { NODE.modelSearch = search.value; render(); });
   const catalogue = element('div', 'table');
   const ram = Number(NODE.status?.hardware?.ram_mb ?? 0) / 1024;
   for (const c of (m.catalog ?? []).filter(c => `${c.name} ${c.description}`.toLowerCase().includes(NODE.modelSearch.toLowerCase()))) {
-    const row = element('div', 'trow');
-    row.dataset.key = c.id;
+    const row = keyRow(c.id);
     row.append(element('span', 'title', c.name), element('span', 'dim', `${c.description} · ${gb(c.bytes)} · about ${c.recommended_ram_gb ?? '?'} GB RAM${ram && ram < c.recommended_ram_gb ? ' (more than this PC has)' : ''}`),
       button('install', async () => { await local('/api/models/install', 'POST', {id: c.id}); toast('Downloading. It is not offered until you choose it.'); await nodeLoadModels(); }));
     catalogue.append(row);
@@ -2844,14 +2759,11 @@ function nodeModelsPage() {
     toast('Added. Install it from the list when you want it.');
     await nodeLoadModels();
   }));
-  const file = element('input');
-  file.placeholder = 'a .gguf file on this PC';
-  const fileName = element('input');
-  fileName.placeholder = 'name for it';
+  const file = entry({placeholder: 'a .gguf file on this PC'});
+  const fileName = entry({placeholder: 'name for it'});
   own.append(element('h3', '', 'a model file on this PC'), field('file', file), button('choose file…', async () => { file.value = (await local('/api/pick', 'POST', {kind: 'model'})).path ?? ''; }),
     field('name', fileName), button('use this file', async () => { selectFile(fileName.value, file.value); toast('Chosen. Save and restart to offer it.'); render(); }));
-  const ollamaName = element('input');
-  ollamaName.placeholder = 'name from the Ollama library';
+  const ollamaName = entry({placeholder: 'name from the Ollama library'});
   own.append(element('h3', '', 'from Ollama'), field('model', ollamaName),
     button('download', async () => { await local('/api/models/install', 'POST', {id: ollamaName.value.trim()}); await nodeLoadModels(); }));
   page.append(box('your own models', 'eef checks the size and SHA-256 you give before using a download.', [
@@ -2861,11 +2773,8 @@ function nodeModelsPage() {
   const mods = element('div', 'table');
   const offered = new Map((NODE.offers ?? []).filter(o => o.get).map(o => [o.entry.id, o.entry]));
   for (const mod of NODE.modules ?? []) {
-    const row = element('div', 'trow');
-    row.dataset.key = mod.id;
-    const tick = element('input');
-    tick.type = 'checkbox';
-    tick.checked = mod.enabled;
+    const row = keyRow(mod.id);
+    const tick = entry({type: 'checkbox', checked: mod.enabled});
     tick.addEventListener('change', attempt(async () => {
       await local('/api/commands/modules', 'POST', tick.checked ? {enable: {id: mod.id}} : {disable: {id: mod.id}});
       toast('Saved. Modules change from the next restart.');
@@ -2986,11 +2895,8 @@ function nodeNetworkPage() {
   const endpoints = NODE.config.endpoints ?? [];
   const rows = endpoints.map((e, i) => {
     const row = element('div', 'trow');
-    const address = element('input');
-    address.value = typeof e === 'string' ? e : e.address;
-    const priority = element('input');
-    priority.type = 'number';
-    priority.value = e.priority ?? 0;
+    const address = entry({value: typeof e === 'string' ? e : e.address});
+    const priority = entry({type: 'number', value: e.priority ?? 0});
     const change = () => {
       NODE.config.endpoints[i] = {address: address.value, priority: Number(priority.value)};
       NODE.config.auto_local = false;
@@ -3013,8 +2919,7 @@ function nodeNetworkPage() {
     }));
   }
   if (NODE.found && !NODE.found.length) found.append(empty('No coordinator answered. Discovery is off unless its owner turned it on.'));
-  const key = element('input');
-  key.type = 'password';
+  const key = entry({type: 'password'});
   key.autocomplete = 'off';
   key.value = NODE.config.psk ?? '';
   key.addEventListener('input', () => nodeEdit('psk', key.value));
@@ -3028,29 +2933,21 @@ function nodeNetworkPage() {
 
 function requestsPage() {
   const r = NODE.remote;
+  const set = change => attempt(async () => { NODE.remote = await local('/api/v1/settings/remote', 'PUT', change()); toast('Saved.'); render(); });
   const page = element('div', 'page cols');
   page.append(...banners());
   if (!r) { page.append(box('requests from other PCs', 'reading…')); return page; }
-  const mode = element('select');
-  for (const [v, text] of [['disabled', 'never: refuse them'], ['prompt', 'ask me here first'], ['always', 'always: apply them and list them here']]) {
-    const o = element('option', '', text); o.value = v; mode.append(o);
-  }
-  mode.value = r.mode;
-  mode.addEventListener('change', attempt(async () => { NODE.remote = await local('/api/v1/settings/remote', 'PUT', {mode: mode.value}); toast('Saved.'); render(); }));
-  const disruptive = element('select');
-  for (const [v, text] of [['prompt', 'ask me here first'], ['always', 'always: do it and list it here'], ['disabled', 'never']]) {
-    const o = element('option', '', text); o.value = v; disruptive.append(o);
-  }
-  disruptive.value = r.disruptive_mode || 'prompt';
-  disruptive.addEventListener('change', attempt(async () => { NODE.remote = await local('/api/v1/settings/remote', 'PUT', {disruptive: disruptive.value}); toast('Saved.'); render(); }));
+  const mode = h('select', null, options([['disabled', 'never: refuse them'], ['prompt', 'ask me here first'], ['always', 'always: apply them and list them here']], r.mode));
+  mode.addEventListener('change', set(() => ({mode: mode.value})));
+  const disruptive = h('select', null, options([['prompt', 'ask me here first'], ['always', 'always: do it and list it here'], ['disabled', 'never']], r.disruptive_mode || 'prompt'));
+  disruptive.addEventListener('change', set(() => ({disruptive: disruptive.value})));
   const session = r.input_control_until_ms ? [line('mouse and keyboard', `allowed until ${new Date(r.input_control_until_ms).toLocaleTimeString()}`),
     button('end it now', async () => { NODE.remote = await local('/api/commands/remote', 'POST', {end_input: {}}); render(); })] : [];
   page.append(box('how this PC answers', 'Set only here. Use Always only on a network you trust.', [
     field('settings changes from other PCs', mode), field('restarting this PC, ending a program, mouse and keyboard', disruptive), ...session]));
   const waiting = element('div', 'table');
   for (const p of r.waiting ?? []) {
-    const row = element('div', 'trow');
-    row.dataset.key = p.id;
+    const row = keyRow(p.id);
     const answer = accept => button(accept ? 'accept' : 'decline', async () => {
       const reply = await local(`/api/v1/remote-requests/${encodeURIComponent(p.id)}/${accept ? 'accept' : 'decline'}`, 'POST', {});
       toast(accept ? (reply.success === false ? `Accepted, but it did not apply: ${reply.note || reply.error || ''}` : 'Accepted.') : 'Declined.');
@@ -3081,8 +2978,7 @@ function nodeJobsPage() {
   const list = element('div', 'table');
   for (const j of data?.jobs ?? []) {
     const finished = ['completed', 'failed', 'cancelled'].includes(j.status);
-    const row = element('div', 'trow');
-    row.dataset.key = j.id;
+    const row = keyRow(j.id);
     const control = action => button(action, async () => {
       const ask = {resume: 'Resume the unfinished safe steps?', stop: 'Stop later steps? Actions already sent may still finish.', remove: 'Remove this finished job’s history? It cannot be undone.'}[action];
       if (ask && !confirm(ask)) return;
@@ -3123,18 +3019,12 @@ function nodeSettingsPage() {
     cfgText('kind of PC', 'metadata.hardware_type', {placeholder: 'desktop, laptop or sensor'})]));
   const resources = NODE.config.metadata?.resources ?? [];
   const rows = resources.map(r => {
-    const row = element('div', 'trow');
-    row.dataset.key = r.id;
-    const name = element('input');
-    name.value = r.name ?? '';
+    const row = keyRow(r.id);
+    const name = entry({value: r.name ?? ''});
     name.addEventListener('input', () => { r.name = name.value; saveBar(); });
-    const area = element('input');
-    area.value = (r.area ?? []).join(' / ');
-    area.placeholder = 'the PC’s area';
+    const area = entry({value: (r.area ?? []).join(' / '), placeholder: 'the PC’s area'});
     area.addEventListener('input', () => { r.area = area.value.split('/').map(s => s.trim()).filter(Boolean); saveBar(); });
-    const offered = element('input');
-    offered.type = 'checkbox';
-    offered.checked = r.available !== false;
+    const offered = entry({type: 'checkbox', checked: r.available !== false});
     offered.addEventListener('change', () => { r.available = offered.checked; saveBar(); });
     const offer = element('label', 'inline', 'offered');
     offer.prepend(offered);
@@ -3142,8 +3032,7 @@ function nodeSettingsPage() {
       button('remove', async () => { resources.splice(resources.indexOf(r), 1); saveBar(); rebuild(); }));
     return row;
   });
-  const kind = element('select');
-  for (const [v, text] of RESOURCE_TYPES) { const o = element('option', '', text); o.value = v; kind.append(o); }
+  const kind = h('select', null, options(RESOURCE_TYPES));
   page.append(box('named cameras, microphones and outputs', 'Names tell them apart on the network. Naming one does not turn its permission on.', [
     ...(rows.length ? rows : [empty('None named yet; enabled features use their defaults.')]), kind,
     button('add', async () => {
@@ -3153,10 +3042,7 @@ function nodeSettingsPage() {
       saveBar();
       rebuild();
     })]));
-  const startup = element('input');
-  startup.type = 'checkbox';
-  startup.checked = NODE.startup?.enabled === true;
-  startup.disabled = NODE.startup?.supported === false;
+  const startup = entry({type: 'checkbox', checked: NODE.startup?.enabled === true, disabled: NODE.startup?.supported === false});
   startup.addEventListener('change', attempt(async () => {
     try { NODE.startup = await local('/api/startup', 'PUT', {enabled: startup.checked}); toast('Saved.'); } catch (error) { startup.checked = !startup.checked; throw error; }
   }));
