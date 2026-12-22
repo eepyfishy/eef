@@ -74,17 +74,20 @@ fn find(local: SocketAddr, remote: Option<u16>) -> Option<Program> {
     };
     let port = |raw: u32| u16::from_be(raw as u16);
     let ip = |raw: u32| std::net::Ipv4Addr::from(raw.to_ne_bytes());
-    let row = rows.iter().find(|row| {
-        port(row.dwLocalPort) == local.port()
-            && match remote {
-                Some(remote) => {
-                    ip(row.dwLocalAddr) == *local.ip()
-                        && ip(row.dwRemoteAddr).is_loopback()
-                        && port(row.dwRemotePort) == remote
-                }
-                None => ip(row.dwLocalAddr) == *local.ip() || row.dwLocalAddr == 0,
-            }
-    })?;
+    let found = |address: std::net::Ipv4Addr| {
+        rows.iter().find(|row| {
+            port(row.dwLocalPort) == local.port()
+                && ip(row.dwLocalAddr) == address
+                && remote.is_none_or(|remote| {
+                    ip(row.dwRemoteAddr).is_loopback() && port(row.dwRemotePort) == remote
+                })
+        })
+    };
+    // Whoever listens on this very address answers before one on all of them.
+    let row = match (found(*local.ip()), remote) {
+        (None, None) => found(std::net::Ipv4Addr::UNSPECIFIED)?,
+        (row, _) => row?,
+    };
     let this_process = row.dwOwningPid == std::process::id();
     Some(Program {
         same_user: this_process || same_user(row.dwOwningPid),
@@ -160,17 +163,22 @@ fn find(local: SocketAddr, remote: Option<u16>) -> Option<Program> {
     let table = std::fs::read_to_string("/proc/net/tcp").ok()?;
     let own = std::fs::metadata("/proc/self").ok()?.uid();
     let any = format!("00000000:{:04X}", local.port());
-    let user: u32 = table.lines().skip(1).find_map(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let here = *fields.get(1)?;
-        let matches = match remote {
-            Some(remote) => {
-                here == shown(&local) && fields.get(2)?.ends_with(&format!(":{remote:04X}"))
-            }
-            None => *fields.get(3)? == "0A" && (here == shown(&local) || here == any),
-        };
-        matches.then(|| fields.get(7)?.parse().ok()).flatten()
-    })?;
+    let found = |address: String| -> Option<u32> {
+        table.lines().skip(1).find_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let matches = *fields.get(1)? == address
+                && match remote {
+                    Some(remote) => fields.get(2)?.ends_with(&format!(":{remote:04X}")),
+                    None => *fields.get(3)? == "0A",
+                };
+            matches.then(|| fields.get(7)?.parse().ok()).flatten()
+        })
+    };
+    // Whoever listens on this very address answers before one on all of them.
+    let user = match (found(shown(&local)), remote) {
+        (None, None) => found(any)?,
+        (user, _) => user?,
+    };
     Some(Program {
         same_user: user == own,
         this_process: false,

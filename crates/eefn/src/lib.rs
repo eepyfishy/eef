@@ -100,6 +100,7 @@ pub mod network;
 mod network_interpretation;
 pub mod network_sound;
 pub mod notifications;
+mod own_pc;
 pub mod package_health;
 pub mod package_repair;
 pub mod package_setup;

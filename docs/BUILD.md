@@ -280,20 +280,19 @@ Evidence is retained in the local installer and pairing reports. This
 checkpoint covers one Windows PC. Physical two-PC operation and Authenticode
 verification remain open.
 
-## First-run browser regression (0.3.2)
+## First-run test
 
-`tools/test-first-run.mjs` launches isolated eef and eefn processes, with random
-ports and temporary configuration/discovery/startup directories. It tests
-stable identity, same-account pairing, local approval before remote changes,
-both restart paths, browser forms, and a narrow-screen layout. A mock Ollama
-service covers explicit install/select/registration and stalled-download
-cancellation; it does not prove real inference or touch personal Ollama models.
+`tools/test-first-run.mjs` goes through the first hour with eef on two
+simulated PCs, with real eef and eefn processes and the real pages in headless
+Chrome: eefn alone, pairing on the same PC, an invite for a second PC, names, a
+permission, stopping and resuming the connection, a change the coordinator asks
+for, a model (a stand-in plays Ollama), a notice, restarts, and every page on a
+phone's width. It is in CI.
 
-Build debug binaries first. Install the test-only dependency with
-`npm install --prefix .tooling/ui-tests --ignore-scripts --save-exact playwright@1.63.0`,
-then run `node tools/test-first-run.mjs`. It uses installed Chrome, or the
-browser path in `EEF_TEST_BROWSER`; no browser is downloaded.
-Reports and screenshots stay in ignored `.validation/first-run-*` directories.
+Build with `cargo build --workspace --bins`, then run
+`node tools/test-first-run.mjs`. It needs no packages. It uses installed Chrome
+or Edge, or the browser in `EEF_TEST_BROWSER`; nothing is downloaded. Files of a
+failed run stay in the ignored `.validation/first-run-*` directories.
 
 `tools/test-installer-ui.ps1 -ReleaseDir PATH` exercises the native wizard with
 isolated startup settings. It checks that Back retains options and Review

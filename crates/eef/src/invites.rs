@@ -221,7 +221,11 @@ impl crate::Runtime {
         } else {
             addresses
         };
-        let connect = match (connect, eefn::connect_helper::Helper::on_this_pc()) {
+        // Nobody needs the helper to reach this PC from this PC.
+        let helper = (!addresses.iter().all(|a| a.starts_with("127.0.0.1:")))
+            .then(eefn::connect_helper::Helper::on_this_pc)
+            .flatten();
+        let connect = match (connect, helper) {
             (None, Some(helper)) => match helper.id().await {
                 Ok(id) => Some(eefn::connect_helper::invite_settings(&id)),
                 Err(error) => {

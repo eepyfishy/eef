@@ -292,6 +292,14 @@ jobs:
         run: |
           node tools/test-bypass.mjs
           exit $LASTEXITCODE
+      - name: First run (synthetic; two PCs set up through the pages in Chrome, no model)
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'dashboard' && steps.workspace_tests.outcome == 'success' }}
+        shell: powershell
+        run: |
+          cargo build -p eef -p eefn --bins --locked --offline --quiet -j2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/test-first-run.mjs
+          exit $LASTEXITCODE
       - name: Event log and stream (synthetic; two paired eef nodes, no model)
         if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
         shell: powershell

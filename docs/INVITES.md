@@ -46,6 +46,19 @@ and its credential no longer works. It cannot come back with an old invite, nor
 with the network-wide key. Only an invite made with `--node <id> --rejoin`, or
 an explicit `eef credentials provision --rotate`, lets it back in.
 
+## The coordinator's own PC
+
+eefn finds eef on the same PC by itself and signs in with the network-wide key.
+That is enough to appear on the pages, but not for jobs, notices or chat. So
+about ten seconds later eefn asks that coordinator, over the owner's local API,
+for an invite in its own name, and joins with it. The PC counts as the owner's
+own unless it was marked otherwise before. eefn's runtime restarts once for it.
+
+This happens only while the eef node is paired by itself with a coordinator on
+this PC and same account. A PC that was removed is refused as above. If the
+coordinator later gets another port, its own PC follows it, and the pinned
+certificate still has to match.
+
 ## What is in the code
 
 The coordinator's addresses and public certificate, the invite's id, its expiry

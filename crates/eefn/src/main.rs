@@ -4771,6 +4771,8 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
     if interactive {
         let service = dashboard.clone();
         tokio::spawn(async move { service.chat.run(&service).await });
+        let service = dashboard.clone();
+        tokio::spawn(async move { service.join_on_this_pc().await });
     }
     startup_phase("api_start");
     let mut dashboard_task = if dashboard_config.enabled && interactive {
@@ -5484,7 +5486,8 @@ async fn run_node(
             .with_status(dashboard.live.clone())
             .with_registration_runtime(&runtime_id)?
             .with_submissions(dashboard.submissions.clone())
-            .with_module_endpoints(&args.config),
+            .with_module_endpoints(&args.config)
+            .with_own_pc(),
         )
     };
     let client = match (client, peer_runtime) {

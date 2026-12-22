@@ -194,6 +194,7 @@ pub struct NodeClient {
     /// One client for each backup coordinator, tried when the main fails.
     backups: Vec<NodeClient>,
     is_backup: bool,
+    own_pc: bool,
     submissions: Arc<crate::submission::SubmissionMailbox>,
 }
 
@@ -263,6 +264,7 @@ impl NodeClient {
             module_endpoints: None,
             backups: vec![],
             is_backup: false,
+            own_pc: false,
         })
     }
 
@@ -301,8 +303,27 @@ impl NodeClient {
         self
     }
 
+    /// Follow the coordinator on this PC when its port changes. Its pinned
+    /// certificate still has to match.
+    pub fn with_own_pc(mut self) -> Self {
+        self.own_pc = self.config.coordinator_certificate.is_some()
+            && self
+                .config
+                .endpoints
+                .iter()
+                .any(|e| e.address.starts_with("127.0.0.1:"));
+        self
+    }
+
     fn endpoints(&self) -> Vec<CoordinatorEndpoint> {
         let mut endpoints = self.config.endpoints.clone();
+        if self.own_pc
+            && let Some(local) = crate::setup::local_connection()
+            && let Some(address) = local["address"].as_str()
+            && endpoints.iter().all(|e| e.address != address)
+        {
+            endpoints.push(CoordinatorEndpoint::new(address, 0));
+        }
         if let Some(config) = &self.module_endpoints {
             for (module, address) in crate::module_services::module_endpoints(config) {
                 let address = address.to_string();

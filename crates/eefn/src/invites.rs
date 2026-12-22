@@ -536,6 +536,15 @@ impl crate::NodeService {
     /// Join a network with an invite. Changes nothing unless the coordinator
     /// accepted it; never changes feature permissions.
     pub async fn join_command(&self, command: JoinCommand) -> Result<Value> {
+        self.join(command, None).await
+    }
+
+    /// `expected` is the connection that the decision to join was made with.
+    pub(crate) async fn join(
+        &self,
+        command: JoinCommand,
+        expected: Option<&Value>,
+    ) -> Result<Value> {
         if command.schema_version != 1 || command.expected_node_id != self.node_id {
             bail!("join command schema or target node does not match this instance")
         }
@@ -554,6 +563,11 @@ impl crate::NodeService {
         let before = self.read_config()?;
         if before["node_id"] != self.node_id {
             bail!("saved node identity changed; restart eefn before joining")
+        }
+        if expected
+            .is_some_and(|expected| *expected != crate::enrollment::connection_snapshot(&before))
+        {
+            bail!("the connection settings changed; not joining")
         }
         if before["auth_mode"] == "node_credential" && !command.replace {
             bail!(
