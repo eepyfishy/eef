@@ -1,13 +1,19 @@
 //! Carries node chat between this PC's store and the coordinator while the
 //! eef node runs, and answers the owner's chat commands.
 use anyhow::{Context, Result, bail, ensure};
+use futures_util::{
+    StreamExt,
+    stream::{FuturesOrdered, FuturesUnordered},
+};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use super::state::{Chat, Command, Refused};
-use super::{DROP, SEND, SYNC, SendReply, Shown, SyncReply, SyncRequest};
+use super::files::{Incoming, Saving};
+use super::state::{Chat, Command, Progress, Refused};
+use super::{DROP, FETCH, Fetched, PIECE, Piece, SEND, SYNC, SendReply, Shown, SyncReply};
+use super::{SyncRequest, Want};
 use crate::NodeService;
 use crate::notifications::now_ms;
 use crate::submission::SubmissionFailure;
@@ -19,6 +25,21 @@ const CHECK: Duration = Duration::from_secs(5);
 /// Chat notices whose text can still be filled in.
 const MAX_NOTICES: usize = 64;
 const HIDDEN: &str = "New message";
+/// Work on files done at once, and requests of others kept waiting.
+const MAX_FILE_JOBS: usize = 16;
+const MAX_WANTS: usize = 32;
+/// Pieces of one download asked for at once, so that a long way to the sender
+/// does not make it slow.
+const PIECES_TOGETHER: usize = 4;
+/// How long before a file's sender is tried again.
+const TRY_AGAIN: Duration = Duration::from_secs(10);
+
+enum FileJob {
+    /// Another PC asks for a piece.
+    Give(Want),
+    /// Download the file of this message, as the download with this number.
+    Save(String, u64),
+}
 
 #[derive(Default)]
 pub struct Driver {
@@ -28,6 +49,8 @@ pub struct Driver {
     problem: Mutex<Option<&'static str>>,
     /// Notice id to message id. The text itself is read only when shown.
     notices: Mutex<BTreeMap<String, String>>,
+    file_jobs: Mutex<VecDeque<FileJob>>,
+    more_files: tokio::sync::Notify,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -98,6 +121,12 @@ impl Driver {
                 .request(DROP, json!({"id":message}))
                 .await;
         }
+        if let Command::FileSave { message } = command
+            && let Some(download) = self.with(service, |chat| Ok(chat.saving(&message)))?
+        {
+            lock(&self.file_jobs).push_back(FileJob::Save(message, download));
+            self.more_files.notify_one();
+        }
         if changed {
             self.wake();
         }
@@ -106,6 +135,10 @@ impl Driver {
 
     /// Runs as long as the eef node does.
     pub async fn run(&self, service: &NodeService) {
+        tokio::join!(self.messages(service), self.files(service));
+    }
+
+    async fn messages(&self, service: &NodeService) {
         let mut published = false;
         let mut next = tokio::time::Instant::now();
         loop {
@@ -214,6 +247,212 @@ impl Driver {
         Ok(any)
     }
 
+    // ---- Files
+
+    /// The coordinator says that another PC wants a piece of a file.
+    pub fn want(&self, want: Want) {
+        let mut jobs = lock(&self.file_jobs);
+        // Whoever gets no answer asks again.
+        if jobs.len() < MAX_WANTS {
+            jobs.push_back(FileJob::Give(want));
+            self.more_files.notify_one();
+        }
+    }
+
+    async fn files(&self, service: &NodeService) {
+        let mut running = FuturesUnordered::new();
+        loop {
+            while running.len() < MAX_FILE_JOBS
+                && let Some(job) = self.next_file_job()
+            {
+                running.push(self.file_job(service, job));
+            }
+            tokio::select! {
+                _ = self.more_files.notified() => {}
+                Some(()) = running.next(), if !running.is_empty() => {}
+            }
+        }
+    }
+
+    fn next_file_job(&self) -> Option<FileJob> {
+        lock(&self.file_jobs).pop_front()
+    }
+
+    async fn file_job(&self, service: &NodeService, job: FileJob) {
+        match job {
+            FileJob::Give(want) => {
+                if let Err(error) = self.give(service, want).await {
+                    tracing::debug!(%error, "a piece of a chat file was not sent");
+                }
+            }
+            FileJob::Save(message, download) => {
+                let error = match self.save(service, &message, download).await {
+                    Ok(()) => return,
+                    Err(error) => error.to_string(),
+                };
+                let failed = Progress {
+                    state: "failed",
+                    received: 0,
+                    error: Some(error),
+                    download,
+                };
+                let _ = self.with_chat_on(service, |chat| chat.progressed(&message, failed));
+            }
+        }
+    }
+
+    /// `with`, but never opens the store of a chat that was turned off.
+    fn with_chat_on<T>(
+        &self,
+        service: &NodeService,
+        use_it: impl FnOnce(&Chat) -> Result<T>,
+    ) -> Result<T> {
+        ensure!(super::enabled(&service.config_path), "chat was turned off");
+        self.with(service, use_it)
+    }
+
+    async fn give(&self, service: &NodeService, want: Want) -> Result<()> {
+        let data = self
+            .with_chat_on(service, |chat| {
+                chat.piece(&want.node, &want.file, want.piece, now_ms())
+            })?
+            .map(|sealed| super::keys::text(&sealed));
+        let piece = json!(Piece { want, data });
+        self.ask_coordinator(service, PIECE, piece).await.map(drop)
+    }
+
+    /// Pieces of files can fill the queue to the coordinator for a moment.
+    async fn ask_coordinator(
+        &self,
+        service: &NodeService,
+        kind: &str,
+        payload: Value,
+    ) -> Result<Value> {
+        let mut tries = 0;
+        loop {
+            let result = service.submissions.request(kind, payload.clone()).await;
+            match &result {
+                Err(error)
+                    if tries < 20
+                        && matches!(error.downcast_ref(), Some(SubmissionFailure::NotSent(_))) =>
+                {
+                    tries += 1;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                _ => return result,
+            }
+        }
+    }
+
+    async fn fetch(&self, service: &NodeService, want: Want) -> Result<Fetched> {
+        match self.ask_coordinator(service, FETCH, json!(want)).await {
+            Ok(reply) => {
+                serde_json::from_value(reply).context("the coordinator's answer is malformed")
+            }
+            Err(error) => match error.downcast_ref() {
+                Some(SubmissionFailure::Rejected(reason)) => {
+                    bail!("the coordinator refused: {reason}")
+                }
+                _ => Ok(Fetched::Offline),
+            },
+        }
+    }
+
+    /// Fetch, check and store one file. Ends quietly when it was cancelled.
+    async fn save(&self, service: &NodeService, message: &str, number: u64) -> Result<()> {
+        let look = || {
+            self.with_chat_on(service, |chat| {
+                Ok(if chat.saving(message) == Some(number) {
+                    Some(chat.download(message, now_ms())?)
+                } else {
+                    None
+                })
+            })
+        };
+        let Some(download) = look()? else {
+            return Ok(());
+        };
+        let info = &download.info;
+        let mut saving = Saving::start(&download.folder, info)?;
+        self.with_chat_on(service, |chat| chat.part_started(saving.part()))?;
+        let mut told: Option<tokio::time::Instant> = None;
+        // Asked for together, written in order.
+        let mut pieces = FuturesOrdered::new();
+        let (mut asked, mut together) = (0, 1);
+        let mut waiting = false;
+        while saving.next < info.pieces() {
+            // Deleted, cancelled, turned off or too old: checked every time.
+            if look()?.is_none() {
+                return Ok(());
+            }
+            while pieces.len() < together && asked < info.pieces() {
+                let want = Want {
+                    node: download.from.clone(),
+                    file: info.id.clone(),
+                    piece: asked,
+                };
+                pieces.push_back(self.fetch(service, want));
+                asked += 1;
+            }
+            let Some(reply) = pieces.next().await else {
+                break;
+            };
+            let was_waiting = waiting;
+            waiting = false;
+            match reply? {
+                Fetched::Piece { data } => {
+                    saving.write(&super::keys::bytes(&data)?)?;
+                    together = (together + 1).min(PIECES_TOGETHER);
+                }
+                Fetched::Gone => bail!("its sender no longer offers the file"),
+                Fetched::Offline => {
+                    // Perhaps the connection is too slow for several at once.
+                    waiting = true;
+                    pieces = FuturesOrdered::new();
+                    (asked, together) = (saving.next, 1);
+                }
+            }
+            if waiting != was_waiting
+                || told.is_none_or(|told| told.elapsed() >= Duration::from_secs(1))
+            {
+                told = Some(tokio::time::Instant::now());
+                let now = Progress {
+                    state: if waiting { "waiting" } else { "saving" },
+                    received: saving.received(),
+                    error: None,
+                    download: number,
+                };
+                self.with_chat_on(service, |chat| chat.progressed(message, now))?;
+            }
+            if waiting {
+                // Look often enough that a cancel takes effect soon.
+                for _ in 0..TRY_AGAIN.as_secs() {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    if look()?.is_none() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        if look()?.is_none() {
+            return Ok(());
+        }
+        // Writing out a large file may take long; messages go on meanwhile.
+        let path = tokio::task::spawn_blocking(move || saving.finish()).await??;
+        self.with_chat_on(service, |chat| chat.saved(message, &path))
+    }
+
+    /// Start taking in a file of this many bytes from this PC's person.
+    pub fn upload(&self, service: &NodeService, bytes: u64) -> Result<Incoming> {
+        self.with_chat_on(service, |chat| chat.kept())?.start(bytes)
+    }
+
+    pub fn uploaded(&self, service: &NodeService, incoming: Incoming) -> Result<Value> {
+        let info = incoming.finish()?;
+        let id = self.with_chat_on(service, |chat| Ok(chat.uploaded(info, now_ms())))?;
+        Ok(json!({"schema_version":2,"success":true,"file":id}))
+    }
+
     /// Queue a notice that names the sender only. `fill` adds the text when
     /// this PC's own overlay asks for it.
     fn show(&self, service: &NodeService, item: Shown) {
@@ -284,14 +523,20 @@ pub fn check_caller(peer: std::net::SocketAddr, port: u16) -> Result<()> {
     Ok(())
 }
 
-/// Hand a command to the eef node at `address` on this PC, after checking
-/// that the program there belongs to this Windows account.
-pub async fn ask(address: std::net::SocketAddr, command: &Command) -> Result<Value> {
+/// The program at `address` is on this PC and belongs to this Windows account.
+pub fn check_own(address: std::net::SocketAddr) -> Result<()> {
     ensure!(
         address.ip().is_loopback()
             && crate::local_peer::listening(address).is_some_and(|program| program.same_user),
-        "this PC's eef node is not running for this Windows account"
+        "eef is not running on this PC for this Windows account"
     );
+    Ok(())
+}
+
+/// Hand a command to the eef node at `address` on this PC, after checking
+/// that the program there belongs to this Windows account.
+pub async fn ask(address: std::net::SocketAddr, command: &Command) -> Result<Value> {
+    check_own(address)?;
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -310,6 +555,76 @@ pub async fn ask(address: std::net::SocketAddr, command: &Command) -> Result<Val
         )
     }
     Ok(value)
+}
+
+/// Hand a file's bytes to `url`, which serves `FILE_PATH`. Returns the status
+/// and the answer.
+pub async fn send_upload(
+    url: String,
+    bytes: u64,
+    body: reqwest::Body,
+) -> Result<(reqwest::StatusCode, Value)> {
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .post(url)
+        .header("Content-Type", "application/octet-stream")
+        .header("Content-Length", bytes)
+        .body(body)
+        .send()
+        .await?;
+    let status = response.status();
+    Ok((status, crate::model_manager::bounded_json(response).await?))
+}
+
+/// On the command line `send --file` names a path. Hand that file to `address`
+/// first, and return the command with the upload's id. The program there must
+/// belong to this Windows account, or another one could take the message.
+pub async fn upload_first(address: std::net::SocketAddr, command: &Command) -> Result<Command> {
+    check_own(address)?;
+    let mut command = command.clone();
+    if let Command::Send {
+        file: Some(file),
+        file_name,
+        ..
+    } = &mut command
+    {
+        let path = std::path::PathBuf::from(&*file);
+        let opened = tokio::fs::File::open(&path)
+            .await
+            .with_context(|| format!("{} cannot be opened", path.display()))?;
+        let meta = opened.metadata().await?;
+        ensure!(meta.is_file(), "{} is not a file", path.display());
+        ensure!(
+            (1..=super::files::MAX_FILE_BYTES).contains(&meta.len()),
+            "a file in chat has 1 byte to 100 MB"
+        );
+        if file_name.is_none() {
+            *file_name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+        }
+        let stream = futures_util::stream::try_unfold(opened, |mut opened| async move {
+            use tokio::io::AsyncReadExt;
+            let mut chunk = vec![0; 64 * 1024];
+            let length = opened.read(&mut chunk).await?;
+            chunk.truncate(length);
+            Ok::<_, std::io::Error>((length > 0).then_some((chunk, opened)))
+        });
+        let body = reqwest::Body::wrap_stream(stream);
+        let url = format!("http://{address}{}", super::FILE_PATH);
+        let (status, value) = send_upload(url, meta.len(), body).await?;
+        *file = value["file"]
+            .as_str()
+            .filter(|_| status.is_success())
+            .with_context(|| {
+                let reason = value["error"].as_str();
+                reason.unwrap_or("the file was not taken").to_owned()
+            })?
+            .into();
+    }
+    Ok(command)
 }
 
 /// The text, cut to fit a notice, and where to reply.

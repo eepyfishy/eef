@@ -169,6 +169,27 @@ impl Runtime {
                         .send(node, envelope, eefn::notifications::now_ms())?;
                 (json!(reply), wake)
             }
+            eefn::chat::FETCH => {
+                let want: eefn::chat::Want = serde_json::from_value(payload).map_err(malformed)?;
+                let push = json!({"type":eefn::chat::WANT,"want":{
+                    "node":node,"file":want.file,"piece":want.piece}});
+                let sender = want.node.clone();
+                let answer = match self.chat.fetch(node, want)? {
+                    Some(fetching)
+                        if trusted(&sender)
+                            && self.node_server.send_to_node(&sender, push).await.is_ok() =>
+                    {
+                        fetching.answer().await
+                    }
+                    _ => eefn::chat::Fetched::Offline,
+                };
+                (json!(answer), vec![])
+            }
+            eefn::chat::PIECE => {
+                let piece = serde_json::from_value(payload).map_err(malformed)?;
+                self.chat.give(node, piece);
+                (json!({"success":true}), vec![])
+            }
             eefn::chat::DROP => {
                 self.chat
                     .drop_message(node, payload["id"].as_str().unwrap_or_default())?;
@@ -1964,16 +1985,19 @@ impl Runtime {
                     return;
                 }
             };
-        self.bus
-            .publish(
-                "node.submission",
-                json!({"node_id": node_id, "id": id, "kind": message.get("kind"),"request_context":context}),
-            )
-            .await;
         let kind = message
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("message");
+        // Who chats when is nobody else's to see, and a file is many of these.
+        if !kind.starts_with("chat.") {
+            self.bus
+                .publish(
+                    "node.submission",
+                    json!({"node_id": node_id, "id": id, "kind": message.get("kind"),"request_context":context}),
+                )
+                .await;
+        }
         // A principal signature is checked before anything else; a refused
         // one stops the submission. It adds who asked, never permission.
         let credential_transport = message["credential_transport"] == true;
@@ -2311,7 +2335,7 @@ impl Runtime {
                 }
                 Ok(json!({"schema_version":1,"received":true}))
             }
-            eefn::chat::SYNC | eefn::chat::SEND | eefn::chat::DROP => {
+            kind if kind.starts_with("chat.") => {
                 self.chat_submission(
                     kind,
                     node_id,

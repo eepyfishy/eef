@@ -1361,6 +1361,13 @@ impl NodeEngine {
         }
     }
 
+    /// Another PC asks for a piece of a file this PC sent in chat.
+    pub(crate) fn chat_want(&self, want: crate::chat::Want) {
+        if let Some(service) = &self.service {
+            service.chat.want(want);
+        }
+    }
+
     /// A notice from another PC, under an execution grant for notify.show.
     /// It is kept and shown like a local one, under this PC's settings; the
     /// sender is the coordinator that granted it, never a request field.

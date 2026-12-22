@@ -420,9 +420,12 @@ mod protect {
     }
 }
 
-/// Move the whole folder aside; the next use starts with new keys.
+/// Move the whole folder aside; the next use starts with new keys. Copies of
+/// sent files are deleted: they would only take space there.
 pub fn reset(config: &Path) -> Result<bool> {
-    Ok(super::storage(config)?.remove()?.is_some())
+    let storage = super::storage(config)?;
+    super::files::Kept::new(storage.root()).sweep(|_| false);
+    Ok(storage.remove()?.is_some())
 }
 
 #[cfg(test)]
@@ -443,6 +446,17 @@ mod tests {
                 data: &format!("private words {id}"),
             })
             .unwrap();
+    }
+
+    #[test]
+    fn deleted_rows_are_overwritten_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let on: i64 = store
+            .db
+            .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(on, 1, "secure_delete must stay on in the SQLite eef builds");
     }
 
     #[test]

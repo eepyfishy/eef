@@ -547,6 +547,7 @@ function chatList(chat) {
 const sizeText = b => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`;
 // What a message says in a line of its own: its text, or its file's name.
 const gist = m => m.deleted ? 'message deleted' : m.text || m.file?.name || '';
+const fullSentence = text => `${text[0].toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
 // A file in a message: what to say about it and what can be done, in order.
 function fileText(file, from) {
   const size = sizeText(file.bytes);
@@ -555,7 +556,7 @@ function fileText(file, from) {
     case 'waiting': return [`${size}, waits until ${from} is online`, 'Cancel'];
     case 'saving': return [`${sizeText(file.received ?? 0)} of ${size}`, 'Cancel'];
     case 'saved': return [`Saved to ${file.path ?? 'this PC'}`, 'Save again'];
-    case 'failed': return [file.error ?? 'It could not be saved.', 'Try again'];
+    case 'failed': return [fullSentence(file.error ?? 'it could not be saved'), 'Try again'];
     case 'gone': return [`${size}, no longer available`, null];
     default: return [size, null];
   }
@@ -1955,6 +1956,7 @@ function chatPage() {
     h('section', {class: 'room'}, h('header', {vars: person ? pcVars(person.node_id) : {}}, h('div', null, h('h2', null, talk.name), h('p', {class: 'dim'}, about)),
         chat.state?.enabled ? btn('Details', 'open', {'data-kind': 'talk', 'data-id': talk.id}) : null),
       stop ? h('div', {class: 'note-box', 'data-key': 'stop'}, h('p', null, stop), person?.chat === 'key_changed' ? keyChanged(person) : null) : null,
+      !stop && chat.state?.problem === 'offline' ? h('div', {class: 'note-box', 'data-key': 'offline'}, h('p', null, 'This PC is not connected to the coordinator. What you write is sent when it is back.')) : null,
       log, h('form', {class: 'chat-form', 'data-key': 'say'},
         chat.replies[talk.id] ? h('div', {class: 'replying', 'data-key': 'replying'}, quote(answered, 'span'), btn('×', 'no-reply', {'aria-label': 'Do not reply to it'}, 'x')) : null,
         chat.files[talk.id] ? h('div', {class: 'replying', 'data-key': 'attached'}, h('span', {class: 'quote'}, h('b', null, chat.files[talk.id].file.name), ` ${sizeText(chat.files[talk.id].file.size)}`), btn('×', 'detach', {'aria-label': 'Do not send this file'}, 'x')) : null,
@@ -2066,7 +2068,8 @@ function chatSettings() {
     chatCan('files') ? h('label', {class: 'field'}, h('span', null, 'Save files in this folder'), h('input', {name: 'files_to', maxlength: 1024, value: s.files_to ?? '', placeholder: 'the Downloads folder', 'data-on': 'chat-set'})) : null,
     h('p', {class: 'dim small'}, 'These are for this PC only. History is kept encrypted on this PC.'));
 }
-ACT['chat-set'] = el => chatAct('settings', {changes: {[el.name]: el.type === 'checkbox' ? el.checked : el.type === 'number' ? (el.value === '' ? null : Number(el.value)) : el.value}}, 'Saved.');
+// A refused value goes back to the one that counts.
+ACT['chat-set'] = async el => { await chatAct('settings', {changes: {[el.name]: el.type === 'checkbox' ? el.checked : el.type === 'number' ? (el.value === '' ? null : Number(el.value)) : el.value}}, 'Saved.'); touched.delete(el); render(); };
 
 // ---- Notices --------------------------------------------------------------------------------
 async function sendNotice(nodes, title, body) {

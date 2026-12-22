@@ -47,7 +47,7 @@ pub fn random<const N: usize>() -> [u8; N] {
     bytes
 }
 
-fn fixed<const N: usize>(text: &str, what: &str) -> Result<[u8; N]> {
+pub(super) fn fixed<const N: usize>(text: &str, what: &str) -> Result<[u8; N]> {
     b64()
         .decode(text)
         .ok()
@@ -77,6 +77,43 @@ pub fn decrypt(key: &[u8; 32], aad: &[u8], bytes: &[u8]) -> Result<Vec<u8>> {
     Aes256Gcm::new(key.into())
         .decrypt(Nonce::from_slice(nonce), AeadPayload { msg: sealed, aad })
         .map_err(|_| anyhow::anyhow!("chat data cannot be opened"))
+}
+
+/// A file's own cipher (chat/files.rs), which numbers its nonces.
+pub(super) type FileCipher = Aes256Gcm;
+
+pub(super) fn file_cipher(key: &[u8; 32]) -> FileCipher {
+    Aes256Gcm::new(key.into())
+}
+
+pub(super) fn seal_with(
+    cipher: &FileCipher,
+    nonce: &[u8; 12],
+    aad: &[u8],
+    msg: &[u8],
+) -> Result<Vec<u8>> {
+    cipher
+        .encrypt(Nonce::from_slice(nonce), AeadPayload { msg, aad })
+        .map_err(|_| anyhow::anyhow!("chat encryption failed"))
+}
+
+pub(super) fn open_with(
+    cipher: &FileCipher,
+    nonce: &[u8; 12],
+    aad: &[u8],
+    msg: &[u8],
+) -> Result<Vec<u8>> {
+    cipher
+        .decrypt(Nonce::from_slice(nonce), AeadPayload { msg, aad })
+        .map_err(|_| anyhow::anyhow!("a piece of the file cannot be opened"))
+}
+
+pub(super) fn text(bytes: &[u8]) -> String {
+    b64().encode(bytes)
+}
+
+pub(super) fn bytes(text: &str) -> Result<Vec<u8>> {
+    b64().decode(text).context("chat data is malformed")
 }
 
 /// What a PC publishes so that others can seal messages to it.
@@ -497,6 +534,7 @@ mod tests {
                 text: "the secret text".into(),
                 reply_to: None,
                 show: false,
+                file: None,
             },
         }
     }

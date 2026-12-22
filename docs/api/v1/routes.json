@@ -430,6 +430,14 @@
       "contract": "shape_only"
     },
     {
+      "operation": "chat_file",
+      "method": "POST",
+      "path": "/api/commands/chat/file",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "events",
       "method": "GET",
       "path": "/api/events",
