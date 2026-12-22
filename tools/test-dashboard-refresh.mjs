@@ -39,11 +39,24 @@ function status() {
     models: [{node_id: 'node-b', model_id: 'gemma4:latest', backend: 'llamacpp', status: 'loaded'}, {node_id: 'node-a', model_id: 'gemma4:latest', backend: 'ollama', status: 'unloaded'}]};
 }
 const groups = {network: {}, groups: [{id: 'games', name: 'Games', members: ['node-b'], preset: {}}], nodes: {}, apply_on_connect: false};
+// One-use invites (docs/INVITES.md); the old PC used one of them.
+let trustC = 'borrowed';
+const invites = [{invite_id: 'i-used', label: 'for Sam', state: 'used', used_by: 'node-c', used_ms: T0 - 60e3, expires_ms: T0 + 60e3}];
+const invited = extra => ({schema_version: 1, success: true, runtime_id: 'r', invites, ...extra});
+function inviteReply({schema_version, expected_runtime_id, command}) {
+  assert.deepEqual([schema_version, expected_runtime_id], [1, 'r']);
+  if (command.operation === 'cancel') { invites.find(i => i.invite_id === command.id).state = 'cancelled'; return invited({cancelled: true}); }
+  const created = {invite_id: `i-${invites.length}`, label: command.label, node_id: command.node ?? null, state: 'open', expires_ms: Date.now() + command.minutes * 60e3};
+  invites.push(created);
+  return invited({created, code: inviteCode});
+}
+const inviteCode = btoa(JSON.stringify({schema_version: 3, invite_id: 'i-1', secret: 's'}));
 const api = {
   '/api/status': status,
-  '/api/commands/nodes': () => ({schema_version: 1, nodes: [
+  '/api/commands/invites': () => invited({}),
+  '/api/commands/nodes': () => ({schema_version: 1, runtime_id: 'r', nodes: [
     {node_id: 'node-a', trust: 'owner_controlled', busy: true, busy_reasons: ['gpu_in_use'], link: {grade: 'good', rtt_ms: 12, jitter_ms: 2, loss_percent: 0}},
-    {node_id: 'node-b', trust: 'owner_controlled', busy: false, link: {grade: 'good', rtt_ms: 1, jitter_ms: 0, loss_percent: 0}}]}),
+    {node_id: 'node-b', trust: 'owner_controlled', busy: false, link: {grade: 'good', rtt_ms: 1, jitter_ms: 0, loss_percent: 0}}, {node_id: 'node-c', trust: trustC, busy: false}]}),
   '/api/commands/graphs': () => ({runtime_id: 'r', report_type: 'coordinator_job_graphs', graphs: [
     {graph_id: 'movie-night', status: 'running', created_ms: T0 - 600e3, approved_ms: T0 - 590e3, updated_ms: T0 - 5e3, parts: [
       part('split', 'node-b', 'succeeded', 580, 420), part('left', 'node-a', 'running', 410, null, ['split']), part('right', 'node-b', 'running', 400, null, ['split']), part('join', 'node-b', 'waiting', 0, 0, ['left', 'right'])]},
@@ -72,12 +85,14 @@ function chatReply(body) {
   const row = c => ({unread: 0, revision, last: inside(c.id).at(-1) ?? null, ...c});
   if (body.operation !== 'state' && body.operation !== 'messages') revision += 1;
   if (body.operation === 'messages') return {messages: structuredClone(inside(body.conversation)), more: false};
-  if (body.operation === 'send') { const m = said(`n${revision}`, 0, 'node-b', body.conversation, body.text, {at_ms: Date.now(), state: 'waiting', waiting_for: ['node-a'], reply_to: body.reply_to}); talk.messages.push(m); return {message: m}; }
+  if (body.operation === 'send') { const m = said(`n${revision}`, 0, 'node-b', body.conversation, body.text, {...(body.file ? {file: {name: body.file_name, bytes: 5, state: 'sent'}} : {}), at_ms: Date.now(), state: 'waiting', waiting_for: ['node-a'], reply_to: body.reply_to}); talk.messages.push(m); return {message: m}; }
   if (body.operation === 'like') at.likes = body.on ? [...at.likes, 'node-b'] : at.likes.filter(n => n !== 'node-b');
   if (body.operation === 'delete') Object.assign(at, {deleted: true, text: ''});
+  if (body.operation === 'file_save') Object.assign(at.file, {state: 'saving', received: 4e6});
+  if (body.operation === 'file_cancel') at.file.state = 'offered';
   if (body.operation === 'accept_key') talk.key = 'ready';
   if (body.operation === 'room_create') rooms.push({id: `room:22222222-2222-4222-8222-22222222222${rooms.length}`, kind: 'room', name: body.name, owner: 'node-b', members: ['node-b', ...body.members], left: false});
-  return {available: true, node_id: 'node-b', enabled: true, problem: null, features: ['rooms', 'replies', 'likes', 'delete', 'seen', 'people'],
+  return {available: true, node_id: 'node-b', enabled: true, problem: talk.problem ?? null, features: ['rooms', 'replies', 'likes', 'delete', 'seen', 'people', 'files'],
     people: [person('node-a', talk.key), person('node-b'), person('node-c', 'needs_update', false)], conversations: [row({id: 'everyone', kind: 'everyone', name: 'Everyone'}), row({id: 'pc:node-a', kind: 'pc', name: 'Laptop'}), ...rooms.map(row)],
     settings: {notices: 'all', show_text: true, seen: true, keep_days: null}};
 }
@@ -91,6 +106,10 @@ const replies = {
   },
   '/api/commands/ui/module-token': () => ({token: 'page-token', expires_ms: Date.now() + 600e3, principal_id: 'p', header: 'x-eef-module-token'}),
   '/api/commands/chat': chatReply,
+  '/api/commands/chat/file': text => ({file: `upload-${text}`}),
+  '/api/commands/invites': inviteReply,
+  '/api/commands/nodes': ({command}) => { trustC = command.owned ? 'owner_controlled' : 'borrowed'; return api['/api/commands/nodes'](); },
+  '/api/commands/connection/join': () => ({success: true, report_type: 'node_joined'}),
 };
 // This PC's eef node (eefn on port 51336) serves the same module at /.
 let nodeCalls = 0;
@@ -123,7 +142,7 @@ function serve(prefix, routes) {
     if (request.method === 'POST' && replies[url.pathname]) {
       let text = '';
       request.on('data', chunk => { text += chunk; }).on('end', () => {
-        const body = JSON.parse(text || '{}');
+        const body = request.headers['content-type'] === 'application/octet-stream' ? text : JSON.parse(text || '{}');
         if (url.pathname !== '/api/commands/chat') posts.push([url.pathname, body]);
         response.writeHead(200, {'content-type': 'application/json'});
         response.end(JSON.stringify(replies[url.pathname](body)));
@@ -217,7 +236,7 @@ try {
   // Chat: a message being written.
   const chat = await typeAndWait('#view .chat-form textarea:enabled', 'hello world', 5);
   assert.deepEqual(chat, {probe: true, value: 'hello world', caret: 5}, 'chat message survives refreshes');
-  const click = selector => run(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const click = async selector => { await until(() => run(`Boolean(document.querySelector(${JSON.stringify(selector)}))`), selector); await run(`document.querySelector(${JSON.stringify(selector)}).click()`); };
   const asked = (operation, check = () => true) => until(() => posts.some(([path, b]) => path === 'chat' && b.operation === operation && check(b)), `chat to be asked to ${operation}`);
   const shown = (text, where = '#shell') => until(() => run(`document.querySelector('${where}').textContent.includes(${JSON.stringify(text)})`), `"${text}"`);
   const fill = (selector, text) => run(`(() => { const f = document.querySelector('${selector}'); f.value = ${JSON.stringify(text)}; f.dispatchEvent(new Event('input', {bubbles: true})); f.dispatchEvent(new Event('change', {bubbles: true})); })()`);
@@ -244,7 +263,25 @@ try {
   await run(`window.confirm = () => true`);
   await click('[data-key="m4"] [data-do="unsay"]');
   await until(() => run(`document.querySelector('[data-key="m4"] p').textContent === 'Message deleted'`), 'the message to be deleted');
+  // Files: one to send with no text, and one from the other PC.
+  await run(`(() => { const input = document.querySelector('.attach input'), data = new DataTransfer(); data.items.add(new File(['hello'], 'notes.txt')); input.files = data.files; input.dispatchEvent(new Event('change', {bubbles: true})); })()`);
+  await shown('notes.txt', '.chat-form');
+  await sleep(2300);
+  await shown('notes.txt', '.chat-form');
+  await run(`document.querySelector('.chat-form').requestSubmit()`);
+  await asked('send', b => b.file === 'upload-hello' && b.file_name === 'notes.txt' && b.text === '');
+  await shown('notes.txt', '.chat-log');
+  await until(() => run(`!document.querySelector('.chat-form').textContent.includes('notes.txt')`), 'the file to leave the form');
+  talk.messages.push(said('f1', 0, 'node-a', 'pc:node-a', 'the film', {file: {name: 'film night <b>.mp4', bytes: 12e6, state: 'offered'}})); revision += 1;
+  await click('[data-key="f1"] [data-do="file-save"]');
+  await asked('file_save', b => b.message === 'f1');
+  await shown('4.0 MB of 12.0 MB', '.chat-log');
   await shoot('chat-direct');
+  await click('[data-key="f1"] [data-do="file-cancel"]');
+  await asked('file_cancel', b => b.message === 'f1');
+  talk.problem = 'storage';
+  await shown('cannot store messages', '.room');
+  talk.problem = null;
   // A changed key stops sending until the person accepts exactly the code shown.
   talk.key = 'key_changed'; revision += 1;
   await until(() => run(`document.querySelector('.chat-form textarea').disabled`), 'sending to stop');
@@ -293,6 +330,33 @@ try {
   await cdp('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
   await until(() => run(`document.querySelector('#view').textContent.includes('Upstairs')`), 'the new name');
   assert.deepEqual(posts.at(-1), ['/api/commands/node-names', {node_id: 'node-a', name: 'Upstairs'}]);
+  // Adding a PC: a one-use invite, one cancelled, and the PC that joined.
+  await run(`location.hash = '#pcs/add/pc'`);
+  await shown('for Sam', '#panel');
+  await fill('.invite-form [name=label]', 'for Kim');
+  await fill('.invite-form [name=minutes]', '1440');
+  await sleep(2300);
+  await shoot('add-pc');
+  await click('.invite-form [data-do="invite"]');
+  await until(() => run(`document.querySelector('#panel textarea[readonly]')?.value === ${JSON.stringify(inviteCode)}`), 'the invite');
+  assert.deepEqual(posts.at(-1), ['/api/commands/invites', {schema_version: 1, expected_runtime_id: 'r', command: {operation: 'create', minutes: 1440, addresses: [], label: 'for Kim'}}]);
+  await shown('24 h left', '#panel');
+  await shoot('add-pc-invite');
+  await click('#panel [data-do="cancel-invite"]');
+  await until(() => run(`document.querySelector('.invite-form') !== null`), 'the form after cancelling');
+  await click('#panel [data-do="mine"]');
+  await until(() => run(`document.querySelector('#panel [data-do="mine"]') === null`), 'the PC to be marked');
+  assert.deepEqual(posts.at(-1)[1].command, {operation: 'trust', node: 'node-c', owned: true, borrowed: false});
+  await run(`location.hash = '#pcs/node/node-c'`);
+  await shown('This PC is', '#panel');
+  await fill('#panel [data-on="trust"]', 'borrowed');
+  await until(() => trustC === 'borrowed', 'the PC to be borrowed again');
+  await shoot('pc-panel');
+  await click('#panel [data-do="pair-again"]');
+  await shown('Invite for Old PC', '#panel');
+  assert.deepEqual(posts.at(-1)[1].command, {operation: 'create', node: 'node-c', owned: false, rejoin: true, label: 'Old PC'});
+  noErrors();
+  await run(`location.hash = '#pcs'`);
   // Bars follow the data under the page's real security policy.
   const barWidth = () => run(`document.querySelector('#view [data-key$="/node-a"] .bar b').style.width`);
   const width = await barWidth();
@@ -361,6 +425,12 @@ try {
   await until(() => posts.some(([path]) => path === '/api/chat'), 'the question to be sent');
   await sleep(500);
   assert.deepEqual(posts.filter(([, body]) => JSON.stringify(body).includes('my private question')), [['/api/chat', {message: 'my private question'}]]);
+  // Joining a network with an invite.
+  await run(`location.hash = '#network'`);
+  await until(() => run(`Boolean(document.querySelector('#view textarea[placeholder="invite"]'))`), 'the invite box');
+  await run(`(() => { const t = document.querySelector('#view textarea[placeholder="invite"]'); t.value = ${JSON.stringify(inviteCode)}; [...document.querySelectorAll('#view button')].find(b => b.textContent === 'join').click(); })()`);
+  await until(() => posts.some(([path]) => path === '/api/commands/connection/join'), 'the PC to join');
+  assert.deepEqual(posts.at(-1)[1], {schema_version: 1, expected_node_id: 'n1', code: inviteCode, replace: false});
   await run(`location.hash = '#settings'`);
   await until(() => run(`Boolean(document.querySelector('#view input[maxlength="100"]'))`), 'the settings page');
   await run(`document.querySelector('#view input[maxlength="100"]').select()`);

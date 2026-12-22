@@ -11,6 +11,9 @@ be cancelled until it is used.
 3. On that PC: `eefn connection join`, then paste the code. It connects after a
    short restart of the eef node.
 
+The dashboard does the same: **PCs, Add a PC** makes, lists and cancels invites,
+and the eef node's own **Network** page takes one.
+
 The new PC starts as **borrowed**: nothing runs on it unless a request names it.
 Mark your own PCs with `eef nodes trust --node <id> --owned`. Joining changes no
 feature permission on the PC that joins.

@@ -37,8 +37,22 @@ for (const [, path] of js.matchAll(/get\('([^']+)'\)/g)) {
 // View functions.
 const block = js.slice(js.indexOf('// view:begin'), js.indexOf('// view:end'));
 assert(block.length > 200, 'view markers are missing');
-const {coordinatorCard, remember, linePath, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, presetWith, usualValue, matchItems} = new Function(
-  `${block};return {coordinatorCard, remember, linePath, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, presetWith, usualValue, matchItems};`)();
+const {coordinatorCard, remember, linePath, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems} = new Function(
+  `${block};return {coordinatorCard, remember, linePath, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems};`)();
+// Files, invites and the codes a PC can join with.
+assert.deepEqual(fileText({bytes: 5e6, state: 'offered'}, 'Desk'), ['5.0 MB', 'Save']);
+assert.deepEqual(fileText({bytes: 5e6, state: 'saving', received: 1e6}, 'Desk'), ['1.0 MB of 5.0 MB', 'Cancel']);
+assert.deepEqual(fileText({bytes: 900, state: 'waiting'}, 'Desk'), ['1 KB, waits until Desk is online', 'Cancel']);
+assert.equal(fileText({bytes: 900, state: 'gone'}, 'Desk')[1], null);
+assert.equal(fileText({bytes: 900, state: 'sent'}, 'Desk')[1], null);
+assert.equal(gist({text: '', file: {name: 'a.zip'}}), 'a.zip');
+assert.equal(gist({text: 'x', deleted: true}), 'message deleted');
+assert.deepEqual([60, 1440, 10080].map(m => leftText(m * 60000)), ['60 min left', '24 h left', '7 days left']);
+const asCode = value => btoa(JSON.stringify(value));
+assert.equal(codeKind(asCode({schema_version: 3, invite_id: 'i'}).replace(/(.{8})/g, '$1\n')).kind, 'invite');
+assert.equal(codeKind(asCode({address: 'a:1', psk: 'x'.repeat(16)})).kind, 'shared');
+assert.equal(codeKind(asCode({address: 'a:1', psk: 'short'})).kind, null);
+assert.equal(codeKind('hello').kind, null);
 const now = 1_000_000;
 const status = {version: '0.5.0', coordinator: {id: 'eef-pc', connected_nodes: 1}, world: {devices: [
   {node_id: 'b', name: 'Laptop', connected: true, last_seen_ms: now - 2000,
@@ -220,7 +234,7 @@ const who = id => ({b: 'Laptop', c: 'Phone'})[id];
 assert.equal(deliveryText({conversation: 'pc:b', state: 'delivered', seen_by: ['b']}, who), 'Seen');
 assert.equal(deliveryText({conversation: 'room:1', state: 'waiting', seen_by: ['b'], waiting_for: ['c']}, who), 'Seen by Laptop, waiting for Phone');
 assert.equal(deliveryText({conversation: 'everyone', state: 'delivered', skipped: ['c']}, who), 'Delivered, not sent to Phone');
-assert.equal(deliveryText({state: 'failed'}, who), 'Not delivered');
+assert.equal(deliveryText({state: 'failed'}, who), 'Not delivered: nobody can get it any more');
 // Settings of a group or PC, and what it gets when it sets nothing.
 assert.deepEqual(presetWith({notices: {volume: 50}}, 'busy', 'cpu_percent', 70), {notices: {volume: 50}, busy: {cpu_percent: 70}});
 assert.deepEqual(presetWith({notices: {volume: 50}}, 'notices', 'volume', undefined), {notices: {}, busy: {}});

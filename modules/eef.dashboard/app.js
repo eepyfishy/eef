@@ -544,10 +544,39 @@ function chatList(chat) {
   const named = c => c.kind === 'everyone' ? 'Everyone' : (chat?.people ?? []).find(p => c.id === `pc:${p.node_id}`)?.name ?? c.name ?? c.id;
   return list.map(c => ({...c, name: named(c)})).sort((a, b) => order[a.kind] - order[b.kind] || late(b) - late(a) || a.name.localeCompare(b.name));
 }
+const sizeText = b => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`;
+// What a message says in a line of its own: its text, or its file's name.
+const gist = m => m.deleted ? 'message deleted' : m.text || m.file?.name || '';
+// A file in a message: what to say about it and what can be done, in order.
+function fileText(file, from) {
+  const size = sizeText(file.bytes);
+  switch (file.state) {
+    case 'offered': return [size, 'Save'];
+    case 'waiting': return [`${size}, waits until ${from} is online`, 'Cancel'];
+    case 'saving': return [`${sizeText(file.received ?? 0)} of ${size}`, 'Cancel'];
+    case 'saved': return [`Saved to ${file.path ?? 'this PC'}`, 'Save again'];
+    case 'failed': return [file.error ?? 'It could not be saved.', 'Try again'];
+    case 'gone': return [`${size}, no longer available`, null];
+    default: return [size, null];
+  }
+}
+// How long an invite still works.
+function leftText(ms) {
+  const minutes = Math.max(1, Math.round(ms / 60000));
+  if (minutes < 90) return `${minutes} min left`;
+  return minutes < 2880 ? `${Math.round(minutes / 60)} h left` : `${Math.round(minutes / 1440)} days left`;
+}
+// Whether a code is a one-use invite, the older reusable code, or neither.
+function codeKind(text) {
+  let v;
+  try { v = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(text.replace(/\s+/g, '')), c => c.charCodeAt(0)))); } catch { return {kind: null}; }
+  if (v?.schema_version === 3 && typeof v.invite_id === 'string') return {kind: 'invite'};
+  return typeof v?.address === 'string' && typeof v.psk === 'string' && v.psk.length >= 12 ? {kind: 'shared', value: v} : {kind: null};
+}
 const CHAT_WORDS = {off: 'chat is off there or needs an update', needs_update: 'needs an update to chat', pair_again: 'pair it again to chat', key_changed: 'has a new key'};
 // What became of a message this PC sent.
 function deliveryText(m, name) {
-  if (m.state === 'failed') return 'Not delivered';
+  if (m.state === 'failed') return 'Not delivered: nobody can get it any more';
   const seen = m.seen_by ?? [], waiting = m.waiting_for ?? [], skipped = m.skipped ?? [];
   const text = [seen.length ? `Seen${m.conversation?.startsWith('pc:') ? '' : ` by ${listed(seen.map(name))}`}` : m.state === 'delivered' ? 'Delivered' : '',
     waiting.length ? `waiting for ${listed(waiting.map(name))}` : '', skipped.length ? `not sent to ${listed(skipped.map(name))}` : ''].filter(Boolean).join(', ') || 'Sending…';
@@ -1144,7 +1173,7 @@ function findItems() {
   }
   for (const g of state.graphs.filter(g => !isNotice(g))) out.push({label: g.graph_id, hint: `job, ${words(g.status)}`, run: go(routeHash('jobs', {kind: 'job', id: g.graph_id}))});
   for (const id of new Set((state.status?.models ?? []).map(m => m.model_id))) out.push({label: id, hint: `eef models run ${id} "…"`, run: go('#models')});
-  out.push({label: 'Add a PC', hint: 'eef invite', run: go('#pcs/add/pc')}, {label: 'Send a notice', hint: 'eef notify --title "…"', run: go('#notices')});
+  out.push({label: 'Add a PC', hint: 'eef invites create', run: go('#pcs/add/pc')}, {label: 'Send a notice', hint: 'eef notify --title "…"', run: go('#notices')});
   for (const [id, p] of Object.entries(PRESETS)) out.push({label: `${p.name} look`, hint: 'preset', run: () => setLook({preset: id, blocks: p.blocks})});
   for (const [id, name] of Object.entries(THEMES)) out.push({label: `${name} colours`, hint: 'theme', run: () => setLook({theme: id})});
   return out;
@@ -1514,7 +1543,7 @@ function pcPanel(id) {
     ['graphics', gpuText(t.gpus) ?? (t.adapters?.map(a => a.name).join(', ') || sp.gpu_model)], ['video memory', card?.vram_total_mb ? `${(card.vram_used_mb / 1024).toFixed(1)} of ${(card.vram_total_mb / 1024).toFixed(1)} GB` : null],
     ['cuda', cudaText(t.gpus)], ['memory', t.ram_total_bytes ? `${gb(t.ram_used_bytes)} of ${gb(t.ram_total_bytes)}` : null], ['disk', Number.isFinite(t.disk_free_gb) ? `${t.disk_free_gb} GB free` : null],
     ['displays', displayText(t.displays ?? trust.displays)], ['model backends', backendText(t.backends)], ['address', d.network?.advertised_address], ['link', linkText(trust.link)],
-    ['trust', trust.trust ? `${trust.trust === 'borrowed' ? 'borrowed, never controls your PCs' : 'yours'}${trust.schedulable === false ? ', not scheduled' : ''}` : null],
+    ['gets work', trust.schedulable === false ? 'only when a job names it' : trust.schedulable ? 'yes' : null],
     ['last heard', ago(d.last_seen_ms ?? t.received_ms, Date.now())], ['own name', d.node_name && d.node_name !== d.name ? d.node_name : null], ['id', id]];
   return [h('div', {class: 'who grow'}, ring(), nameOf('node', id, d.name || id)), [
     h('p', {class: 'dim'}, stateText(d), trust.busy && trust.busy_reasons?.length ? ` (${words(trust.busy_reasons.join(', '))})` : ''),
@@ -1522,6 +1551,8 @@ function pcPanel(id) {
     d.connected ? [h('div', {class: 'acts'}, btn(held?.mode === 'busy' ? 'Give this PC back' : 'I need this PC now', 'busy', {'data-id': id, 'data-on_': held?.mode === 'busy' ? 'yes' : 'no'}, 'btn main'),
       isHub(d) ? null : btn('Message', 'message', {'data-id': id})),
     h('p', {class: 'dim small'}, held ? `Set to ${held.mode} by ${words(held.set_by)}${held.reason ? `: ${held.reason}` : ''}.` : 'Work on it moves to a free PC when you need it.')] : null,
+    trust.trust ? h('label', {class: 'inline'}, 'This PC is', h('select', {'data-on': 'trust', 'data-id': id}, options([['mine', 'mine'], ['borrowed', 'borrowed']], trust.trust === 'borrowed' ? 'borrowed' : 'mine'))) : null,
+    trust.trust === 'borrowed' ? h('p', {class: 'dim small'}, 'eef gives it work only when a job names it, and it never controls your PCs.') : null,
     h('h3', null, 'Strength'), h('p', null, strength), h('p', {class: 'dim small'}, why),
     h('label', {class: 'inline'}, 'Set by', h('select', {'data-on': 'tier', 'data-id': id}, options([['', 'eef'], ...Object.entries(TIERS).map(([v, [name]]) => [v, `me: ${name.toLowerCase()}`])], rating?.source === 'owner' ? rating.override?.tier ?? rating.override ?? rating.tier : ''))),
     h('h3', null, 'Working on'), h('ul', {class: 'list'}, runningOn(id).map(r => h('li', null, dot(r.job), panelLink('job', r.job, r.job), h('span', {class: 'dim'}, r.part))), runningOn(id).length ? null : h('li', {class: 'dim'}, 'Nothing right now')),
@@ -1532,23 +1563,70 @@ function pcPanel(id) {
       h('div', {class: `limit${v !== null && limit !== null && v >= limit ? ' over' : ''}`}, h('i', {vars: {width: `${Math.min(100, (v ?? 0) * 100)}%`}}), limit === null ? null : h('b', {vars: {left: `${limit * 100}%`}})), num(text)))] : null,
     h('h3', null, 'Details'), facts.filter(([, v]) => v).map(([k, v]) => line(k, v)),
     line('models', models.map(m => m.id).join(', ') || 'none'), line('can do', (d.capabilities ?? []).filter(c => !c.startsWith('pipeline.')).map(capabilityName).join(', ') || 'nothing reported'),
+    isHub(d) ? null : h('details', {'data-key': 'pair'}, h('summary', null, 'Pair it again'), h('p', {class: 'dim small'}, 'For a PC that was installed again or still uses the old shared key. This makes an invite only this PC can use, and its new sign-in replaces the old one.'),
+      btn('Make an invite for it', 'pair-again', {'data-id': id}, 'chip')),
     d.connected ? [btn('Check model backends again', 'recheck', {'data-id': id}, 'chip'),
       h('details', {'data-key': 'own-settings'}, h('summary', null, 'Settings on this PC'), configureForm(d)),
       h('details', {'data-key': 'restart'}, h('summary', null, 'Restart it, end a program, or use its mouse'), disruptiveForm(d))] : null,
   ], pcVars(id)];
 }
-ACT.invite = async () => {
-  const reply = await send('POST', '/api/network/invite', {});
-  state.invite = reply.code;
+async function readInvites() {
+  try { state.invites = await get('/api/commands/invites'); } catch (error) { state.invites = {error: error.message}; }
+}
+const inviteDo = async command => {
+  const {runtime_id} = await get('/api/commands/invites');
+  return state.invites = await post('/api/commands/invites', {schema_version: 1, expected_runtime_id: runtime_id, command});
+};
+async function makeInvite(fields) {
+  const {created, code} = await inviteDo({operation: 'create', ...fields});
+  state.invite = {...created, code};
+  render();
+}
+ACT.invite = () => {
+  const {label, minutes, addresses} = Object.fromEntries(new FormData(document.querySelector('.invite-form')));
+  return makeInvite({minutes: Number(minutes), addresses: addresses.split(/[\s,]+/).filter(Boolean), ...(label.trim() ? {label: label.trim()} : {})});
+};
+ACT['cancel-invite'] = async el => {
+  await inviteDo({operation: 'cancel', id: el.dataset.id});
+  if (state.invite?.invite_id === el.dataset.id) state.invite = null;
   render();
 };
-ACT.copy = async el => { await navigator.clipboard.writeText(el.dataset.text); toast('Copied.'); };
-function addPanel() {
-  return ['Add a PC', [h('ol', {class: 'steps'}, h('li', null, 'Install eefn on the other PC and open it.'), h('li', null, 'On its Network page, paste the connection code from here.'), h('li', null, 'It shows up on the PCs page once it connects.')),
-    state.invite ? [h('textarea', {readonly: true, rows: 5, value: state.invite, 'aria-label': 'Connection code'}), h('div', {class: 'acts'}, btn('Copy the code', 'copy', {'data-text': state.invite}, 'btn main'))]
-      : h('div', {class: 'acts'}, btn('Show the connection code', 'invite', {}, 'btn main')),
-    h('p', {class: 'dim small'}, 'Anyone with this code can join your network, so send it privately. The other PC must be able to reach this one. In a terminal: eef invite')]];
+ACT['pair-again'] = async el => {
+  const id = el.dataset.id;
+  await makeInvite({node: id, owned: trustOf(id).trust === 'owner_controlled', rejoin: true, label: names()[id]?.slice(0, 64) || id});
+  location.hash = '#pcs/add/pc';
+};
+ACT['old-invite'] = async () => { state.oldInvite = (await send('POST', '/api/network/invite', {})).code; render(); };
+async function setTrust(node, owned) {
+  const {runtime_id} = await get('/api/commands/nodes');
+  state.trust = await post('/api/commands/nodes', {schema_version: 1, expected_runtime_id: runtime_id, command: {operation: 'trust', node, owned, borrowed: !owned}});
+  toast(owned ? 'Marked as your own PC.' : 'Marked as borrowed.');
+  render();
 }
+ACT.mine = el => setTrust(el.dataset.id, true);
+ACT.trust = el => setTrust(el.dataset.id, el.value === 'mine');
+ACT.copy = async el => { await navigator.clipboard.writeText(el.dataset.text); toast('Copied.'); };
+const codeBox = (code, label) => [h('textarea', {readonly: true, rows: 5, value: code, 'aria-label': label}), h('div', {class: 'acts'}, btn('Copy it', 'copy', {'data-text': code}, 'btn main'))];
+function addPanel() {
+  const all = state.invites?.invites ?? [], made = all.find(i => i.invite_id === state.invite?.invite_id) ?? state.invite, open = all.filter(i => i.state === 'open');
+  const used = all.filter(i => i.state === 'used' && deviceOf(i.used_by)).sort((a, b) => b.used_ms - a.used_ms).slice(0, 5);
+  return ['Add a PC', [h('ol', {class: 'steps'}, h('li', null, 'Install eefn on the other PC and open it.'), h('li', null, 'Make an invite here and paste it on that PC’s Network page.'), h('li', null, 'The PC shows up on the PCs page once it connects.')),
+    state.invites?.error ? h('p', {class: 'warn'}, `Invites are not available: ${state.invites.error}`) : null,
+    made?.state === 'open' ? h('div', {'data-key': 'made'}, h('h3', null, made.node_id ? `Invite for ${names()[made.node_id] ?? made.node_id}` : 'Your invite'), codeBox(state.invite.code, 'Invite'),
+      h('p', {class: 'dim small'}, `It works once, ${leftText(made.expires_ms - Date.now())}. Whoever uses it first joins, so send it privately. eef cannot show it again later.`), h('div', {class: 'acts'}, btn('Make another', 'another')))
+      : h('form', {class: 'form invite-form', 'data-key': 'make'}, made?.state === 'used' ? h('p', null, `${names()[made.used_by] ?? made.used_by} joined with your last invite.`) : null,
+        h('label', {class: 'field'}, h('span', null, 'Who is it for? (a note for you)'), h('input', {name: 'label', maxlength: 64})),
+        h('label', {class: 'field'}, h('span', null, 'It works for'), h('select', {name: 'minutes'}, options([['60', '1 hour'], ['1440', '1 day'], ['10080', '7 days']], '60'))),
+        h('details', {'data-key': 'where'}, h('summary', null, 'Address of this PC'), h('p', {class: 'dim small'}, 'eef puts in the addresses it finds. Fill this in only if the other PC needs a different one, such as 26.1.2.3:51335.'), h('input', {name: 'addresses', 'aria-label': 'Address of this PC'})),
+        h('div', {class: 'acts'}, btn('Make an invite', 'invite', {}, 'btn main'))),
+    open.length ? [h('h3', null, 'Not used yet'), h('ul', {class: 'list'}, open.map(i => h('li', {'data-key': i.invite_id}, h('div', {class: 'grow'}, i.label ?? 'Invite', h('small', null, leftText(i.expires_ms - Date.now()))), btn('Cancel', 'cancel-invite', {'data-id': i.invite_id}, 'mini-btn'))))] : null,
+    used.length ? [h('h3', null, 'Joined'), h('ul', {class: 'list'}, used.map(i => h('li', {'data-key': i.invite_id, vars: pcVars(i.used_by)}, ring(), h('div', null, panelLink('node', i.used_by, names()[i.used_by] ?? i.used_by), h('small', null, [i.label, ago(i.used_ms, Date.now())].filter(Boolean).join(', '))),
+      trustOf(i.used_by).trust === 'borrowed' ? btn('It is mine', 'mine', {'data-id': i.used_by}, 'mini-btn') : null)))] : null,
+    h('p', {class: 'dim small'}, 'A new PC starts as borrowed: it gets work only when a job names it. In a terminal: eef invites create'),
+    h('details', {'data-key': 'old'}, h('summary', null, 'The other PC still has eef 0.4'), h('p', {class: 'dim small'}, 'It needs the older code, which holds your network’s shared key. Anyone who has the code can join, any number of times. Updating that PC first is safer.'),
+      state.oldInvite ? codeBox(state.oldInvite, 'Older connection code') : btn('Show the older code', 'old-invite'))]];
+}
+ACT.another = () => { state.invite = null; render(); };
 
 // ---- Jobs -----------------------------------------------------------------------------
 let jobFilter = 'all', jobText = '';
@@ -1723,7 +1801,7 @@ function modulePanel(id) {
 // The same page here and on each PC, through the eef node on this PC: only the
 // PCs in a conversation can read it (docs/CHAT.md). That eef node keeps the
 // history, the unread counts and the keys; the page keeps drafts, until it closes.
-const chat = {open: 'everyone', state: null, error: null, lists: {}, drafts: {}, replies: {}, ids: {}, show: false, room: {name: '', members: new Set()}};
+const chat = {open: 'everyone', state: null, error: null, lists: {}, drafts: {}, replies: {}, ids: {}, files: {}, show: false, room: {name: '', members: new Set()}};
 const chatDo = (operation, fields = {}) => post('/api/commands/chat', {operation, ...fields});
 async function readChat() {
   try {
@@ -1771,7 +1849,7 @@ ACT.message = el => goTalk(`pc:${el.dataset.id}`);
 ACT.reply = el => { chat.replies[chat.open] = el.dataset.id; render(); document.querySelector('.chat-form textarea')?.focus(); };
 ACT['no-reply'] = () => { delete chat.replies[chat.open]; render(); };
 ACT.like = el => chatAct('like', {message: el.dataset.id, on: el.dataset.on_ !== 'true'});
-ACT.unsay = el => { if (confirm('Delete this message? The other PCs are asked to delete it too. A PC that is offline does so when it is back, and eef cannot undo a copy someone made.')) chatAct('delete', {message: el.dataset.id}); };
+ACT.unsay = el => { if (confirm('Delete this message? The other PCs are asked to delete it too. A PC that is offline does so when it is back, and eef cannot undo a copy someone made. A file someone already saved stays with them.')) chatAct('delete', {message: el.dataset.id}); };
 ACT.earlier = async () => {
   const id = chat.open, held = chat.lists[id];
   try {
@@ -1784,7 +1862,35 @@ ACT.earlier = async () => {
   } catch (error) { toast(error.message, 'bad'); }
 };
 // A picture of the message being answered, shortened.
-const quote = (m, tag = 'q') => h(tag, {class: 'quote'}, h('b', null, m ? chatName(m.from_node) : ''), ' ', !m ? 'an earlier message' : m.deleted ? 'message deleted' : m.text);
+const quote = (m, tag = 'q') => h(tag, {class: 'quote'}, h('b', null, m ? chatName(m.from_node) : ''), ' ', !m ? 'an earlier message' : gist(m));
+function fileRow(m) {
+  const f = m.file, [about, action] = fileText(f, senderOf(m));
+  return h('div', {class: 'file', 'data-key': 'file'}, h('b', null, f.name), h('small', {class: f.state === 'failed' ? 'warn' : 'dim'}, about),
+    f.state === 'saving' ? h('div', {class: 'bar'}, h('i', {vars: {width: `${Math.min(100, (f.received ?? 0) / Math.max(1, f.bytes) * 100)}%`}})) : null,
+    action ? btn(action, action === 'Cancel' ? 'file-cancel' : 'file-save', {'data-id': m.id, 'data-key': action}, 'mini-btn') : null);
+}
+ACT['file-save'] = el => chatAct('file_save', {message: el.dataset.id});
+ACT['file-cancel'] = el => chatAct('file_cancel', {message: el.dataset.id});
+// The file that goes with the next message of the open conversation.
+function attach(file) {
+  if (!file) return;
+  if (file.size > 100 * 1024 ** 2) { toast('A file can be up to 100 MB.', 'bad'); return; }
+  if (!file.size) { toast('This file is empty.', 'bad'); return; }
+  chat.files[chat.open] = {file, key: crypto.randomUUID()};
+  render();
+}
+ACT.attach = el => { attach(el.files[0]); el.value = ''; };
+ACT.detach = () => { delete chat.files[chat.open]; render(); };
+async function upload(held) {
+  if (held.id) return held.id;
+  const response = await fetch('/api/commands/chat/file', {method: 'POST', headers: {'Content-Type': 'application/octet-stream', Accept: 'application/json'}, body: held.file});
+  const reply = await response.json().catch(() => ({}));
+  if (!response.ok || !reply.file) throw new Error(reply.error || 'The file could not be sent.');
+  return held.id = reply.file;
+}
+const dropHere = event => chatCan('files') && event.dataTransfer?.types.includes('Files') && event.target.closest?.('.room') && !document.querySelector('.chat-form textarea')?.disabled;
+addEventListener('dragover', event => { if (dropHere(event)) event.preventDefault(); });
+addEventListener('drop', event => { if (dropHere(event)) { event.preventDefault(); attach(event.dataTransfer.files[0]); } });
 function messageRow(m, fresh, list, isLast) {
   const mine = m.from_node === chat.state.node_id, likes = m.likes ?? [], liked = likes.includes(chat.state.node_id);
   if (m.kind === 'room') return h('li', {class: 'day', 'data-key': m.id}, m.text);
@@ -1792,7 +1898,8 @@ function messageRow(m, fresh, list, isLast) {
   return h('li', {class: `msg${mine ? ' me' : ''}${fresh ? ' fresh' : ''}${m.deleted ? ' dim' : ''}`, 'data-key': m.id, vars: mine ? {} : pcVars(m.from_node)},
     fresh ? h('b', null, mine ? '' : senderOf(m), h('span', null, clock(m.at_ms))) : null,
     m.reply_to && !m.deleted ? quote(list.find(x => x.id === m.reply_to)) : null,
-    h('p', null, m.deleted ? 'Message deleted' : m.text),
+    m.deleted || m.text || !m.file ? h('p', null, m.deleted ? 'Message deleted' : m.text) : null,
+    m.file && !m.deleted ? fileRow(m) : null,
     m.deleted ? null : h('div', {class: `msg-acts${likes.length ? ' some' : ''}`},
       chatCan('likes') ? h('button', {type: 'button', 'data-do': 'like', 'data-id': m.id, 'data-on_': String(liked), 'aria-pressed': String(liked), title: likes.length ? `Liked by ${listed(likes.map(chatName))}` : 'Like'}, `♥${likes.length ? ` ${likes.length}` : ''}`) : null,
       chatCan('replies') ? btn('Reply', 'reply', {'data-id': m.id}, '') : null,
@@ -1808,6 +1915,7 @@ function chatStop(talk) {
   if (!s.enabled) return 'Chat is off on this PC. Turn it on with: eefn modules enable eef.chat';
   if (s.problem === 'pair_again') return 'This PC still uses the old shared network key, so chat could not be private. Pair it again to use chat.';
   if (s.problem === 'needs_update') return 'The coordinator needs an update before chat works.';
+  if (s.problem === 'storage') return 'This PC cannot store messages right now. Its disk may be full. New ones wait on the other PCs until this is solved.';
   if (talk?.left) return 'You are no longer in this room. What you already received stays here.';
   return {pair_again: 'That PC still uses the old shared network key. Pair it again to chat with it.', needs_update: 'That PC needs an eef update before it can chat.',
     key_changed: 'Sending is paused until you accept that PC’s new key.'}[chatPerson(pcOf(talk))?.chat] ?? null;
@@ -1820,7 +1928,7 @@ function chatPage() {
     const last = c.last, who = chatPerson(pcOf(c));
     return h('button', {type: 'button', class: 'conv', 'data-key': c.id, 'data-do': 'talk', 'data-id': c.id, 'aria-current': c.id === talk.id ? 'true' : null, vars: who ? pcVars(who.node_id) : {}},
       h('i', {class: who ? (who.online ? 'on' : '') : 'many'}), h('b', null, c.name), c.unread ? h('span', {class: 'n'}, String(c.unread)) : h('span'),
-      h('small', null, last ? `${last.kind === 'room' ? '' : last.from_node === chat.state.node_id ? 'You: ' : who ? '' : `${senderOf(last)}: `}${last.deleted ? 'message deleted' : last.text}` : who && CHAT_WORDS[who.chat] || 'No messages yet'));
+      h('small', null, last ? `${last.kind === 'room' ? '' : last.from_node === chat.state.node_id ? 'You: ' : who ? '' : `${senderOf(last)}: `}${gist(last)}` : who && CHAT_WORDS[who.chat] || 'No messages yet'));
   };
   const group = (title, kind, extra) => { const some = list.filter(c => c.kind === kind); return some.length || extra ? [h('div', {class: 'head', 'data-key': `h-${kind}`}, h('h3', null, title), extra), some.map(item)] : null; };
   const log = h('ol', {class: 'chat-log', 'data-key': `log-${talk.id}`});
@@ -1849,7 +1957,9 @@ function chatPage() {
       stop ? h('div', {class: 'note-box', 'data-key': 'stop'}, h('p', null, stop), person?.chat === 'key_changed' ? keyChanged(person) : null) : null,
       log, h('form', {class: 'chat-form', 'data-key': 'say'},
         chat.replies[talk.id] ? h('div', {class: 'replying', 'data-key': 'replying'}, quote(answered, 'span'), btn('×', 'no-reply', {'aria-label': 'Do not reply to it'}, 'x')) : null,
+        chat.files[talk.id] ? h('div', {class: 'replying', 'data-key': 'attached'}, h('span', {class: 'quote'}, h('b', null, chat.files[talk.id].file.name), ` ${sizeText(chat.files[talk.id].file.size)}`), btn('×', 'detach', {'aria-label': 'Do not send this file'}, 'x')) : null,
         h('textarea', {rows: 1, maxlength: 4096, 'data-key': `say-${talk.id}`, placeholder: hint, 'aria-label': hint, value: chat.drafts[talk.id] ?? '', disabled: shut}),
+        chatCan('files') ? h('label', {class: `btn attach${shut ? ' shut' : ''}`, 'data-key': 'attach'}, 'File', h('input', {type: 'file', 'data-on': 'attach', 'aria-label': 'Send a file', disabled: shut})) : null,
         h('button', {type: 'submit', class: 'btn main', disabled: shut}, 'Send'),
         h('label', {class: 'tick small dim'}, h('input', {type: 'checkbox', 'data-on': 'chat-show', checked: chat.show, disabled: shut}), 'Also show it on their screen'))));
 }
@@ -1866,14 +1976,16 @@ addEventListener('keydown', event => {
 addEventListener('submit', async event => {
   if (!event.target.matches?.('.chat-form')) return;
   event.preventDefault();
-  const field = event.target.querySelector('textarea'), text = field.value, id = chat.open, button = event.target.querySelector('[type=submit]');
-  if (!text.trim() || button.disabled) return;
+  const field = event.target.querySelector('textarea'), text = field.value, id = chat.open, file = chat.files[id], button = event.target.querySelector('[type=submit]');
+  if (!(text.trim() || file) || button.disabled) return;
   button.disabled = true;
   // The same id until it went through, so trying again cannot send it twice.
-  const held = chat.ids[id]?.text === text ? chat.ids[id] : (chat.ids[id] = {text, client_id: crypto.randomUUID()});
+  const same = chat.ids[id]?.text === text && chat.ids[id].file === file?.key;
+  const held = same ? chat.ids[id] : (chat.ids[id] = {text, file: file?.key, client_id: crypto.randomUUID()});
   try {
-    await chatDo('send', {conversation: id, text, client_id: held.client_id, ...(chat.replies[id] ? {reply_to: chat.replies[id]} : {}), ...(chat.show ? {show: true} : {})});
-    delete chat.drafts[id]; delete chat.replies[id]; delete chat.ids[id];
+    const extra = file ? {file: await upload(file), file_name: file.file.name} : {};
+    await chatDo('send', {conversation: id, text, client_id: held.client_id, ...extra, ...(chat.replies[id] ? {reply_to: chat.replies[id]} : {}), ...(chat.show ? {show: true} : {})});
+    delete chat.drafts[id]; delete chat.replies[id]; delete chat.ids[id]; delete chat.files[id];
     chat.show = false;
     if (chat.open === id) { field.value = ''; field.style.height = ''; bottom.delete(document.querySelector('.chat-log')); }
   } catch (error) { toast(error.message, 'bad'); }
@@ -1951,6 +2063,7 @@ function chatSettings() {
       options([['all', 'all of them'], ['direct', 'direct messages and rooms'], ['asked', 'only those sent to my screen'], ['none', 'none']], s.notices))),
     tick('show_text', 'Show the text', 'Off shows only who wrote.'), tick('seen', 'Say when I have read a message', 'In direct messages and rooms. Off also hides it from you.'),
     h('label', {class: 'field'}, h('span', null, 'Keep messages for this many days'), h('input', {type: 'number', name: 'keep_days', min: 1, max: 3650, value: s.keep_days || '', placeholder: 'the newest 5,000', 'data-on': 'chat-set'})),
+    chatCan('files') ? h('label', {class: 'field'}, h('span', null, 'Save files in this folder'), h('input', {name: 'files_to', maxlength: 1024, value: s.files_to ?? '', placeholder: 'the Downloads folder', 'data-on': 'chat-set'})) : null,
     h('p', {class: 'dim small'}, 'These are for this PC only. History is kept encrypted on this PC.'));
 }
 ACT['chat-set'] = el => chatAct('settings', {changes: {[el.name]: el.type === 'checkbox' ? el.checked : el.type === 'number' ? (el.value === '' ? null : Number(el.value)) : el.value}}, 'Saved.');
@@ -2372,6 +2485,7 @@ async function refresh() {
       get('/api/status'), get('/api/commands/nodes'),
       slow || state.graphs.some(g => g.status === 'running') ? get('/api/commands/graphs') : null, slow ? get('/api/commands/ui') : null,
       slow ? readGroups() : null, slow || state.page === 'chat' ? readChat() : null,
+      state.panel?.kind === 'add' ? readInvites() : null,
     ]);
     state.status = status;
     state.trust = trust;
@@ -2812,15 +2926,27 @@ function nodeNetworkPage() {
   const code = element('textarea');
   code.rows = 3;
   code.spellcheck = false;
-  code.placeholder = 'connection code from the other PC';
-  page.append(box('connect to another PC', 'On the coordinator’s PC run eef invite and paste the code here. Keep it private.', [code,
-    button('save connection', async () => {
-      let v;
-      try { v = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(code.value.trim()), c => c.charCodeAt(0)))); } catch { throw new Error('This connection code is not valid. Copy it again.'); }
-      if (typeof v.address !== 'string' || typeof v.psk !== 'string' || v.psk.length < 12) throw new Error('This connection code is incomplete.');
-      Object.assign(NODE.config, {endpoints: [{address: v.address, priority: 100}], psk: v.psk, coordinator_name: v.name || 'eef', auto_local: false, local_pairing: false});
+  code.placeholder = 'invite';
+  page.append(box('join a network', 'On the network’s main PC open PCs, Add a PC, and make an invite. Paste it here.', [code,
+    button('join', async () => {
+      if (nodeDirty()) throw new Error('Save or discard your changes first.');
+      const {kind, value} = codeKind(code.value);
+      if (!kind) throw new Error('This invite is not complete. Copy it again.');
+      if (kind === 'shared') {
+        Object.assign(NODE.config, {endpoints: [{address: value.address, priority: 100}], psk: value.psk, coordinator_name: value.name || 'eef', auto_local: false, local_pairing: false});
+        code.value = '';
+        await nodeSave(true);
+        return;
+      }
+      const join = replace => local('/api/commands/connection/join', 'POST', {schema_version: 1, expected_node_id: NODE.config.node_id, code: code.value, replace});
+      try { await join(false); } catch (error) {
+        if (!/already belongs to a network/.test(error.message)) throw error;
+        if (!confirm('This PC is already in a network. Leave it and join this one?')) return;
+        await join(true);
+      }
       code.value = '';
-      await nodeSave(true);
+      await nodeLoadConfig().catch(() => {});
+      toast('Joined. This PC connects in a moment.');
     }, 'chip on')]));
   if (!NODE.config) return page;
   const endpoints = NODE.config.endpoints ?? [];
