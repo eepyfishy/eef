@@ -78,6 +78,13 @@ pub enum Event {
         peer: String,
         path: PathKind,
     },
+    /// Why the last try found no way, once per reason. `addresses` counts what
+    /// the other PC named; the addresses themselves are never logged.
+    Unreachable {
+        peer: String,
+        addresses: usize,
+        detail: String,
+    },
     Disconnected {
         peer: String,
     },
@@ -436,6 +443,7 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
     let mut started = Instant::now();
     let mut pause = Duration::from_millis(500);
     let mut shown: Option<PathKind> = None;
+    let mut told = String::new();
     loop {
         if let Some(connection) = shared.live(&peer.name) {
             let kind = path_kind(&connection);
@@ -470,6 +478,7 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
         // A host learns the guest's key only when the invite is used.
         let id = shared.peer(&peer.name).and_then(|known| known.id);
         if let Some(target) = id.and_then(|id| shared.dial_target(id, &peer)) {
+            let addresses = target.ip_addrs().count();
             match tokio::time::timeout(STEP, shared.endpoint.connect(target, ALPN)).await {
                 Ok(Ok(connection)) => {
                     // The other side may have come in meanwhile.
@@ -487,11 +496,52 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
                         }
                     }
                 }
-                _ => pause = (pause * 3 / 2).min(Duration::from_secs(15)),
+                failed => {
+                    let detail = match failed {
+                        Ok(Err(error)) => without_addresses(&format!("{error:#}")),
+                        _ => "no answer".into(),
+                    };
+                    if detail != told {
+                        shared.emit(Event::Unreachable {
+                            peer: peer.name.clone(),
+                            addresses,
+                            detail: detail.clone(),
+                        });
+                        told = detail;
+                    }
+                    pause = (pause * 3 / 2).min(Duration::from_secs(15));
+                }
+            }
+        } else if id.is_some() && shared.found.lock().unwrap().contains_key(&peer.name) {
+            // Without this it would look like silence.
+            let detail = "the other PC named no usable address";
+            if told != detail {
+                shared.emit(Event::Unreachable {
+                    peer: peer.name.clone(),
+                    addresses: 0,
+                    detail: detail.into(),
+                });
+                told = detail.into();
             }
         }
         tokio::time::sleep(pause).await;
     }
+}
+
+/// Drops the words of a message that hold an address or a key.
+fn without_addresses(text: &str) -> String {
+    text.split_whitespace()
+        .map(|word| {
+            let address = word.bytes().filter(|b| b":.".contains(b)).count() > 1
+                && word.bytes().any(|b| b.is_ascii_digit());
+            if address || word.len() > 40 {
+                "..."
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Shows the invite's proof. A host that already knows this PC just agrees.
@@ -651,7 +701,13 @@ fn serve(shared: &Arc<Shared>, name: String, role: Role, connection: Connection)
             let (shared, name, connection) = (shared.clone(), name.clone(), connection.clone());
             tasks.spawn(async move {
                 let _permit = permit;
-                let _ = answer(&shared, &name, role, &connection, send, receive).await;
+                if let Err(error) = answer(&shared, &name, role, &connection, send, receive).await
+                    && connection.close_reason().is_none()
+                {
+                    shared.emit(Event::Problem {
+                        detail: without_addresses(&format!("{error:#}")),
+                    });
+                }
             });
         }
     });
@@ -913,6 +969,12 @@ mod tests {
             .map(|n| SocketAddr::from(([10, 0, 0, n], 9)))
             .collect();
         assert_eq!(choose_addresses(&many, None).len(), MAX_ADDRESSES);
+    }
+
+    #[test]
+    fn messages_keep_no_addresses() {
+        let text = "dial 192.0.2.7:5000 or [2001:db8::1]:9 failed: timed out";
+        assert_eq!(without_addresses(text), "dial ... or ... failed: timed out");
     }
 
     #[test]

@@ -129,7 +129,12 @@ try{
  await until(async()=>(await helper('home')).length===0,'the helper drops a PC removed meanwhile');
  for(const place of [home,friend]){const log=await place.log().catch(()=>'');for(const code of [decoded.secret,JSON.parse(Buffer.from(back.code,'base64')).secret])assert(!log.includes(code));}
  passed=true;
-}catch(error){await writeFile(join(scratch,'PRIVATE-failure.json'),JSON.stringify({phase,error:String(error.stack||error),children:children.map(c=>c.logs())},null,2));console.error(String(error));}
+}catch(error){
+ // What the helpers and programs said, without addresses, keys or folders.
+ const clean=text=>text.replace(/\x1b\[[0-9;]*m/g,'').replaceAll(scratch,'<test>').replace(/(\d{1,3}\.){3}\d{1,3}(:\d+)?/g,'<ip>').replace(/\[?[0-9a-f]*:[0-9a-f:]*:[0-9a-f]*\]?(:\d+)?/gi,m=>!/\d/.test(m)||/^\d\d:\d\d:\d\d$/.test(m)?m:'<ip6>').replace(/[0-9a-zA-Z+/=]{33,}/g,'<key>');
+ for(const label of ['home','friend'])for(const file of ['module-data/eef.connect/service.log','module-services.json'])console.error('--- '+label+' '+file+'\n'+clean(await readFile(join(scratch,label,file),'utf8').catch(e=>String(e.code))).slice(-4000));
+ for(const child of children){const lines=clean(child.logs().err).split('\n').filter(line=>/WARN|ERROR/.test(line)).slice(-12);if(lines.length)console.error('--- a program\n'+lines.join('\n').slice(-3000));}
+ await writeFile(join(scratch,'PRIVATE-failure.json'),JSON.stringify({phase,error:String(error.stack||error),children:children.map(c=>c.logs())},null,2));console.error(String(error));}
 finally{
  for(const c of children)if(c.exitCode===null&&c.signalCode===null)c.kill();
  await Promise.race([Promise.allSettled(children.map(c=>c.result)),new Promise(r=>setTimeout(r,10000))]);

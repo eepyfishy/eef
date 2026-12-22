@@ -93,7 +93,7 @@ eef-connect list --data DIR
 eef-connect run --data DIR --settings settings.json
 ```
 
-`run` writes one JSON event per line and follows `add`, `confirm` and `remove` without a
+`run` writes one JSON event per line, never with an address, and follows `add`, `confirm` and `remove` without a
 restart. As a module service:
 
 ```json
