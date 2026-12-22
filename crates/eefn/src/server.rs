@@ -352,12 +352,16 @@ impl NodeServer {
     }
     /// Put a saved sign-in policy in force without a restart and end every
     /// session it no longer allows; returns their node ids. The network-wide
-    /// key cannot be turned on here: it is read only at start.
+    /// key cannot be turned on or opened to other PCs here, only at start.
     pub async fn apply_authentication(
         &self,
         mut policy: crate::authentication::AuthenticationPolicy,
     ) -> Result<Vec<String>> {
-        policy.allow_legacy &= self.inner.authentication().policy.allow_legacy;
+        let current = self.inner.authentication();
+        policy.allow_legacy &= current.policy.allow_legacy;
+        // Its own eef node signs in again by itself.
+        let narrower = policy.legacy_this_pc_only && !current.policy.legacy_this_pc_only;
+        policy.legacy_this_pc_only |= current.policy.legacy_this_pc_only;
         let applied = Applied::new(policy)?;
         let previous = std::mem::replace(
             &mut *self
@@ -379,7 +383,7 @@ impl NodeServer {
                 match used {
                     Some(Some(used)) => !applied.permits(id, Some(&used)),
                     Some(None) => true,
-                    None => !applied.permits(id, None),
+                    None => narrower || !applied.permits(id, None),
                 }
             })
             .map(|(id, _)| id.clone())
@@ -1726,6 +1730,9 @@ impl NodeServer {
             if !applied.policy.allow_legacy {
                 bail!("legacy authentication disabled")
             }
+            if !applied.policy.takes_legacy_from(peer.ip()) {
+                bail!("the network-wide key is accepted only from this PC")
+            }
             let crypto = self
                 .inner
                 .crypto
@@ -2778,6 +2785,7 @@ mod tests {
     fn disabled_legacy_transport_has_no_key_and_does_not_require_a_dummy_secret() {
         let policy = crate::authentication::AuthenticationPolicy {
             allow_legacy: false,
+            legacy_this_pc_only: false,
             ..Default::default()
         };
         for unused in ["", "CHANGE_ME", "short"] {
@@ -2925,6 +2933,7 @@ mod tests {
             let identity = crate::tls::CoordinatorIdentity::generate().unwrap();
             let policy = crate::authentication::AuthenticationPolicy {
                 allow_legacy,
+                legacy_this_pc_only: false,
                 tls: Some(identity.clone()),
                 credentials: std::collections::BTreeMap::from([
                     ("a".into(), Some(key_a.clone())),

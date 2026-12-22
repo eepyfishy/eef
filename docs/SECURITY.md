@@ -20,7 +20,8 @@ artifact scans; a clean scan does not constitute a malware-free guarantee.
   grants, stale-leader fencing and authenticated peer paths remain unfinished.
 - `EEF_NODE_PSK` must be a non-placeholder value of at least 12 characters. A
   randomly generated 32-byte value is preferable. Keep it identical on the
-  coordinator and nodes, and do not commit it.
+  coordinator and nodes, and do not commit it. New installations accept it only
+  from the coordinator's own PC; other PCs join with an invite.
   Independently paired nodes instead use their own generated credential, shared
   only with approved coordinators. Never reuse one credential across node IDs.
 - Authentication rejects stale timestamps, replayed nonces, mismatched node

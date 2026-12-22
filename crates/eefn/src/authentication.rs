@@ -18,6 +18,11 @@ pub enum AuthMode {
 pub struct AuthenticationPolicy {
     #[serde(default = "legacy_allowed")]
     pub allow_legacy: bool,
+    /// Take the network-wide key only from this PC, whose own eef node joins
+    /// with it by itself. New installations start this way; other PCs join
+    /// with an invite.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_this_pc_only: bool,
     /// Null is a revoked identity, not permission to use the legacy key.
     pub credentials: BTreeMap<String, Option<String>>,
     /// Persistent coordinator identity, installed only through explicit provisioning.
@@ -30,6 +35,7 @@ impl Default for AuthenticationPolicy {
     fn default() -> Self {
         Self {
             allow_legacy: true,
+            legacy_this_pc_only: false,
             credentials: BTreeMap::new(),
             tls: None,
         }
@@ -74,10 +80,18 @@ impl AuthenticationPolicy {
         Ok(())
     }
     pub fn summary(&self) -> Value {
-        json!({"allow_legacy":self.allow_legacy,"tls_configured":self.tls.is_some(),
+        let mut summary = json!({"allow_legacy":self.allow_legacy,"tls_configured":self.tls.is_some(),
             "coordinator_fingerprint":self.tls.as_ref().and_then(|v|v.fingerprint().ok()),"identities":self.credentials.iter()
             .map(|(id,key)| json!({"node_id":id,"state":if key.is_some(){"provisioned"}else{"revoked"}}))
-            .collect::<Vec<_>>()})
+            .collect::<Vec<_>>()});
+        if self.legacy_this_pc_only {
+            summary["legacy_this_pc_only"] = json!(true);
+        }
+        summary
+    }
+    /// Whether the network-wide key counts from this address.
+    pub fn takes_legacy_from(&self, peer: std::net::IpAddr) -> bool {
+        self.allow_legacy && (!self.legacy_this_pc_only || peer.to_canonical().is_loopback())
     }
     pub fn redact(value: &mut Value) {
         if let Some(key) = value.pointer_mut("/node/authentication/tls/private_key") {
@@ -117,7 +131,11 @@ pub fn valid_summary(value: &Value) -> bool {
         "identities",
     ];
     if value.as_object().is_none_or(|v| {
-        v.len() != FIELDS.len() || v.keys().any(|key| !FIELDS.contains(&key.as_str()))
+        // Only there when it applies.
+        let limited = v.get("legacy_this_pc_only");
+        limited.is_some_and(|limited| *limited != json!(true))
+            || v.len() != FIELDS.len() + usize::from(limited.is_some())
+            || FIELDS.iter().any(|field| !v.contains_key(*field))
     }) || !value["allow_legacy"].is_boolean()
         || !value["tls_configured"].is_boolean()
     {

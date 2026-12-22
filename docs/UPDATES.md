@@ -112,11 +112,39 @@ contract; older nodes, including `0.4.0-alpha.6`, return
 closes and reopens the node app once (or signs in again with startup enabled), and
 then confirms the running version with `eef node update-status`.
 
-The updater verifies HTTPS/pinned artifact SHA-256, not an Authenticode publisher
-or a signed manifest. Packaging tools support optional owner-supplied signing
+The updater verifies HTTPS, the artifact's SHA-256 and the feed's signature
+(below), not an Authenticode publisher. Packaging tools support optional owner-supplied signing
 credentials; this development checkpoint creates no newly signed artifacts and
-does not close signing/Defender acceptance. Signed-manifest/publisher enforcement
-remains outstanding.
+does not close signing/Defender acceptance.
+
+### Signed feeds
+
+A feed file can carry a signature over its `version`, `url`, `sha256` and
+`size_bytes`:
+
+```json
+{ "signature": { "key_id": "eef-1a2b3c4d", "value": "<base64 Ed25519>" } }
+```
+
+The public keys are in `update/release-keys.json` and are built into eef and
+eefn. Once that file has a key, updates from eef's own feed install only when
+one of its keys signed them. A custom feed may go unsigned, but a signature
+that is there has to be right. An update chosen by hand is still pinned by the
+version and hash in the command. While the file has no key, feeds count as
+before.
+
+The private key belongs to the person who releases eef and stays off GitHub,
+off build machines and out of chats:
+
+```powershell
+eef release-key new E:\eef-release.key
+eef release-key sign E:\eef-release.key eef.json eefn.json
+eef release-key check eefn.json
+```
+
+`new` prints the public half, which goes into `update/release-keys.json`.
+Two keys can be listed, so a new one can take over before the old is removed.
+A lost key means the next version has to be installed by hand once.
 
 ### Current permission for remote stable-feed installation (development)
 

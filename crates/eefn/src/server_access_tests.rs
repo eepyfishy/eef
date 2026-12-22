@@ -18,6 +18,7 @@ fn policy(
 ) -> AuthenticationPolicy {
     AuthenticationPolicy {
         allow_legacy: true,
+        legacy_this_pc_only: false,
         tls: Some(identity.clone()),
         credentials: nodes
             .iter()
@@ -181,6 +182,66 @@ async fn a_sign_in_that_overlaps_a_removal_does_not_survive_it() {
         .unwrap();
         assert!(listed(&server).await.is_empty());
     }
+    server.stop().await;
+}
+
+/// This PC's own address on a network, if it has one: a connection to it
+/// arrives from that address instead of from 127.0.0.1.
+fn network_address() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    Some(socket.local_addr().ok()?.ip()).filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+}
+
+#[tokio::test]
+async fn the_shared_key_can_be_kept_to_this_pc() {
+    let identity = crate::tls::CoordinatorIdentity::generate().unwrap();
+    let cert = identity.certificate.clone();
+    let open = policy(&identity, &[("a", Some('a'))]);
+    for (from, limited, taken) in [
+        ("127.0.0.1", true, true),
+        ("::ffff:127.0.0.1", true, true),
+        ("192.168.1.5", true, false),
+        ("::ffff:192.168.1.5", true, false),
+        ("192.168.1.5", false, true),
+    ] {
+        let mut policy = open.clone();
+        policy.legacy_this_pc_only = limited;
+        assert_eq!(
+            policy.takes_legacy_from(from.parse().unwrap()),
+            taken,
+            "{from}"
+        );
+        assert!(crate::authentication::valid_summary(&policy.summary()));
+    }
+    let server = NodeServer::with_authentication(SHARED, "0.0.0.0", 0, open.clone()).unwrap();
+    server.start().await.unwrap();
+    let at = |ip: std::net::IpAddr| SocketAddr::new(ip, server.port());
+    let here = at([127, 0, 0, 1].into());
+    let network = network_address().map(at);
+    let mut earlier = sign_in(network.unwrap_or(here), &cert, "earlier", None, None)
+        .await
+        .unwrap();
+    let mut limited = open.clone();
+    limited.legacy_this_pc_only = true;
+    assert_eq!(
+        server.apply_authentication(limited).await.unwrap(),
+        ["earlier"]
+    );
+    assert!(ended(&mut earlier).await);
+    let _own = sign_in(here, &cert, "own", None, None).await.unwrap();
+    if let Some(network) = network {
+        assert!(sign_in(network, &cert, "other", None, None).await.is_none());
+        assert!(
+            sign_in(network, &cert, "a", Some('a'), None)
+                .await
+                .is_some(),
+            "node credentials still count"
+        );
+    }
+    // Opening it again waits for the next start.
+    assert!(server.apply_authentication(open).await.unwrap().is_empty());
+    assert!(server.authentication_policy().legacy_this_pc_only);
     server.stop().await;
 }
 

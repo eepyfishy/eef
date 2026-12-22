@@ -64,7 +64,8 @@ Rows are written by:
 
 Nodes on the pre-0.5 shared network key keep the 0.4 behaviour (schedulable)
 until the owner marks them, because anyone holding that key was already trusted
-with the whole network. Turn the shared key off (`eef credentials legacy --allow
+with the whole network. New installations take that key only from the
+coordinator's own PC. Elsewhere, turn the shared key off (`eef credentials legacy --allow
 false`) so that every new node pairs with its own credential and starts borrowed.
 
 ## What "names the node" means

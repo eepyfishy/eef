@@ -43,6 +43,7 @@ async fn actual_credential_tls_node_source_completes_stops_and_refreshes_policy_
             0,
             crate::authentication::AuthenticationPolicy {
                 allow_legacy: false,
+                legacy_this_pc_only: false,
                 tls: Some(identity.clone()),
                 credentials: std::collections::BTreeMap::from([(
                     "node".into(),

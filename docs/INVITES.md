@@ -70,8 +70,12 @@ At most 32 invites can be open at once.
 ## Older codes
 
 `eef invite` still makes the 0.4 code, which contains the network-wide key. It
-never expires and works for any number of PCs, so use invites instead. Once
-every eef node has its own credential, turn that key off with
+never expires and works for any number of PCs, so use invites instead. A new
+installation takes that key only from its own PC, whose eef node joins with it
+by itself, and makes no 0.4 codes. An installation from before 0.5 keeps taking
+it from everywhere, because its other PCs may still use it. Once those have
+their own credentials, limit it with
+`eef credentials legacy --allow true --this-pc-only`, or turn it off with
 `eef credentials legacy --allow false`. An eef node older than 0.5 cannot use an
 invite.
 

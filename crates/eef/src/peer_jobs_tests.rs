@@ -101,6 +101,7 @@ impl Fixture {
             0,
             AuthenticationPolicy {
                 allow_legacy: false,
+                legacy_this_pc_only: false,
                 tls: Some(identity),
                 credentials: BTreeMap::from([
                     ("source".into(), Some(generate_credential())),

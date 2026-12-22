@@ -170,6 +170,12 @@ After all required nodes migrate, optionally disable legacy sign-in:
 eef credentials legacy --allow false --json
 ```
 
+A new installation starts with `legacy_this_pc_only: true`: it takes the
+network-wide key only from its own PC, and `eef invite` makes no 0.4 codes.
+Earlier installations keep what they had; `--allow true --this-pc-only` limits
+them the same way. `--allow true` alone takes the key from everywhere again,
+after a restart.
+
 This ends the sessions of eef nodes that signed in with the network key. Turning
 it back on applies after an eef restart.
 

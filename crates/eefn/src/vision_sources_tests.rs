@@ -232,6 +232,7 @@ async fn authenticated_vision_snapshot_uses_pinned_node_session_without_enabling
         0,
         crate::authentication::AuthenticationPolicy {
             allow_legacy: false,
+            legacy_this_pc_only: false,
             tls: Some(identity.clone()),
             credentials: std::collections::BTreeMap::from([("node".into(), Some(key.clone()))]),
         },

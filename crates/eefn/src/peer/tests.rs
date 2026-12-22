@@ -50,6 +50,7 @@ impl Fixture {
         };
         let policy = AuthenticationPolicy {
             allow_legacy: true,
+            legacy_this_pc_only: false,
             credentials: BTreeMap::from([
                 (
                     source.into(),

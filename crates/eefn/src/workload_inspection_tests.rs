@@ -75,6 +75,7 @@ async fn pinned_workload_inspection_survives_reconnect_without_recreating_a_sess
         0,
         crate::authentication::AuthenticationPolicy {
             allow_legacy: false,
+            legacy_this_pc_only: false,
             credentials: std::collections::BTreeMap::from([("owner".into(), Some(key.clone()))]),
             tls: Some(identity.clone()),
         },

@@ -2069,6 +2069,7 @@ mod tests {
             0,
             crate::authentication::AuthenticationPolicy {
                 allow_legacy: false,
+                legacy_this_pc_only: false,
                 credentials: std::collections::BTreeMap::from([(
                     "grant-node".into(),
                     Some(key.clone()),
@@ -2276,6 +2277,7 @@ mod tests {
         let key = crate::authentication::generate_credential();
         let policy = crate::authentication::AuthenticationPolicy {
             allow_legacy: false,
+            legacy_this_pc_only: false,
             credentials: std::collections::BTreeMap::from([(
                 "probe-test".into(),
                 Some(key.clone()),

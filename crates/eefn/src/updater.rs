@@ -224,8 +224,9 @@ async fn load_feed(url: &str, timeout: Duration) -> Result<Option<UpdateManifest
         }
         return Ok(None);
     }
+    crate::release_signing::check(url, &value, &crate::release_signing::Keys::built_in()?)?;
     let manifest: UpdateManifest =
-        serde_json::from_slice(&bytes).context("manifest is not valid JSON")?;
+        serde_json::from_value(value).context("manifest is not valid JSON")?;
     if manifest.version.trim().is_empty()
         || manifest.url.trim().is_empty()
         || manifest.sha256.len() != 64

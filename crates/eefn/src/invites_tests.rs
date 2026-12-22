@@ -42,6 +42,7 @@ async fn gateway(
     let identity = crate::tls::CoordinatorIdentity::generate().unwrap();
     let policy = crate::authentication::AuthenticationPolicy {
         allow_legacy: false,
+        legacy_this_pc_only: false,
         tls: Some(identity.clone()),
         ..Default::default()
     };

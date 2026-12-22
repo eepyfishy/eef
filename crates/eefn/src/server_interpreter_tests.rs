@@ -7,6 +7,7 @@ async fn fixture() -> NodeServer {
         0,
         crate::authentication::AuthenticationPolicy {
             allow_legacy: false,
+            legacy_this_pc_only: false,
             credentials: std::collections::BTreeMap::from([(
                 "owner".into(),
                 Some(crate::authentication::generate_credential()),
