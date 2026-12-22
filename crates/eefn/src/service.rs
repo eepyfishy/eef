@@ -594,6 +594,10 @@ impl NodeService {
         if expected_runtime.is_some() && config["node_id"] != self.node_id {
             bail!("saved node identity changed; pairing was not applied")
         }
+        if config["coordinator_certificate"] != certificate {
+            // A takeover in the network this PC leaves says nothing about the next.
+            crate::coordinator_epoch::forget(&self.config_path)?;
+        }
         config["auth_mode"] = json!("node_credential");
         config["psk"] = json!(secret);
         config["coordinator_certificate"] = json!(certificate);

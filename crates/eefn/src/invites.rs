@@ -470,10 +470,6 @@ impl crate::NodeService {
             &invitation.coordinator_certificate,
             &crate::enrollment::connection_snapshot(&before),
         )?;
-        if before["coordinator_certificate"] != invitation.coordinator_certificate {
-            // A takeover in the network this PC left says nothing about here.
-            crate::coordinator_epoch::forget(&self.config_path)?;
-        }
         if let Err(error) = std::fs::remove_file(&path) {
             tracing::warn!(%error, "could not remove the finished join record");
         }

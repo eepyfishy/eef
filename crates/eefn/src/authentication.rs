@@ -251,6 +251,22 @@ mod tests {
         assert_eq!(service.read_config().unwrap(), saved);
         std::fs::write(&file, vec![b'x'; 128 * 1024 + 1]).unwrap();
         assert!(service.pair_with_credential_file(&file).is_err());
+
+        // Another coordinator is not held to the epochs of the last one; a new
+        // credential from the same one is.
+        crate::coordinator_epoch::start(&path).unwrap();
+        crate::coordinator_epoch::admit(&path, Some("old"), 7).unwrap();
+        let pair = |identity: &crate::tls::CoordinatorIdentity| {
+            service.save_credential_pair(
+                "10.0.0.5:51335",
+                &generate_credential(),
+                &identity.certificate,
+            )
+        };
+        pair(&identity).unwrap();
+        assert_eq!(crate::coordinator_epoch::load(&path).unwrap().epoch, 7);
+        pair(&crate::tls::CoordinatorIdentity::generate().unwrap()).unwrap();
+        assert_eq!(crate::coordinator_epoch::load(&path).unwrap().epoch, 0);
     }
     #[test]
     fn legacy_defaults_revocation_bounds_independence_and_redaction() {

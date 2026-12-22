@@ -129,6 +129,8 @@ pub fn remove(config: &Path, settings: &Value, fingerprint: &str) -> Result<()> 
     if backups.len() == before {
         bail!("this eef node has no backup coordinator with that fingerprint")
     }
+    // It may have taken over last. Without this the main would stay refused.
+    crate::coordinator_epoch::forget(config)?;
     save(config, main_of(settings).unwrap_or_default(), backups)
 }
 
@@ -181,11 +183,17 @@ mod tests {
         }
         let more = backup(&certificate(), "10.0.1.9:51335");
         assert!(add(&config, &settings(&main), more).is_err(), "bounded");
+        // However high the epoch a backup took, removing it frees the main.
+        let highest = crate::coordinator_epoch::MAX_EPOCH;
+        crate::coordinator_epoch::admit(&config, Some("spare"), highest).unwrap();
+        assert!(crate::coordinator_epoch::admit(&config, Some("main"), 0).is_err());
         for entry in list(&config, &settings(&main)).unwrap() {
             let fingerprint = entry["coordinator_fingerprint"].as_str().unwrap();
             remove(&config, &settings(&main), fingerprint).unwrap();
         }
         assert!(!path_for(&config).exists());
+        crate::coordinator_epoch::start(&config).unwrap();
+        crate::coordinator_epoch::admit(&config, Some("main"), 0).unwrap();
         assert!(remove(&config, &settings(&main), "x").is_err());
     }
 }

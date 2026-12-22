@@ -5445,6 +5445,9 @@ async fn run_node(
         (Some(client), Some(runtime)) => Some(client.with_peer_runtime(runtime)?),
         (client, _) => client,
     };
+    if let Err(error) = eefn::coordinator_epoch::start(&args.config) {
+        warn!(%error, "no coordinator can be used until this is repaired");
+    }
     // A bad list must not keep this eef node from its main coordinator.
     let backups = eefn::backup::load_saved(&args.config).unwrap_or_else(|error| {
         warn!(%error, "backup coordinators are not used");

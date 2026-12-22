@@ -245,12 +245,15 @@ try {
   assert.equal((await main.takeOver()).epoch, 4);
   await allOn(main, 'both on the main at the end');
 
-  step('without the backup in its list, an eef node waits for the main');
+  step('a removed backup that took over last does not keep the main away');
+  await kill(main.process);
+  await until(async () => (await backup.epoch()).epoch === 5, 'the last automatic takeover', 60000);
+  await until(() => isOn(a, backup), 'on the backup');
+  await main.start();
   const [{coordinator_fingerprint: fingerprint}] = (await cli('eefn', a.config, ['connection', 'show'])).backup_coordinators;
   const removed = await cli('eefn', a.config, ['connection', 'remove-backup', '--fingerprint', fingerprint]);
   assert.deepEqual(removed.backup_coordinators, []);
-  await until(async () => !(await isOn(a, main).catch(() => false)), 'eef node restarts', 10000).catch(() => {});
-  await until(() => isOn(a, main), 'on the main without a backup');
+  await until(() => isOn(a, main), 'on the main, which is at a lower epoch');
   passed = true;
   console.log('Failover passed: ' + JSON.stringify(observed));
 } catch (error) {

@@ -26,6 +26,14 @@ pub struct Fence {
     pub coordinator_id: Option<String>,
     #[serde(default)]
     pub accepted_at_ms: u64,
+    /// Nothing is recorded until the next start (`forget`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    forgotten: bool,
+}
+
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
 pub fn path_for(config: &Path) -> PathBuf {
@@ -51,12 +59,27 @@ pub fn load(config: &Path) -> Result<Fence> {
     }
 }
 
-/// Drop the fence when this eef node moves to another network.
+/// Drop the fence, because this eef node leaves the network or removes a
+/// backup. The coordinator it leaves may still be connected until the restart
+/// that follows, so until then it cannot put its epoch back.
 pub(crate) fn forget(config: &Path) -> Result<()> {
-    match std::fs::remove_file(path_for(config)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
+    let _guard = lock();
+    let fence = Fence {
+        schema_version: 1,
+        forgotten: true,
+        ..Fence::default()
+    };
+    crate::atomic_file::write(&path_for(config), &serde_json::to_vec_pretty(&fence)?)?;
+    Ok(())
+}
+
+/// A new start, with no session yet: epochs are recorded again.
+pub fn start(config: &Path) -> Result<()> {
+    let _guard = lock();
+    if load(config)?.forgotten {
+        std::fs::remove_file(path_for(config))?;
     }
+    Ok(())
 }
 
 /// Whether a session from `coordinator_id` at `epoch` may start, given the
@@ -101,9 +124,11 @@ pub fn decide(fence: &Fence, coordinator_id: Option<&str>, epoch: u64) -> Result
 /// Check a coordinator's session offer and record a higher epoch before
 /// the session is used. Errors refuse the session.
 pub fn admit(config: &Path, coordinator_id: Option<&str>, epoch: u64) -> Result<Fence> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _guard = lock();
     let fence = load(config)?;
+    if fence.forgotten {
+        return Ok(fence);
+    }
     if !decide(&fence, coordinator_id, epoch)? {
         return Ok(fence);
     }
@@ -115,6 +140,7 @@ pub fn admit(config: &Path, coordinator_id: Option<&str>, epoch: u64) -> Result<
         epoch,
         coordinator_id: coordinator_id.map(str::to_owned),
         accepted_at_ms: crate::protocol::now_ms(),
+        forgotten: false,
     };
     crate::atomic_file::write(&path_for(config), &serde_json::to_vec_pretty(&fence)?)?;
     Ok(fence)
@@ -151,5 +177,14 @@ mod tests {
         assert!(admit(&config, Some("ideapad"), 1).is_err());
         assert!(admit(&config, None, 3).is_err(), "unnamed above 0");
         assert!(admit(&config, Some("x"), MAX_EPOCH + 1).is_err());
+        // Leaving that coordinator, which is connected until the restart.
+        admit(&config, Some("ideapad"), MAX_EPOCH).unwrap();
+        forget(&config).unwrap();
+        admit(&config, Some("ideapad"), MAX_EPOCH).unwrap();
+        start(&config).unwrap();
+        admit(&config, Some("gigabyte"), 0).unwrap();
+        admit(&config, Some("gigabyte"), 1).unwrap();
+        start(&config).unwrap();
+        assert_eq!(load(&config).unwrap().epoch, 1, "kept by a normal start");
     }
 }

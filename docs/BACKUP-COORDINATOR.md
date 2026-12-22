@@ -36,7 +36,12 @@ one. If the list is `null`, its file cannot be read: delete it and add the
 backups again. An eef node has at most three, tried in the order they were added. Their
 credentials are in `backup-coordinators.json` beside the eef node's config,
 never in the config or in a report. They belong to the main they were added
-for: after pairing with another main they are not used.
+for: after pairing with another main they are not used. Removing a backup also
+makes the eef node forget the epoch it took, so the main is accepted again.
+
+**Removing a PC from the network has to be done on both coordinators.** A PC
+that only the main has removed is refused there, moves to the backup and stays
+signed in with it.
 
 Credentials are never copied between coordinators. With the network-wide key
 of 0.4 it is enough to list both addresses as endpoints, the main with the
@@ -129,8 +134,9 @@ coordinator:
 The witnesses are eef nodes the owner names, each paired with the main and
 with this backup. A witness uses the backup only while it cannot use the main.
 It counts once that has lasted for the delay. After a handback the witnesses
-refuse the backup, but go on trying it while the main is away, and that counts
-the same. When a strict majority of the witnesses agrees, the backup takes
+refuse the backup, but go on trying it while the main is away, and for the
+owner's own PCs that counts the same. A borrowed witness counts only while it is
+connected to the backup. When a strict majority of the witnesses agrees, the backup takes
 over as above, once per outage. A main that is back within the delay is not
 taken over.
 
