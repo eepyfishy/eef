@@ -544,7 +544,7 @@ function chatList(chat) {
   const named = c => c.kind === 'everyone' ? 'Everyone' : (chat?.people ?? []).find(p => c.id === `pc:${p.node_id}`)?.name ?? c.name ?? c.id;
   return list.map(c => ({...c, name: named(c)})).sort((a, b) => order[a.kind] - order[b.kind] || late(b) - late(a) || a.name.localeCompare(b.name));
 }
-const CHAT_WORDS = {off: 'chat is off there', needs_update: 'needs an update to chat', pair_again: 'pair it again to chat', key_changed: 'has a new key'};
+const CHAT_WORDS = {off: 'chat is off there or needs an update', needs_update: 'needs an update to chat', pair_again: 'pair it again to chat', key_changed: 'has a new key'};
 // What became of a message this PC sent.
 function deliveryText(m, name) {
   if (m.state === 'failed') return 'Not delivered';
@@ -1950,7 +1950,7 @@ function chatSettings() {
   return h('div', {class: 'form'}, h('label', {class: 'field'}, h('span', null, 'Show new messages on this screen'), h('select', {name: 'notices', 'data-on': 'chat-set'},
       options([['all', 'all of them'], ['direct', 'direct messages and rooms'], ['asked', 'only those sent to my screen'], ['none', 'none']], s.notices))),
     tick('show_text', 'Show the text', 'Off shows only who wrote.'), tick('seen', 'Say when I have read a message', 'In direct messages and rooms. Off also hides it from you.'),
-    h('label', {class: 'field'}, h('span', null, 'Keep messages for this many days'), h('input', {type: 'number', name: 'keep_days', min: 1, max: 3650, value: s.keep_days ?? '', placeholder: 'the newest 5,000', 'data-on': 'chat-set'})),
+    h('label', {class: 'field'}, h('span', null, 'Keep messages for this many days'), h('input', {type: 'number', name: 'keep_days', min: 1, max: 3650, value: s.keep_days || '', placeholder: 'the newest 5,000', 'data-on': 'chat-set'})),
     h('p', {class: 'dim small'}, 'These are for this PC only. History is kept encrypted on this PC.'));
 }
 ACT['chat-set'] = el => chatAct('settings', {changes: {[el.name]: el.type === 'checkbox' ? el.checked : el.type === 'number' ? (el.value === '' ? null : Number(el.value)) : el.value}}, 'Saved.');
