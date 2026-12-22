@@ -365,3 +365,19 @@ async fn a_pc_can_take_a_new_invite_while_its_old_place_exists() {
     }
     assert_eq!(answer, b"hello");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_moves_on_from_a_port_another_program_has() {
+    let (_network, lookup) = network();
+    let store = memory();
+    let taken = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    store
+        .change(|state| {
+            state.port = port;
+            Ok(())
+        })
+        .unwrap();
+    let (_engine, _events) = start(&store, None, &lookup).await;
+    assert_ne!(store.load().unwrap().port, port);
+}

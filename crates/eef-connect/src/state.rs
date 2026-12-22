@@ -63,6 +63,11 @@ impl Peer {
     }
 }
 
+/// Below the ports Windows hands out to programs that ask for any.
+pub fn new_port() -> u16 {
+    rand::random_range(20_000..49_000)
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
@@ -84,7 +89,7 @@ impl State {
         Self {
             version: 1,
             key: SecretKey::generate().to_bytes(),
-            port: rand::random_range(20_000..60_000),
+            port: new_port(),
             relay: Relay::Off,
             target: None,
             peers: Vec::new(),

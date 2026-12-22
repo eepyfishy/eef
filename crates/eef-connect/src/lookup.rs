@@ -27,9 +27,9 @@ impl Lookup {
         if !self.bootstrap.is_empty() {
             builder.bootstrap(&self.bootstrap);
         }
-        if port != 0 {
-            builder.port(port);
-        }
+        // Always set: the library would try 6881 first, where a torrent program
+        // may already listen. Windows lets both open it, and answers get lost.
+        builder.port(port);
         let dht = builder
             .build()
             .context("could not open a UDP port for lookups")?
@@ -80,5 +80,21 @@ impl Client {
             .await
             .ok()??;
         record::open(secret, writer, item.value(), crate::now_ms()).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn lookups_leave_the_usual_torrent_port_alone() {
+        let network = mainline::Testnet::builder(3).build().unwrap();
+        let lookup = Lookup {
+            bootstrap: network.bootstrap.clone(),
+        };
+        let client = lookup.client(0).await.unwrap();
+        let port = client.0.info().await.local_addr().port();
+        assert!(port != 0 && port != 6881);
     }
 }

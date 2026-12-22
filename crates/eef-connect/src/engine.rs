@@ -8,7 +8,7 @@ use crate::{
     lookup::Lookup,
     now_ms,
     record::{MAX_ADDRESSES, Record, Role},
-    state::{Peer, Relay, State, Store},
+    state::{Peer, Relay, State, Store, new_port},
 };
 use anyhow::{Context, Result, bail};
 use iroh::{
@@ -140,14 +140,29 @@ impl Engine {
         {
             bail!("the helper only passes traffic to a port on this PC");
         }
-        let state = options.store.load()?;
-        // Asking from the port iroh is about to use shows the address other
-        // PCs must dial, even where the router picks a different port.
-        let mapped = match options.lookup.client(state.port).await {
-            Ok(client) => client.public_address().await,
-            Err(_) => None,
+        let mut state = options.store.load()?;
+        let mut tries = 0;
+        let (mapped, endpoint) = loop {
+            // Asking from the port iroh is about to use shows the address other
+            // PCs must dial, even where the router picks a different port.
+            let mapped = match options.lookup.client(state.port).await {
+                Ok(client) => client.public_address().await,
+                Err(_) => None,
+            };
+            match bind(&state).await {
+                Ok(endpoint) => break (mapped, endpoint),
+                Err(error) if tries == 3 => return Err(error),
+                // Another program has the port, or Windows set it aside.
+                Err(_) => {
+                    tries += 1;
+                    state.port = new_port();
+                    options.store.change(|saved| {
+                        saved.port = state.port;
+                        Ok(())
+                    })?;
+                }
+            }
         };
-        let endpoint = bind(&state).await?;
         if let Some(address) = mapped {
             endpoint.add_external_addr(address.into()).await;
         }
