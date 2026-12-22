@@ -446,6 +446,17 @@ mod tests {
     }
 
     #[test]
+    fn deleted_rows_are_overwritten_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let on: i64 = store
+            .db
+            .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(on, 1, "secure_delete must stay on in the SQLite eef builds");
+    }
+
+    #[test]
     fn nothing_readable_is_on_disk_and_a_reopen_reads_it_back() {
         let dir = tempfile::tempdir().unwrap();
         {
