@@ -309,8 +309,12 @@ impl PythonRuntime {
         let Some(sandbox) = &self.sandbox else {
             return Ok(self.command());
         };
-        let mut command =
-            crate::module_sandbox::command(&sandbox.module, &self.executable, &sandbox.folder)?;
+        let mut command = crate::module_sandbox::command(
+            &sandbox.module,
+            crate::module_sandbox::Start::Python,
+            &self.executable,
+            &sandbox.folder,
+        )?;
         command.args(INTERPRETER_ARGUMENTS);
         Ok(command)
     }
@@ -817,6 +821,9 @@ async fn read_pipe<R: AsyncRead + Unpin>(
     }
 }
 fn decode_reply(bytes: &[u8]) -> Result<Value> {
+    // The test program stands in for the sandbox's launcher and prints this.
+    #[cfg(all(test, windows))]
+    let bytes = bytes.strip_prefix(b"\nrunning 1 test\n").unwrap_or(bytes);
     let mut reply: Value = serde_json::from_slice(bytes).map_err(|_| BridgeFailure::Reply)?;
     if reply["ok"] != true {
         return Err(BridgeFailure::Reply.into());
