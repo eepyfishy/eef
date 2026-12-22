@@ -48,36 +48,17 @@ const linkText = link => {
 // The coordinator this page talks to: which PC, its state, whether this page
 // still reaches it, and any eef node that advertises itself as a standby.
 // `link` is {last_ok_ms, failures, since_ms} kept by the page.
-function coordinatorCard(status, link, now) {
-  const c = status?.coordinator ?? {};
-  const reachable = link.failures === 0 && Number.isFinite(link.last_ok_ms);
-  const badges = [];
-  badges.push(reachable ? ['answering', 'ok'] : ['not answering', 'off']);
-  if (c.state === 'active') badges.push(['active', 'ok']);
-  else if (c.state === 'waiting_for_node') badges.push(['waiting for an eef node', 'warn']);
-  else if (c.state) badges.push([String(c.state).replaceAll('_', ' '), 'warn']);
-  // Backup coordinator: an eef node holds a higher epoch, so another
-  // coordinator took over and eef nodes that know it refuse this one.
-  if (Number.isFinite(c.epoch) && c.epoch_seen > c.epoch) badges.push(['taken over by another coordinator', 'off']);
-  const standby = (status?.world?.devices ?? [])
-    .filter(d => d?.network?.coordinator?.state === 'standby')
-    .map(d => `${d.name || d.node_id} (${d.connected ? 'connected' : 'offline'})`);
-  const uptime = status?.world?.uptime;
-  const rows = [
-    ['PC', c.pc || 'not reported'],
-    ['Coordinator ID', c.id || 'not reported'],
-    ['Priority', Number.isFinite(c.priority) ? String(c.priority) : 'not reported'],
-    ['nodes connected', String(c.connected_nodes ?? 0)],
-    ['Version', status?.version ?? 'not reported'],
-    ['Running for', Number.isFinite(uptime) ? ago(now - uptime * 1000, now)?.replace(' ago', '') ?? 'not reported' : 'not reported'],
-    ['Last answer', ago(link.last_ok_ms, now) ?? 'none yet'],
-    ['Standby coordinator', standby.length ? standby.join(', ') : 'none'],
-    ['Epoch', Number.isFinite(c.epoch) ? `${c.epoch}${c.epoch_seen > c.epoch ? ` (eef nodes hold ${c.epoch_seen})` : ''}` : 'not reported'],
-  ];
-  if (!reachable && link.failures > 0) {
-    rows.splice(6, 0, ['Unreachable', `${link.failures} tr${link.failures === 1 ? 'y' : 'ies'} since ${ago(link.since_ms, now) ?? 'just now'}`]);
-  }
-  return {id: c.id || 'coordinator', name: c.pc || status?.name || 'Coordinator', badges, rows: rows.map(([k, v]) => [k, v, null])};
+function coordinatorRows(status, link, now) {
+  const c = status?.coordinator ?? {}, uptime = status?.world?.uptime, unknown = 'not reported';
+  const standby = (status?.world?.devices ?? []).filter(d => d?.network?.coordinator?.state === 'standby').map(d => `${d.name || d.node_id} (${d.connected ? 'connected' : 'offline'})`);
+  return [['PC', c.pc || unknown], ['id', c.id || unknown], ['state', c.state === 'waiting_for_node' ? 'waiting for an eef node' : c.state ? String(c.state).replaceAll('_', ' ') : unknown],
+    // An eef node holds a higher epoch, so another coordinator took over and
+    // eef nodes that know it refuse this one.
+    c.epoch_seen > c.epoch ? ['warning', 'taken over by another coordinator'] : null,
+    ['priority', c.priority ?? unknown], ['nodes connected', c.connected_nodes ?? 0], ['version', status?.version ?? unknown],
+    ['running for', Number.isFinite(uptime) ? ago(now - uptime * 1000, now)?.replace(' ago', '') ?? unknown : unknown],
+    link.failures > 0 ? ['unreachable', `${link.failures} tr${link.failures === 1 ? 'y' : 'ies'} since ${ago(link.since_ms, now) ?? 'just now'}`] : null,
+    ['last answer', ago(link.last_ok_ms, now) ?? 'none yet'], ['standby coordinator', standby.join(', ') || 'none']].filter(Boolean).map(([k, v]) => [k, String(v)]);
 }
 
 // Recent samples kept by the page: {node_id: {cpu: [[ms, 0..100]], ram: [...]}}.
@@ -141,19 +122,6 @@ function mergeSeries(server, local, step = 5000) {
   const near = ms => kept.some(([at]) => Math.abs(at - ms) < step);
   const merged = kept.concat((local ?? []).filter(([ms]) => !near(ms)));
   return merged.sort((a, b) => a[0] - b[0]);
-}
-
-// Notices sent from this coordinator are one-part graphs named notice-*.
-function noticeLog(graphs, names) {
-  return (graphs ?? [])
-    .filter(g => g.graph_id?.startsWith('notice-'))
-    .map(g => {
-      const part = (g.parts ?? [])[0] ?? {};
-      const params = part.params ?? {};
-      return {id: g.graph_id, node: names[part.node_id] || part.node_id || '?',
-        title: params.title ?? 'Notice', status: g.status, ms: g.created_ms};
-    })
-    .sort((a, b) => (b.ms ?? 0) - (a.ms ?? 0));
 }
 
 // Positions for the network map: the coordinator's PC in the middle, the
@@ -2051,7 +2019,7 @@ function noticesPage() {
   const online = devicesNow().filter(d => d.connected && (d.capabilities ?? []).includes('notify.show'));
   const sent = state.graphs.filter(isNotice).sort((a, b) => b.created_ms - a.created_ms).slice(0, 40);
   return h('div', {class: 'page two'}, h('section', null, h('h2', null, 'Sent'), tableOf(['When', 'To', 'Notice', 'State'], sent.map(g => h('tr', {'data-key': g.graph_id}, h('td', null, new Date(g.created_ms).toLocaleString([], {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false})),
-      h('td', null, listed((g.parts ?? []).map(p => names()[p.node_id] ?? 'a PC'))), h('td', {class: 'wrap'}, noticeLog([g], names())[0]?.title ?? 'Notice'), h('td', {class: 'dim'}, g.status === 'succeeded' ? 'shown' : words(g.status)))), 'Nothing sent yet.')),
+      h('td', null, listed((g.parts ?? []).map(p => names()[p.node_id] ?? 'a PC'))), h('td', {class: 'wrap'}, g.parts?.[0]?.params?.title ?? 'Notice'), h('td', {class: 'dim'}, g.status === 'succeeded' ? 'shown' : words(g.status)))), 'Nothing sent yet.')),
     h('section', null, h('h2', null, 'Send one'), h('p', {class: 'dim'}, 'It appears on screen over whatever they are doing, and never takes the keyboard or mouse.'),
       h('form', {class: 'form notice-form'}, h('select', {name: 'to', 'aria-label': 'Send to'}, options([['', 'Everyone'], ...groupList().map(g => [`group:${g.id}`, g.name]), ...online.map(d => [d.node_id, d.name || d.node_id])], '')),
         h('input', {name: 'title', maxlength: 120, placeholder: 'What should it say?', 'aria-label': 'Notice'}), h('textarea', {name: 'body', rows: 3, placeholder: 'More text, if you like', 'aria-label': 'More text'}),
@@ -2137,7 +2105,7 @@ function settingsPage() {
         line('feed', u.feed_paused ? 'paused' : 'active'), line('last checked', ago(u.last_checked_ms, Date.now()) ?? '–')])]),
       box('automatic permissions', 'Each PC checks every permission again by itself.', [lazy('/api/commands/standing-grants', g => [line('automatic', g.auto_grant?.enabled ? 'on' : 'off, the default'),
         line('safe kinds', words((g.auto_grant?.safe ?? []).join(', ')) || '–'), line('never automatic', (g.never_automatic ?? []).join('; ') || '–')])]),
-      box('this coordinator', 'The part of eef that hands out work.', coordinatorCard(state.status ?? {}, state.link, Date.now()).rows.map(([k, v]) => line(k.toLowerCase(), v)))),
+      box('this coordinator', 'The part of eef that hands out work.', coordinatorRows(state.status, state.link, Date.now()).map(([k, v]) => line(k, v)))),
     h('p', {class: 'dim small'}, 'If this page ever breaks, the ', h('a', {class: 'jump', href: '/app/recovery'}, 'built-in page'), ' always works.'));
 }
 
@@ -2299,7 +2267,9 @@ function morph(from, to) {
   if (from.nodeType !== 1) { if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue; return from; }
   // A field in use keeps its text, but one that may no longer be used is shut.
   if (inUse(from)) { if (to.disabled && !from.disabled) from.disabled = true; twins.set(to, from); return from; }
-  if (to.hasAttribute('data-replace') || to.classList.contains('ichart')) { from.replaceWith(to); return to; }
+  // A plain button with another label does something else, so its action goes too.
+  const relabelled = to.nodeName === 'BUTTON' && !to.children.length && from.textContent !== to.textContent;
+  if (relabelled || to.hasAttribute('data-replace') || to.classList.contains('ichart')) { from.replaceWith(to); return to; }
   twins.set(to, from);
   syncAttributes(from, to);
   if (!to.hasAttribute('data-async') || !from.hasChildNodes()) morphChildren(from, to);
@@ -2746,16 +2716,14 @@ function nodeModelsPage() {
   page.append(box('get a model', 'Downloads start only when you choose Install.', [search, catalogue]));
   // Your own models.
   const own = element('div', 'form');
-  const inputs = {};
-  for (const [key, label, placeholder] of [['ggufId', 'name', 'my-model'], ['ggufUrl', 'https address of the .gguf', 'https:…/model.gguf'],
-    ['ggufSha', 'SHA-256', '64 hex characters'], ['ggufBytes', 'size in bytes', '']]) {
-    inputs[key] = element('input');
-    inputs[key].placeholder = placeholder;
-    own.append(field(label, inputs[key]));
-  }
+  const inputs = [['name', 'my-model'], ['https address of the .gguf', 'https:…/model.gguf'], ['SHA-256', '64 hex characters'], ['size in bytes', '']].map(([label, placeholder]) => {
+    const input = entry({placeholder});
+    own.append(field(label, input));
+    return input;
+  });
   own.append(button('add to the list', async () => {
-    await local('/api/models/custom', 'POST', {id: inputs.ggufId.value.trim(), name: inputs.ggufId.value.trim(), url: inputs.ggufUrl.value.trim(),
-      sha256: inputs.ggufSha.value.trim().toLowerCase(), bytes: Number(inputs.ggufBytes.value)});
+    const [id, url, sha256, bytes] = inputs.map(i => i.value.trim());
+    await local('/api/models/custom', 'POST', {id, name: id, url, sha256: sha256.toLowerCase(), bytes: Number(bytes)});
     toast('Added. Install it from the list when you want it.');
     await nodeLoadModels();
   }));
@@ -2769,34 +2737,73 @@ function nodeModelsPage() {
   page.append(box('your own models', 'eef checks the size and SHA-256 you give before using a download.', [
     cfgSelect('model runtime', 'models.provider', [['auto', 'automatic: llama.cpp, or Ollama when it is running'], ['llamacpp', 'llama.cpp (GGUF files)'], ['ollama', 'Ollama on this PC']]),
     own]));
-  // Runtime builds and modules.
-  const mods = element('div', 'table');
-  const offered = new Map((NODE.offers ?? []).filter(o => o.get).map(o => [o.entry.id, o.entry]));
-  for (const mod of NODE.modules ?? []) {
-    const row = keyRow(mod.id);
-    const tick = entry({type: 'checkbox', checked: mod.enabled});
-    tick.addEventListener('change', attempt(async () => {
-      await local('/api/commands/modules', 'POST', tick.checked ? {enable: {id: mod.id}} : {disable: {id: mod.id}});
-      toast('Saved. Modules change from the next restart.');
-      await nodeLoadModules();
-    }));
-    row.append(tick, element('span', 'title', mod.id), element('span', 'dim', `${mod.description ?? ''}${mod.installed ? '' : ' · not installed'}`),
-      !mod.installed && offered.has(mod.id) ? button(`get (${gb(offered.get(mod.id).size_bytes)})`, () => getModule(mod.id)) : element('span'));
-    mods.append(row);
-  }
+  // Runtime builds.
   const l = NODE.llama;
   const suggestion = l ? `In use: ${l.in_use || 'the bundled CPU build'}. Suggested here: ${l.suggested?.length ? l.suggested.join(' + ') : 'the bundled CPU build'}${l.why ? ` (${l.why})` : ''}.` : 'checking this PC’s graphics card…';
-  const gets = (l?.suggested ?? []).filter(id => !(NODE.modules ?? []).some(x => x.id === id && x.installed))
+  const offered = moduleOffers(), gets = (l?.suggested ?? []).filter(id => !(NODE.modules ?? []).some(x => x.id === id && x.installed))
     .map(id => offered.has(id) ? button(`get ${id} (${gb(offered.get(id).size_bytes)})`, () => getModule(id), 'chip on') : element('span', 'dim', `${id} is not in your module indexes`));
   page.append(box('model runtime on this PC', 'Graphics-card builds are optional modules; nothing downloads until you choose Get. Used from the next restart.',
-    [element('p', '', suggestion), ...gets, element('h3', '', 'modules'), mods]));
+    [element('p', '', suggestion), ...gets]));
   return page;
 }
-async function getModule(id) {
-  toast(`Downloading ${id}…`);
-  await local('/api/commands/modules', 'POST', {get: {id}});
-  toast('Installed. It is used from the next restart.');
+const moduleOffers = () => new Map((NODE.offers ?? []).filter(o => o.get).map(o => [o.entry.id, o.entry]));
+// Full access is given here only, by the person at this PC, who reads the
+// warning and types the module's name (docs/MODULE-SANDBOX.md).
+function askAccess({name, version, description, warning, type_to_continue}, wrong) {
+  return new Promise(done => {
+    const typed = h('input', {autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Name of the module'}), yes = h('button', {class: 'btn main', disabled: true}, 'Give it full access');
+    typed.addEventListener('input', () => { yes.disabled = typed.value.trim() !== type_to_continue; });
+    const form = h('form', {method: 'dialog'}, h('h2', null, `${name}${version ? ` ${version}` : ''}`), description ? h('p', null, description) : null, h('p', {class: 'danger'}, warning), wrong ? h('p', {class: 'warn'}, wrong) : null,
+      h('label', {class: 'field'}, h('span', null, `Type ${type_to_continue} to go on`), typed), h('div', {class: 'acts'}, yes, button('Cancel', () => dialog.close(), 'btn')));
+    const dialog = h('dialog', {class: 'access'}, form);
+    form.addEventListener('submit', () => { dialog.returnValue = typed.value; });
+    dialog.addEventListener('close', () => { dialog.remove(); done(dialog.returnValue || null); });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+// Whether the change was made; not when the person chose to leave it.
+async function moduleDo(action, fields, done) {
+  const ask = more => local('/api/commands/modules', 'POST', {[action]: {...fields, ...more}});
+  let reply = await ask();
+  for (let wrong; reply.needs_full_access;) {
+    const full_access = await askAccess(reply.needs_full_access, wrong);
+    if (!full_access) return false;
+    try { reply = await ask({full_access}); } catch (error) { wrong = error.message; }
+  }
+  toast(done);
   await nodeLoadModules();
+  return true;
+}
+const getModule = id => { toast(`Downloading ${id}…`); return moduleDo('get', {id}, 'Installed. It is used from the next restart.'); };
+function nodeModulesPage() {
+  const page = element('div', 'page cols');
+  page.append(...banners());
+  if (!NODE.modules) { page.append(box('modules', 'reading…')); return page; }
+  const offered = moduleOffers(), known = new Set(NODE.modules.map(m => m.id));
+  const level = m => m.level === 'full_access' ? h('span', {class: 'danger'}, 'full access') : m.level ? h('span', {class: 'dim'}, 'sandboxed') : null;
+  const get = id => button(`get (${sizeText(offered.get(id).size_bytes)})`, () => getModule(id));
+  const installed = NODE.modules.map(m => {
+    const tick = entry({type: 'checkbox', checked: m.enabled, disabled: m.needs_full_access || !m.installed, ariaLabel: `use ${m.id}`});
+    tick.addEventListener('change', attempt(async () => {
+      try { await moduleDo(tick.checked ? 'enable' : 'disable', {id: m.id}, 'Saved. Modules change from the next restart.'); } catch (error) { tick.checked = !tick.checked; throw error; }
+    }));
+    return h('div', {class: 'trow', 'data-key': m.id}, tick, h('span', {class: 'title'}, m.id), h('span', {class: 'dim'}, m.description, m.installed ? '' : ' · not installed'), level(m),
+      m.needs_full_access ? [h('span', {class: 'danger'}, 'waits for your answer'), button('answer', () => moduleDo('allow', {module: m.id}, 'It has full access now.'), 'chip on')]
+        : m.installed && m.level === 'full_access' ? button('take it away', () => moduleDo('disallow', {module: m.id}, 'It no longer has full access.')) : null,
+      !m.installed && offered.has(m.id) ? get(m.id) : null);
+  });
+  page.append(box('modules on this PC', 'A sandboxed module sees only its own folder and what eef hands it. One with full access can do anything you can.', [h('div', {class: 'table'}, installed)], {className: 'wide', actions: [button('check again', nodeLoadModules)]}));
+  const more = [...offered.values()].filter(e => !known.has(e.id));
+  page.append(box('get a module', 'From the module indexes you added. Nothing downloads until you choose Get.', [more.length ? h('div', {class: 'table'}, more.map(e => h('div', {class: 'trow', 'data-key': e.id}, h('span', {class: 'title'}, e.id), h('span', {class: 'dim'}, e.description ?? ''), get(e.id))))
+    : empty('Nothing more is offered. Add an index with: eefn modules add-index <file>')]));
+  const archive = entry({placeholder: 'full path of the .zip'}), sha256 = entry({placeholder: '64 hex characters'});
+  page.append(box('install from a file', 'The SHA-256 comes from whoever made the module. eef checks the file against it.', [field('file', archive), field('SHA-256', sha256),
+    button('install', async () => {
+      if (!archive.value.trim()) throw new Error('Give the path of the module’s .zip file.');
+      if (await moduleDo('install', {archive: archive.value.trim(), ...(sha256.value.trim() ? {sha256: sha256.value.trim().toLowerCase()} : {})}, 'Installed. It is used from the next restart.')) archive.value = sha256.value = '';
+    })]));
+  return page;
 }
 function selectFile(name, file) {
   if (!String(name ?? '').trim() || !String(file ?? '').trim()) throw new Error('Choose a model file and give it a name.');
@@ -3115,11 +3122,11 @@ function advancedPage() {
 }
 
 const NODE_PAGES = {
-  pc: ['This PC', pcPage, 'var(--p0)'], chat: ['Chat', chatPage, 'var(--p1)'], models: ['Models', nodeModelsPage, 'var(--p4)'], jobs: ['Jobs', nodeJobsPage, 'var(--p0)'],
+  pc: ['This PC', pcPage, 'var(--p0)'], chat: ['Chat', chatPage, 'var(--p1)'], models: ['Models', nodeModelsPage, 'var(--p4)'], modules: ['Modules', nodeModulesPage, 'var(--p2)'], jobs: ['Jobs', nodeJobsPage, 'var(--p0)'],
   permissions: ['Permissions', permissionsPage, 'var(--p2)'], requests: ['Requests', requestsPage, 'var(--p5)'], network: ['Network', nodeNetworkPage, 'var(--p3)'],
   settings: ['Settings', nodeSettingsPage, 'var(--p3)'], advanced: ['Advanced', advancedPage, 'var(--p4)'],
 };
-const NODE_LIVE = ['pc', 'chat', 'models', 'jobs', 'requests', 'network', 'permissions', 'settings'];
+const NODE_LIVE = ['pc', 'chat', 'models', 'modules', 'jobs', 'requests', 'network', 'permissions', 'settings'];
 let nodeTick = 0;
 async function nodeRefresh() {
   try {
@@ -3139,7 +3146,7 @@ async function nodeRefresh() {
     }));
     if (page === 'jobs' && slow) loads.push(nodeLoadJobs());
     if (page === 'models' && (slow || !NODE.models)) loads.push(local('/api/models').then(m => { NODE.models = m; }));
-    if (page === 'models' && !NODE.modules) loads.push(nodeLoadModules());
+    if (['models', 'modules'].includes(page) && !NODE.modules) loads.push(nodeLoadModules());
     await Promise.allSettled(loads);
     answering('');
   } catch {

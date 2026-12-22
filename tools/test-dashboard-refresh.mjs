@@ -106,6 +106,7 @@ const replies = {
   },
   '/api/commands/ui/module-token': () => ({token: 'page-token', expires_ms: Date.now() + 600e3, principal_id: 'p', header: 'x-eef-module-token'}),
   '/api/commands/chat': chatReply,
+  '/api/commands/modules': moduleReply,
   '/api/v1/settings/bypass': ({enabled}) => bypass = {...bypass, enabled, restart_needed: enabled},
   '/api/commands/chat/file': text => ({file: `upload-${text}`}),
   '/api/commands/invites': inviteReply,
@@ -117,6 +118,19 @@ let nodeCalls = 0;
 const nodeConfig = {node_id: 'n1', name: 'Laptop', psk: 'x'.repeat(16), endpoints: [{address: '10.0.0.2:51335', priority: 100}],
   metadata: {area: ['Home'], resources: []}, permissions: {filesystem: {read: true}, full_access: []}, models: {provider: 'auto'}, update: {policy: 'prompt'}};
 let bypass = {enabled: false, since_ms: null, skips: ['Asking before a module uses this PC'], keeps: ['Stop']};
+// Modules of this PC; one asks for full access (docs/MODULE-SANDBOX.md).
+const warning = 'This module can do anything you can do on this PC.';
+const nodeModules = [{id: 'eef.python', description: 'Python runtime', installed: true, enabled: true, level: null, needs_full_access: false},
+  {id: 'someone.lights', description: 'Lights on a timer', installed: true, enabled: true, level: 'sandboxed', needs_full_access: false},
+  {id: 'someone.backup', description: 'Copies files at night', installed: true, enabled: false, level: 'full_access', needs_full_access: true}];
+function moduleReply(body) {
+  if (body.available) return {modules: [{entry: {id: 'someone.weather', version: '1.0.0', description: 'Weather for your area', size_bytes: 3e6}, get: 'eefn modules get someone.weather'}]};
+  const [action, fields] = Object.entries(body)[0], id = fields.module ?? fields.id ?? 'someone.file';
+  if (['get', 'allow', 'install'].includes(action) && fields.full_access !== id) return {success: false, applied: false, needs_full_access: {name: id, version: '1.0.0', description: 'What it says about itself', warning, type_to_continue: id}};
+  if (action === 'get') nodeModules.push({id, description: 'Weather', installed: true, enabled: false, level: 'full_access', needs_full_access: false});
+  if (action === 'allow' || action === 'disallow') nodeModules.find(m => m.id === id).needs_full_access = action === 'disallow';
+  return {success: true, modules: nodeModules};
+}
 const nodeApi = {
   '/api/v1/settings/bypass': () => bypass,
   '/api/ui': () => ({role: 'device'}),
@@ -127,7 +141,6 @@ const nodeApi = {
   '/api/v1/settings/remote': () => ({mode: 'prompt', disruptive_mode: 'prompt', waiting: [], recent_changes: []}),
   '/api/jobs': () => ({jobs: [], storage: {count: 0, max_count: 100}}),
   '/api/models': () => ({backend: 'llamacpp', installed: [], catalog: [{id: 'm', name: 'Small', description: 'test', bytes: 1e9, recommended_ram_gb: 4}]}),
-  '/api/commands/modules': () => ({modules: []}),
 };
 function serve(prefix, routes) {
   const server = createServer((request, response) => {
@@ -410,7 +423,7 @@ try {
   assert(await iconLoads(), 'the eef node page icon loads');
   assert.equal(await run('location.pathname + location.hash'), '/#chat', '/chat opens the chat page');
   const pages = await run(`[...document.querySelectorAll('#nav a')].map(a => a.dataset.page)`);
-  assert.deepEqual(pages, ['pc', 'chat', 'models', 'jobs', 'permissions', 'requests', 'network', 'settings', 'advanced']);
+  assert.deepEqual(pages, ['pc', 'chat', 'models', 'modules', 'jobs', 'permissions', 'requests', 'network', 'settings', 'advanced']);
   for (const page of pages) {
     await run(`location.hash = '#${page}'`);
     await until(() => run(`document.querySelector('#view .page') !== null && !document.querySelector('#view').textContent.includes('reading…')`), `the ${page} page`);
@@ -454,6 +467,39 @@ try {
   await run(`[...document.querySelectorAll('#view button')].find(b => b.textContent === 'turn it off').click()`);
   await until(() => !bypass.enabled, 'bypass to be off');
   await until(() => run(`!document.querySelector('#view').textContent.includes('bypass is on')`), 'the note to go');
+  // Full access: the warning as it is, and nothing until the name is typed.
+  await run(`location.hash = '#modules'`);
+  await until(() => run(`document.querySelectorAll('#view .trow').length === 4`), 'the modules of this PC');
+  const press = text => run(`[...document.querySelectorAll('dialog button, #view button')].find(b => b.textContent.toLowerCase().startsWith(${JSON.stringify(text)})).click()`);
+  const askedAccess = () => until(() => run(`document.querySelector('dialog.access')?.open === true`), 'the question');
+  const picture = async name => { if (process.env.EEF_TEST_SHOTS) writeFileSync(join(process.env.EEF_TEST_SHOTS, `${name}.png`), Buffer.from((await cdp('Page.captureScreenshot', {format: 'png'})).result.data, 'base64')); };
+  await picture('node-modules-levels');
+  const typeName = text => run(`(() => { const f = document.querySelector('dialog input'); f.value = ${JSON.stringify(text)}; f.dispatchEvent(new Event('input', {bubbles: true})); return document.querySelector('dialog .btn.main').disabled; })()`);
+  await press('get (');
+  await askedAccess();
+  assert.equal(await run(`document.querySelector('dialog .danger').textContent`), warning);
+  assert.notEqual(await run(`getComputedStyle(document.querySelector('dialog .danger')).color`), await run(`getComputedStyle(document.querySelector('dialog h2')).color`), 'the warning is red');
+  assert.equal(await typeName('someone'), true, 'a wrong name does not go on');
+  await picture('node-full-access');
+  await press('cancel');
+  await sleep(300);
+  assert(!nodeModules.some(m => m.id === 'someone.weather'), 'nothing is installed after Cancel');
+  await press('get (');
+  await askedAccess();
+  assert.equal(await typeName('someone.weather'), false);
+  await press('give it full access');
+  await until(() => nodeModules.some(m => m.id === 'someone.weather'), 'the module to be installed');
+  await press('answer');
+  await askedAccess();
+  await typeName('someone.backup');
+  await press('give it full access');
+  await until(() => run(`!document.querySelector('#view').textContent.includes('waits for your answer')`), 'the answer to count');
+  // The button that takes its place must ask, not run the old button's action.
+  await press('take it away');
+  await until(() => run(`document.querySelector('#view').textContent.includes('waits for your answer')`), 'full access to be taken away');
+  await press('answer');
+  await askedAccess();
+  await press('cancel');
   // Joining a network with an invite.
   await run(`location.hash = '#network'`);
   await until(() => run(`Boolean(document.querySelector('#view textarea[placeholder="invite"]'))`), 'the invite box');

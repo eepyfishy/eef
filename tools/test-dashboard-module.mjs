@@ -37,8 +37,8 @@ for (const [, path] of js.matchAll(/get\('([^']+)'\)/g)) {
 // View functions.
 const block = js.slice(js.indexOf('// view:begin'), js.indexOf('// view:end'));
 assert(block.length > 200, 'view markers are missing');
-const {coordinatorCard, remember, linePath, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems} = new Function(
-  `${block};return {coordinatorCard, remember, linePath, noticeLog, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems};`)();
+const {coordinatorRows, remember, linePath, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems} = new Function(
+  `${block};return {coordinatorRows, remember, linePath, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, CATALOGUE, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems};`)();
 // Files, invites and the codes a PC can join with.
 assert.deepEqual(fileText({bytes: 5e6, state: 'offered'}, 'Desk'), ['5.0 MB', 'Save']);
 assert.deepEqual(fileText({bytes: 5e6, state: 'saving', received: 1e6}, 'Desk'), ['1.0 MB of 5.0 MB', 'Cancel']);
@@ -67,23 +67,19 @@ const trust = {nodes: [{node_id: 'b', trust: 'owner_controlled', busy: true, bus
 // The coordinator card: which PC, state, reachability and any standby.
 const coordStatus = {name: 'eef', version: '0.5.0', coordinator: {id: 'eef-pc', priority: 100, state: 'active', connected_nodes: 2, pc: 'Gigabyte'},
   world: {uptime: 7200, devices: [{node_id: 'c', name: 'IdeaPad', connected: true, network: {coordinator: {coordinator_id: 'eef-b', state: 'standby'}}}]}};
-const up = coordinatorCard(coordStatus, {last_ok_ms: now - 3000, failures: 0, since_ms: null}, now);
-const upRows = Object.fromEntries(up.rows.map(([k, v]) => [k, v]));
-assert.deepEqual(up.badges.map(b => b[0]), ['answering', 'active']);
+const upRows = Object.fromEntries(coordinatorRows(coordStatus, {last_ok_ms: now - 3000, failures: 0, since_ms: null}, now));
 assert.equal(upRows.PC, 'Gigabyte');
-assert.equal(upRows['Last answer'], '3s ago');
-assert.equal(upRows['Running for'], '2h');
-assert.equal(upRows['Standby coordinator'], 'IdeaPad (connected)');
-const down = coordinatorCard(coordStatus, {last_ok_ms: now - 30000, failures: 3, since_ms: now - 15000}, now);
-const downRows = Object.fromEntries(down.rows.map(([k, v]) => [k, v]));
-assert.equal(down.badges[0][0], 'not answering');
-assert.equal(downRows.Unreachable, '3 tries since 15s ago');
-assert.equal(downRows['Last answer'], '30s ago');
-const none = coordinatorCard({}, {last_ok_ms: null, failures: 1, since_ms: now}, now);
-const fenced = coordinatorCard({coordinator: {id: 'eef-gigabyte', state: 'active', epoch: 0, epoch_seen: 1}}, {last_ok_ms: now - 1000, failures: 0, since_ms: null}, now);
-assert.ok(fenced.badges.some(([text]) => text === 'taken over by another coordinator'));
-assert.ok(fenced.rows.some(([k, v]) => k === 'Epoch' && v === '0 (eef nodes hold 1)'));
-assert.equal(Object.fromEntries(none.rows.map(([k, v]) => [k, v]))['Standby coordinator'], 'none');
+assert.equal(upRows.state, 'active');
+assert.equal(upRows['last answer'], '3s ago');
+assert.equal(upRows['running for'], '2h');
+assert.equal(upRows['standby coordinator'], 'IdeaPad (connected)');
+assert(!('unreachable' in upRows) && !('warning' in upRows));
+const downRows = Object.fromEntries(coordinatorRows(coordStatus, {last_ok_ms: now - 30000, failures: 3, since_ms: now - 15000}, now));
+assert.equal(downRows.unreachable, '3 tries since 15s ago');
+assert.equal(downRows['last answer'], '30s ago');
+const fenced = Object.fromEntries(coordinatorRows({coordinator: {id: 'eef-gigabyte', state: 'active', epoch: 0, epoch_seen: 1}}, {last_ok_ms: now - 1000, failures: 0, since_ms: null}, now));
+assert.equal(fenced.warning, 'taken over by another coordinator');
+assert.equal(Object.fromEntries(coordinatorRows({}, {last_ok_ms: null, failures: 1, since_ms: now}, now))['standby coordinator'], 'none');
 // History, charts, notices and the map layout.
 const history = remember({}, status, now);
 assert.deepEqual(history, {b: {cpu: [[now, 37]], ram: [[now, 75]]}}, 'offline PCs add no samples');
@@ -167,7 +163,6 @@ const graphs = [
     {part_id: 'd', node_id: 'b', status: 'waiting', depends_on: ['a', 'c']}]},
   {graph_id: 'notice-5', status: 'succeeded', created_ms: 5, parts: [{part_id: 'notice', node_id: 'b', params: {title: 'Hi'}}]},
 ];
-assert.deepEqual(noticeLog(graphs, {b: 'Laptop'}), [{id: 'notice-5', node: 'Laptop', title: 'Hi', status: 'succeeded', ms: 5}]);
 const map = mapLayout([{node_id: 'h', name: 'Hub'}, {node_id: 'x', name: 'X'}], 'Hub', 200, 100);
 assert.equal(map.hub.device.node_id, 'h');
 assert.deepEqual([Math.round(map.hub.x), ...map.spots.map(s => [s.device.node_id, Math.round(s.x), Math.round(s.y)])], [70, ['x', 130, 50]]);

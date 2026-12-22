@@ -1,7 +1,7 @@
 /* Layout presets are data-look, colour themes are data-theme. A module that
    restyles eef only needs the variables here. */
 :root,[data-theme=plain]{color-scheme:light dark;--bg:light-dark(#d4d4d0,#201f1f);--top:var(--bg);--lane:light-dark(#ecece8,#2c2b2b);--lane2:light-dark(#e2e2dd,#262525);--panel:light-dark(#f7f7f4,#333232);
---ink:light-dark(#191817,#f3f1ed);--dim:light-dark(#5d5b57,#aaa6a0);--rule:light-dark(#bcbbb5,#454343);--now:light-dark(#d93a16,#ff6540);--onnow:light-dark(#fff,#1b1817);--good:light-dark(#2b8a55,#71d39c);
+--ink:light-dark(#191817,#f3f1ed);--dim:light-dark(#5d5b57,#aaa6a0);--rule:light-dark(#bcbbb5,#454343);--now:light-dark(#d93a16,#ff6540);--onnow:light-dark(#fff,#1b1817);--good:light-dark(#2b8a55,#71d39c);--bad:light-dark(#c21f16,#ff8a80);
 --a:var(--ink);--ona:var(--bg);--hero:var(--lane);--onhero:var(--ink);--on:#1b1817;--head:210px;
 --p0:light-dark(#c97400,#ffb443);--p1:light-dark(#1c7fd0,#5cc6ff);--p2:light-dark(#d93a6c,#ff8aa6);--p3:light-dark(#0f8f60,#5fe0a8);--p4:light-dark(#7a4be0,#c9a2ff);--p5:light-dark(#a08300,#ffe066);
 --j0:#ffad42;--j1:#5fb8ff;--j2:#ff8ba3;--j3:#71d39c;--j4:#bda2ff;--j5:#e6dc5c;--j6:#ff8a5c;--j7:#69d6d4}
@@ -106,3 +106,4 @@ details{margin-top:12px}summary{cursor:pointer;padding:6px 0}
 @media(max-width:900px){:root{--head:138px}#panel{position:fixed;z-index:15;inset:auto 0 0;width:auto;max-height:58vh;border-top:2px solid var(--ink)}.trk .name{padding-left:36px}.tmeter{grid-template-columns:28px 1fr}.tmeter :last-child{display:none}.two{grid-template-columns:minmax(0,1fr)}.home>.half{grid-column:1/-1}.plist li{grid-template-columns:minmax(0,1fr) 100px}.plist .doing{grid-column:1/-1;grid-row:2}}
 @media(max-width:760px){.chat{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.people{display:flex;gap:6px;border:0;border-bottom:1px solid var(--rule);overflow-x:auto}.people h3,.conv small{display:none}.people>.head,.people>.mini-btn{flex:none;margin:0;align-self:center}.conv{width:auto;flex:none;border:1px solid var(--rule)}.conv i{grid-row:1}.opt{grid-template-columns:1fr;gap:6px}:root:not([data-theme=plain]) .home>.line{grid-template-columns:minmax(0,1fr)}.line .mark{width:60%}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.danger{color:var(--bad);font-weight:600}.access{max-width:520px;border:3px solid var(--bad);border-radius:10px;padding:22px 26px;background:var(--panel);color:var(--ink)}.access::backdrop{background:#0008}.access .danger{border-left:4px solid var(--bad);padding-left:12px;margin:14px 0}
