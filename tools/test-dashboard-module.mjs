@@ -208,7 +208,7 @@ const pcs = [{node_id: 'a'}, {node_id: 'b'}];
 assert.deepEqual(pcSections('mine', pcs, [{id: 'g', name: 'Games', members: ['b', 'gone']}], []).map(x => [x.name, x.list.map(d => d.node_id)]), [['Games', ['b']], ['No group', ['a']]]);
 assert.deepEqual(pcSections('strength', pcs, [], [{node_id: 'a', tier: 'high'}]).map(x => [x.name, x.list.length]), [['Strong', 1], ['Not rated yet', 1]]);
 assert.equal(pcSections('all', pcs)[0].list.length, 2);
-assert.deepEqual(ratingText({tier: 'high', score: 71.6, reasons: ['vram_mb:6144', 'threads:16'], missing: ['memory']}),
+assert.deepEqual(ratingText({tier: 'high', score: 71.6, reasons: {gpu: ['vram_mb:6144', 'cuda:13.3'], memory: ['no_memory_reported'], compute: ['threads:16']}, missing: ['memory']}),
   ['Strong, rated 72 of 100', '6 GB graphics memory, 16 threads, memory not measured']);
 assert.equal(ratingText(null)[0], 'not rated yet');
 // Chat: everyone, the rooms, then one conversation per PC, the latest first.

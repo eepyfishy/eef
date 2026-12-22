@@ -514,7 +514,7 @@ function ratingText(r) {
   };
   const missing = (r.missing ?? []).map(m => ({gpu: 'graphics card', memory: 'memory', compute: 'processor'}[m] ?? m));
   return [`${TIERS[r.tier][0]}${Number.isFinite(r.auto_score ?? r.score) ? `, rated ${Math.round(r.auto_score ?? r.score)} of 100` : ''}`,
-    [...new Set((r.reasons ?? []).map(say).filter(Boolean)), missing.length ? `${listed(missing)} not measured` : null].filter(Boolean).join(', ')];
+    [...new Set(Object.values(r.reasons ?? {}).flat().map(say).filter(Boolean)), missing.length ? `${listed(missing)} not measured` : null].filter(Boolean).join(', ')];
 }
 // The rows of the PCs page: one plain list, the owner's groups, or eef's
 // ratings. A PC in several groups shows in each.

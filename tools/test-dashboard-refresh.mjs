@@ -52,8 +52,8 @@ const api = {
   '/api/commands/ui': () => ({active: 'eef.dashboard', dashboards: [{id: 'eef.dashboard', version: '0.5.0'}, {id: 'someone.dark', version: '1.0.0', description: 'A dark one'}, {id: 'lights', version: '1.0.0'}], pages: [{module_id: 'lights', id: 'main', title: 'Lights', path: 'index.html'}], blocks: [{module_id: 'lights', id: 'now', title: 'Lights now', path: 'now.html'}]}),
   '/api/events': after => ({events: after ? [] : [{topic: 'node.local_activity', timestamp_ms: T0 - 200e3, data: {node_id: 'node-a', busy: true, reasons: ['gpu_in_use']}}], latest_seq: 1, next_after: 1}),
   '/api/commands/node-groups': () => ({schema_version: 1, groups, nodes: []}),
-  '/api/commands/node-ratings': () => ({schema_version: 1, nodes: [{node_id: 'node-b', tier: 'high', score: 74, auto_score: 74, source: 'eef', reasons: ['vram_mb:6144', 'ram_mb:32768'], missing: []},
-    {node_id: 'node-a', tier: 'low', score: 21, auto_score: 21, source: 'eef', reasons: ['ram_mb:8192', 'no_gpu_reported'], missing: ['gpu']}]}),
+  '/api/commands/node-ratings': () => ({schema_version: 1, nodes: [{node_id: 'node-b', tier: 'high', score: 74, auto_score: 74, source: 'eef', reasons: {gpu: ['vram_mb:6144'], memory: ['ram_mb:32768'], compute: []}, missing: []},
+    {node_id: 'node-a', tier: 'low', score: 21, auto_score: 21, source: 'eef', reasons: {gpu: ['no_gpu_reported'], memory: ['ram_mb:8192'], compute: []}, missing: ['gpu']}]}),
 };
 // Chat as the eef node on this PC answers it (docs/CHAT.md).
 const code = '123456789012345678901234567890098765432109876543210987654321';
