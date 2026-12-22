@@ -89,7 +89,9 @@ try{
  console.log('Connected after '+((Date.now()-began)/1000).toFixed(1)+' s');
  for(const place of ['home','friend'])await until(async()=>{const [p,...rest]=await helper(place);return !rest.length&&p.name===decoded.invite_id&&p.id&&p.expires_ms===null;},place+' keeps the pairing');
  step('restarts');
- await owner(['restart']);await until(()=>connected(1),'back after the coordinator restarted');
+ const runtime=(await owner(['diagnostics'])).runtime_id;
+ await owner(['restart']);await until(async()=>(await owner(['diagnostics'])).runtime_id!==runtime,'coordinator restart');
+ await until(()=>connected(1),'back after the coordinator restarted');
  friend.process.kill();await friend.process.result;await until(()=>connected(0),'the joined PC stopped');
  friend.start();await until(()=>connected(1),'back after the joined PC restarted');
  step('without the module');

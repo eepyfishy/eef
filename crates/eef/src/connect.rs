@@ -55,9 +55,11 @@ async fn apply(
     let mut result = Ok(());
     if let (Some(target), None) = (target, &held) {
         let took = async {
+            // Another eef may hold it, whose port must stay as it is. The lock
+            // is let go while the port changes, so the old one is never used.
+            drop(hold(helper).await?);
             helper.target(target).await?;
-            let helper = helper.clone();
-            tokio::task::spawn_blocking(move || helper.hold_target()).await?
+            hold(helper).await
         };
         match took.await {
             Ok(file) => held = Some(file),
@@ -65,6 +67,11 @@ async fn apply(
         }
     }
     (places(helper, invites, wants).await.and(result), held)
+}
+
+async fn hold(helper: &Helper) -> Result<File> {
+    let helper = helper.clone();
+    tokio::task::spawn_blocking(move || helper.hold_target()).await?
 }
 
 async fn places(helper: &Helper, invites: &[Invite], wants: &BTreeMap<String, Want>) -> Result<()> {
