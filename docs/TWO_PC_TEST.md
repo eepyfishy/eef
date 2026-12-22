@@ -1,3 +1,32 @@
+# Two-PC checks
+
+## Quick check for v0.5
+
+With eef and eefn running, both PCs paired and the chat module on, run the same
+command on both PCs, in any order:
+
+```
+powershell -ExecutionPolicy Bypass -File tools\two-pc-check.ps1
+```
+
+It needs nothing but this one file and Windows PowerShell. The PC with the
+coordinator leads and prints one line for each check, the other PC answers it
+through chat. It checks that both PCs are connected, run the same version and
+have credentials of their own; a message each way; two files of the same name
+each way, with their contents, the Windows warning mark and the name "(2)"; and
+one job with a part on each PC and one after both. The output has PC names but
+no addresses.
+
+Running it is the approval for that one job (`system.info`, 10 seconds at most
+for each part). It changes no settings. The files are 256 KiB of random bytes in
+the folder for received files; it removes them and its messages at the end.
+Chat notices may show on both screens. If more than two PCs are ready, add
+`-Partner <name>` on both. It ends with code 1 if a check failed.
+
+`node tools/test-two-pc-check.mjs` tries it with two eef nodes on one PC. That
+does not replace a run on two PCs: firewalls, the network between them and
+Windows' own warnings only count there.
+
 # Two-PC acceptance for v0.4.0
 
 Use a matching v0.4.0 development candidate on two physical Windows PCs.
