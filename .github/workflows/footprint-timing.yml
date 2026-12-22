@@ -1,0 +1,75 @@
+name: Footprint timing
+
+# Measurement only: timing-sensitive native fixtures against release builds,
+# with eef and eefn at opt-level 3 (base) and "s" (own-s). Nothing is uploaded.
+on:
+  push:
+    branches: ['validation/footprint-timing/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: footprint-timing-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  timing:
+    name: timing (${{ matrix.variant }})
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, own-s]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11.9'
+      - name: Select the pinned compiler and profile variant
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+          $home_ = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+          if ('${{ matrix.variant }}' -eq 'own-s') {
+            Add-Content -LiteralPath (Join-Path $home_ 'config.toml') -Value "[profile.release.package.eef]`nopt-level = `"s`"`n[profile.release.package.eefn]`nopt-level = `"s`"`n"
+          }
+          if (Test-Path (Join-Path $home_ 'config.toml')) { Get-Content (Join-Path $home_ 'config.toml') }
+      - name: Release build with helpers
+        shell: pwsh
+        run: |
+          cargo build --workspace --release --bins --examples --no-default-features --locked -j2
+          exit $LASTEXITCODE
+      - name: Timing-sensitive fixtures, three rounds each
+        shell: powershell
+        run: |
+          Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path '.validation' -Force | Out-Null
+          $env:EEF_TEST_BINARY_DIR = (Resolve-Path 'target/release').Path
+          $env:EEF_TEST_PYTHON = (Get-Command python.exe -ErrorAction Stop).Source
+          $env:EEF_TEST_JOB_GRAPH = '1'
+          $failed = 0
+          foreach ($script in 'test-coordinator-loss.mjs','test-chat.mjs','test-stored-results.mjs','test-event-stream.mjs','test-invites.mjs','test-principals.mjs','test-node-output.mjs','test-process-lifetime.mjs') {
+            foreach ($round in 1..3) {
+              $watch = [Diagnostics.Stopwatch]::StartNew()
+              node (Join-Path 'tools' $script) *> $null
+              $code = $LASTEXITCODE
+              $watch.Stop()
+              if ($code -ne 0) { $failed++ }
+              Write-Output ("TIMING ${{ matrix.variant }} {0} round {1} exit {2} {3:n1}s" -f $script, $round, $code, $watch.Elapsed.TotalSeconds)
+            }
+          }
+          foreach ($n in 'eef.exe','eefn.exe') { Write-Output ("SIZE ${{ matrix.variant }} $n " + (Get-Item "target/release/$n").Length) }
+          exit $failed
