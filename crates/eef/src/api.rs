@@ -182,6 +182,7 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             get(ui_dashboards).post(ui_dashboards_command),
         )
         .route("/api/commands/module-status", get(module_status))
+        .route("/api/commands/modules/catalogue", get(module_catalogue))
         .route(
             "/api/commands/ui/module-token",
             post(ui_module_token).layer(axum::extract::DefaultBodyLimit::max(1024)),
@@ -1157,6 +1158,17 @@ async fn module_status(State(runtime): State<Arc<Runtime>>) -> Json<Value> {
     )
 }
 
+/// The modules eef ships (eefn's catalogue), so the dashboard lists them
+/// without keeping its own copy. Reading it changes nothing.
+async fn module_catalogue() -> Json<Value> {
+    Json(module_catalogue_report())
+}
+
+fn module_catalogue_report() -> Value {
+    let modules: Vec<_> = eefn::modules::catalogue().into_values().collect();
+    json!({"schema_version":1,"report_type":"module_catalogue","success":true,"modules":modules})
+}
+
 /// Calls made for a module's page carry its token: they go through only on
 /// routes the module lists and the owner granted (crate::module_tokens).
 /// Calls without one are the owner's and pass unchanged.
@@ -2120,6 +2132,29 @@ mod job_inspection_tests {
             .await
             .unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[test]
+    fn the_module_catalogue_lists_what_eefn_ships() {
+        let report = module_catalogue_report();
+        assert_eq!(report["report_type"], "module_catalogue");
+        let ids: Vec<_> = report["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        for id in ["eef.chat", "eef.connect", "eef.python", "eef.llamacpp"] {
+            assert!(ids.contains(&id), "{id}");
+        }
+        let media = report["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "eef.media")
+            .unwrap();
+        assert_eq!(media["requires"], json!(["eef.python"]));
+        assert_eq!(media["kind"], "capabilities");
     }
 
     #[tokio::test]

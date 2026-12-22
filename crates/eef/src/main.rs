@@ -298,6 +298,8 @@ enum CoordinatorCommand {
 
 #[derive(Debug, Subcommand)]
 enum ModulesCommand {
+    /// List the modules eef ships: what each needs, adds and asks for.
+    Catalogue,
     /// Show the ordered steps, with the command to run at that PC for each.
     Plan {
         #[arg(long)]
@@ -4482,8 +4484,17 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .send()
                 .await?
         }
+        Command::Modules {
+            command: ModulesCommand::Catalogue,
+        } => {
+            client
+                .get(format!("{base}/api/commands/modules/catalogue"))
+                .send()
+                .await?
+        }
         Command::Modules { command } => {
             let (node, enable, disable, apply) = match command {
+                ModulesCommand::Catalogue => unreachable!("handled above"),
                 ModulesCommand::Plan {
                     node,
                     enable,

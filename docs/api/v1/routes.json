@@ -1011,6 +1011,15 @@
       "contract": "shape_only"
     },
     {
+      "operation": "module_catalogue",
+      "method": "GET",
+      "path": "/api/commands/modules/catalogue",
+      "request": null,
+      "response": "schemas/module-catalogue.json",
+      "contract": "published",
+      "probe": true
+    },
+    {
       "operation": "ui_module_token",
       "method": "POST",
       "path": "/api/commands/ui/module-token",

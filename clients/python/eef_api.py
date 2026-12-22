@@ -513,6 +513,10 @@ class EefClient:
         """GET /api/commands/module-status (shape only)."""
         return self._call("GET", "/api/commands/module-status", query=None)
 
+    def module_catalogue(self):
+        """GET /api/commands/modules/catalogue (response: schemas/module-catalogue.json)."""
+        return self._call("GET", "/api/commands/modules/catalogue", query=None)
+
     def ui_module_token(self, body):
         """POST /api/commands/ui/module-token (shape only)."""
         return self._call("POST", "/api/commands/ui/module-token", query=None, body=body)

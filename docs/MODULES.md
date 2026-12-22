@@ -97,6 +97,10 @@ and their blocks can be added to Home under Look.
 
 ## Changing modules from the coordinator
 
+`eef modules catalogue` (`GET /api/commands/modules/catalogue`) lists the
+modules eef ships, as eefn knows them: what each needs, adds and asks for.
+It reads only and changes nothing.
+
 `eef modules plan --node <id> --enable <module> --disable <module>` asks the
 eef node what it has and shows the ordered steps: requirements are enabled
 first, and modules that need a disabled one are disabled before it. Each step
