@@ -60,6 +60,15 @@ pub struct Manifest {
     /// APIs it offers, named in its namespace (crate::module_apis).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apis: Vec<crate::module_apis::Api>,
+    /// Dashboard pages it adds (crate::module_pages).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<crate::module_pages::Entry>,
+    /// Smaller blocks it adds to dashboard pages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<crate::module_pages::Entry>,
+    /// Coordinator API routes its pages call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub api_routes: Vec<crate::module_pages::Route>,
 }
 
 /// Whether `id` is a well-formed module id such as `eef.chat`.
@@ -160,6 +169,12 @@ impl Manifest {
             && !self.capabilities.is_empty()
         {
             bail!("a UI module advertises no capabilities")
+        }
+        crate::module_pages::validate(&self.pages, &self.blocks, &self.api_routes)?;
+        if self.kind != Kind::Dashboard
+            && !(self.pages.is_empty() && self.blocks.is_empty() && self.api_routes.is_empty())
+        {
+            bail!("only dashboard modules add pages, blocks and API routes")
         }
         Ok(())
     }
@@ -338,6 +353,9 @@ pub fn catalogue() -> BTreeMap<String, Manifest> {
                 capabilities: caps.iter().map(|s| (*s).into()).collect(),
                 permissions: perms.iter().map(|s| (*s).into()).collect(),
                 apis: Vec::new(),
+                pages: Vec::new(),
+                blocks: Vec::new(),
+                api_routes: Vec::new(),
             };
             (id.to_owned(), manifest)
         };

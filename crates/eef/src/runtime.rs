@@ -90,6 +90,8 @@ pub struct Runtime {
     pub node_names: Arc<crate::node_names::Store>,
     /// Hardware ratings and tiers (crate::node_ratings).
     pub node_ratings: Arc<crate::node_ratings::Store>,
+    /// Tokens the dashboard holds for module pages (crate::module_tokens).
+    pub module_tokens: crate::module_tokens::Tokens,
     pub epoch: Arc<crate::takeover::Epoch>,
     initialized: AtomicBool,
     node_event_loss_count: AtomicU64,
@@ -569,6 +571,7 @@ impl Runtime {
             node_groups,
             node_names,
             node_ratings,
+            module_tokens: Default::default(),
             epoch,
             initialized: AtomicBool::new(false),
             node_event_loss_count: AtomicU64::new(0),

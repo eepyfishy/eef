@@ -3672,6 +3672,14 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     none: true,
                 } => None,
                 UiCommand::Use { .. } => bail!("name one dashboard module, or pass --none"),
+                UiCommand::Token { id } => {
+                    let response = client
+                        .post(format!("{base}/api/commands/ui/module-token"))
+                        .json(&json!({ "module_id": id }))
+                        .send()
+                        .await?;
+                    return command_response(response).await;
+                }
                 UiCommand::Remove { id } => {
                     let response = client
                         .post(format!("{base}/api/commands/ui"))
@@ -4769,6 +4777,12 @@ enum UiCommand {
     /// data/ui-modules/.removed, not deleted; a removed shipped dashboard is
     /// not added back on upgrade.
     Remove {
+        /// A dashboard module id from eef ui list.
+        id: String,
+    },
+    /// A short-lived token for a module's dashboard pages, as the dashboard
+    /// gets one (docs/MODULE-PAGES.md).
+    Token {
         /// A dashboard module id from eef ui list.
         id: String,
     },

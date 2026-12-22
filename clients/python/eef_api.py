@@ -500,3 +500,7 @@ class EefClient:
     def node_ratings_change(self, body):
         """POST /api/commands/node-ratings (shape only)."""
         return self._call("POST", "/api/commands/node-ratings", query=None, body=body)
+
+    def ui_module_token(self, body):
+        """POST /api/commands/ui/module-token (shape only)."""
+        return self._call("POST", "/api/commands/ui/module-token", query=None, body=body)

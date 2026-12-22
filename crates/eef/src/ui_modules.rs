@@ -11,7 +11,25 @@ use std::path::{Path, PathBuf};
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
     style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; \
     frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
+/// For a module that adds pages or blocks and is not the chosen dashboard:
+/// its files always run sandboxed, in an origin of their own, even when
+/// opened directly, so they reach the API only through the dashboard
+/// (docs/MODULE-PAGES.md).
+pub const PAGE_MODULE_POLICY: &str = "default-src 'self'; script-src 'self'; \
+    style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; \
+    frame-ancestors 'self'; base-uri 'none'; form-action 'none'; sandbox allow-scripts";
 const MAX_MODULES: usize = 64;
+
+/// The Content-Security-Policy for a module's files.
+pub fn policy(root: &Path, id: &str) -> &'static str {
+    let adds_pages = manifest(&root.join(id))
+        .is_some_and(|m| !m.pages.is_empty() || !m.blocks.is_empty());
+    if adds_pages && active(root).as_deref() != Some(id) {
+        PAGE_MODULE_POLICY
+    } else {
+        CONTENT_SECURITY_POLICY
+    }
+}
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -315,12 +333,30 @@ pub fn seed(root: &Path, source: &Path) -> anyhow::Result<Vec<String>> {
 
 /// The dashboards report shared by `eef ui` and `/api/commands/ui`.
 pub fn report(root: &Path, changed: bool) -> serde_json::Value {
-    let dashboards = installed(root)
-        .into_iter()
+    let modules = installed(root);
+    let dashboards = modules
+        .iter()
         .map(|m| serde_json::json!({"id":m.id,"version":m.version,"description":m.description}))
         .collect::<Vec<_>>();
+    // Pages and blocks modules add, each with where to load it from.
+    let entries = |pick: fn(&Manifest) -> &Vec<eefn::module_pages::Entry>| {
+        modules
+            .iter()
+            .flat_map(|m| {
+                pick(m).iter().map(move |entry| {
+                    serde_json::json!({"module_id":m.id,"module_description":m.description,
+                        "principal_id":crate::module_tokens::principal_id(&m.id),
+                        "id":entry.id,"title":entry.title,"path":entry.path,
+                        "url":format!("/app/{}/{}", m.id, entry.path),"api_routes":m.api_routes})
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let pages = entries(|m| &m.pages);
+    let blocks = entries(|m| &m.blocks);
     serde_json::json!({"schema_version":1,"report_type":"ui_dashboards","success":true,
         "changed":changed,"active":active(root),"dashboards":dashboards,
+        "pages":pages,"blocks":blocks,
         "note":"Dashboards use only the public API with your normal sign-in and grants. The built-in page is always at /app/recovery."})
 }
 

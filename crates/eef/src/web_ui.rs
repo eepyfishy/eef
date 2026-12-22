@@ -64,14 +64,12 @@ async fn serve_module(runtime: &Runtime, id: &str, path: &str) -> Response {
     let Some(file) = crate::ui_modules::resolve(&runtime.ui_modules, id, path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let policy = crate::ui_modules::policy(&runtime.ui_modules, id);
     match tokio::fs::read(&file).await {
         Ok(bytes) => (
             [
                 (header::CONTENT_TYPE, crate::ui_modules::content_type(&file)),
-                (
-                    header::CONTENT_SECURITY_POLICY,
-                    crate::ui_modules::CONTENT_SECURITY_POLICY,
-                ),
+                (header::CONTENT_SECURITY_POLICY, policy),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 (header::CACHE_CONTROL, "no-store"),
             ],

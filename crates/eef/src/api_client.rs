@@ -1286,6 +1286,17 @@ impl Client {
         )
         .await
     }
+
+    /// POST /api/commands/ui/module-token
+    pub async fn ui_module_token(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/ui/module-token".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
 }
 
 #[cfg(test)]

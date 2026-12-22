@@ -182,6 +182,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             get(ui_dashboards).post(ui_dashboards_command),
         )
         .route(
+            "/api/commands/ui/module-token",
+            post(ui_module_token).layer(axum::extract::DefaultBodyLimit::max(1024)),
+        )
+        .route(
             "/api/commands/graphs",
             get(graphs_status).post(graphs_command),
         )
@@ -408,8 +412,13 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         .route("/api/update/status", get(update_status))
         .route("/api/update/check", post(update_check))
         .route("/api/update/apply", post(update_apply))
+        .layer(axum::middleware::from_fn_with_state(
+            runtime.clone(),
+            module_page_gate,
+        ))
         .layer(TraceLayer::new_for_http())
         .layer(axum::middleware::from_fn(eefn::setup::local_ui_guard))
+        .layer(axum::middleware::from_fn(module_file_loads))
         .with_state(runtime)
 }
 
@@ -1039,6 +1048,107 @@ fn present<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(deserializer).map(Some)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleTokenRequest {
+    module_id: String,
+}
+/// A short-lived token for one module's dashboard pages
+/// (crate::module_tokens, docs/MODULE-PAGES.md). Owner only: a call that
+/// carries a module token never reaches this route.
+async fn ui_module_token(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<ModuleTokenRequest>,
+) -> ApiResult<Value> {
+    let installed = crate::ui_modules::installed(&runtime.ui_modules);
+    let Some(module) = installed.iter().find(|m| m.id == request.module_id) else {
+        return Err(anyhow::anyhow!("no dashboard module {} is installed", request.module_id).into());
+    };
+    if module.pages.is_empty() && module.blocks.is_empty() {
+        return Err(anyhow::anyhow!("{} adds no pages or blocks", module.id).into());
+    }
+    let now = eefn::protocol::now_ms();
+    let (token, expires_ms) = runtime.module_tokens.issue(&module.id, now);
+    Ok(Json(json!({"schema_version":1,"module_id":module.id,
+        "principal_id":crate::module_tokens::principal_id(&module.id),
+        "token":token,"expires_ms":expires_ms,"header":crate::module_tokens::HEADER})))
+}
+
+/// A sandboxed module page has an origin of its own, so the browser marks
+/// the loads of its own scripts, styles, images and fonts cross-site. Those
+/// plain file reads under /app/ are let through to the local guard as
+/// same-origin; anything else from such a page (API calls, form posts,
+/// fetches) is not, and the guard still checks the peer and the Host.
+async fn module_file_loads(
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use axum::http::{HeaderValue, Method, header};
+    let headers = request.headers();
+    let file_load = matches!(*request.method(), Method::GET | Method::HEAD)
+        && request.uri().path().starts_with("/app/")
+        && request.uri().query().is_none()
+        && headers
+            .get("sec-fetch-mode")
+            .is_some_and(|v| v == "no-cors")
+        && headers
+            .get("sec-fetch-dest")
+            .is_some_and(|v| matches!(v.to_str(), Ok("script" | "style" | "image" | "font")))
+        && headers
+            .get(header::ORIGIN)
+            .is_none_or(|origin| origin == "null")
+        && !headers.contains_key(crate::module_tokens::HEADER);
+    if file_load {
+        let headers = request.headers_mut();
+        headers.remove(header::ORIGIN);
+        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+    }
+    next.run(request).await
+}
+
+/// Calls made for a module's page carry its token: they go through only on
+/// routes the module lists and the owner granted (crate::module_tokens).
+/// Calls without one are the owner's and pass unchanged.
+async fn module_page_gate(
+    State(runtime): State<Arc<Runtime>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(token) = request.headers().get(crate::module_tokens::HEADER) else {
+        return next.run(request).await;
+    };
+    let now = eefn::protocol::now_ms();
+    let module = token
+        .to_str()
+        .ok()
+        .and_then(|token| runtime.module_tokens.module(token, now));
+    let Some(module) = module else {
+        let refusal = "the module token is unknown or expired";
+        return (StatusCode::UNAUTHORIZED, refusal).into_response();
+    };
+    let manifest = crate::ui_modules::installed(&runtime.ui_modules)
+        .into_iter()
+        .find(|m| m.id == module);
+    let principal = crate::module_tokens::principal_id(&module);
+    let granted = runtime
+        .engine
+        .store
+        .standing_grants()
+        .is_ok_and(|(_, grants)| {
+            grants.iter().any(|grant| {
+                grant.active(now)
+                    && grant.principal_id == principal
+                    && grant.class == crate::standing_grants::Class::ModuleApi
+            })
+        });
+    let path = request.uri().path().to_owned();
+    let method = request.method().as_str().to_owned();
+    match crate::module_tokens::allowed(manifest.as_ref(), &method, &path, granted) {
+        Ok(()) => next.run(request).await,
+        Err(refusal) => (StatusCode::FORBIDDEN, refusal).into_response(),
+    }
+}
+
 async fn ui_dashboards(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
     Ok(Json(crate::ui_modules::report(&runtime.ui_modules, false)))
 }

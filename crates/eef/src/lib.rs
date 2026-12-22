@@ -39,6 +39,7 @@ pub mod model_inventory;
 pub mod model_roles;
 pub mod model_verification;
 pub mod module_apply;
+pub mod module_tokens;
 pub mod network_sound;
 pub mod node_camera;
 pub mod node_control;

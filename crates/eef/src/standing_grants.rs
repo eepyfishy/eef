@@ -62,12 +62,15 @@ pub enum Class {
     Network,
     /// Setting or clearing a PC's hardware tier (docs/RESOURCE-GROUPS.md).
     NodeRating,
+    /// A module's dashboard pages calling the routes its manifest lists
+    /// (docs/MODULE-PAGES.md).
+    ModuleApi,
     /// Sensors, sound output, speech and anything not classified above.
     Other,
 }
 
 impl Class {
-    pub const ALL: [Class; 8] = [
+    pub const ALL: [Class; 9] = [
         Class::StatusRead,
         Class::TextInference,
         Class::Capture,
@@ -75,6 +78,7 @@ impl Class {
         Class::ProcessControl,
         Class::Network,
         Class::NodeRating,
+        Class::ModuleApi,
         Class::Other,
     ];
     /// The design's "safe" column, for the classes that exist today.
@@ -89,6 +93,7 @@ impl Class {
             Self::ProcessControl => "process_control",
             Self::Network => "network",
             Self::NodeRating => "node_rating",
+            Self::ModuleApi => "module_api",
             Self::Other => "other",
         }
     }
