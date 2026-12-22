@@ -3125,7 +3125,7 @@ function advancedPage() {
       rebuild();
     }),
     button('reset this eef node', async () => {
-      if (!confirm('Reset this eef node’s settings? Permissions turn off. The id, the downloaded models and this PC’s own sign-in to its network stay.')) return;
+      if (!confirm('Reset this eef node’s settings? Permissions turn off. This PC stays in its network and keeps its id and models. The bypass switch and modules with full access also stay as they are.')) return;
       await local('/api/config/reset', 'POST', {});
       await nodeLoadConfig();
       toast('Reset. A restart applies it.');

@@ -243,7 +243,20 @@ fn plain(action: &str, params: &Value) -> Option<String> {
 
 /// One line saying what is asked, for the notice and the log.
 pub fn summary(action: &str, params: &Value) -> String {
-    let mut text = plain(action, params).unwrap_or_else(|| format!("{action} {params}"));
+    let asked = plain(action, params).unwrap_or_else(|| format!("{action} {params}"));
+    // Characters that change the reading direction could reorder the line
+    // someone is about to approve, so they are shown as codes.
+    let mut text = String::with_capacity(asked.len());
+    for c in asked.chars() {
+        match c {
+            '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => text.extend(c.escape_unicode()),
+            _ => text.push(c),
+        }
+    }
     if text.len() > MAX_SUMMARY {
         let mut end = MAX_SUMMARY;
         while !text.is_char_boundary(end) {
@@ -525,6 +538,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn reading_direction_marks_are_shown_as_codes() {
+        let said = summary("restart_pc", &json!({"reason":"a\u{202e}b\u{2069}"}));
+        assert!(said.ends_with(r#""a\u{202e}b\u{2069}""#), "{said}");
+        let raw = summary("other", &json!({"x":"\u{2066}y"}));
+        assert_eq!(raw, r#"other {"x":"\u{2066}y"}"#);
+    }
 
     #[test]
     fn common_requests_read_as_words() {
