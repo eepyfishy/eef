@@ -36,7 +36,8 @@ pub struct Peer {
     pub secret: [u8; 32],
     /// Unset on a host until the invited PC has joined.
     pub id: Option<EndpointId>,
-    /// Set until the peer has joined; a peer that never joins is forgotten.
+    /// Set until eef confirms its own pairing. A PC that joined but was never
+    /// confirmed is dropped at this time.
     pub expires_ms: Option<u64>,
     /// Addresses from the invite, tried before any lookup has finished.
     #[serde(default)]
@@ -134,8 +135,21 @@ impl State {
             return None;
         }
         peer.id = Some(id);
-        peer.expires_ms = None;
         Some(peer.name.clone())
+    }
+
+    /// Keeps a PC for good once eef has accepted it.
+    pub fn confirm(&mut self, name: &str, now_ms: u64) -> Result<()> {
+        let peer = self
+            .peers
+            .iter_mut()
+            .find(|peer| peer.name == name && peer.usable(now_ms))
+            .with_context(|| format!("no PC named {name}"))?;
+        if peer.id.is_none() {
+            bail!("{name} has not joined yet");
+        }
+        peer.expires_ms = None;
+        Ok(())
     }
 }
 
@@ -256,6 +270,18 @@ mod tests {
             state.claim("b", first, 99).is_none(),
             "one PC cannot take two places"
         );
+    }
+
+    #[test]
+    fn a_joined_pc_is_dropped_unless_confirmed_in_time() {
+        let mut state = State::new();
+        state.add(waiting("a")).unwrap();
+        assert!(state.confirm("a", 1).is_err(), "nobody has joined");
+        state.claim("a", SecretKey::generate().public(), 1).unwrap();
+        assert!(!state.peers[0].usable(100));
+        assert!(state.confirm("a", 100).is_err(), "too late");
+        state.confirm("a", 99).unwrap();
+        assert!(state.peers[0].usable(u64::MAX));
     }
 
     #[test]

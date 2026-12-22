@@ -64,6 +64,12 @@ enum Command {
         #[arg(long)]
         listen: Option<SocketAddr>,
     },
+    /// Keep a PC after eef has paired it. Others are dropped when they expire.
+    Confirm {
+        #[arg(long)]
+        data: PathBuf,
+        name: String,
+    },
     /// Remove a PC and close its connection.
     Remove {
         #[arg(long)]
@@ -215,6 +221,9 @@ async fn main() -> Result<()> {
                 state.add(peer)
             })?;
         }
+        Command::Confirm { data, name } => {
+            Store::Folder(data).change(|state| state.confirm(&name, eef_connect::now_ms()))?;
+        }
         Command::Remove { data, name } => Store::Folder(data).change(|state| {
             let before = state.peers.len();
             state.peers.retain(|peer| peer.name != name);
@@ -232,7 +241,7 @@ async fn main() -> Result<()> {
                     serde_json::json!({
                         "name": peer.name,
                         "id": peer.id.map(|id| id.to_string()),
-                        "waiting_until_ms": peer.expires_ms,
+                        "expires_ms": peer.expires_ms,
                         "listen": peer.listen,
                     })
                 })

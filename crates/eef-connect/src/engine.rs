@@ -246,6 +246,21 @@ pub fn path_kind(connection: &Connection) -> PathKind {
         })
 }
 
+/// The other PC names these addresses, so it must not be able to point this
+/// one at its own services or at a whole network.
+fn dialable(address: &SocketAddr) -> bool {
+    let ip = address.ip().to_canonical();
+    let special = match ip {
+        IpAddr::V4(ip) => ip.is_link_local() || ip.is_broadcast() || ip.octets()[0] == 0,
+        IpAddr::V6(ip) => ip.is_unicast_link_local(),
+    };
+    address.port() >= 1024
+        && !special
+        && !ip.is_loopback()
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+}
+
 fn is_global_v6(ip: &Ipv6Addr) -> bool {
     ip.segments()[0] & 0xe000 == 0x2000
 }
@@ -282,7 +297,7 @@ impl Shared {
                 target = target.with_relay_url(url);
             }
         }
-        for address in addresses {
+        for address in addresses.into_iter().filter(dialable) {
             target = target.with_ip_addr(address);
         }
         (!target.is_empty()).then_some(target)
@@ -410,9 +425,6 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
     loop {
         if let Some(connection) = shared.live(&peer.name) {
             let kind = path_kind(&connection);
-            if shown.is_none() && peer.role == Role::Guest && peer.expires_ms.is_some() {
-                joined(&shared, &peer.name);
-            }
             match shown {
                 None => shared.emit(Event::Connected {
                     peer: peer.name.clone(),
@@ -468,21 +480,6 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
             }
         }
         tokio::time::sleep(pause).await;
-    }
-}
-
-/// A host only keeps a path to a PC it has accepted, so the invite is used up.
-fn joined(shared: &Shared, name: &str) {
-    let saved = shared.options.store.change(|state| {
-        if let Some(known) = state.peers.iter_mut().find(|known| known.name == name) {
-            known.expires_ms = None;
-        }
-        Ok(())
-    });
-    if let Err(error) = saved {
-        shared.emit(Event::Problem {
-            detail: format!("{error:#}"),
-        });
     }
 }
 
@@ -581,6 +578,13 @@ fn same(left: &[u8], right: &[u8]) -> bool {
     left.len() == right.len() && left.iter().zip(right).fold(0, |sum, (a, b)| sum | (a ^ b)) == 0
 }
 
+/// Whether the state still allows this PC under this name.
+fn allowed(shared: &Shared, name: &str, id: EndpointId) -> bool {
+    shared
+        .peer(name)
+        .is_some_and(|peer| peer.id == Some(id) && peer.usable(now_ms()))
+}
+
 /// Registers a path and answers what the peer opens on it.
 fn serve(shared: &Arc<Shared>, name: String, role: Role, connection: Connection) {
     {
@@ -591,6 +595,12 @@ fn serve(shared: &Arc<Shared>, name: String, role: Role, connection: Connection)
             list.remove(0).close(CLOSE_SPARE.into(), b"spare");
         }
         list.push(connection.clone());
+    }
+    // The PC may have been removed since the caller looked. Checking after
+    // registering leaves no gap: a later removal finds this path in the list.
+    if !allowed(shared, &name, connection.remote_id()) {
+        connection.close(CLOSE_REMOVED.into(), b"removed");
+        return;
     }
     let shared = shared.clone();
     tokio::spawn(async move {
@@ -817,12 +827,13 @@ fn learned(shared: &Shared, peer: &Peer, record: Record) {
         Some(id) => id == record.id,
         None => peer.role == Role::Host && shared.claim(&peer.name, record.id),
     };
-    if accepted {
-        shared
-            .found
-            .lock()
-            .unwrap()
-            .insert(peer.name.clone(), record);
+    let mut found = shared.found.lock().unwrap();
+    // The lookup network may hand back an older record, but never undo a newer one.
+    let newer = found
+        .get(&peer.name)
+        .is_none_or(|known| known.written_ms < record.written_ms);
+    if accepted && newer {
+        found.insert(peer.name.clone(), record);
     }
 }
 
@@ -885,5 +896,79 @@ mod tests {
             &Relay::Custom("https://relay.example".into()),
             &public
         ));
+    }
+
+    #[test]
+    fn addresses_that_point_back_at_this_pc_are_not_dialed() {
+        for bad in [
+            "127.0.0.1:5000",
+            "0.0.0.0:5000",
+            "0.1.2.3:5000",
+            "224.0.0.1:5000",
+            "255.255.255.255:5000",
+            "169.254.1.1:5000",
+            "192.168.1.1:53",
+            "[::1]:5000",
+            "[::]:5000",
+            "[ff02::1]:5000",
+            "[fe80::1]:5000",
+            "[::ffff:127.0.0.1]:5000",
+        ] {
+            assert!(!dialable(&bad.parse().unwrap()), "{bad}");
+        }
+        for good in ["192.168.1.2:5000", "203.0.113.5:5000", "[2001:db8::1]:5000"] {
+            assert!(dialable(&good.parse().unwrap()), "{good}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pc_removed_while_connecting_is_not_kept() {
+        let store = Store::Memory(Arc::new(Mutex::new(State::new())));
+        // An unreachable lookup network makes the engine start without one.
+        let lookup = Lookup {
+            bootstrap: vec!["127.0.0.1:1".into()],
+        };
+        let (engine, _events) = Engine::start(Options {
+            store,
+            target: None,
+            lookup,
+            measure: false,
+        })
+        .await
+        .unwrap();
+        let other = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let mut address = EndpointAddr::new(other.id());
+        for own in other.addr().ip_addrs() {
+            address = address.with_ip_addr(*own);
+        }
+        let accepting = other.clone();
+        let far = tokio::spawn(async move {
+            accepting
+                .accept()
+                .await
+                .unwrap()
+                .await
+                .unwrap()
+                .closed()
+                .await
+        });
+        let connection = engine.shared.endpoint.connect(address, ALPN).await.unwrap();
+        serve(
+            &engine.shared,
+            "gone".into(),
+            Role::Host,
+            connection.clone(),
+        );
+        assert!(connection.close_reason().is_some());
+        assert!(engine.shared.live("gone").is_none());
+        tokio::time::timeout(Duration::from_secs(5), far)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

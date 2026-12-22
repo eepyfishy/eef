@@ -160,9 +160,13 @@ async fn a_pc_joins_without_any_address_and_is_cut_off_when_removed() {
         .await
     );
     assert_eq!(host.load().unwrap().peers[0].id, Some(id(&guest)));
-    // Used invites no longer run out, on either side.
-    assert!(host.load().unwrap().peers[0].expires_ms.is_none());
-    assert!(guest.load().unwrap().peers[0].expires_ms.is_none());
+    // Joining alone does not outlast the invite; eef confirms each side.
+    assert!(host.load().unwrap().peers[0].expires_ms.is_some());
+    host.change(|state| state.confirm("laptop", now_ms()))
+        .unwrap();
+    guest
+        .change(|state| state.confirm("coordinator", now_ms()))
+        .unwrap();
 
     // An open connection ends too, and the PC cannot come back.
     let mut open = TcpStream::connect(listen).await.unwrap();
@@ -273,4 +277,36 @@ async fn a_check_measures_and_gives_no_access() {
         .unwrap()
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unconfirmed_pc_loses_its_path_when_the_invite_ends() {
+    let (_network, lookup) = network();
+    let (host, guest) = (memory(), memory());
+    let (secret, listen) = (rand::random(), free_port().await);
+    invite(&host, "laptop", secret, 25_000);
+    accept_invite(&guest, id(&host), secret, listen, vec![]);
+    let (_host, mut host_events) = start(&host, Some(echo().await), &lookup).await;
+    let (_guest, mut guest_events) = start(&guest, None, &lookup).await;
+    assert!(until(&mut guest_events, 24, connected).await);
+    assert_eq!(round_trip(listen).await.unwrap(), b"hello");
+    assert!(
+        until(&mut host_events, 27, |event| matches!(
+            event,
+            Event::Removed { .. }
+        ))
+        .await
+    );
+    assert!(
+        until(&mut guest_events, 5, |event| matches!(
+            event,
+            Event::Disconnected { .. }
+        ))
+        .await
+    );
+    assert!(
+        round_trip(listen)
+            .await
+            .map_or(true, |answer| answer.is_empty())
+    );
 }

@@ -38,7 +38,11 @@ traffic, but it sees both IP addresses.
 - The pinned certificate, pairing, credentials and grants of eef run
   unchanged inside the path. A path is not a permission.
 - An invite joins one PC, once, before it expires. Unknown PCs are refused.
+- A joined PC is dropped when its invite expires, unless eef confirms on both
+  sides that its own pairing succeeded (`confirm`).
 - Removing a PC closes its open connections within about a second.
+- Addresses named by the other PC are dialed only if they are ordinary ones:
+  no loopback, link-local or multicast, and no port below 1024.
 - At most 8 connections per PC. `tunnel_opened` events name the PC behind each
   local port, since eef sees every one as 127.0.0.1.
 - The key and pair secrets are kept in `state.bin`, protected with DPAPI on
@@ -52,12 +56,13 @@ traffic, but it sees both IP addresses.
 eef-connect id --data DIR                                  # this PC's public key
 eef-connect add --data DIR --name laptop --expires-ms T    # coordinator; pair secret as hex on stdin
 eef-connect add --data DIR --name coordinator --join KEY --listen 127.0.0.1:PORT --expires-ms T
+eef-connect confirm --data DIR laptop                      # after eef has paired it
 eef-connect remove --data DIR laptop
 eef-connect list --data DIR
 eef-connect run --data DIR --settings settings.json
 ```
 
-`run` writes one JSON event per line and follows `add` and `remove` without a
+`run` writes one JSON event per line and follows `add`, `confirm` and `remove` without a
 restart. As a module service:
 
 ```json
