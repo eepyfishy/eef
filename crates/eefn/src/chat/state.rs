@@ -240,7 +240,8 @@ struct Asked {
     /// Whose message raised it.
     by: String,
     at_ms: u64,
-    answered: bool,
+    /// The revision the owner answered with.
+    answer: Option<u64>,
     /// Their claim of a newer revision was false. Ignored for a while.
     wrong: BTreeSet<String>,
 }
@@ -1462,6 +1463,11 @@ impl Chat {
                     let known = room.map_or(0, |room| room.revision);
                     if *revision > known {
                         ensure!(*owner != self.me, "the room has no such revision");
+                        // The owner already said this PC is not in it.
+                        let told = self.asked()?.get(id).is_some_and(|a| {
+                            a.wrong.contains(from) && a.answer.is_some_and(|r| *revision <= r)
+                        });
+                        ensure!(!told, "this PC is not in that room");
                         // Only a member's word stops this PC from writing.
                         let member = room.is_some_and(|r| !r.left && r.members.contains(from));
                         self.ask(id, payload.conversation.clone(), from, member, now_ms)?;
@@ -1666,7 +1672,7 @@ impl Chat {
             room.behind = *revision;
             self.save("rooms", &rooms)?;
         }
-        if before.is_some_and(|a| !a.answered) {
+        if before.is_some_and(|a| a.answer.is_none()) {
             return Ok(());
         }
         // For a room it knows, this PC always has a question left.
@@ -1697,7 +1703,7 @@ impl Chat {
                 question,
                 by: from.into(),
                 at_ms: now_ms,
-                answered: false,
+                answer: None,
                 wrong,
             },
         );
@@ -1705,29 +1711,36 @@ impl Chat {
     }
 
     /// The owner answered: the room is at `revision`. Whoever had named a
-    /// newer one before the question was wrong.
+    /// newer one before the question was wrong. When this PC is not in the
+    /// room, so was whoever wrote to it here, up to that revision: a message
+    /// still held for that would only raise the same question again.
     fn answered(&self, id: &str, question: &str, revision: u64, now_ms: u64) -> Result<()> {
         let mut asked = self.asked()?;
         let Some(open) = asked
             .get_mut(id)
-            .filter(|a| a.question == question && !a.answered)
+            .filter(|a| a.question == question && a.answer.is_none())
         else {
             return Ok(());
         };
+        let mut rooms = self.rooms()?;
+        let outside = rooms.get(id).is_none_or(|room| room.left);
         let held: Vec<Held> = self.load("held")?;
         let (wrong, held): (Vec<Held>, Vec<Held>) = held.into_iter().partition(|h| {
-            h.at_ms <= open.at_ms
-                && h.room
-                    .as_ref()
-                    .is_some_and(|(room, claimed)| room == id && *claimed > revision)
+            h.room.as_ref().is_some_and(|(room, claimed)| {
+                room == id
+                    && if *claimed > revision {
+                        h.at_ms <= open.at_ms
+                    } else {
+                        outside
+                    }
+            })
         });
         open.wrong
             .extend(wrong.into_iter().map(|h| h.delivery.from_node));
-        open.answered = true;
+        open.answer = Some(revision);
         open.at_ms = now_ms;
         self.save("held", &held)?;
         self.save("asked", &asked)?;
-        let mut rooms = self.rooms()?;
         if let Some(room) = rooms.get_mut(id) {
             room.behind = 0;
             self.save("rooms", &rooms)?;

@@ -831,3 +831,65 @@ fn a_message_nobody_can_get_is_not_called_delivered() {
         .unwrap();
     assert_eq!(state(chat), "failed");
 }
+
+#[test]
+fn a_message_to_a_pc_outside_the_room_asks_the_owner_once() {
+    let mut net = Net::new(&["a", "b", "c"]);
+    let room = net.room("a", &["c"]);
+    let id = room.trim_start_matches("room:").to_owned();
+    let place = Where::Room {
+        nonce: net.nonce(&room),
+        owner: "a".into(),
+        revision: 1,
+    };
+    let question = |net: &Net| net.pcs["b"].chat.asked().unwrap()[&id].question.clone();
+    let stray = forge(&net, "c", "b", place.clone(), text("x"));
+    net.deliver("b", stray);
+    let first = question(&net);
+    let quiet = |net: &mut Net| {
+        for _ in 0..5 {
+            net.now += 1000;
+            net.settle();
+            assert_eq!(question(net), first);
+            assert!(net.queue.is_empty());
+        }
+    };
+    quiet(&mut net);
+    let held = |net: &Net| net.pcs["b"].chat.load::<Vec<Held>>("held").unwrap().len();
+    assert_eq!(held(&net), 0);
+    // Doing it again asks nothing more that day.
+    let again = forge(&net, "c", "b", place, text("y"));
+    net.deliver("b", again);
+    quiet(&mut net);
+    // When the owner does add b, the room works as usual.
+    let command = json!({"operation":"room_set","conversation":room,"members":["b","c"]});
+    net.run("a", command).unwrap();
+    net.send("c", &room, "welcome");
+    assert_eq!(net.texts("b", &room), ["welcome"]);
+    assert_eq!(held(&net), 0);
+}
+
+#[test]
+fn a_late_message_after_removal_asks_nothing_again() {
+    let mut net = Net::new(&["a", "b", "c"]);
+    let room = net.room("a", &["b", "c"]);
+    let id = room.trim_start_matches("room:").to_owned();
+    let place = |net: &Net, revision| Where::Room {
+        nonce: net.nonce(&room),
+        owner: "a".into(),
+        revision,
+    };
+    let command = json!({"operation":"room_set","conversation":room,"members":["c"]});
+    net.run("a", command).unwrap();
+    // b is out at revision 2; c claims a third.
+    let stray = forge(&net, "c", "b", place(&net, 3), text("x"));
+    net.deliver("b", stray);
+    let first = net.pcs["b"].chat.asked().unwrap()[&id].question.clone();
+    for _ in 0..5 {
+        net.now += 1000;
+        net.settle();
+        let asked = net.pcs["b"].chat.asked().unwrap();
+        assert_eq!(asked[&id].question, first);
+        assert!(net.queue.is_empty());
+    }
+}
