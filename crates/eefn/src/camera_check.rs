@@ -155,7 +155,7 @@ impl crate::NodeService {
         );
         if remote {
             ensure!(
-                self.read_config()?.pointer("/management/allow_remote") == Some(&json!(true)),
+                self.remote_allowed(&self.read_config()?),
                 "Current local owner approval required for a remote camera dependency check"
             );
         }
@@ -187,11 +187,9 @@ impl crate::NodeService {
         let outcome = crate::request_input::within_runtime(&mut generation, &runtime, async {
             // Recheck owner revocation after reserving but before any process.
             if remote
-                && self
+                && !self
                     .read_config()
-                    .ok()
-                    .and_then(|c| c.pointer("/management/allow_remote").cloned())
-                    != Some(json!(true))
+                    .is_ok_and(|config| self.remote_allowed(&config))
             {
                 return Err("remote_approval_required");
             }

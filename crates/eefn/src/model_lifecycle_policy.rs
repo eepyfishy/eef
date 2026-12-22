@@ -520,7 +520,7 @@ impl crate::NodeService {
             if runtime.is_some_and(|r|r.is_closed()) { bail!("Model policy runtime closed before application") }
             if config["node_id"] != self.node_id { bail!("Saved node identity changed") }
             if remote && !matches!(request.command, PolicyCommand::Show {})
-                && config.pointer("/management/allow_remote") != Some(&json!(true)) {
+                && !self.remote_allowed(config) {
                 bail!("Model policy requires current local owner management approval")
             }
             let before = ModelLifecyclePolicy::from_config(config)?;

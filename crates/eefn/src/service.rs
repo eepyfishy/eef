@@ -47,6 +47,8 @@ pub struct NodeService {
     pub(crate) installed_selection: Arc<tokio::sync::Mutex<()>>,
     pub(crate) download_receipts: Arc<std::sync::Mutex<crate::download_receipts::Journal>>,
     started: std::time::Instant,
+    started_bypassed: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) bypass_changed: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 impl NodeService {
@@ -107,7 +109,9 @@ impl NodeService {
     }
     pub(crate) fn require_remote_update_permission(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
         let guard = self.config_lock.lock().expect("config lock");
-        if self.read_config()?.pointer("/permissions/remote_updates") != Some(&json!(true)) {
+        if !self.bypassed()
+            && self.read_config()?.pointer("/permissions/remote_updates") != Some(&json!(true))
+        {
             bail!("remote updates are not allowed; approve updates in the local node app")
         }
         Ok(guard)
@@ -158,6 +162,8 @@ impl NodeService {
             installed_selection: Arc::new(tokio::sync::Mutex::new(())),
             download_receipts: Arc::new(std::sync::Mutex::new(download_receipts)),
             started: std::time::Instant::now(),
+            started_bypassed: Default::default(),
+            bypass_changed: Arc::new(tokio::sync::watch::Sender::new(0)),
         })
     }
 
@@ -786,7 +792,7 @@ impl NodeService {
         if snapshot["node_id"] != self.node_id {
             bail!("saved node identity does not match this instance")
         }
-        if remote && snapshot.pointer("/management/allow_remote") != Some(&json!(true)) {
+        if remote && !self.remote_allowed(&snapshot) {
             return Ok(self.model_approval_required());
         }
         let Ok(_verification) = self.installed_selection.try_lock() else {
@@ -851,10 +857,7 @@ impl NodeService {
         }
         // Read and enforce current owner approval while holding the write lock.
         // A previous inspection or cached permission is never mutation authority.
-        let remote_allowed = config
-            .pointer("/management/allow_remote")
-            .and_then(Value::as_bool)
-            == Some(true);
+        let remote_allowed = self.remote_allowed(&config);
         if remote
             && !remote_allowed
             && !matches!(
@@ -1031,7 +1034,9 @@ impl NodeService {
     ) -> Result<T> {
         let _guard = self.config_lock.lock().expect("config lock");
         let config = self.read_config()?;
-        require_remote_authority(&config)?;
+        if !self.bypassed() {
+            require_remote_authority(&config)?;
+        }
         operation(&config)
     }
 
@@ -1057,7 +1062,9 @@ impl NodeService {
         let _guard = self.config_lock.lock().expect("config lock");
         let mut config = self.read_config()?;
         let previous = config.clone();
-        let allowed = require_remote_authority(&config).is_ok();
+        // Permissions saved from another PC would outlast the bypass.
+        let allowed = require_remote_authority(&config).is_ok()
+            || (self.bypassed() && !crate::bypass::outlasts("save", changes));
         // Merge into the latest saved state while holding its lock. Never restore
         // an earlier approval value or overwrite unrelated concurrent local edits.
         for key in [
@@ -1149,25 +1156,38 @@ impl NodeService {
         // Restarting this PC or ending a program: asked here first by default.
         if crate::disruptive::is_disruptive(action) {
             crate::disruptive::validate(action, &params)?;
-            return match crate::disruptive::mode(&config) {
+            let bypass = self.bypassed();
+            let mode = if bypass {
+                Mode::Always
+            } else {
+                crate::disruptive::mode(&config)
+            };
+            return match mode {
                 Mode::Disabled => {
                     bail!("restarting this PC or ending programs from other PCs is turned off here")
                 }
                 Mode::Prompt => self.ask_here(action, params),
                 Mode::Always => {
                     let result = crate::disruptive::run(&self.config_path, action, &params);
-                    self.log_remote(action, &params, "always", &result);
+                    let how = if bypass { "bypass" } else { "always" };
+                    self.log_remote(action, &params, how, &result);
                     result
                 }
             };
         }
-        let mode = requests::mode(&config);
+        let bypass = self.bypassed() && !crate::bypass::outlasts(action, &params);
+        let mode = if bypass {
+            Mode::Always
+        } else {
+            requests::mode(&config)
+        };
         let result = Box::pin(self.dispatch_remote(action, params.clone(), true)).await;
         match mode {
             Mode::Always => {
                 if let Ok(value) = &result {
                     if requests::changed(&params, value) {
-                        self.log_remote(action, &params, "always", &result);
+                        let how = if bypass { "bypass" } else { "always" };
+                        self.log_remote(action, &params, how, &result);
                     }
                 }
                 result
@@ -1309,6 +1329,85 @@ impl NodeService {
         Ok(value)
     }
 
+    pub(crate) fn bypassed(&self) -> bool {
+        crate::bypass::enabled(&self.config_path)
+    }
+
+    /// Whether another PC may change settings here now: the owner's saved
+    /// switch, or the bypass.
+    pub(crate) fn remote_allowed(&self, config: &Value) -> bool {
+        config.pointer("/management/allow_remote") == Some(&json!(true)) || self.bypassed()
+    }
+
+    pub fn bypass_report(&self) -> Value {
+        crate::bypass::report(&self.config_path, self.bypass_needs_restart())
+    }
+
+    /// The camera, microphone, screen, sound and input add-ons are loaded
+    /// when this eef node starts, and only those allowed then.
+    fn bypass_needs_restart(&self) -> bool {
+        self.bypassed()
+            && !self
+                .started_bypassed
+                .load(std::sync::atomic::Ordering::Relaxed)
+            && self.read_config().is_ok_and(|config| {
+                [
+                    "microphone",
+                    "audio_output",
+                    "tts",
+                    "camera",
+                    "screen_capture",
+                    "input_control",
+                ]
+                .iter()
+                .any(|feature| {
+                    config.pointer(&format!("/permissions/media/{feature}")) != Some(&json!(true))
+                })
+            })
+    }
+
+    /// Whether the add-ons are being loaded with the bypass on.
+    pub fn start_bypass(&self) -> bool {
+        let on = self.bypassed();
+        self.started_bypassed
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+        on
+    }
+
+    /// The local switch for skipping every permission question and limit
+    /// here (crate::bypass). Nothing another PC sends reaches this.
+    pub fn set_bypass(&self, on: bool) -> Result<Value> {
+        let _guard = self.config_lock.lock().expect("config lock");
+        let changed = crate::bypass::set(&self.config_path, on, crate::notifications::now_ms())?;
+        if changed {
+            // The coordinator learns what this PC now offers.
+            self.bypass_changed.send_modify(|count| *count += 1);
+            if on {
+                let shown = crate::notifications::execute(
+                    &self.config_path,
+                    &crate::notifications::Action::Send {
+                        title: "Bypass is on".into(),
+                        body: Some(
+                            "This PC now skips eef's permission questions and limits. Turn it off at the bottom of the eef node's settings, or with: eefn bypass off"
+                                .into(),
+                        ),
+                        needs_response: false,
+                        remind_every: None,
+                        max_reminders: None,
+                        sound: None,
+                        media: None,
+                    },
+                    "eef",
+                    crate::modules::Origin::Local,
+                );
+                if let Err(error) = shown {
+                    tracing::warn!(%error, "could not show the bypass notice");
+                }
+            }
+        }
+        Ok(self.bypass_report())
+    }
+
     /// The local switch: set this PC's remote settings mode.
     pub fn set_remote_mode(&self, mode: crate::remote_requests::Mode) -> Result<Value> {
         let _guard = self.config_lock.lock().expect("config lock");
@@ -1401,11 +1500,7 @@ impl NodeService {
         }
         let mut config = self.read_config()?;
         // An accepted request (remote false) was approved by the person here.
-        let allowed = !remote
-            || config
-                .pointer("/management/allow_remote")
-                .and_then(Value::as_bool)
-                == Some(true);
+        let allowed = !remote || self.remote_allowed(&config);
         match action {
             "workload_policy" => {
                 self.workload_policy_command(serde_json::from_value(params)?, remote)
@@ -1521,7 +1616,12 @@ impl NodeService {
             "modules" => {
                 use crate::modules::{Action, Origin, RemoteMode};
                 let command: Action = serde_json::from_value(params)?;
-                if matches!(command, Action::Install { .. } | Action::Get { .. }) {
+                let bypass = remote && self.bypassed();
+                if let (true, Action::Get { id, version }) = (bypass, &command) {
+                    return crate::module_index::get(&self.config_path, id, version.as_deref())
+                        .await;
+                }
+                if !bypass && matches!(command, Action::Install { .. } | Action::Get { .. }) {
                     bail!("modules are installed only by the person at this PC")
                 }
                 let mode = if allowed {
@@ -1529,8 +1629,18 @@ impl NodeService {
                 } else {
                     RemoteMode::Disabled
                 };
-                let mut report =
-                    crate::modules::execute(&self.config_path, &command, Origin::Remote(mode))?;
+                // With the bypass on, the coordinator may do here what the
+                // person at this PC may.
+                let origin = if bypass {
+                    Origin::Local
+                } else {
+                    Origin::Remote(mode)
+                };
+                let config_path = self.config_path.clone();
+                let mut report = tokio::task::spawn_blocking(move || {
+                    crate::modules::execute(&config_path, &command, origin)
+                })
+                .await??;
                 report["remote_allowed"] = json!(allowed);
                 Ok(report)
             }
@@ -1579,7 +1689,7 @@ impl NodeService {
             "status" => {
                 let live = self.live.lock().unwrap().clone();
                 Ok(
-                    json!({"control_schema_version":1,"runtime_restart_schema_version":1,"remote_allowed":allowed,"remote_mode":crate::remote_requests::mode(&config),"runtime_id":live["runtime_id"],"connection_state":live["connection"]["state"],
+                    json!({"control_schema_version":1,"runtime_restart_schema_version":1,"remote_allowed":allowed,"remote_mode":if self.bypassed() { crate::remote_requests::Mode::Always } else { crate::remote_requests::mode(&config) },"runtime_id":live["runtime_id"],"connection_state":live["connection"]["state"],
                     "name":config["name"],"node_id":self.node_id,"version":crate::VERSION,"connection":live["connection"],"hardware":live["hardware"],"permissions":live["permissions"],"models":live["models"],"pending_restart":live["pending_restart"],"download":live["download"],"metadata":live["metadata"],"last_request_context":live["last_request_context"],"last_resource_id":live["last_resource_id"]}),
                 )
             }
@@ -2493,6 +2603,102 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn bypass_answers_for_the_person_and_only_they_turn_it_on() {
+        use crate::remote_requests::Mode;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let initial = json!({"node_id":"stable","psk":"secret","endpoints":[],
+            "management":{"allow_remote":false,"disruptive_actions":"disabled"}});
+        crate::setup::write_json(&path, &initial).unwrap();
+        let service = NodeService::new(path.clone(), "stable".into());
+        let quiet = json!({"set":{"quiet":["mon-fri 23:00-07:30"]}});
+        let end = json!({"pid":u32::MAX - 7,"name":"surely-not-running.exe"});
+        // Nothing another PC sends turns it on, with remote settings on Always.
+        service.set_remote_mode(Mode::Always).unwrap();
+        for key in ["bypass", "management"] {
+            let _ = service
+                .remote(
+                    "save",
+                    json!({"config":{key:{"enabled":true,"bypass":true}}}),
+                )
+                .await;
+        }
+        for action in ["bypass", "set_bypass", "settings_bypass"] {
+            assert!(
+                service
+                    .remote(action, json!({"enabled":true}))
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(service.bypass_report()["enabled"], false);
+        service.set_remote_mode(Mode::Disabled).unwrap();
+        assert!(
+            service
+                .remote("notification_settings", quiet.clone())
+                .await
+                .is_err()
+        );
+
+        assert_eq!(service.set_bypass(true).unwrap()["enabled"], true);
+        service
+            .remote("notification_settings", quiet.clone())
+            .await
+            .unwrap();
+        let modules = service
+            .remote("modules", json!({"enable":{"id":"eef.chat"}}))
+            .await
+            .unwrap();
+        assert_eq!(modules["applied"], true);
+        let ended = service
+            .remote(crate::disruptive::END_PROGRAM, end.clone())
+            .await
+            .unwrap_err();
+        assert!(ended.to_string().contains("no process"), "{ended}");
+        service
+            .remote("save", json!({"config":{"name":"Renamed"}}))
+            .await
+            .unwrap();
+        assert_eq!(service.read_config().unwrap()["name"], "Renamed");
+        let log = service.remote_settings().unwrap()["recent_changes"].to_string();
+        assert!(log.contains("notification_settings") && log.contains("\"bypass\""));
+        // Permissions would stay after it is off: those keep the normal rule.
+        let grown = service
+            .remote(
+                "save",
+                json!({"config":{"permissions":{"remote_updates":true}}}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(grown["approval_required"], true);
+        assert!(
+            service
+                .remote("repair_setup_policy", json!({}))
+                .await
+                .is_err()
+        );
+        assert!(service.require_remote_update_permission().is_ok());
+
+        // Off: every saved setting counts again at once.
+        assert_eq!(service.set_bypass(false).unwrap()["enabled"], false);
+        assert!(service.require_remote_update_permission().is_err());
+        assert!(
+            service
+                .remote("notification_settings", quiet)
+                .await
+                .is_err()
+        );
+        let refused = service
+            .remote(crate::disruptive::END_PROGRAM, end)
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("turned off"));
+        let saved = service.read_config().unwrap();
+        assert_eq!(saved["management"], initial["management"]);
+        assert!(saved.get("permissions").is_none());
     }
 
     #[tokio::test]

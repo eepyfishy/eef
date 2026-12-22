@@ -339,9 +339,7 @@ impl crate::NodeService {
                 }
                 if matches!(old.receipt.phase.as_str(), "queued" | "running") {
                     self.inspect_grant_configuration(|config| {
-                        if remote
-                            && config.pointer("/management/allow_remote") != Some(&json!(true))
-                        {
+                        if remote && !self.remote_allowed(config) {
                             bail!(
                                 "Model lifecycle requires current local owner management approval"
                             )
@@ -371,7 +369,7 @@ impl crate::NodeService {
                     }
                     let engine = runtime.engine.upgrade().context("Model runtime closed")?;
                     self.inspect_grant_configuration(|config| {
-                        runtime.authorized(config, remote)?;
+                        runtime.authorized(config, remote && !self.bypassed())?;
                         if !matches!(
                             config
                                 .pointer("/models/provider")
@@ -419,7 +417,7 @@ impl crate::NodeService {
                     }
                     let engine = runtime.engine.upgrade().context("Model runtime closed")?;
                     self.inspect_grant_configuration(|config| {
-                        runtime.authorized(config, remote)?;
+                        runtime.authorized(config, remote && !self.bypassed())?;
                         if !matches!(config.pointer("/models/provider").and_then(Value::as_str).unwrap_or("auto"), "auto" | "ollama")
                             || !engine.can_prepare_ollama(model)
                             || runtime.policy.ollama_keep_alive_seconds == Some(0) {
@@ -466,7 +464,7 @@ impl crate::NodeService {
                             || crate::model_lifecycle_policy::ModelLifecyclePolicy::revision_from_config(config)? != runtime.policy_revision {
                             bail!("Saved model settings changed; explicitly restart before lifecycle changes")
                         }
-                        if remote && config.pointer("/management/allow_remote") != Some(&json!(true)) {
+                        if remote && !self.remote_allowed(config) {
                             bail!("Model lifecycle requires current local owner management approval")
                         }
                         server.reserve_control(model, *generation, operation_id, matches!(request.command, LifecycleCommand::Load { .. }))?;
@@ -634,14 +632,14 @@ impl ModelRuntime {
                             let service=self.service.upgrade().context("model owner service closed")?;
                             let engine=self.engine.upgrade().context("model engine closed")?;
                             tokio::time::timeout(Duration::from_secs(self.policy.load_timeout_seconds),
-                                engine.prepare_ollama_checked(model,digest.as_deref(),||service.inspect_grant_configuration(|config|self.authorized(config,remote))))
+                                engine.prepare_ollama_checked(model,digest.as_deref(),||service.inspect_grant_configuration(|config|self.authorized(config,remote && !service.bypassed()))))
                                 .await.context("Ollama preparation deadline exceeded")?.map(Some)
                         },
                         LifecycleCommand::ReleaseOllama{..}=>{
                             let service=self.service.upgrade().context("model owner service closed")?;
                             let engine=self.engine.upgrade().context("model engine closed")?;
                             tokio::time::timeout(Duration::from_secs(self.policy.load_timeout_seconds),
-                                engine.release_ollama_checked(model,||service.inspect_grant_configuration(|config|self.authorized(config,remote))))
+                                engine.release_ollama_checked(model,||service.inspect_grant_configuration(|config|self.authorized(config,remote && !service.bypassed()))))
                                 .await.context("Ollama release deadline exceeded")?.map(|()|None)
                         },
                         LifecycleCommand::Load{..}=>{
@@ -649,15 +647,15 @@ impl ModelRuntime {
                             let service=self.service.upgrade().context("model owner service closed")?;
                             server.load_reserved_checked(model,&id,Duration::from_secs(self.policy.load_timeout_seconds),|slot|{
                             service.inspect_grant_configuration(|config| {
-                                self.authorized(config,remote)?;
+                                self.authorized(config,remote && !service.bypassed())?;
                                 server.spawn_slot(slot,Some(&id))
                             })
-                            },||service.guard_grant_configuration(|config|self.authorized(config,remote))).await.map(|()|None)
+                            },||service.guard_grant_configuration(|config|self.authorized(config,remote && !service.bypassed()))).await.map(|()|None)
                         },
                         LifecycleCommand::Unload{..}=>{
                             let server=self.server.as_ref().context("Owned model runtime unavailable")?;
                             let service=self.service.upgrade().context("model owner service closed")?;
-                            server.unload_reserved_with_timeout(model,&id,Duration::from_secs(self.policy.termination_wait_seconds),||service.guard_grant_configuration(|config|self.authorized(config,remote))).await.map(|()|None)
+                            server.unload_reserved_with_timeout(model,&id,Duration::from_secs(self.policy.termination_wait_seconds),||service.guard_grant_configuration(|config|self.authorized(config,remote && !service.bypassed()))).await.map(|()|None)
                         },
                         _=>unreachable!(),
                     }}=>result,

@@ -184,6 +184,12 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::remote_requests::Action,
     },
+    /// Skip every permission question and limit of this eef node, until you
+    /// turn it off (docs/BYPASS.md). Turned on only at this PC.
+    Bypass {
+        #[command(subcommand)]
+        command: eefn::bypass::Action,
+    },
     /// Show notices on this PC's screen, answer them, and change how they show.
     Notify {
         #[command(subcommand)]
@@ -600,6 +606,52 @@ async fn execute_chat(args: &Args, command: &eefn::chat::Command) -> Result<serd
     )?;
     let command = eefn::chat::upload_first(address, command).await?;
     eefn::chat::ask(address, &command).await
+}
+
+async fn execute_bypass(args: &Args, action: eefn::bypass::Action) -> Result<serde_json::Value> {
+    use eefn::bypass::Action;
+    if let Some(_offline_lock) = eefn::setup::instance_lock(&args.config)? {
+        if action != Action::Show {
+            eefn::bypass::set(
+                &args.config,
+                action == Action::On,
+                eefn::notifications::now_ms(),
+            )?;
+        }
+        return Ok(eefn::bypass::report(&args.config, false));
+    }
+    let file = load_file(&args.config)?;
+    let local = file.dashboard.unwrap_or_default();
+    let address = eefn::local_commands::endpoint(
+        &args.config,
+        &file.node_id,
+        &local.host,
+        local.port,
+        local.enabled,
+    )?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let url = format!("http://{address}/api/v1/settings/bypass");
+    let request = match action {
+        Action::Show => client.get(url),
+        _ => client
+            .put(url)
+            .json(&serde_json::json!({"enabled":action == Action::On})),
+    };
+    let response = request.timeout(Duration::from_secs(30)).send().await?;
+    let ok = response.status().is_success();
+    let value = eefn::model_manager::bounded_json(response).await?;
+    if !ok {
+        bail!(
+            "{}",
+            value["error"]
+                .as_str()
+                .unwrap_or("the bypass command failed")
+        )
+    }
+    Ok(value)
 }
 
 async fn execute_remote(
@@ -3270,6 +3322,9 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     if let Commands::Remote { command } = command {
         return execute_remote(args, command).await;
     }
+    if let Some(Commands::Bypass { command }) = &args.command {
+        return execute_bypass(args, *command).await;
+    }
     if let Commands::Modules { command } = command {
         // Show (and record) an earlier bundled Python kept by an upgrade.
         if let Ok(layout) = eefn::runtime_layout::RuntimeLayout::current() {
@@ -5079,7 +5134,12 @@ async fn run_node(
     if file.allow_write {
         permissions.filesystem.write = true;
     }
-    let media = permissions.media.clone();
+    // The bypass loads every add-on; what is allowed is still asked each time.
+    let media = if dashboard.start_bypass() {
+        eefn::bypass::open(&permissions).media
+    } else {
+        permissions.media.clone()
+    };
     let mut engine = NodeEngine::new(false, vec![], install_dir.clone())?
         .with_resources(file.node_id.clone(), file.metadata.clone())?
         .with_service(dashboard.clone())

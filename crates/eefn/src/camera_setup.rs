@@ -307,7 +307,7 @@ impl crate::NodeService {
                 } = &request.command
                 {
                     ensure!(
-                        !remote || config.pointer("/management/allow_remote") == Some(&json!(true)),
+                        !remote || self.remote_allowed(config),
                         "Current local owner approval required for remote camera configuration"
                     );
                     ensure!(
