@@ -1605,7 +1605,10 @@ impl Runtime {
         let now = eefn::protocol::now_ms();
         let (_, grants) = self.engine.store.standing_grants()?;
         if !crate::node_ratings::granted(&grants, &accepted.principal_id, node, now) {
-            bail!("{} has no node_rating grant for {node}", accepted.principal_id)
+            bail!(
+                "{} has no node_rating grant for {node}",
+                accepted.principal_id
+            )
         }
         let caller = Caller::Client {
             principal_id: accepted.principal_id.clone(),
