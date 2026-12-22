@@ -2987,11 +2987,12 @@ function requestsPage() {
     waiting.append(row);
   }
   page.append(box('waiting for your answer', '', [r.waiting?.length ? waiting : empty('Nothing waiting.')]));
+  const HOW_ANSWERED = {accepted: 'accepted by you', declined: 'declined by you', bypass: 'applied (bypass)'};
   const log = element('div', 'table');
   for (const c of r.recent_changes ?? []) {
     const row = element('div', 'trow');
     row.append(element('span', 'dim', new Date(c.at_ms).toLocaleString()), element('b', 'asks', c.summary),
-      element('span', `status${c.applied ? ' ok' : ' failed'}`, `${c.how === 'accepted' ? 'accepted by you' : 'applied (always)'}${c.error ? ` · ${c.error}` : ''}`));
+      element('span', `status${c.how === 'declined' ? '' : c.applied ? ' ok' : ' failed'}`, `${HOW_ANSWERED[c.how] || 'applied (always)'}${c.error ? ` · ${c.error}` : ''}`));
     log.append(row);
   }
   page.append(box('recent changes from other PCs', '', [r.recent_changes?.length ? log : empty('None yet.')], {className: 'wide'}));

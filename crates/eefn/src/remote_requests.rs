@@ -144,7 +144,7 @@ pub struct Logged {
     pub at_ms: u64,
     pub action: String,
     pub summary: String,
-    /// `always` or `accepted`.
+    /// `always`, `bypass`, `accepted` or `declined`.
     pub how: String,
     pub applied: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -362,7 +362,7 @@ pub fn is_request_notice(config: &Path, notice: &str, now_ms: u64) -> bool {
         .is_ok_and(|pending| pending.iter().any(|p| p.notice.as_deref() == Some(notice)))
 }
 
-/// Add an applied (or failed) remote change to the log.
+/// Add a remote change to the log: applied, failed or declined here.
 pub fn log(config: &Path, entry: Logged) -> Result<()> {
     let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let path = beside(config, LOG_FILE);

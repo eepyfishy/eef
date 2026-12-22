@@ -1313,6 +1313,12 @@ impl NodeService {
             );
         }
         if !accept {
+            self.log_remote(
+                &pending.action,
+                &pending.params,
+                "declined",
+                &Ok(json!({"success":false})),
+            );
             self.tell_coordinator(&pending, "declined", false, None);
             return Ok(json!({"schema_version":1,"success":true,"applied":false,
                 "declined":pending.id,"summary":pending.summary}));
@@ -2634,9 +2640,12 @@ mod tests {
         let applied = service.answer_remote(&notice, true).await.unwrap();
         assert_eq!(applied["settings"]["quiet_hours"][0]["start"], "23:00");
         let log = crate::remote_requests::history(&path).unwrap();
-        assert_eq!(log.len(), 1);
+        assert_eq!(log.len(), 2);
         assert_eq!(log[0].how, "accepted");
         assert!(log[0].applied);
+        assert_eq!(log[1].how, "declined");
+        assert!(!log[1].applied && log[1].error.is_none());
+        assert_eq!(log[1].action, "notification_settings");
         // A request can never widen remote access, even if accepted.
         assert!(crate::remote_requests::never_by_prompt(
             "repair_setup_policy",
