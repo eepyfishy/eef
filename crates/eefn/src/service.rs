@@ -484,8 +484,16 @@ impl NodeService {
 
     pub fn reset_configuration(&self) -> Result<Value> {
         let _guard = self.config_lock.lock().expect("config lock");
+        let old = self.read_config()?;
         let mut config = crate::setup::defaults();
         config["name"] = json!(crate::setup::hostname());
+        // A PC with its own sign-in keeps its place in the network: without
+        // it the settings would not be valid, and only a new invite helps.
+        if old["auth_mode"] == "node_credential" {
+            for key in ["psk", "endpoints"] {
+                config[key] = old[key].clone();
+            }
+        }
         self.save_config_locked(config)?;
         self.live.lock().unwrap()["pending_restart"] = json!(true);
         Ok(json!({"saved":true,"restart_required":true}))
@@ -1228,7 +1236,7 @@ impl NodeService {
                 &crate::notifications::Action::Send {
                     title: crate::disruptive::question(action, &params),
                     body: Some(format!(
-                        "{}\n\nAccept or decline it in the eef node app (Remote requests), or with: eefn remote accept {}. It expires in 15 minutes.",
+                        "{}\n\nAccept or decline it on the Requests page of eef on this PC, or with: eefn remote accept {}. It expires in 15 minutes.",
                         pending.summary, pending.id
                     )),
                     needs_response: true,
@@ -1827,6 +1835,9 @@ fn validate_config_shape(value: &Value) -> Result<()> {
         for endpoint in endpoints {
             if endpoint.address.trim().is_empty() {
                 bail!("Enter an eef address or choose automatic connection")
+            }
+            if endpoint.address.trim().contains(char::is_whitespace) {
+                bail!("An eef address is a name or IP address and a port, like 192.168.1.5:51335")
             }
         }
     }
@@ -2491,6 +2502,42 @@ mod tests {
                 .is_err()
         );
         assert_eq!(service.live.lock().unwrap()["download"]["state"], "idle");
+    }
+
+    #[test]
+    fn reset_keeps_a_pcs_own_sign_in_and_addresses_are_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let certificate = crate::tls::CoordinatorIdentity::generate()
+            .unwrap()
+            .certificate;
+        let joined = json!({"node_id":"stable","name":"Laptop","psk":"ab".repeat(32),
+            "auth_mode":"node_credential","coordinator_certificate":certificate,
+            "endpoints":[{"address":"10.0.0.2:51335","priority":100}],
+            "permissions":{"filesystem":{"read":true}}});
+        crate::setup::write_json(&path, &joined).unwrap();
+        let service = NodeService::new(path.clone(), "stable".into());
+        service.reset_configuration().unwrap();
+        let reset = service.read_config().unwrap();
+        for kept in ["node_id", "psk", "auth_mode", "coordinator_certificate"] {
+            assert_eq!(reset[kept], joined[kept], "{kept}");
+        }
+        assert_eq!(reset["endpoints"], joined["endpoints"]);
+        assert_eq!(reset["permissions"]["filesystem"]["read"], false);
+
+        let mut wrong = reset.clone();
+        wrong["endpoints"] = json!([{"address":"not an address","priority":0}]);
+        assert!(service.save_configuration(wrong).is_err());
+        assert_eq!(service.read_config().unwrap(), reset);
+
+        // A PC on the shared key goes back to finding eef by itself.
+        crate::setup::write_json(
+            &path,
+            &json!({"node_id":"stable","psk":"a shared network key","endpoints":["10.0.0.2:51335"]}),
+        )
+        .unwrap();
+        service.reset_configuration().unwrap();
+        assert_eq!(service.read_config().unwrap()["endpoints"], json!([]));
     }
 
     #[tokio::test]

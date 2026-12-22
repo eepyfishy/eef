@@ -112,6 +112,8 @@ const replies = {
   '/api/v1/settings/bypass': ({enabled}) => bypass = {...bypass, enabled, restart_needed: enabled},
   '/api/commands/chat/file': text => ({file: `upload-${text}`}),
   '/api/commands/invites': inviteReply,
+  // The coordinator answers for a PC that asks the person there first.
+  '/api/commands/node/busy': () => ({type: 'response', success: true, data: {success: false, prompt_required: true}}),
   '/api/commands/nodes': ({command}) => { trustC = command.owned ? 'owner_controlled' : 'borrowed'; return api['/api/commands/nodes'](); },
   '/api/network/pause': ({paused}) => { nodePaused = paused; return {success: true}; },
   '/api/commands/connection/join': () => ({success: true, report_type: 'node_joined'}),
@@ -352,6 +354,11 @@ try {
   await cdp('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
   await until(() => run(`document.querySelector('#view').textContent.includes('Upstairs')`), 'the new name');
   assert.deepEqual(posts.at(-1), ['/api/commands/node-names', {node_id: 'node-a', name: 'Upstairs'}]);
+  // Asking is not doing: a PC that asks first has changed nothing yet.
+  await run(`location.hash = '#pcs/node/node-a'`);
+  await until(() => run(`Boolean(document.querySelector('#panel [data-do="busy"]'))`), 'the PC panel');
+  await click('#panel [data-do="busy"]');
+  await until(() => run(`[...document.querySelectorAll('.toast')].some(t => t.textContent.startsWith('Asked the person'))`), 'the page to say it only asked');
   // Adding a PC: a one-use invite, one cancelled, and the PC that joined.
   await run(`location.hash = '#pcs/add/pc'`);
   await shown('for Sam', '#panel');

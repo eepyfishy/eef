@@ -729,6 +729,10 @@ pub fn report(
                         serde_json::json!({"started_ms":null,"finished_ms":null,
                             "attempts":[],"windows":[],"moves":[]})
                     });
+                    // What a notice said, so a list of sent notices can show it.
+                    if part.capability == "notify.show" {
+                        view["title"] = part.params["title"].clone();
+                    }
                     view
                 })
                 .collect::<Vec<_>>();

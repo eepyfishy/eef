@@ -182,9 +182,68 @@ fn write<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// A common request in plain words. None unless the words say all of it: the
+/// person decides on this line, so nothing that was asked may be left out.
+fn plain(action: &str, params: &Value) -> Option<String> {
+    use crate::disruptive::{EndProgram, InputSession, RestartPc};
+    let (text, reason) = match action {
+        crate::disruptive::RESTART_PC => {
+            let asked: RestartPc = serde_json::from_value(params.clone()).ok()?;
+            let text = format!("Restart this PC, with {} seconds of warning", asked.delay_s);
+            (text, asked.reason)
+        }
+        crate::disruptive::END_PROGRAM => {
+            let asked: EndProgram = serde_json::from_value(params.clone()).ok()?;
+            let name = json!(asked.name);
+            (format!("End {name} (process {})", asked.pid), asked.reason)
+        }
+        crate::disruptive::INPUT_SESSION => {
+            let asked: InputSession = serde_json::from_value(params.clone()).ok()?;
+            let text = format!(
+                "Use the mouse and keyboard here for {} minutes",
+                asked.minutes
+            );
+            (text, asked.reason)
+        }
+        "restart" if params.as_object().is_some_and(|p| p.is_empty()) => {
+            ("Restart the eef node on this PC".into(), String::new())
+        }
+        "busy" if *params == json!({"clear":{}}) => (
+            "Let eef decide again whether this PC is in use".into(),
+            String::new(),
+        ),
+        "busy" => {
+            let set = params["set"].as_object()?;
+            let known = ["mode", "reason", "expires_in_s"];
+            if params.as_object()?.len() != 1
+                || set.keys().any(|key| !known.contains(&key.as_str()))
+                || !set.get("expires_in_s").is_none_or(Value::is_null)
+            {
+                return None;
+            }
+            let text = match set.get("mode")?.as_str()? {
+                "busy" => "Keep eef's work off this PC until it is given back",
+                "free" => "Count this PC as free, so eef can give it work",
+                _ => return None,
+            };
+            let reason = match set.get("reason") {
+                None | Some(Value::Null) => "",
+                Some(reason) => reason.as_str()?,
+            };
+            (text.into(), reason.into())
+        }
+        _ => return None,
+    };
+    Some(if reason.is_empty() {
+        text
+    } else {
+        format!("{text}. Reason given: {}", json!(reason))
+    })
+}
+
 /// One line saying what is asked, for the notice and the log.
 pub fn summary(action: &str, params: &Value) -> String {
-    let mut text = format!("{action} {params}");
+    let mut text = plain(action, params).unwrap_or_else(|| format!("{action} {params}"));
     if text.len() > MAX_SUMMARY {
         let mut end = MAX_SUMMARY;
         while !text.is_char_boundary(end) {
@@ -466,6 +525,50 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn common_requests_read_as_words() {
+        for (action, params, words) in [
+            (
+                "restart_pc",
+                json!({"delay_s":60,"reason":"updates"}),
+                r#"Restart this PC, with 60 seconds of warning. Reason given: "updates""#,
+            ),
+            (
+                "end_program",
+                json!({"pid":42,"name":"game.exe"}),
+                r#"End "game.exe" (process 42)"#,
+            ),
+            (
+                "input_control_session",
+                json!({"minutes":5}),
+                "Use the mouse and keyboard here for 5 minutes",
+            ),
+            ("restart", json!({}), "Restart the eef node on this PC"),
+            (
+                "busy",
+                json!({"set":{"mode":"busy","reason":"a\nb","expires_in_s":null}}),
+                r#"Keep eef's work off this PC until it is given back. Reason given: "a\nb""#,
+            ),
+            (
+                "busy",
+                json!({"clear":{}}),
+                "Let eef decide again whether this PC is in use",
+            ),
+        ] {
+            assert_eq!(summary(action, &params), words);
+        }
+        // Anything the words would leave out is shown as it was sent.
+        for (action, params) in [
+            ("restart", json!({"later":true})),
+            ("restart_pc", json!({"delay_s":60,"extra":1})),
+            ("busy", json!({"set":{"mode":"busy","expires_in_s":60}})),
+            ("busy", json!({"set":{"mode":"busy"},"clear":{}})),
+            ("notification_settings", json!({"volume":10})),
+        ] {
+            assert_eq!(summary(action, &params), format!("{action} {params}"));
+        }
+    }
 
     #[test]
     fn modes_read_and_write_the_existing_switch() {

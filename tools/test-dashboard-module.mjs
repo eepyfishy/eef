@@ -174,7 +174,7 @@ assert.deepEqual(historySeries([[1, 10, 20, null]], 3), []);
 assert.deepEqual(historySeries(undefined, 1), []);
 const usage = usageRows({cpu_percent: 85.4, ram_percent: null, gpu_percent: 3, vram_mb: 512,
   limits: {cpu_percent: 80, ram_percent: 90, gpu_percent: 0, vram_mb: 4096}});
-assert.deepEqual(usage.map(r => r[1]), ['85%', '—', '3%', '512 MiB']);
+assert.deepEqual(usage.map(r => r[1]), ['85%', '–', '3%', '512 MiB']);
 assert.equal(usage[0][2] >= usage[0][3], true, 'cpu is over its limit');
 assert.equal(usage[2][3], null, 'a limit of 0 is off');
 assert.deepEqual(usageRows(undefined), []);

@@ -153,14 +153,14 @@ function historySeries(points, key) {
 function usageRows(usage) {
   if (!usage) return [];
   const l = usage.limits ?? {};
-  const pct = (v, limit, label) => [label, Number.isFinite(v) ? `${Math.round(v)}%` : '—',
+  const pct = (v, limit, label) => [label, Number.isFinite(v) ? `${Math.round(v)}%` : '–',
     Number.isFinite(v) ? v / 100 : null, limit > 0 ? limit / 100 : null];
   const vramMax = Math.max(l.vram_mb || 0, usage.vram_mb || 0) * 1.25 || 1;
   return [
-    pct(usage.cpu_percent, l.cpu_percent, 'cpu'),
-    pct(usage.ram_percent, l.ram_percent, 'ram'),
-    pct(usage.gpu_percent, l.gpu_percent, 'gpu'),
-    ['vram', Number.isFinite(usage.vram_mb) ? `${Math.round(usage.vram_mb)} MiB` : '—',
+    pct(usage.cpu_percent, l.cpu_percent, 'CPU'),
+    pct(usage.ram_percent, l.ram_percent, 'RAM'),
+    pct(usage.gpu_percent, l.gpu_percent, 'GPU'),
+    ['VRAM', Number.isFinite(usage.vram_mb) ? `${Math.round(usage.vram_mb)} MiB` : '–',
       Number.isFinite(usage.vram_mb) ? usage.vram_mb / vramMax : null, l.vram_mb > 0 ? l.vram_mb / vramMax : null],
   ];
 }
@@ -231,10 +231,9 @@ function eventLine(event, names) {
 
 // Changes between two reads of the job graphs, as feed lines.
 function graphChanges(before, after, now) {
-  const old = Object.fromEntries((before ?? []).map(g => [g.graph_id, g.status]));
+  const old = Object.fromEntries((before ?? []).map(g => [g.graph_id, g.status])), said = status => String(status).replaceAll('_', ' ');
   return (after ?? []).filter(g => old[g.graph_id] !== g.status).map(g => [g.updated_ms ?? now,
-    old[g.graph_id] === undefined ? `job ${g.graph_id} ${String(g.status).replaceAll('_', ' ')}`
-      : `job ${g.graph_id}: ${String(old[g.graph_id]).replaceAll('_', ' ')} → ${String(g.status).replaceAll('_', ' ')}`]);
+    old[g.graph_id] === undefined ? `job ${g.graph_id} ${said(g.status)}` : `job ${g.graph_id}: ${said(old[g.graph_id])} → ${said(g.status)}`]);
 }
 
 // Link status in plain words.
@@ -576,7 +575,7 @@ function matchItems(items, text, limit = 7) {
 }
 // view:end
 
-// ---- page --------------------------------------------------------------
+// ---- page
 const SVG = 'http://www.w3.org/2000/svg';
 const $ = id => document.getElementById(id);
 const element = (tag, className, text) => {
@@ -701,23 +700,30 @@ function saveHistory() {
   } catch { /* storage full or blocked: charts still work for this visit */ }
 }
 
+async function reach(path, method = 'GET', body) {
+  try {
+    return await fetch(path, {method, headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: body === undefined ? undefined : JSON.stringify(body)});
+  } catch { throw new Error(`${NODE.on ? 'This PC’s eef node' : 'The coordinator'} is not answering. Try again in a moment.`); }
+}
 async function get(path) {
-  const response = await fetch(path, {headers: {Accept: 'application/json'}});
+  const response = await reach(path);
   if (!response.ok) throw new Error(`${path} answered ${response.status}`);
   return response.json();
 }
-async function post(path, body) {
-  const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify(body)});
-  const value = await response.json().catch(() => ({}));
-  if (!response.ok || (value.success === false && value.prompt_required !== true)) throw new Error(value.error || value.message || `${path} answered ${response.status}`);
-  return value;
-}
 async function send(method, path, body) {
-  const response = await fetch(path, {method, headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: body === undefined ? undefined : JSON.stringify(body)});
-  const value = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(value.error || `${path} answered ${response.status}`);
+  const response = await reach(path, method, body), value = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(value.error || value.message || `${path} answered ${response.status}`);
   return value;
 }
+async function post(path, body) {
+  const value = await send('POST', path, body);
+  if (value.success === false && value.prompt_required !== true) throw new Error(value.error || value.message || 'That did not work.');
+  return value;
+}
+// What a PC was asked to do is not done yet when the person there decides.
+// A command sent on to a PC has that PC's answer inside.
+const asked = reply => [reply, reply?.data, reply?.result].some(r => r?.prompt_required);
+const told = (reply, text) => toast(asked(reply) ? 'Asked the person at that PC. It happens only if they accept within 15 minutes.' : text);
 // The network's default notice sound: a WAV file every eef node uses unless
 // the person at that PC chose their own (docs/NOTIFICATIONS.md).
 function networkSoundForm() {
@@ -897,7 +903,7 @@ function interactiveChart(key, lines, {height = 110, span = HISTORY_SPAN_MS} = {
   return box;
 }
 
-// ---- building elements ---------------------------------------------------
+// ---- building elements
 // h('div', {class, vars: {'--x': 1}, 'data-do': 'act'}, ...children).
 // Text is always set as text. Clicks and changes are handled in one place by
 // the name in data-do and data-on (ACT), so an element updated in place acts
@@ -933,7 +939,7 @@ function acted(event, name) {
 addEventListener('click', event => acted(event, 'do'));
 addEventListener('change', event => acted(event, 'on'));
 
-// ---- the look ------------------------------------------------------------
+// ---- the look
 const LOOK_KEY = 'eef.look.v1', COLOUR_KEY = 'eef.pc-colours.v1';
 const stored = (key, otherwise) => { try { return JSON.parse(localStorage.getItem(key)) ?? otherwise; } catch { return otherwise; } };
 const store = (key, v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* kept for this visit only */ } };
@@ -1078,12 +1084,22 @@ ACT.keep = () => { setLook({mine: [...look.mine, {name: `My preset ${look.mine.l
 ACT.forget = () => setLook({mine: look.mine.filter(p => p.preset !== look.preset || p.blocks.join() !== look.blocks.join())});
 ACT.pin = el => setLook({hidden: el.checked ? look.hidden.filter(k => k !== el.dataset.id) : [...look.hidden, el.dataset.id]});
 
-// ---- the side panel --------------------------------------------------------
+// ---- the side panel
 // Opening or closing one changes the address, so Back closes it.
 const openPanel = (kind, id) => { lookOpen = false; location.hash = routeHash(state.page, {kind, id}); };
 const closePanel = () => { location.hash = routeHash(state.page, null); };
-ACT.open = el => openPanel(el.dataset.kind, el.dataset.id);
-ACT.close = () => { if (lookOpen) { lookOpen = false; render(); } else closePanel(); };
+// Opened with the keyboard, a panel takes the focus and gives it back.
+let opener = null;
+ACT.open = el => {
+  opener = el.matches(':focus-visible') ? el : null;
+  openPanel(el.dataset.kind, el.dataset.id);
+  if (opener) setTimeout(() => $('panel').querySelector('.x')?.focus(), 60);
+};
+ACT.close = () => {
+  if (lookOpen) { lookOpen = false; render(); } else closePanel();
+  opener?.focus();
+  opener = null;
+};
 const panelLink = (kind, id, text) => h('a', {class: 'jump', href: routeHash(state.page, {kind, id})}, text);
 const PANELS = {node: pcPanel, job: jobPanel, module: modulePanel, add: addPanel, talk: talkPanel};
 function renderPanel() {
@@ -1097,7 +1113,7 @@ function renderPanel() {
     btn('×', 'close', {'aria-label': 'Close'}, 'x')), body)));
 }
 
-// ---- find or do anything -----------------------------------------------
+// ---- find or do anything
 function findItems() {
   const go = hash => () => { location.hash = hash; };
   const out = Object.entries(PAGES).map(([id, [label]]) => ({label, hint: 'page', run: go(`#${id}`)}));
@@ -1137,9 +1153,10 @@ function searchBox() {
   input.addEventListener('focus', show);
 }
 const words = text => String(text ?? '').replaceAll('_', ' ');
+const dateTime = ms => new Date(ms).toLocaleString([], {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false});
 const clock = (ms, seconds = false) => new Date(ms).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', ...(seconds ? {second: '2-digit'} : {}), hour12: false});
 
-// ---- renaming in place -----------------------------------------------------
+// ---- renaming in place
 // A name is a button; pressing it swaps in a field. Enter saves, Esc leaves.
 let renaming = null;
 function startRename(kind, id, name) {
@@ -1180,7 +1197,8 @@ addEventListener('keydown', event => {
 }, true);
 addEventListener('focusout', event => { if (event.target.matches?.('input.rename')) endRename(event.target, true); });
 
-// ---- shared pieces -------------------------------------------------------
+// ---- shared pieces
+const pcLabel = d => [ring(), h('span', {class: 'pcname'}, d.name || d.node_id)];
 const devicesNow = () => state.status?.world?.devices ?? [];
 const hubName = () => state.status?.coordinator?.pc;
 const isHub = d => Boolean(hubName()) && (d.specs?.hostname === hubName() || d.name === hubName());
@@ -1202,7 +1220,7 @@ const openRow = (kind, id, props, ...cells) => h('tr', {'data-key': id, 'data-do
   ...props, class: `open ${props?.class ?? ''}${state.panel?.kind === kind && state.panel.id === id ? ' on' : ''}`}, ...cells);
 const segment = (act, list, value) => h('div', {class: 'seg'}, list.map(([v, text]) => h('button', {type: 'button', 'data-do': act, 'data-id': v, 'aria-pressed': String(v === value)}, text)));
 
-// ---- Home ------------------------------------------------------------------
+// ---- Home
 const HALF = ['pcs', 'chart', 'act'];
 let chartKey = 'cpu';
 const BLOCK_VIEWS = {
@@ -1262,7 +1280,7 @@ function homePage() {
   return h('div', {class: 'page home'}, out.length ? out : h('section', {class: 'line'}, h('div', null, h('h1', null, 'An empty page'), h('p', null, 'Add blocks from Look.'))));
 }
 
-// ---- the timeline ------------------------------------------------------------
+// ---- the timeline
 // A row per PC. Parts of jobs are blocks in the job's colour, hatching shows
 // when someone was using the PC, dashed blocks are still to come.
 const line_ = {span: 900, back: 0};
@@ -1275,7 +1293,7 @@ function tracks() {
   const picked = state.panel?.kind === 'job' ? state.panel.id : null;
   const step = {300: 60000, 900: 180000, 3600: 600000}[line_.span];
   const ruler = h('div', {class: 'time', id: 'ruler'});
-  for (let t = Math.ceil(from / step) * step; t < to; t += step) if (Math.abs(at(t) - at(now)) > 5 && at(t) > 2 && at(t) < 98) ruler.append(h('span', {vars: {left: `${at(t)}%`}}, clock(t)));
+  for (let t = Math.ceil(from / step) * step; t < to; t += step) if (Math.abs(at(t) - at(now)) > (innerWidth > 900 ? 5 : 22) && at(t) > 2 && at(t) < 98) ruler.append(h('span', {vars: {left: `${at(t)}%`}}, clock(t)));
   const row = d => {
     const id = d.node_id, blocks = (rows[id] ?? []).filter(b => b.to > from && b.from < to), lanes = Math.max(1, ...blocks.map(b => b.lane + 1));
     const time = h('div', {class: 'time', 'data-drag': ''});
@@ -1301,7 +1319,7 @@ function tracks() {
   };
   const nowAt = at(now);
   return h('section', {class: 'tl'}, h('div', {class: 'head'}, h('h3', null, 'Timeline'), line_.back ? btn('Back to now', 'now') : null, segment('span', [['300', '5 min'], ['900', '15 min'], ['3600', '1 hour']], String(line_.span))),
-    h('div', {class: 'tracks', id: 'tracks'}, h('div', {class: 'trk ruler'}, h('div'), ruler), devicesNow().length ? devicesNow().map(row) : empty('No PC has joined yet.'),
+    h('div', {class: 'tracks', id: 'tracks'}, h('div', {class: 'trk ruler'}, h('div'), ruler), devicesNow().length ? devicesNow().map(row) : h('p', {class: 'empty pad'}, 'No PC has joined yet.'),
       nowAt >= 0 && nowAt <= 100 ? h('div', {class: 'nowline', 'data-key': 'now', vars: {'--at': nowAt / 100}}) : null, (() => { const w = svg('svg', {id: 'wires', 'data-async': ''}); return w; })()));
 }
 // Lines from each part of the picked job to the parts that wait for it,
@@ -1338,10 +1356,11 @@ addEventListener('pointerdown', event => {
   addEventListener('pointercancel', up);
 });
 
-// ---- the map -------------------------------------------------------------------
+// ---- the map
+const short = name => name.length > 22 ? `${name.slice(0, 21)}…` : name;
 function networkMap() {
-  const {hub, spots} = mapLayout(devicesNow(), hubName(), 1000, 440);
-  const map = svg('svg', {viewBox: '0 0 1000 440', class: 'map', role: 'img', 'aria-label': 'Map of the PCs in this network'});
+  const wide = innerWidth > 700 ? 1000 : 560, {hub, spots} = mapLayout(devicesNow(), hubName(), wide, 440);
+  const map = svg('svg', {viewBox: `0 0 ${wide} 440`, class: 'map', role: 'img', 'aria-label': 'Map of the PCs in this network'});
   for (const {device: d, x, y} of spots) {
     const words_ = linkWords(trustOf(d.node_id).link, d.connected);
     const wire = svg('line', {x1: hub.x, y1: hub.y, x2: x, y2: y, class: words_ === 'poor' ? 'poor' : d.connected ? '' : 'gone', 'data-key': `wire-${d.node_id}`});
@@ -1357,7 +1376,7 @@ function networkMap() {
     const g = svg('g', {class: d && !d.connected ? 'gone' : '', 'data-key': `pc-${d?.node_id ?? 'hub'}`, ...(d ? {'data-do': 'open', 'data-kind': 'node', 'data-id': d.node_id} : {})});
     if (d) g.style.setProperty('--pc', colourOf(d.node_id));
     const rtt = trustOf(d?.node_id).link?.rtt_ms;
-    g.append(svg('circle', {cx: x, cy: y, r}), svgText({x, y: y > 220 ? y + r + 24 : y - r - 13}, d?.name || d?.node_id || hubName() || 'coordinator'),
+    g.append(svg('circle', {cx: x, cy: y, r}), svgText({x, y: y > 220 ? y + r + 24 : y - r - 13}, short(d?.name || d?.node_id || hubName() || 'coordinator')),
       svgText({x, y: y + 5, class: 't2'}, r === 44 ? 'hub' : !d.connected ? 'off' : Number.isFinite(rtt) ? `${Math.round(rtt)} ms` : '–'));
     map.append(g);
   }
@@ -1371,17 +1390,17 @@ function networkPage() {
     const link = trustOf(d.node_id).link, quality = linkWords(link, d.connected), rtt = state.history[d.node_id]?.rtt ?? [], top = Math.max(1, ...rtt.map(p => p[1]));
     const spark = svg('svg', {viewBox: '0 0 150 30', preserveAspectRatio: 'none', class: 'spark'});
     spark.append(svg('path', {d: linePath(rtt.map(([t, v]) => [t, (v / top) * 100]), 150, 28, Date.now(), HISTORY_SPAN_MS)}));
-    return openRow('node', d.node_id, {class: d.connected ? '' : 'away', vars: pcVars(d.node_id)}, h('th', null, ring(), d.name || d.node_id), h('td', null, h('span', {class: quality === 'poor' ? 'warn' : ''}, quality)),
+    return openRow('node', d.node_id, {class: d.connected ? '' : 'away', vars: pcVars(d.node_id)}, h('th', null, pcLabel(d)), h('td', null, h('span', {class: quality === 'poor' ? 'warn' : ''}, quality)),
       h('td', null, ms(link?.rtt_ms)), h('td', null, ms(link?.rtt_p95_ms)), h('td', null, ms(link?.jitter_ms)), h('td', null, link ? `${link.loss_percent}%` : '–'), h('td', null, spark));
   }), 'No other PC has joined, so there is no link to measure yet.'),
   h('p', {class: 'dim small'}, 'Measured with the coordinator’s own pings over the last few minutes. Good is under 60 ms with nothing lost; poor is over 150 ms or 2% lost. Speed is not measured.'));
-  page.append(h('div', {class: 'two'}, h('section', null, h('h2', null, 'How each PC connects'), tableOf(['PC', 'Address', 'State'], devices.map(d => h('tr', {'data-key': d.node_id, vars: pcVars(d.node_id)}, h('th', null, ring(), d.name || d.node_id),
-    h('td', null, d.network?.advertised_address ?? 'not reported'), h('td', null, d.connected ? `online${d.connected_since_ms ? ` since ${new Date(d.connected_since_ms).toLocaleString([], {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false})}` : ''}` : 'offline'))), 'No PC yet.')),
+  page.append(h('div', {class: 'two'}, h('section', null, h('h2', null, 'How each PC connects'), tableOf(['PC', 'Address', 'State'], devices.map(d => h('tr', {'data-key': d.node_id, vars: pcVars(d.node_id)}, h('th', null, pcLabel(d)),
+    h('td', null, d.network?.advertised_address ?? 'not reported'), h('td', null, d.connected ? `online${d.connected_since_ms ? ` since ${dateTime(d.connected_since_ms)}` : ''}` : 'offline'))), 'No PC yet.')),
   h('section', null, h('h2', null, 'Joining and leaving'), feedList(state.feed.filter(([, text]) => /joined|left|coordinator/.test(text)).slice(-10).reverse(), 'Nothing seen yet.'))));
   return page;
 }
 
-// ---- PCs --------------------------------------------------------------------------
+// ---- PCs
 let groupBy = 'none';
 const ratingOf = id => (state.ratings?.nodes ?? []).find(r => r.node_id === id);
 const groupList = () => state.groups?.groups?.groups ?? [];
@@ -1459,8 +1478,8 @@ addEventListener('dragend', () => { dragged = null; });
 
 ACT.busy = async el => {
   const id = el.dataset.id, on = el.dataset.on_ === 'yes';
-  await post('/api/commands/node/busy', {schema_version: 1, node_id: id, command: on ? {clear: {}} : {set: {mode: 'busy', reason: 'asked from the dashboard'}}});
-  toast(on ? 'eef decides again whether this PC is free.' : 'Its work moves to a free PC. eef keeps work off it until you give it back.');
+  const reply = await post('/api/commands/node/busy', {schema_version: 1, node_id: id, command: on ? {clear: {}} : {set: {mode: 'busy', reason: 'asked from the dashboard'}}});
+  told(reply, on ? 'eef decides again whether this PC is free.' : 'Its work moves to a free PC. eef keeps work off it until you give it back.');
   refresh();
 };
 ACT.tier = async el => {
@@ -1469,7 +1488,7 @@ ACT.tier = async el => {
   await readGroups();
   render();
 };
-ACT.recheck = async el => { await manage(el.dataset.id, 'recheck_backends'); toast('Checking. The next heartbeat shows it.'); };
+ACT.recheck = async el => told(await manage(el.dataset.id, 'recheck_backends'), 'Checking. It shows here in a few seconds.');
 function pcPanel(id) {
   const d = deviceOf(id);
   if (!d) return ['This PC', empty('This PC is no longer listed.')];
@@ -1483,7 +1502,7 @@ function pcPanel(id) {
     ['gets work', trust.schedulable === false ? 'only when a job names it' : trust.schedulable ? 'yes' : null],
     ['last heard', ago(d.last_seen_ms ?? t.received_ms, Date.now())], ['own name', d.node_name && d.node_name !== d.name ? d.node_name : null], ['id', id]];
   return [h('div', {class: 'who grow'}, ring(), nameOf('node', id, d.name || id)), [
-    h('p', {class: 'dim'}, stateText(d), trust.busy && trust.busy_reasons?.length ? ` (${words(trust.busy_reasons.join(', '))})` : ''),
+    h('p', {class: 'dim'}, stateText(d), trust.busy && !held && trust.busy_reasons?.length ? ` (${words(trust.busy_reasons.join(', '))})` : ''),
     h('div', {class: 'three'}, [[use.cpu[1], 'CPU'], [use.gpu[1], 'GPU'], [Number.isFinite(rtt) ? `${Math.round(rtt)} ms` : '–', 'ping']].map(([v, k]) => h('div', null, h('b', null, d.connected ? v : '–'), k))),
     d.connected ? [h('div', {class: 'acts'}, btn(held?.mode === 'busy' ? 'Give this PC back' : 'I need this PC now', 'busy', {'data-id': id, 'data-on_': held?.mode === 'busy' ? 'yes' : 'no'}, 'btn main'),
       isHub(d) ? null : btn('Message', 'message', {'data-id': id})),
@@ -1568,7 +1587,7 @@ function addPanel() {
 }
 ACT.another = () => { state.invite = null; render(); };
 
-// ---- Jobs -----------------------------------------------------------------------------
+// ---- Jobs
 let jobFilter = 'all', jobText = '';
 const JOB_GROUPS = {all: () => true, running: g => g.status === 'running', waiting: g => ['proposed', 'approved'].includes(g.status),
   finished: g => ['succeeded', 'failed', 'interrupted', 'refused'].includes(g.status), stopped: g => ['stopped', 'withdrawn'].includes(g.status)};
@@ -1593,7 +1612,7 @@ function jobsPage() {
       const parts = g.parts ?? [];
       return openRow('job', g.graph_id, {}, h('th', null, dot(g.graph_id), g.graph_id), h('td', null, h('span', {class: ['failed', 'interrupted', 'refused'].includes(g.status) ? 'warn' : ''}, words(g.status))),
         h('td', null, `${parts.filter(p => p.status === 'succeeded').length} of ${parts.length}`), h('td', null, [...new Set(parts.map(p => names()[placedOn(p)] ?? 'a PC'))].join(', ')),
-        h('td', null, new Date(g.created_ms).toLocaleString([], {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false})), h('td', null, took(g)),
+        h('td', null, dateTime(g.created_ms)), h('td', null, took(g)),
         h('td', {class: 'right'}, g.status === 'running' ? btn('Stop', 'stop', {'data-id': g.graph_id}) : null));
     }), all.length ? 'Nothing here with this filter.' : 'No jobs yet. Try one in a terminal: eef models run <model> "hello"'));
 }
@@ -1610,10 +1629,11 @@ function jobPanel(id) {
     (g.parts ?? []).some(p => p.timeline?.moves?.length) ? [h('h3', null, 'Moved'), h('ul', {class: 'list'}, parts.flatMap(p => (p.timeline?.moves ?? []).map(m => h('li', null, h('span', {class: 'num'}, clock(m.at_ms)),
       h('span', null, `${p.part_id}: ${names()[m.from_node] ?? m.from_node} to ${names()[m.to_node] ?? m.to_node}`), h('span', {class: 'dim'}, words(m.reason))))))] : null,
     h('h3', null, 'Times'), line('created', new Date(g.created_ms).toLocaleString()), line('approved', g.approved_ms ? new Date(g.approved_ms).toLocaleString() : 'not yet'), line('took', took(g)),
-    h('code', {class: 'cmd'}, `eef graphs show --graph ${id}`)]];
+    g.status === 'proposed' ? h('p', null, 'It waits for your approval, given in a terminal:') : null,
+    h('code', {class: 'cmd'}, `eef graphs ${g.status === 'proposed' ? 'approve' : 'show'} --graph ${id}`)]];
 }
 
-// ---- Models and Modules: what is where ----------------------------------------------------
+// ---- Models and Modules: what is where
 // Both are a grid of things by PC. Pressing a cell queues a change; nothing
 // happens until Apply.
 const queue = {models: new Map(), modules: new Map()};
@@ -1626,7 +1646,7 @@ ACT.cell = el => {
 ACT.unqueue = el => { queue[el.dataset.kind].clear(); render(); };
 function grid(kind, first, rows, cellOf) {
   const devices = devicesNow();
-  return h('div', {class: 'scroll'}, h('table', {class: 'grid'}, h('thead', null, h('tr', null, h('th', null, first), devices.map(d => h('th', {vars: pcVars(d.node_id)}, ring(), d.name || d.node_id)))),
+  return h('div', {class: 'scroll'}, h('table', {class: 'grid'}, h('thead', null, h('tr', null, h('th', null, first), devices.map(d => h('th', {vars: pcVars(d.node_id)}, pcLabel(d))))),
     h('tbody', null, rows.map(r => h('tr', {'data-key': r.id}, h('th', null, r.head, h('small', null, r.note)), devices.map(d => {
       const c = cellOf(r, d), queued = queue[kind].get(`${d.node_id}|${r.id}`), doing = applying.get(`${d.node_id}/${r.id}`);
       return h('td', {vars: pcVars(d.node_id), class: queued ? 'queue' : c.class}, c.act && !doing ? h('button', {type: 'button', 'data-do': 'cell', 'data-kind': kind, 'data-node': d.node_id, 'data-id': r.id, 'data-act': c.act,
@@ -1652,7 +1672,7 @@ function modelsPage() {
     planBar('models', `${n} change${n === 1 ? '' : 's'} ready`),
     h('h2', null, 'What runs them'), tableOf(['PC', 'llama.cpp, the default', 'Ollama, optional'], devicesNow().filter(d => d.connected).map(d => {
       const b = backendRows(d.telemetry?.backends);
-      return h('tr', {'data-key': d.node_id, vars: pcVars(d.node_id)}, h('th', null, ring(), d.name || d.node_id), b ? b.map(([, text]) => h('td', {class: 'wrap'}, text)) : [h('td', {class: 'dim'}, 'not reported'), h('td', {class: 'dim'}, 'not reported')]);
+      return h('tr', {'data-key': d.node_id, vars: pcVars(d.node_id)}, h('th', null, pcLabel(d)), b ? b.map(([, text]) => h('td', {class: 'wrap'}, text)) : [h('td', {class: 'dim'}, 'not reported'), h('td', {class: 'dim'}, 'not reported')]);
     }), 'No PC is online.'),
     h('h2', null, 'Try one'), h('p', null, 'In a terminal: ', h('code', null, `eef models run ${ids[0] ?? '<model>'} "hello"`)), h('p', {class: 'dim small'}, 'Each run is a job, so it shows on the Jobs page and Stop works.'));
 }
@@ -1673,7 +1693,7 @@ async function changeModel({node, id, action}) {
     const command = m?.backend === 'llamacpp' ? {operation: unload ? 'unload' : 'load', model: id, generation: slot.generation, operation_id}
       : {operation: unload ? 'release_ollama' : 'prepare_ollama', model: id, operation_id};
     const sent = await ask({expected_runtime_id: report.runtime_id, command});
-    if (sent.prompt_required) { toast(`${pc} asks the person there first.`); return; }
+    if (asked(sent)) { toast(`${pc} asks the person there first.`); return; }
     for (let i = 0; i < 240; i += 1) {
       await new Promise(r => setTimeout(r, 1000));
       const phase = result(await ask({expected_runtime_id: null, command: {operation: 'show', operation_id}})).receipt?.phase ?? 'running';
@@ -1723,7 +1743,7 @@ ACT['apply-modules'] = async () => {
       await post('/api/commands/node/modules', {schema_version: 1, node_id: node, enable: ids('enable'), disable: ids('disable'), apply: true});
       notes.push(`${names()[node]}: done. Restart eefn there to start it.`);
       for (const s of steps) queue.modules.delete(`${node}|${s.id}`);
-    } catch (error) { notes.push(`${names()[node]}: ${error.message}`); }
+    } catch (error) { notes.push(error.message.includes(node) ? error.message.replace(node, names()[node]) : `${names()[node]}: ${error.message}`); }
   }
   state.moduleNote = notes;
   render();
@@ -1737,7 +1757,7 @@ function modulePanel(id) {
     line('permissions', m.permissions.join(', ') || 'none'), line('runs on', m.platforms.join(', ')), h('code', {class: 'cmd'}, `eef modules plan --node <id> --enable ${id}`)]];
 }
 
-// ---- Chat --------------------------------------------------------------------------------
+// ---- Chat
 // The same page here and on each PC, through the eef node on this PC: only the
 // PCs in a conversation can read it (docs/CHAT.md). That eef node keeps the
 // history, the unread counts and the keys; the page keeps drafts, until it closes.
@@ -1934,7 +1954,7 @@ addEventListener('submit', async event => {
   render();
 });
 
-// ---- Chat's side panel: a conversation, a new room, the settings ---------------
+// ---- Chat's side panel: a conversation, a new room, the settings
 const codeText = code => h('code', {class: 'safety'}, String(code ?? '').replace(/(\d{5})(?=\d)/g, '$1 '));
 const keyChanged = p => [h('p', null, `${p.name} has a new key. That happens when eef is installed again there, but it could also be someone in between. Read this code to the person at ${p.name}; theirs must be the same.`),
   codeText(p.safety_code), h('div', {class: 'acts'}, btn('The codes match, accept it', 'accept-key', {'data-id': p.node_id, 'data-code': p.safety_code}, 'btn main'))];
@@ -2009,7 +2029,7 @@ function chatSettings() {
 // A refused value goes back to the one that counts.
 ACT['chat-set'] = async el => { await chatAct('settings', {changes: {[el.name]: el.type === 'checkbox' ? el.checked : el.type === 'number' ? (el.value === '' ? null : Number(el.value)) : el.value}}, 'Saved.'); touched.delete(el); render(); };
 
-// ---- Notices --------------------------------------------------------------------------------
+// ---- Notices
 async function sendNotice(nodes, title, body) {
   const graph = `notice-${Date.now()}`, params = {title, ...(body ? {body} : {})};
   const parts = nodes.map((node_id, i) => ({part_id: nodes.length === 1 ? 'notice' : `notice-${i + 1}`, node_id, capability: 'notify.show', action: 'show', params,
@@ -2021,8 +2041,8 @@ async function sendNotice(nodes, title, body) {
 function noticesPage() {
   const online = devicesNow().filter(d => d.connected && (d.capabilities ?? []).includes('notify.show'));
   const sent = state.graphs.filter(isNotice).sort((a, b) => b.created_ms - a.created_ms).slice(0, 40);
-  return h('div', {class: 'page two'}, h('section', null, h('h2', null, 'Sent'), tableOf(['When', 'To', 'Notice', 'State'], sent.map(g => h('tr', {'data-key': g.graph_id}, h('td', null, new Date(g.created_ms).toLocaleString([], {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false})),
-      h('td', null, listed((g.parts ?? []).map(p => names()[p.node_id] ?? 'a PC'))), h('td', {class: 'wrap'}, g.parts?.[0]?.params?.title ?? 'Notice'), h('td', {class: 'dim'}, g.status === 'succeeded' ? 'shown' : words(g.status)))), 'Nothing sent yet.')),
+  return h('div', {class: 'page two'}, h('section', null, h('h2', null, 'Sent'), tableOf(['When', 'To', 'Notice', 'State'], sent.map(g => h('tr', {'data-key': g.graph_id}, h('td', null, dateTime(g.created_ms)),
+      h('td', {class: 'wrap'}, listed((g.parts ?? []).map(p => names()[p.node_id] ?? 'a PC'))), h('td', {class: 'wrap'}, g.parts?.[0]?.title ?? 'Notice'), h('td', {class: 'dim'}, g.status === 'succeeded' ? 'shown' : words(g.status)))), 'Nothing sent yet.')),
     h('section', null, h('h2', null, 'Send one'), h('p', {class: 'dim'}, 'It appears on screen over whatever they are doing, and never takes the keyboard or mouse.'),
       h('form', {class: 'form notice-form'}, h('select', {name: 'to', 'aria-label': 'Send to'}, options([['', 'Everyone'], ...groupList().map(g => [`group:${g.id}`, g.name]), ...online.map(d => [d.node_id, d.name || d.node_id])], '')),
         h('input', {name: 'title', maxlength: 120, placeholder: 'What should it say?', 'aria-label': 'Notice'}), h('textarea', {name: 'body', rows: 3, placeholder: 'More text, if you like', 'aria-label': 'More text'}),
@@ -2047,7 +2067,7 @@ addEventListener('submit', async event => {
   button.disabled = false;
 });
 
-// ---- Settings ---------------------------------------------------------------------------------
+// ---- Settings
 // One list for every PC, a group or one PC. An empty value means the usual
 // one: the group's, then the network's, then what eef starts with.
 let settingsFor = 'network';
@@ -2164,9 +2184,8 @@ function disruptiveForm(d) {
   const act = (text, prepare) => button(text, async () => {
     const [action, params, question] = prepare();
     if (question && !confirm(question)) return;
-    const reply = await send('POST', `/api/devices/${encodeURIComponent(d.node_id)}/manage`, {action, params: {...params, reason}});
-    toast(reply.prompt_required ? 'Asked the person at that PC; it happens only if they accept within 15 minutes.' : 'Done on that PC.');
-  }, '');
+    told(await manage(d.node_id, action, {...params, reason}), 'Done on that PC.');
+  });
   const delay = entry({type: 'number', min: 30, max: 3600, value: 60}), minutes = entry({type: 'number', min: 1, max: 30, value: 10});
   const pid = entry({type: 'number', min: 1, placeholder: 'process id'}), name = entry({placeholder: 'game.exe'});
   const label = (text, ...controls) => h('label', {class: 'inline'}, text, controls);
@@ -2210,9 +2229,9 @@ function configureForm(d) {
         }
         await manage(d.node_id, 'save', {config: next});
         status.textContent = 'saved; restarting that eef node to apply…';
-        await manage(d.node_id, 'restart').catch(() => {});
+        const again = await manage(d.node_id, 'restart').catch(() => null);
         form.classList.remove('editing');
-        toast(`Saved on ${d.name || d.node_id}.`);
+        toast(`Saved on ${d.name || d.node_id}.${again && !asked(again) ? '' : ' It applies after eef restarts there.'}`);
       } catch (error) {
         status.textContent = error.message;
         save.disabled = false;
@@ -2223,7 +2242,7 @@ function configureForm(d) {
   return form;
 }
 
-// ---- updating in place --------------------------------------------------
+// ---- updating in place
 // A refresh builds the page again off-screen and then changes only what
 // differs in the one on screen: text, attributes and new or removed rows.
 // Elements stay where they are, so focus, the caret, a selection, scroll
@@ -2331,6 +2350,7 @@ function render(force = true) {
     builtPage = state.page;
   }
   menu();
+  if (force) $('nav').querySelector('.on')?.scrollIntoView({block: 'nearest', inline: 'center'});
   renderPanel();
   drawWires();
   $('role').textContent = NODE.on ? nodeRole() : state.status ? `eef ${state.status.version ?? ''} on ${hubName() ?? 'this PC'}` : 'connecting…';
@@ -2340,7 +2360,7 @@ function answering(problem) {
   $('conn').textContent = problem;
 }
 
-// ---- refresh -----------------------------------------------------------
+// ---- refresh
 // The coordinator's event stream, read from where the last read ended.
 async function readEvents() {
   try {
@@ -2416,7 +2436,7 @@ function schedule() {
   if (document.visibilityState === 'visible') (NODE.on ? nodeRefresh() : refresh()).finally(() => { clearTimeout(timer); timer = setTimeout(schedule, REFRESH_MS); });
 }
 
-// ---- this PC's eef node ------------------------------------------------
+// ---- this PC's eef node
 // The same dashboard, served by the eef node on this PC (eefn, port 51336),
 // shows this PC's own pages: its connection, models, permissions, requests
 // from other PCs, jobs and settings. It talks only to that eef node's local
@@ -2424,9 +2444,8 @@ function schedule() {
 const NODE = {on: false, status: null, config: null, saved: null, models: null, modules: null, offers: null,
   llama: null, remote: null, chat: null, jobs: null, job: null, jobId: null, startup: null, bypass: null, reply: '',
   asking: null, update: '', found: null, modelSearch: '', pending: false};
-async function local(path, method = 'GET', body) {
-  const response = await fetch(path, {method, headers: {'Content-Type': 'application/json', Accept: 'application/json'},
-    body: body === undefined ? undefined : JSON.stringify(body)});
+async function local(path, method, body) {
+  const response = await reach(path, method, body);
   let reply;
   try { reply = await response.json(); } catch { throw new Error('The eef node is restarting or not reachable; this page reconnects by itself.'); }
   if (!response.ok) throw new Error(reply.error || `${path} answered ${response.status}`);
@@ -2598,7 +2617,8 @@ function banners() {
       }, 'chip on'), button('reject', async () => { await local('/api/proposal', 'DELETE'); toast('Rejected.'); })]}));
   }
   const job = NODE.status?.download ?? NODE.models?.download;
-  if (job && job.state && job.state !== 'idle') {
+  const told_ = `${job?.id} ${job?.state}`;
+  if (job?.state && job.state !== 'idle' && NODE.seen !== told_) {
     const known = Number.isFinite(job.completed) && Number.isFinite(job.total) && job.total > 0;
     const text = job.state === 'downloading'
       ? `${job.phase ?? 'downloading'}${known ? ` · ${gb(job.completed)} of ${gb(job.total)}` : ''}`
@@ -2607,23 +2627,27 @@ function banners() {
     bar.max = 100;
     if (known) bar.value = Math.min(100, Math.round(100 * job.completed / job.total));
     out.push(box(`model download: ${job.name ?? job.model_id ?? 'model'}`, text, job.state === 'downloading' ? [bar] : [],
-      {className: 'wide', actions: job.state === 'downloading' && !job.cancel_requested
-        ? [button('cancel', () => local('/api/models/cancel', 'POST', {id: job.id}))] : []}));
+      {className: 'wide', actions: job.state !== 'downloading' ? [button('hide', () => { NODE.seen = told_; rebuild(); })]
+        : job.cancel_requested ? [] : [button('cancel', () => local('/api/models/cancel', 'POST', {id: job.id}))]}));
   }
   return out;
 }
 
+function nodePage(name) {
+  const page = element('div', name);
+  page.append(...banners());
+  return page;
+}
 function pcPage() {
   const s = NODE.status ?? {};
-  const page = element('div', 'page cols');
-  page.append(...banners());
+  const page = nodePage('page cols');
   const [title, help] = connectionWords(s);
   const hw = s.hardware ?? {};
   const on = Object.values(s.permissions ?? {}).flatMap(v => Object.values(v ?? {})).filter(v => v === true).length;
   const paused = s.connection?.state === 'paused';
   page.append(box(title, help, [
     line('name', s.name || 'not named'),
-    line('coordinator', s.coordinator_name || pathGet(NODE.config, 'coordinator_name') || 'not chosen'),
+    line('coordinator', s.coordinator_name || pathGet(NODE.config, 'coordinator_name') || s.connection?.address || 'not chosen'),
     line('processor', hw.cpu_name || missing()),
     line('memory', hw.ram_mb ? gb(hw.ram_mb * 1048576) : missing()),
     line('graphics', hw.gpu_model || missing()),
@@ -2659,7 +2683,7 @@ function pcPage() {
         body: JSON.stringify({message: text.value}), signal: controller.signal});
       const reply = await response.json();
       if (!response.ok) throw new Error(reply.error || 'The request failed.');
-      NODE.reply = reply.reply || 'Done.';
+      NODE.reply = /interpreter_unavailable/.test(reply.reply) ? 'Nothing ran: no model in this network is chosen to understand requests yet. Your request is saved.' : reply.reply || 'Done.';
       text.value = '';
       form.classList.remove('editing');
     } catch (error) {
@@ -2673,8 +2697,7 @@ function pcPage() {
 
 function nodeModelsPage() {
   const m = NODE.models;
-  const page = element('div', 'page cols');
-  page.append(...banners());
+  const page = nodePage('page cols');
   if (!m || !NODE.config) { page.append(box('models', 'reading…')); return page; }
   const ollama = m.backend === 'ollama';
   const path = ollama ? 'models.ollama.selected' : 'models.llamacpp.slots';
@@ -2710,9 +2733,9 @@ function nodeModelsPage() {
   search.addEventListener('input', () => { NODE.modelSearch = search.value; render(); });
   const catalogue = element('div', 'table');
   const ram = Number(NODE.status?.hardware?.ram_mb ?? 0) / 1024;
-  for (const c of (m.catalog ?? []).filter(c => `${c.name} ${c.description}`.toLowerCase().includes(NODE.modelSearch.toLowerCase()))) {
+  for (const c of (m.catalog ?? []).filter(c => `${c.name} ${c.description ?? ''}`.toLowerCase().includes(NODE.modelSearch.toLowerCase()))) {
     const row = keyRow(c.id);
-    row.append(element('span', 'title', c.name), element('span', 'dim', `${c.description} · ${gb(c.bytes)} · about ${c.recommended_ram_gb ?? '?'} GB RAM${ram && ram < c.recommended_ram_gb ? ' (more than this PC has)' : ''}`),
+    row.append(element('span', 'title', c.name), element('span', 'dim', [c.description, sizeText(c.bytes), c.recommended_ram_gb ? `about ${c.recommended_ram_gb} GB memory${ram && ram < c.recommended_ram_gb ? ' (more than this PC has)' : ''}` : ''].filter(Boolean).join(' · ')),
       button('install', async () => { await local('/api/models/install', 'POST', {id: c.id}); toast('Downloading. It is not offered until you choose it.'); await nodeLoadModels(); }));
     catalogue.append(row);
   }
@@ -2780,8 +2803,7 @@ async function moduleDo(action, fields, done) {
 }
 const getModule = id => { toast(`Downloading ${id}…`); return moduleDo('get', {id}, 'Installed. It is used from the next restart.'); };
 function nodeModulesPage() {
-  const page = element('div', 'page cols');
-  page.append(...banners());
+  const page = nodePage('page cols');
   if (!NODE.modules) { page.append(box('modules', 'reading…')); return page; }
   const offered = moduleOffers(), known = new Set(NODE.modules.map(m => m.id));
   const level = m => m.level === 'full_access' ? h('span', {class: 'danger'}, 'full access') : m.level ? h('span', {class: 'dim'}, 'sandboxed') : null;
@@ -2842,8 +2864,7 @@ const PERMISSION_GROUPS = [
   ['updates', [['remote_updates', 'remote updates', 'Let eef install updates from your update feed.', true]]],
 ];
 function permissionsPage() {
-  const page = element('div', 'page cols');
-  page.append(...banners());
+  const page = nodePage('page cols');
   if (!NODE.config) { page.append(box('permissions', 'reading…')); return page; }
   const hw = NODE.status?.hardware ?? {};
   page.append(box('what this PC may do for eef', 'Each switch allows its feature with your Windows account’s access, never administrator rights. Changes apply after saving and a restart.', [
@@ -2858,8 +2879,7 @@ function permissionsPage() {
 
 function nodeNetworkPage() {
   const s = NODE.status ?? {};
-  const page = element('div', 'page cols');
-  page.append(...banners());
+  const page = nodePage('page cols');
   const [title, help] = connectionWords(s);
   const paused = s.connection?.state === 'paused';
   const details = element('details');
@@ -2944,8 +2964,7 @@ function nodeNetworkPage() {
 function requestsPage() {
   const r = NODE.remote;
   const set = change => attempt(async () => { NODE.remote = await local('/api/v1/settings/remote', 'PUT', change()); toast('Saved.'); render(); });
-  const page = element('div', 'page cols');
-  page.append(...banners());
+  const page = nodePage('page cols');
   if (!r) { page.append(box('requests from other PCs', 'reading…')); return page; }
   const mode = h('select', null, options([['disabled', 'never: refuse them'], ['prompt', 'ask me here first'], ['always', 'always: apply them and list them here']], r.mode));
   mode.addEventListener('change', set(() => ({mode: mode.value})));
@@ -2964,14 +2983,14 @@ function requestsPage() {
       NODE.remote = await local('/api/v1/settings/remote');
       render();
     }, accept ? 'chip on' : 'chip');
-    row.append(element('span', 'title', p.summary), element('span', 'dim', `asked ${new Date(p.asked_ms).toLocaleTimeString()}, expires ${new Date(p.expires_ms).toLocaleTimeString()}`), answer(true), answer(false));
+    row.append(element('b', 'asks', p.summary), element('span', 'dim', `asked ${new Date(p.asked_ms).toLocaleTimeString()}, expires ${new Date(p.expires_ms).toLocaleTimeString()}`), h('div', {class: 'acts'}, answer(true), answer(false)));
     waiting.append(row);
   }
   page.append(box('waiting for your answer', '', [r.waiting?.length ? waiting : empty('Nothing waiting.')]));
   const log = element('div', 'table');
   for (const c of r.recent_changes ?? []) {
     const row = element('div', 'trow');
-    row.append(element('span', 'dim', new Date(c.at_ms).toLocaleString()), element('span', 'title', c.summary),
+    row.append(element('span', 'dim', new Date(c.at_ms).toLocaleString()), element('b', 'asks', c.summary),
       element('span', `status${c.applied ? ' ok' : ' failed'}`, `${c.how === 'accepted' ? 'accepted by you' : 'applied (always)'}${c.error ? ` · ${c.error}` : ''}`));
     log.append(row);
   }
@@ -2982,8 +3001,7 @@ function requestsPage() {
 const JOB_WORDS = {pending: 'queued', running: 'running', pausing: 'pausing', paused: 'paused', stopping: 'stopping', cancelled: 'stopped',
   interrupted: 'interrupted, review needed', completed: 'completed', failed: 'failed', skipped: 'skipped'};
 function nodeJobsPage() {
-  const page = element('div', 'page');
-  page.append(...banners());
+  const page = nodePage('page');
   const data = NODE.jobs;
   const list = element('div', 'table');
   for (const j of data?.jobs ?? []) {
@@ -3004,7 +3022,7 @@ function nodeJobsPage() {
     list.append(row);
   }
   page.append(box('jobs sent through this PC', data?.storage ? `${data.storage.count} of ${data.storage.max_count} history slots used.` : '',
-    [data ? (data.jobs?.length ? list : empty('No saved jobs yet.')) : empty('reading…')]));
+    [data ? (data.jobs?.length ? list : empty('No saved jobs yet.')) : empty(NODE.jobsNote ?? 'reading…')]));
   if (NODE.job) {
     const steps = (NODE.job.tasks ?? []).map(t => line(`${capabilityName(t.capability)} · ${t.action}`,
       `${JOB_WORDS[t.status] ?? t.status} · ${t.attempts} attempt(s)${t.assignment ? ` · on ${t.assignment.node_id}` : ''}${t.error ? ` · ${t.error}` : ''}`));
@@ -3013,15 +3031,14 @@ function nodeJobsPage() {
   return page;
 }
 async function nodeLoadJobs() {
-  NODE.jobs = await local('/api/jobs');
+  try { NODE.jobs = await local('/api/jobs'); } catch { NODE.jobs = null; NODE.jobsNote = 'The coordinator keeps these jobs and is not reachable now.'; render(); return; }
   NODE.job = NODE.jobId ? await local(`/api/jobs/${encodeURIComponent(NODE.jobId)}`).catch(() => null) : null;
   render();
 }
 
 const RESOURCE_TYPES = [['camera.capture', 'camera'], ['audio.capture', 'microphone'], ['screen.capture', 'screen'], ['audio.play', 'speakers'], ['tts.speak', 'voice']];
 function nodeSettingsPage() {
-  const page = element('div', 'page cols');
-  page.append(...banners());
+  const page = nodePage('page cols');
   if (!NODE.config) { page.append(box('settings', 'reading…')); return page; }
   page.append(box('this PC', 'Renaming keeps the same identity and permissions.', [
     cfgText('name', 'name', {max: 100}),
@@ -3083,16 +3100,17 @@ function nodeSettingsPage() {
 }
 
 function advancedPage() {
-  const page = element('div', 'page cols');
-  page.append(...banners());
+  const page = nodePage('page cols');
   if (!NODE.config) { page.append(box('advanced', 'reading…')); return page; }
   const raw = element('textarea');
   raw.rows = 22;
   raw.spellcheck = false;
+  raw.ariaLabel = 'all settings';
   raw.value = JSON.stringify(NODE.config, null, 2);
   page.append(box('all settings (JSON)', 'Saving checks them and keeps a backup. The eef node id never changes.', [raw,
     button('use these edits', async () => {
-      const v = JSON.parse(raw.value);
+      let v;
+      try { v = JSON.parse(raw.value); } catch (error) { throw new Error(`These settings are not complete JSON: ${error.message}`); }
       if (!v || Array.isArray(v) || typeof v !== 'object') throw new Error('Settings must be a JSON object.');
       NODE.config = v;
       saveBar();
@@ -3102,13 +3120,15 @@ function advancedPage() {
       if (!confirm('Restore the previous saved settings? Unsaved changes are dropped.')) return;
       await local('/api/config/restore', 'POST', {});
       await nodeLoadConfig();
+      toast('Restored. A restart applies it.');
       NODE.pending = true;
       rebuild();
     }),
     button('reset this eef node', async () => {
-      if (!confirm('Reset this eef node’s settings? Permissions turn off; the id and downloaded models stay.')) return;
+      if (!confirm('Reset this eef node’s settings? Permissions turn off. The id, the downloaded models and this PC’s own sign-in to its network stay.')) return;
       await local('/api/config/reset', 'POST', {});
       await nodeLoadConfig();
+      toast('Reset. A restart applies it.');
       NODE.pending = true;
       rebuild();
     })], {className: 'wide'}));
