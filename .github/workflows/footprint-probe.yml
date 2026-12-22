@@ -1,0 +1,91 @@
+name: Footprint probe
+
+# Measurement only: release sizes of eef.exe and eefn.exe under profile
+# variants, plus duplicate crates and per-crate sizes. Nothing is uploaded.
+on:
+  push:
+    branches: ['validation/footprint/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: footprint-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sizes:
+    name: sizes (${{ matrix.variant }})
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, sqlite-s, deps-s, all-s]
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      RUSTFLAGS: '-A linker-messages'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install the pinned gnullvm compiler
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.98.1-x86_64-pc-windows-gnullvm --profile minimal
+          exit $LASTEXITCODE
+      - name: Write the profile variant outside the checkout
+        shell: pwsh
+        run: |
+          $home_ = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+          $text = switch ('${{ matrix.variant }}') {
+            'base' { '' }
+            'sqlite-s' { "[profile.release.package.libsqlite3-sys]`nopt-level = `"s`"`n" }
+            'deps-s' { "[profile.release.package.`"*`"]`nopt-level = `"s`"`n" }
+            'all-s' { "[profile.release]`nopt-level = `"s`"`n" }
+          }
+          Add-Content -LiteralPath (Join-Path $home_ 'config.toml') -Value $text
+          Get-Content -LiteralPath (Join-Path $home_ 'config.toml')
+      - name: Build
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tools/build-ci-windows-applications.ps1 -Toolchain '1.98.1-x86_64-pc-windows-gnullvm' -ExpectedSourceCommit '${{ github.sha }}'
+      - name: Sizes
+        shell: pwsh
+        run: |
+          foreach ($n in 'eef.exe','eefn.exe','eef-tray.exe') {
+            $f = Get-Item -LiteralPath (Join-Path '.validation/windows-applications' $n)
+            Write-Output "FOOTPRINT ${{ matrix.variant }} $n $($f.Length)"
+          }
+
+  crates:
+    name: duplicates and crate sizes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Duplicate crates in the Windows builds
+        run: |
+          rustup target add x86_64-pc-windows-gnullvm
+          for p in eef eefn; do
+            echo "== $p"
+            cargo tree --locked -d -e normal --target x86_64-pc-windows-gnullvm -p $p
+          done
+      - name: Crate sizes
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: none
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+        run: |
+          cargo install cargo-bloat --locked --version 0.12.1
+          for p in eef eefn; do
+            echo "== $p"
+            cargo bloat --locked --release -p $p --bin $p --crates -n 45
+          done
