@@ -271,7 +271,7 @@ async fn a_check_measures_and_gives_no_access() {
     let outcome = check::guest(&code, false, lookup, Duration::from_secs(60))
         .await
         .unwrap();
-    assert!(outcome.download_mbit > 1.0 && outcome.upload_mbit > 1.0);
+    assert!(outcome.download_mbit > Some(1.0) && outcome.upload_mbit > Some(1.0));
     tokio::time::timeout(Duration::from_secs(40), host)
         .await
         .unwrap()

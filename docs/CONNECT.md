@@ -60,6 +60,8 @@ try the ordinary addresses first and the helper last.
 The "no" rows need a relay. Relays are off until the owner chooses one
 (`relay`: `public`, or your own relay's address). A relay cannot read the
 traffic, but it sees both IP addresses.
+iroh's free relays limit speed, are meant for trying things out, and promise no
+speed. For daily use of a relay, run your own.
 
 ## Limits on what it can do
 

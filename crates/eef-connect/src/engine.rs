@@ -113,6 +113,9 @@ pub struct Options {
     pub measure: bool,
 }
 
+/// Addresses and relay, as published.
+type Offer = (Vec<SocketAddr>, Option<String>);
+
 struct Shared {
     options: Options,
     endpoint: Endpoint,
@@ -302,6 +305,18 @@ impl Shared {
     fn addresses(&self) -> Vec<SocketAddr> {
         let own: Vec<SocketAddr> = self.endpoint.addr().ip_addrs().copied().collect();
         choose_addresses(&own, *self.mapped.lock().unwrap())
+    }
+
+    /// What the other PCs need to find this one. The relay is known a moment
+    /// after the start, or later.
+    fn offer(&self) -> Offer {
+        let relay = self
+            .endpoint
+            .addr()
+            .relay_urls()
+            .next()
+            .map(ToString::to_string);
+        (self.addresses(), relay)
     }
 
     /// Addresses to dial. A relay is used only if this PC's owner allowed it.
@@ -836,7 +851,7 @@ async fn offer(shared: Arc<Shared>, name: String, listen: SocketAddr) {
 
 /// Publishes this PC's address and looks up PCs that have no path yet.
 async fn look(shared: Arc<Shared>) {
-    let mut published: HashMap<String, (Instant, Vec<SocketAddr>)> = HashMap::new();
+    let mut published: HashMap<String, (Instant, Offer)> = HashMap::new();
     let mut pause = Duration::from_secs(5);
     loop {
         let peers: Vec<Peer> = shared
@@ -853,34 +868,26 @@ async fn look(shared: Arc<Shared>) {
             .unwrap_or_default();
         published.retain(|name, _| peers.iter().any(|peer| peer.name == *name));
         let missing = peers.iter().any(|peer| shared.live(&peer.name).is_none());
-        let due = |peer: &Peer,
-                   published: &HashMap<String, (Instant, Vec<SocketAddr>)>,
-                   now: &[SocketAddr]| {
+        let due = |peer: &Peer, published: &HashMap<String, (Instant, Offer)>, now: &Offer| {
             published
                 .get(&peer.name)
-                .is_none_or(|(when, addresses)| when.elapsed() > PUBLISH_EVERY || addresses != now)
+                .is_none_or(|(when, offer)| when.elapsed() > PUBLISH_EVERY || offer != now)
         };
-        let current = shared.addresses();
+        let current = shared.offer();
         if missing || peers.iter().any(|peer| due(peer, &published, &current)) {
             match shared.options.lookup.client(0).await {
                 Ok(client) => {
                     if let Some(seen) = client.public_address().await {
                         moved(&shared, seen).await;
                     }
-                    let addresses = shared.addresses();
-                    let relay = shared
-                        .endpoint
-                        .addr()
-                        .relay_urls()
-                        .next()
-                        .map(ToString::to_string);
+                    let offer = shared.offer();
                     for peer in &peers {
-                        if due(peer, &published, &addresses) {
+                        if due(peer, &published, &offer) {
                             let record = Record {
                                 id: shared.endpoint.id(),
                                 written_ms: now_ms(),
-                                addresses: addresses.clone(),
-                                relay: relay.clone(),
+                                addresses: offer.0.clone(),
+                                relay: offer.1.clone(),
                             };
                             match client
                                 .publish(
@@ -892,10 +899,8 @@ async fn look(shared: Arc<Shared>) {
                                 .await
                             {
                                 Ok(()) => {
-                                    published.insert(
-                                        peer.name.clone(),
-                                        (Instant::now(), addresses.clone()),
-                                    );
+                                    published
+                                        .insert(peer.name.clone(), (Instant::now(), offer.clone()));
                                 }
                                 Err(error) => shared.emit(Event::Problem {
                                     detail: format!("{error:#}"),

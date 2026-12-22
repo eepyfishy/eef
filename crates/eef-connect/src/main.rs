@@ -158,8 +158,15 @@ async fn main() -> Result<()> {
                 result.connected_after.as_secs_f64()
             );
             println!("Ping: {:.1} ms", result.ping.as_secs_f64() * 1000.0);
-            println!("Upload: {:.1} Mbit/s", result.upload_mbit);
-            println!("Download: {:.1} Mbit/s", result.download_mbit);
+            for (name, speed) in [
+                ("Upload", result.upload_mbit),
+                ("Download", result.download_mbit),
+            ] {
+                match speed {
+                    Some(speed) => println!("{name}: {speed:.1} Mbit/s"),
+                    None => println!("{name}: too slow to measure"),
+                }
+            }
         }
         Command::Run {
             data,

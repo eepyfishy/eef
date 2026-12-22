@@ -22,6 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const PREFIX: &str = "eefcheck1-";
 const LIFE: Duration = Duration::from_secs(20 * 60);
 const SPEED_BYTES: u32 = 8 << 20;
+const SPEED_LIMIT: Duration = Duration::from_secs(20);
 
 fn state(relay: bool) -> State {
     State {
@@ -102,8 +103,9 @@ pub struct Outcome {
     pub path: PathKind,
     pub connected_after: Duration,
     pub ping: Duration,
-    pub upload_mbit: f64,
-    pub download_mbit: f64,
+    /// None when even a little data took too long.
+    pub upload_mbit: Option<f64>,
+    pub download_mbit: Option<f64>,
 }
 
 pub async fn guest(code: &str, relay: bool, lookup: Lookup, limit: Duration) -> Result<Outcome> {
@@ -124,13 +126,17 @@ pub async fn guest(code: &str, relay: bool, lookup: Lookup, limit: Duration) -> 
     })?;
     let started = Instant::now();
     let (engine, mut events) = Engine::start(engine_options(state, lookup)).await?;
-    let outcome = tokio::time::timeout(limit, async {
-        while let Some(event) = events.recv().await {
-            show(&event);
-            if matches!(event, Event::Connected { .. }) {
-                break;
+    let outcome = async {
+        tokio::time::timeout(limit, async {
+            while let Some(event) = events.recv().await {
+                show(&event);
+                if matches!(event, Event::Connected { .. }) {
+                    break;
+                }
             }
-        }
+        })
+        .await
+        .with_context(|| format!("no connection within {} seconds", limit.as_secs()))?;
         let connected_after = started.elapsed();
         // Give a relayed path a moment to become direct.
         for _ in 0..20 {
@@ -143,22 +149,39 @@ pub async fn guest(code: &str, relay: bool, lookup: Lookup, limit: Duration) -> 
         let connection = engine.connection(name).context("the connection dropped")?;
         let mut ping = Duration::MAX;
         for _ in 0..10 {
-            ping = ping.min(measure(&connection, 1, 1).await?);
+            let answer = tokio::time::timeout(SPEED_LIMIT, measure(&connection, 1, 1));
+            ping = ping.min(answer.await.context("the connection went silent")??);
         }
-        let upload = measure(&connection, SPEED_BYTES, 1).await?;
-        let download = measure(&connection, 1, SPEED_BYTES).await?;
-        let rate = |time: Duration| f64::from(SPEED_BYTES) * 8.0 / 1e6 / time.as_secs_f64();
         Ok(Outcome {
             path: path_kind(&connection),
             connected_after,
             ping,
-            upload_mbit: rate(upload),
-            download_mbit: rate(download),
+            upload_mbit: speed(&connection, true).await?,
+            download_mbit: speed(&connection, false).await?,
         })
-    })
+    }
     .await;
     engine.stop().await;
-    outcome.unwrap_or_else(|_| bail!("no connection within {} seconds", limit.as_secs()))
+    outcome
+}
+
+/// Mbit/s from the first transfer that takes long enough to tell. Free relays
+/// can be slow, so it starts small.
+async fn speed(connection: &Connection, up: bool) -> Result<Option<f64>> {
+    let mut bytes = SPEED_BYTES >> 5;
+    loop {
+        let (upload, download) = if up { (bytes, 1) } else { (1, bytes) };
+        let Ok(time) =
+            tokio::time::timeout(SPEED_LIMIT, measure(connection, upload, download)).await
+        else {
+            return Ok(None);
+        };
+        let time = time?;
+        if time > SPEED_LIMIT / 10 || bytes >= SPEED_BYTES {
+            return Ok(Some(f64::from(bytes) * 8.0 / 1e6 / time.as_secs_f64()));
+        }
+        bytes *= 2;
+    }
 }
 
 async fn measure(connection: &Connection, upload: u32, download: u32) -> Result<Duration> {
