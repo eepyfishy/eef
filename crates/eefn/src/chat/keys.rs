@@ -182,11 +182,9 @@ impl Keyring {
                 .is_none_or(|at| now_ms < at + RETIRED_KEY_LIFE_MS)
         });
         let mut changed = self.seals.len() != before;
-        if self
-            .seals
-            .iter()
-            .all(|key| key.retired_ms.is_some() || now_ms >= key.made_ms + SEAL_KEY_LIFE_MS)
-        {
+        if self.seals.iter().all(|key| {
+            key.retired_ms.is_some() || now_ms >= key.made_ms.saturating_add(SEAL_KEY_LIFE_MS)
+        }) {
             for key in &mut self.seals {
                 key.retired_ms.get_or_insert(now_ms);
             }
@@ -256,8 +254,17 @@ pub fn valid_id(id: &str) -> bool {
 
 /// The id of `from`'s message with this nonce.
 pub fn message_id(from: &str, nonce: &str) -> String {
+    bound_id(b"eef-chat-id-v2\0", from, nonce)
+}
+
+/// A room's id: its owner's alone, like a message id is its sender's.
+pub fn room_id(owner: &str, nonce: &str) -> String {
+    bound_id(b"eef-chat-room-v2\0", owner, nonce)
+}
+
+fn bound_id(domain: &[u8], from: &str, nonce: &str) -> String {
     let mut digest = Sha256::new();
-    digest.update(b"eef-chat-id-v2\0");
+    digest.update(domain);
     digest.update((from.len() as u32).to_be_bytes());
     digest.update(from.as_bytes());
     digest.update(nonce.as_bytes());

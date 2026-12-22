@@ -145,6 +145,7 @@ impl Driver {
                         {
                             "needs_update"
                         }
+                        None if super::store::is_trouble(error) => "storage",
                         None => "offline",
                     })
                 }
@@ -169,10 +170,14 @@ impl Driver {
             let reply: SyncReply = serde_json::from_value(reply)
                 .map_err(|_| anyhow::anyhow!("the coordinator's chat answer is malformed"))?;
             let more = reply.more;
-            let (shown, stored) = self.with(service, |chat| chat.synced(&ask, reply, now_ms()))?;
+            let (shown, stored, trouble) =
+                self.with(service, |chat| chat.synced(&ask, reply, now_ms()))?;
             received = stored;
             for item in shown {
                 self.show(service, item);
+            }
+            if let Some(error) = trouble {
+                return Err(error);
             }
             let sent = self.send(service).await?;
             // One more round confirms what was just stored.

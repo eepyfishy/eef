@@ -98,8 +98,10 @@ impl Net {
                     messages: mine.into_iter().map(|(_, d)| d).collect(),
                     more: false,
                     waiting,
+                    refused: BTreeMap::new(),
                 };
-                let (shown, _) = pc.chat.synced(&asked, reply, self.now).unwrap();
+                let (shown, _, trouble) = pc.chat.synced(&asked, reply, self.now).unwrap();
+                assert!(trouble.is_none(), "{trouble:?}");
                 pc.shown.extend(shown);
                 for envelope in pc.chat.outgoing(self.now).unwrap() {
                     self.seen
@@ -125,6 +127,18 @@ impl Net {
                 }
             }
         }
+    }
+
+    /// What a room's members know it by.
+    fn nonce(&self, room: &str) -> String {
+        let id = room.trim_start_matches("room:");
+        let found = |pc: &Pc| pc.chat.rooms().unwrap().remove(id);
+        self.pcs.values().find_map(found).unwrap().nonce
+    }
+
+    fn deliver(&mut self, to: &str, delivery: Delivery) {
+        self.queue.push((to.into(), delivery));
+        self.settle();
     }
 
     fn run(&mut self, pc: &str, command: Value) -> Result<Value> {
@@ -453,21 +467,22 @@ fn replays_old_messages_and_other_coordinators_are_refused() {
     let net = Net::new(&["a", "b"]);
     let chat = &net.pcs["b"].chat;
     let delivery = forge(&net, "a", "b", Where::Direct {}, text("once"));
-    assert!(chat.receive(&delivery, net.now).unwrap().is_some());
+    assert!(chat.receive(&delivery, net.now, net.now).unwrap().is_some());
     assert!(
-        chat.receive(&delivery, net.now).unwrap().is_none(),
+        chat.receive(&delivery, net.now, net.now).unwrap().is_none(),
         "replayed"
     );
     // Clearing the conversation does not let it back in.
     chat.store.clear("pc:a").unwrap();
-    chat.receive(&delivery, net.now).unwrap();
+    chat.receive(&delivery, net.now, net.now).unwrap();
     assert!(net.texts("b", "pc:a").is_empty());
     let late = forge(&net, "a", "b", Where::Direct {}, text("late"));
-    chat.receive(&late, net.now + ACCEPT_MS + 1).unwrap();
+    chat.receive(&late, net.now, net.now + ACCEPT_MS + 1)
+        .unwrap();
     assert!(net.texts("b", "pc:a").is_empty());
     // Seen ids are forgotten after nine days; a clock set back changes nothing.
     chat.maintain(net.now + 10 * 24 * 3600 * 1000).unwrap();
-    chat.receive(&delivery, net.now).unwrap();
+    chat.receive(&delivery, net.now, net.now).unwrap();
     assert!(net.texts("b", "pc:a").is_empty(), "clock moved back");
 }
 
@@ -475,23 +490,24 @@ fn replays_old_messages_and_other_coordinators_are_refused() {
 fn a_member_cannot_forge_room_changes_or_write_from_outside() {
     let mut net = Net::new(&["a", "b", "c"]);
     let room = net.room("a", &["b"]);
-    let id = room.trim_start_matches("room:").to_owned();
+    let nonce = net.nonce(&room);
     let place = |owner: &str, revision| Where::Room {
-        id: id.clone(),
+        nonce: nonce.clone(),
         owner: owner.into(),
         revision,
     };
     let change = Action::Room {
         name: "taken".into(),
         members: vec!["a".into(), "b".into(), "c".into()],
+        answers: None,
     };
     let chat = &net.pcs["b"].chat;
     for owner in ["a", "c"] {
         let forged = forge(&net, "c", "b", place(owner, 9), change.clone());
-        chat.receive(&forged, net.now).unwrap();
+        chat.receive(&forged, net.now, net.now).unwrap();
     }
     let outside = forge(&net, "c", "b", place("a", 1), text("from outside"));
-    chat.receive(&outside, net.now).unwrap();
+    chat.receive(&outside, net.now, net.now).unwrap();
     assert_eq!(net.conversation("b", &room)["members"], json!(["a", "b"]));
     assert_eq!(net.conversation("b", &room)["name"], "Plans");
     assert!(net.texts("b", &room).is_empty());
@@ -506,8 +522,8 @@ fn a_delete_that_overtakes_its_message_still_counts() {
     };
     let delete = forge(&net, "a", "b", Where::Direct {}, delete);
     let chat = &net.pcs["b"].chat;
-    chat.receive(&delete, net.now).unwrap();
-    assert!(chat.receive(&message, net.now).unwrap().is_none());
+    chat.receive(&delete, net.now, net.now).unwrap();
+    assert!(chat.receive(&message, net.now, net.now).unwrap().is_none());
     assert!(net.texts("b", "pc:a").is_empty());
 }
 
@@ -591,4 +607,227 @@ fn days_to_keep_can_be_set_and_removed() {
     assert_eq!(read("{}"), None);
     assert_eq!(read(r#"{"keep_days":null}"#), Some(0));
     assert_eq!(read(r#"{"keep_days":30}"#), Some(30));
+}
+
+#[test]
+fn a_false_revision_does_not_stop_a_room() {
+    let mut net = Net::new(&["a", "b", "c", "d"]);
+    let room = net.room("a", &["b", "c"]);
+    let place = Where::Room {
+        nonce: net.nonce(&room),
+        owner: "a".into(),
+        revision: u64::MAX,
+    };
+    let id = room.trim_start_matches("room:");
+    // From outside: the owner is asked, and b goes on writing meanwhile.
+    net.offline.insert("a".into());
+    let outside = forge(&net, "d", "b", place.clone(), text("x"));
+    net.deliver("b", outside);
+    assert_eq!(net.pcs["b"].chat.rooms().unwrap()[id].behind, 0);
+    net.offline.clear();
+    net.settle();
+    // From a member: b waits, but only for the owner's answer.
+    net.offline.insert("a".into());
+    let inside = forge(&net, "c", "b", place.clone(), text("x"));
+    net.deliver("b", inside);
+    assert_eq!(net.pcs["b"].chat.rooms().unwrap()[id].behind, u64::MAX);
+    net.offline.clear();
+    net.settle();
+    assert_eq!(net.pcs["b"].chat.rooms().unwrap()[id].behind, 0);
+    assert!(
+        net.pcs["b"]
+            .chat
+            .load::<Vec<Held>>("held")
+            .unwrap()
+            .is_empty()
+    );
+    // The same PC saying it again changes nothing for a day.
+    let again = forge(&net, "c", "b", place, text("x"));
+    net.deliver("b", again);
+    assert_eq!(net.pcs["b"].chat.rooms().unwrap()[id].behind, 0);
+    net.send("b", &room, "still here");
+    assert_eq!(net.texts("a", &room), ["still here"]);
+    // A true change still arrives.
+    let command = json!({"operation":"room_set","conversation":room,"members":["b","c","d"]});
+    net.run("a", command).unwrap();
+    net.send("d", &room, "hello");
+    assert_eq!(net.texts("b", &room), ["still here", "hello"]);
+}
+
+#[test]
+fn an_unanswered_question_is_asked_again() {
+    let mut net = Net::new(&["a", "b", "c"]);
+    let room = net.room("a", &["b", "c"]);
+    let place = Where::Room {
+        nonce: net.nonce(&room),
+        owner: "a".into(),
+        revision: 9,
+    };
+    let claim = forge(&net, "c", "b", place, text("x"));
+    net.offline.insert("a".into());
+    net.deliver("b", claim);
+    // The question is lost on the way.
+    net.queue.clear();
+    net.offline.clear();
+    net.settle();
+    let id = room.trim_start_matches("room:");
+    assert_eq!(net.pcs["b"].chat.rooms().unwrap()[id].behind, 9);
+    net.now += ASK_MS + 1;
+    net.pcs["b"].chat.maintain(net.now).unwrap();
+    net.settle();
+    assert_eq!(net.pcs["b"].chat.rooms().unwrap()[id].behind, 0);
+}
+
+#[test]
+fn unknown_rooms_take_no_room() {
+    let mut net = Net::new(&["a", "b", "c"]);
+    let mut first = None;
+    for _ in 0..60 {
+        let place = Where::Room {
+            nonce: new_id(),
+            owner: "a".into(),
+            revision: 1,
+        };
+        first.get_or_insert(place.clone());
+        let phantom = forge(&net, "c", "b", place, text("x"));
+        net.pcs["b"]
+            .chat
+            .receive(&phantom, net.now, net.now)
+            .unwrap();
+    }
+    let chat = &net.pcs["b"].chat;
+    assert!(chat.rooms().unwrap().is_empty());
+    assert_eq!(chat.asked().unwrap().len(), MAX_ASKED_PER_SENDER);
+    assert_eq!(chat.waiting().unwrap().len(), MAX_ASKED_PER_SENDER);
+    // Joining and creating still work, and c cannot take a's room id first.
+    let room = net.room("a", &["b"]);
+    let Some(Where::Room { nonce, .. }) = first else {
+        unreachable!()
+    };
+    assert_ne!(keys::room_id("a", &nonce), keys::room_id("c", &nonce));
+    net.send("a", &room, "real");
+    assert_eq!(net.texts("b", &room), ["real"]);
+    net.room("b", &["a"]);
+    // Everything about the phantoms goes in time.
+    net.now += ACCEPT_MS + 1;
+    let chat = &net.pcs["b"].chat;
+    chat.maintain(net.now).unwrap();
+    assert!(chat.asked().unwrap().is_empty());
+}
+
+#[test]
+fn one_owner_cannot_fill_the_room_list() {
+    let net = Net::new(&["a", "b", "c"]);
+    let chat = &net.pcs["b"].chat;
+    for _ in 0..MAX_ROOMS_PER_OWNER + 5 {
+        let place = Where::Room {
+            nonce: new_id(),
+            owner: "c".into(),
+            revision: 1,
+        };
+        let action = Action::Room {
+            name: "spam".into(),
+            members: vec!["b".into(), "c".into()],
+            answers: None,
+        };
+        let forged = forge(&net, "c", "b", place, action);
+        chat.receive(&forged, net.now, net.now).unwrap();
+    }
+    assert_eq!(chat.rooms().unwrap().len(), MAX_ROOMS_PER_OWNER);
+}
+
+#[test]
+fn a_room_that_was_left_is_forgotten_with_its_messages() {
+    let mut net = Net::new(&["a", "b"]);
+    let room = net.room("a", &["b"]);
+    net.send("a", &room, "hi");
+    net.run("b", json!({"operation":"room_leave","conversation":room}))
+        .unwrap();
+    net.pcs["b"].chat.maintain(net.now).unwrap();
+    assert_eq!(net.conversation("b", &room)["left"], true);
+    net.run("b", json!({"operation":"clear","conversation":room}))
+        .unwrap();
+    net.pcs["b"].chat.maintain(net.now).unwrap();
+    assert!(net.conversation("b", &room).is_null());
+}
+
+#[test]
+fn a_message_that_could_not_be_stored_is_not_confirmed() {
+    let net = Net::new(&["a", "b"]);
+    let chat = &net.pcs["b"].chat;
+    let delivery = forge(&net, "a", "b", Where::Direct {}, text("keep me"));
+    let bad = forge(&net, "a", "b", Where::Direct {}, text(""));
+    let reply = || SyncReply {
+        people: net.people(),
+        messages: vec![bad.clone(), delivery.clone()],
+        more: false,
+        waiting: BTreeMap::new(),
+        refused: BTreeMap::new(),
+    };
+    chat.store.break_for_test(true);
+    let (shown, stored, trouble) = chat.synced(&[], reply(), net.now).unwrap();
+    assert!(shown.is_empty() && trouble.is_some());
+    assert_eq!(stored.len(), 1, "a real refusal is confirmed");
+    chat.store.break_for_test(false);
+    let (shown, stored, trouble) = chat.synced(&[], reply(), net.now).unwrap();
+    assert!(trouble.is_none());
+    assert_eq!((shown.len(), stored.len()), (1, 2));
+}
+
+#[test]
+fn a_replaced_key_is_never_offered_again() {
+    let mut net = Net::new(&["a", "b"]);
+    net.send("a", "pc:b", "one");
+    let late = forge(&net, "a", "b", Where::Direct {}, text("under the old key"));
+    let old_card = net.pcs["a"].chat.card().unwrap();
+    net.run("a", json!({"operation":"reset_identity"})).unwrap();
+    let code = net.run("b", json!({"operation":"state"})).unwrap()["people"][0]["safety_code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let accept = json!({"operation":"accept_key","node":"a","safety_code":code});
+    net.run("b", accept).unwrap();
+    net.deliver("b", late);
+    let mut people = net.people();
+    people.iter_mut().find(|p| p.node_id == "a").unwrap().card = old_card;
+    net.pcs["b"].chat.people(&people).unwrap();
+    let contacts = net.pcs["b"].chat.contacts().unwrap();
+    assert!(contacts["a"].pending.is_none(), "nothing to accept");
+    assert_eq!(net.texts("b", "pc:a"), ["one"]);
+    net.settle();
+    net.send("b", "pc:a", "to the new key");
+    assert_eq!(net.texts("a", "pc:b").last().unwrap(), "to the new key");
+}
+
+#[test]
+fn absurd_times_are_refused_without_overflow() {
+    let net = Net::new(&["a", "b"]);
+    let chat = &net.pcs["b"].chat;
+    let mut delivery = forge(&net, "a", "b", Where::Direct {}, text("x"));
+    delivery.at_ms = u64::MAX;
+    chat.receive(&delivery, net.now, net.now).unwrap();
+    let mut late = Net::new(&["a", "b"]);
+    late.now = u64::MAX;
+    let delivery = forge(&late, "a", "b", Where::Direct {}, text("y"));
+    chat.receive(&delivery, net.now, net.now).unwrap();
+    assert_eq!(net.texts("b", "pc:a"), ["x"]);
+}
+
+#[test]
+fn a_message_nobody_can_get_is_not_called_delivered() {
+    let mut net = Net::new(&["a", "b"]);
+    net.offline.insert("b".into());
+    let id = net.send("a", "pc:b", "too late");
+    let chat = &net.pcs["a"].chat;
+    let state = |chat: &Chat| chat.shown_message(&id).unwrap()["state"].clone();
+    assert_eq!(state(chat), "waiting");
+    let reply = SyncReply {
+        people: net.people(),
+        waiting: BTreeMap::from([(id.clone(), vec![])]),
+        refused: BTreeMap::from([(id.clone(), vec!["b".into()])]),
+        ..SyncReply::default()
+    };
+    chat.synced(std::slice::from_ref(&id), reply, net.now)
+        .unwrap();
+    assert_eq!(state(chat), "failed");
 }

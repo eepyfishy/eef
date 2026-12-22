@@ -38,8 +38,10 @@ pub enum Where {
     Everyone {},
     /// Between the sender and the one recipient.
     Direct {},
+    /// The room's id is made from its owner and this nonce, so no other PC can
+    /// claim to own it.
     Room {
-        id: String,
+        nonce: String,
         owner: String,
         /// The room revision the sender knew.
         revision: u64,
@@ -74,6 +76,9 @@ pub enum Action {
     Room {
         name: String,
         members: Vec<String>,
+        /// The `AskRoom` message this answers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answers: Option<String>,
     },
     /// To the owner: take me out.
     Leave {},
@@ -108,8 +113,8 @@ impl Payload {
                 && self.recipients.iter().all(|to| *to != self.from),
             "a chat message has the wrong recipients"
         );
-        if let Where::Room { id, owner, .. } = &self.conversation {
-            ensure!(keys::valid_id(id), "not a chat room id");
+        if let Where::Room { nonce, owner, .. } = &self.conversation {
+            ensure!(keys::valid_id(nonce), "not a chat room id");
             crate::network::validate_remote_node_id(owner)?;
         } else if matches!(self.conversation, Where::Direct {}) {
             ensure!(
@@ -130,8 +135,16 @@ impl Payload {
             | Action::Read { message } => {
                 ensure!(keys::valid_id(message), "not a chat message id")
             }
-            Action::Room { name, members } => {
+            Action::Room {
+                name,
+                members,
+                answers,
+            } => {
                 ensure!(clean_name(name)? == *name, "not a chat room name");
+                ensure!(
+                    answers.as_deref().is_none_or(keys::valid_id),
+                    "not a chat message id"
+                );
                 validate_members(members)?;
             }
             Action::Leave {} | Action::AskRoom {} => {}
@@ -240,6 +253,9 @@ pub struct SyncReply {
     pub more: bool,
     /// For each id asked about that is still known: who it still waits for.
     pub waiting: BTreeMap<String, Vec<String>>,
+    /// And who will never get it, because they left chat or the network.
+    #[serde(default)]
+    pub refused: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

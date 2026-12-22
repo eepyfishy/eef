@@ -169,6 +169,18 @@ try {
   await until(async () => (await state(mika)).people.find(p => p.node_id === ploy.id).chat === 'off', 'chat off is seen');
   assert.equal((await chat(ploy, {operation: 'messages', conversation: 'everyone'}, 409)).code, 'off');
 
+  // Removing a PC takes effect at once: its card and what waits for it go.
+  desk.process.kill();
+  await desk.process.result;
+  const last = await chat(mika, {operation: 'send', conversation: `pc:${desk.id}`, text: 'meet at nine, desk'});
+  const relay = async () => readFile(join(await relayFolder(), 'chat-relay.json'), 'utf8');
+  await until(async () => (await relay()).includes(last.message.id), 'waiting for the removed PC');
+  await cli('eef', eefConfig, ['credentials', 'revoke', '--node', desk.id]);
+  const cards = async () => Object.keys(JSON.parse(await relay()).cards);
+  await until(async () => !(await cards()).includes(desk.id), 'the removed PC has no card');
+  await until(async () => (await state(mika)).people.find(p => p.node_id === desk.id).chat === 'off', 'removal is seen');
+  await until(async () => (await chat(mika, {operation: 'messages', conversation: `pc:${desk.id}`})).messages.at(-1).state === 'failed', 'not called delivered');
+
   // Nothing readable anywhere at the coordinator, nor on any PC's disk.
   const events = JSON.stringify([await get(base + '/api/events?limit=500'), await get(base + '/api/logs?limit=500'), await diagnostics()]);
   const output = children.filter(c => c.spawnargs.includes('--no-ui')).map(c => c.output).join('\n');

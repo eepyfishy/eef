@@ -144,6 +144,7 @@ impl Runtime {
                     .chat
                     .cards()
                     .into_iter()
+                    .filter(|(id, _)| trusted(id))
                     .map(|(id, card)| eefn::chat::Person {
                         name: name(&id),
                         online: connected.contains_key(&id),
@@ -157,6 +158,7 @@ impl Runtime {
                     messages: synced.messages,
                     more: synced.more,
                     waiting: synced.waiting,
+                    refused: synced.refused,
                 };
                 (json!(reply), synced.wake.into_iter().collect())
             }
@@ -771,6 +773,10 @@ impl Runtime {
         keep: Option<&str>,
         removed: bool,
     ) -> Result<()> {
+        // Nothing more is sealed to it, and what waits for it goes.
+        for other in self.chat.forget(node)? {
+            self.chat_wake(&other).await;
+        }
         let connect: Vec<Value> = self
             .engine
             .store

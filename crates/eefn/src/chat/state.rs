@@ -12,7 +12,7 @@ use super::store::{Row, Store};
 use super::{Action, MAX_WAIT_MS, Payload, Person, Received, SendReply, SyncReply, Where};
 
 const EVERYONE: &str = "everyone";
-/// Messages kept on this PC unless the owner chose a number of days.
+/// Messages kept of each conversation.
 const KEEP: usize = 5000;
 /// A message is accepted at most this long after it was written.
 const ACCEPT_MS: u64 = 8 * 24 * 3600 * 1000;
@@ -20,7 +20,15 @@ const CLOCK_AHEAD_MS: u64 = 10 * 60 * 1000;
 const MAX_HELD: usize = 200;
 const MAX_HELD_PER_SENDER: usize = 50;
 const MAX_WAITING: usize = 500;
+/// Own rooms, and rooms of others.
 const MAX_ROOMS: usize = 200;
+const MAX_ROOMS_PER_OWNER: usize = 40;
+/// How long a question to a room's owner stands before it is asked again.
+const ASK_MS: u64 = 24 * 3600 * 1000;
+const MAX_ASKED: usize = 50;
+const MAX_ASKED_PER_SENDER: usize = 5;
+/// Replaced identity keys remembered for each PC.
+const MAX_REPLACED: usize = 32;
 
 /// `eefn chat ...` and `POST /api/commands/chat` on this PC.
 #[derive(Clone, Debug, PartialEq, Eq, clap::Subcommand, Serialize, Deserialize)]
@@ -144,7 +152,7 @@ pub struct SettingsChange {
     #[arg(long)]
     #[serde(default)]
     pub seen: Option<bool>,
-    /// Keep messages this many days; 0 keeps the newest 5000.
+    /// Keep messages this many days; 0 sets no limit in days.
     #[arg(long)]
     #[serde(default, deserialize_with = "days")]
     pub keep_days: Option<u32>,
@@ -185,6 +193,9 @@ struct Contact {
     sign_key: String,
     generation: u64,
     verified: bool,
+    /// Keys replaced by accepting another. They are never offered again.
+    #[serde(default)]
+    replaced: Vec<String>,
     /// A different identity key, not accepted.
     pending: Option<String>,
     card: Option<Card>,
@@ -199,14 +210,39 @@ impl Contact {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Room {
+    nonce: String,
     name: String,
     owner: String,
     members: Vec<String>,
     revision: u64,
     /// This PC left it, was removed, or it ended.
     left: bool,
-    /// A newer revision exists; nothing is sent until it is here.
+    /// A member knows a newer revision; nothing is sent until it is here or
+    /// the owner says otherwise.
     behind: u64,
+}
+
+impl Room {
+    fn place(&self) -> Where {
+        Where::Room {
+            nonce: self.nonce.clone(),
+            owner: self.owner.clone(),
+            revision: self.revision,
+        }
+    }
+}
+
+/// A question to a room's owner: what is the room now? By room id.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Asked {
+    /// The question's message id, which the answer names.
+    question: String,
+    /// Whose message raised it.
+    by: String,
+    at_ms: u64,
+    answered: bool,
+    /// Their claim of a newer revision was false. Ignored for a while.
+    wrong: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +283,8 @@ struct Waiting {
     action: Action,
     /// Who could read it when it was written. Never grows.
     audience: BTreeSet<String>,
+    /// For a question about a room this PC may not know.
+    place: Option<Where>,
     at_ms: u64,
 }
 
@@ -256,6 +294,8 @@ struct Waiting {
 struct Held {
     delivery: Delivery,
     at_ms: u64,
+    /// The room and revision it needs.
+    room: Option<(String, u64)>,
 }
 
 /// What to show on this PC's screen for a received message.
@@ -269,7 +309,7 @@ pub struct Shown {
 
 enum Verdict {
     Done(Option<Shown>),
-    Hold,
+    Hold(Option<(String, u64)>),
 }
 
 pub struct Chat {
@@ -424,21 +464,59 @@ impl Chat {
         let mut waiting = self.waiting()?;
         let before = waiting.len();
         for item in &waiting {
-            if item.at_ms + MAX_WAIT_MS < now_ms {
+            if item.at_ms.saturating_add(MAX_WAIT_MS) < now_ms {
                 self.change(&item.id, |m| m.failed = true)?;
             }
         }
-        waiting.retain(|item| item.at_ms + MAX_WAIT_MS >= now_ms);
+        waiting.retain(|item| item.at_ms.saturating_add(MAX_WAIT_MS) >= now_ms);
         if waiting.len() != before {
             self.save("waiting", &waiting)?;
         }
         let held: Vec<Held> = self.load("held")?;
         let kept: Vec<&Held> = held
             .iter()
-            .filter(|h| h.at_ms + ACCEPT_MS >= now_ms)
+            .filter(|h| h.at_ms.saturating_add(ACCEPT_MS) >= now_ms)
             .collect();
         if kept.len() != held.len() {
             self.save("held", &kept)?;
+        }
+        self.forget_rooms()?;
+        // Unanswered for a day, or false claims long enough ignored.
+        let mut asked = self.asked()?;
+        let old: Vec<(String, Asked)> = asked
+            .iter()
+            .filter(|(_, a)| a.at_ms.saturating_add(ASK_MS) < now_ms)
+            .map(|(id, a)| (id.clone(), a.clone()))
+            .collect();
+        if old.is_empty() {
+            return Ok(());
+        }
+        asked.retain(|_, a| a.at_ms.saturating_add(ASK_MS) >= now_ms);
+        self.save("asked", &asked)?;
+        for (id, question) in old {
+            if let Some(room) = self.rooms()?.get(&id).filter(|r| r.behind > r.revision) {
+                self.ask(&id, room.place(), &question.by, true, now_ms)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Forget rooms this PC is no longer in once their messages are gone too.
+    fn forget_rooms(&self) -> Result<()> {
+        let mut rooms = self.rooms()?;
+        let before = rooms.len();
+        let waiting = self.waiting()?;
+        for id in rooms.clone().keys() {
+            let conversation = room_conversation(id);
+            if rooms[id].left
+                && !waiting.iter().any(|item| item.conversation == conversation)
+                && self.store.page::<Msg>(&conversation, None, 1)?.is_empty()
+            {
+                rooms.remove(id);
+            }
+        }
+        if rooms.len() != before {
+            self.save("rooms", &rooms)?;
         }
         Ok(())
     }
@@ -594,13 +672,21 @@ impl Chat {
             conversation: conversation.into(),
             action,
             audience,
+            place: None,
             at_ms: now_ms,
         });
         self.save("waiting", &waiting)
     }
 
     /// Queue a room's current state for `to`.
-    fn announce(&self, id: &str, room: &Room, to: BTreeSet<String>, now_ms: u64) -> Result<()> {
+    fn announce(
+        &self,
+        id: &str,
+        room: &Room,
+        to: BTreeSet<String>,
+        answers: Option<String>,
+        now_ms: u64,
+    ) -> Result<()> {
         // Someone no longer in it learns only that.
         let (members, removed): (BTreeSet<_>, BTreeSet<_>) =
             to.into_iter().partition(|n| room.members.contains(n));
@@ -610,6 +696,7 @@ impl Chat {
                 Action::Room {
                     name: room.name.clone(),
                     members: room.members.clone(),
+                    answers: answers.clone(),
                 },
             ),
             (
@@ -617,6 +704,7 @@ impl Chat {
                 Action::Room {
                     name: "-".into(),
                     members: vec![],
+                    answers,
                 },
             ),
         ] {
@@ -802,9 +890,14 @@ impl Chat {
                 ensure!(members.len() > 1, "a room needs someone else in it");
                 self.require_ready(&members)?;
                 let mut rooms = self.rooms()?;
-                ensure!(rooms.len() < MAX_ROOMS, "at most {MAX_ROOMS} chat rooms");
-                let id = new_id();
+                ensure!(
+                    rooms.values().filter(|r| r.owner == self.me).count() < MAX_ROOMS,
+                    "at most {MAX_ROOMS} chat rooms"
+                );
+                let nonce = new_id();
+                let id = keys::room_id(&self.me, &nonce);
                 let room = Room {
+                    nonce,
                     name: super::clean_name(name)?,
                     owner: self.me.clone(),
                     members,
@@ -816,7 +909,7 @@ impl Chat {
                 self.save("rooms", &rooms)?;
                 self.room_line(&id, &self.me, "You started the room".into(), now_ms)?;
                 let to = self.audience(&room_conversation(&id))?;
-                self.announce(&id, &room, to, now_ms)?;
+                self.announce(&id, &room, to, None, now_ms)?;
                 let mut value = done;
                 value["conversation"] = json!(room_conversation(&id));
                 (value, true)
@@ -863,7 +956,7 @@ impl Chat {
                     let to = self.audience(conversation)?;
                     room.members = vec![];
                     room.revision += 1;
-                    self.announce(&id, &room, to, now_ms)?;
+                    self.announce(&id, &room, to, None, now_ms)?;
                 } else {
                     let to = BTreeSet::from([room.owner.clone()]);
                     self.queue(new_id(), conversation, Action::Leave {}, to, now_ms)?;
@@ -886,7 +979,13 @@ impl Chat {
                     self.code(node, &pending)? == *safety_code,
                     "that is not the safety code of the key now offered; look again"
                 );
-                contact.sign_key = pending;
+                let old = std::mem::replace(&mut contact.sign_key, pending);
+                contact.replaced.retain(|key| *key != contact.sign_key);
+                if !old.is_empty() {
+                    contact.replaced.push(old);
+                }
+                let extra = contact.replaced.len().saturating_sub(MAX_REPLACED);
+                contact.replaced.drain(..extra);
                 contact.pending = None;
                 contact.generation = 0;
                 contact.verified = false;
@@ -981,7 +1080,7 @@ impl Chat {
             .collect();
         self.room_lines(id, Some(before), &after, now_ms)?;
         self.set_room(id, after.clone())?;
-        self.announce(id, &after, to, now_ms)
+        self.announce(id, &after, to, None, now_ms)
     }
 
     /// Say what changed between two versions of a room.
@@ -1034,6 +1133,8 @@ impl Chat {
                     Where::Everyone {}
                 } else if item.conversation.starts_with("pc:") {
                     Where::Direct {}
+                } else if let Some(place) = &item.place {
+                    place.clone()
                 } else {
                     let id = item.conversation.trim_start_matches("room:");
                     let Some(room) = rooms.get(id) else {
@@ -1059,11 +1160,7 @@ impl Chat {
                         // Added since: did not see it. Removed since: may not.
                         allowed.retain(|node| room.members.contains(node));
                     }
-                    Where::Room {
-                        id: id.into(),
-                        owner: room.owner.clone(),
-                        revision: room.revision,
-                    }
+                    room.place()
                 };
                 let cards: Vec<Card> = allowed
                     .iter()
@@ -1147,13 +1244,14 @@ impl Chat {
     // ---- Receiving
 
     /// Take the coordinator's answer in: the people, delivery news, and
-    /// messages. Returns what to show and what to confirm as stored.
+    /// messages. Returns what to show, what to confirm as stored, and the
+    /// storage error that stopped it, if one did.
     pub fn synced(
         &self,
         asked: &[String],
         reply: SyncReply,
         now_ms: u64,
-    ) -> Result<(Vec<Shown>, Vec<Received>)> {
+    ) -> Result<(Vec<Shown>, Vec<Received>, Option<anyhow::Error>)> {
         self.store.together(|| self.people(&reply.people))?;
         self.store.together(|| {
             let mut open: BTreeSet<String> = self.load("open")?;
@@ -1161,7 +1259,7 @@ impl Chat {
                 let expired = self
                     .store
                     .get::<Msg>(id)?
-                    .is_none_or(|(_, m)| m.at_ms + MAX_WAIT_MS < now_ms);
+                    .is_none_or(|(_, m)| m.at_ms.saturating_add(MAX_WAIT_MS) < now_ms);
                 // Absent: another coordinator took it. Undecided until it ages.
                 let still = reply.waiting.get(id);
                 if expired || still.is_some_and(Vec::is_empty) {
@@ -1171,6 +1269,9 @@ impl Chat {
                     if let Some(still) = still {
                         m.waiting_for = still.iter().cloned().collect();
                     }
+                    if let Some(never) = reply.refused.get(id) {
+                        m.skipped.extend(never.iter().cloned());
+                    }
                     m.failed |= expired && !m.waiting_for.is_empty();
                 })?;
             }
@@ -1179,14 +1280,25 @@ impl Chat {
         let mut shown = vec![];
         let mut received = vec![];
         for delivery in &reply.messages {
-            shown.extend(self.receive(delivery, now_ms)?);
+            match self.receive(delivery, now_ms, now_ms) {
+                Ok(show) => shown.extend(show),
+                // Not confirmed, so the coordinator keeps it and the sender
+                // still sees it as waiting.
+                Err(error) => return Ok((shown, received, Some(error))),
+            }
             received.push(Received {
                 from: delivery.from_node.clone(),
                 id: delivery.id.clone(),
             });
         }
-        shown.extend(self.retry_held(now_ms)?);
-        Ok((shown, received))
+        let trouble = match self.retry_held(now_ms) {
+            Ok(more) => {
+                shown.extend(more);
+                None
+            }
+            Err(error) => Some(error),
+        };
+        Ok((shown, received, trouble))
     }
 
     fn people(&self, people: &[Person]) -> Result<()> {
@@ -1213,6 +1325,9 @@ impl Chat {
             if contact.sign_key.is_empty() {
                 contact.sign_key = card.sign_key.clone();
             }
+            if contact.replaced.contains(&card.sign_key) {
+                continue;
+            }
             if contact.sign_key != card.sign_key {
                 contact.pending = Some(card.sign_key.clone());
                 continue;
@@ -1233,10 +1348,11 @@ impl Chat {
         self.save("contacts", &contacts)
     }
 
-    /// Judge one delivery. Anything wrong with it is dropped without saying
-    /// what it contained.
-    fn receive(&self, delivery: &Delivery, now_ms: u64) -> Result<Option<Shown>> {
-        let payload = match keys::open(&self.ring()?, &self.me, delivery) {
+    /// Judge one delivery, first seen at `since`. Anything wrong with it is
+    /// dropped without saying what it contained; an error is this PC's own.
+    fn receive(&self, delivery: &Delivery, since: u64, now_ms: u64) -> Result<Option<Shown>> {
+        let ring = self.ring()?;
+        let payload = match keys::open(&ring, &self.me, delivery) {
             Ok(payload) => payload,
             Err(error) => {
                 tracing::warn!(from = %delivery.from_node, %error, "chat message refused");
@@ -1248,7 +1364,7 @@ impl Chat {
             .together(|| self.accept(delivery, payload, now_ms))
         {
             Ok(Verdict::Done(shown)) => Ok(shown),
-            Ok(Verdict::Hold) => {
+            Ok(Verdict::Hold(room)) => {
                 let mut held: Vec<Held> = self.load("held")?;
                 let from = &delivery.from_node;
                 let same = |h: &Held| h.delivery.from_node == *from;
@@ -1258,12 +1374,14 @@ impl Chat {
                 {
                     held.push(Held {
                         delivery: delivery.clone(),
-                        at_ms: now_ms,
+                        at_ms: since,
+                        room,
                     });
                     self.save("held", &held)?;
                 }
                 Ok(None)
             }
+            Err(error) if super::store::is_trouble(&error) => Err(error),
             Err(error) => {
                 tracing::warn!(from = %delivery.from_node, %error, "chat message refused");
                 Ok(None)
@@ -1279,8 +1397,18 @@ impl Chat {
         }
         self.save("held", &Vec::<Held>::new())?;
         let mut shown = vec![];
-        for item in held {
-            shown.extend(self.receive(&item.delivery, now_ms)?);
+        for (n, item) in held.iter().enumerate() {
+            match self.receive(&item.delivery, item.at_ms, now_ms) {
+                Ok(show) => shown.extend(show),
+                Err(error) => {
+                    // Keep it and the rest for the next time.
+                    let mut rest: Vec<Held> = self.load("held")?;
+                    rest.extend_from_slice(&held[n..]);
+                    self.save("held", &rest)?;
+                    tracing::warn!(%error, "held chat messages could not be stored");
+                    break;
+                }
+            }
         }
         Ok(shown)
     }
@@ -1292,7 +1420,7 @@ impl Chat {
             "it was sent through another coordinator"
         );
         ensure!(
-            payload.sent_ms + ACCEPT_MS >= now_ms
+            payload.sent_ms.saturating_add(ACCEPT_MS) >= now_ms
                 && payload.sent_ms <= now_ms + CLOCK_AHEAD_MS
                 && payload.sent_ms > self.store.forgotten_before()? + CLOCK_AHEAD_MS,
             "it is too old, or a clock is wrong"
@@ -1302,28 +1430,27 @@ impl Chat {
         if contact.sign_key.is_empty() {
             contact.sign_key = payload.sign_key.clone();
             self.save("contacts", &contacts)?;
+        } else if contact.replaced.contains(&payload.sign_key) {
+            bail!("it was signed with a key that has been replaced")
         } else if contact.sign_key != payload.sign_key {
             if contact.pending.is_none() {
                 contact.pending = Some(payload.sign_key.clone());
                 self.save("contacts", &contacts)?;
             }
-            return Ok(Verdict::Hold);
+            return Ok(Verdict::Hold(None));
         }
 
         let conversation = match &payload.conversation {
             Where::Everyone {} => EVERYONE.to_owned(),
             Where::Direct {} => format!("pc:{from}"),
             Where::Room {
-                id,
+                nonce,
                 owner,
                 revision,
             } => {
+                let id = &keys::room_id(owner, nonce);
                 let rooms = self.rooms()?;
                 let room = rooms.get(id);
-                ensure!(
-                    room.is_none_or(|room| room.owner == *owner),
-                    "the room belongs to another PC"
-                );
                 let control = matches!(
                     payload.action,
                     Action::Room { .. }
@@ -1334,8 +1461,11 @@ impl Chat {
                 if !control {
                     let known = room.map_or(0, |room| room.revision);
                     if *revision > known {
-                        self.fall_behind(id, owner, *revision, now_ms)?;
-                        return Ok(Verdict::Hold);
+                        ensure!(*owner != self.me, "the room has no such revision");
+                        // Only a member's word stops this PC from writing.
+                        let member = room.is_some_and(|r| !r.left && r.members.contains(from));
+                        self.ask(id, payload.conversation.clone(), from, member, now_ms)?;
+                        return Ok(Verdict::Hold(Some((id.clone(), *revision))));
                     }
                     let room = room.context("there is no such room here")?;
                     if room.left {
@@ -1442,9 +1572,13 @@ impl Chat {
                 }
                 Ok(Verdict::Done(None))
             }
-            Action::Room { name, members } => {
+            Action::Room {
+                name,
+                members,
+                answers,
+            } => {
                 let Where::Room {
-                    id,
+                    nonce,
                     owner,
                     revision,
                 } = payload.conversation
@@ -1452,7 +1586,20 @@ impl Chat {
                     bail!("a room change names its room")
                 };
                 ensure!(owner == *from, "only a room's owner can change it");
-                self.room_changed(&id, owner, revision, name, members, at_ms)?;
+                let id = keys::room_id(&owner, &nonce);
+                let room = Room {
+                    nonce,
+                    name,
+                    owner,
+                    members,
+                    revision,
+                    left: false,
+                    behind: 0,
+                };
+                self.room_changed(&id, room, at_ms)?;
+                if let Some(question) = answers {
+                    self.answered(&id, &question, revision, now_ms)?;
+                }
                 Ok(Verdict::Done(None))
             }
             Action::Leave {} | Action::AskRoom {} => {
@@ -1470,105 +1617,164 @@ impl Chat {
                         after.members.retain(|node| node != from);
                         self.replace_room(id, &room, after, at_ms)?;
                     }
-                } else if !self
-                    .waiting()?
-                    .iter()
-                    .any(|item| item.conversation == conversation && item.audience.contains(from))
-                {
-                    self.announce(id, &room, BTreeSet::from([from.clone()]), now_ms)?;
+                } else {
+                    // One answer at a time to each PC.
+                    let mut waiting = self.waiting()?;
+                    waiting.retain(|item| {
+                        item.conversation != conversation
+                            || !item.audience.iter().eq([from])
+                            || !matches!(
+                                item.action,
+                                Action::Room {
+                                    answers: Some(_),
+                                    ..
+                                }
+                            )
+                    });
+                    self.save("waiting", &waiting)?;
+                    let to = BTreeSet::from([from.clone()]);
+                    self.announce(id, &room, to, Some(delivery.id.clone()), now_ms)?;
                 }
                 Ok(Verdict::Done(None))
             }
         }
     }
 
-    /// A newer revision of a room exists: ask its owner for it, once.
-    fn fall_behind(&self, id: &str, owner: &str, revision: u64, now_ms: u64) -> Result<()> {
-        if owner == self.me {
-            bail!("the room has no such revision")
-        }
-        let mut asked: BTreeMap<String, u64> = self.load("asked")?;
-        if asked.get(id).copied().unwrap_or(0) >= revision {
-            return Ok(());
-        }
-        ensure!(asked.len() < 2 * MAX_ROOMS, "too many unknown rooms");
-        asked.insert(id.into(), revision);
-        self.save("asked", &asked)?;
-        let mut rooms = self.rooms()?;
-        let room = rooms.entry(id.into()).or_insert_with(|| Room {
-            name: String::new(),
-            owner: owner.into(),
-            members: vec![],
-            revision: 0,
-            left: true,
-            behind: 0,
-        });
-        room.behind = room.behind.max(revision);
-        self.save("rooms", &rooms)?;
-        self.queue(
-            new_id(),
-            &room_conversation(id),
-            Action::AskRoom {},
-            BTreeSet::from([owner.to_owned()]),
-            now_ms,
-        )
+    fn asked(&self) -> Result<BTreeMap<String, Asked>> {
+        self.load("asked")
     }
 
-    fn room_changed(
-        &self,
-        id: &str,
-        owner: String,
-        revision: u64,
-        name: String,
-        members: Vec<String>,
-        at_ms: u64,
-    ) -> Result<()> {
+    /// `from` named a revision of a room that is not here. Ask the owner, once
+    /// at a time; and when a `member` said so, write nothing there meanwhile.
+    /// Does nothing when too much is open already: the message is held and
+    /// comes back here.
+    fn ask(&self, id: &str, place: Where, from: &str, member: bool, now_ms: u64) -> Result<()> {
+        let Where::Room {
+            owner, revision, ..
+        } = &place
+        else {
+            bail!("not a chat room")
+        };
+        let mut asked = self.asked()?;
+        let before = asked.get(id);
+        if before.is_some_and(|a| a.wrong.contains(from)) {
+            return Ok(());
+        }
+        let mut rooms = self.rooms()?;
+        let known = rooms.contains_key(id);
+        if let Some(room) = rooms.get_mut(id).filter(|r| member && r.behind < *revision) {
+            room.behind = *revision;
+            self.save("rooms", &rooms)?;
+        }
+        if before.is_some_and(|a| !a.answered) {
+            return Ok(());
+        }
+        // For a room it knows, this PC always has a question left.
+        let open = asked.values().filter(|a| a.by == from).count();
+        if !known && (asked.len() >= MAX_ASKED || open >= MAX_ASKED_PER_SENDER) {
+            return Ok(());
+        }
+        let mut waiting = self.waiting()?;
+        if waiting.len() >= MAX_WAITING / 2 {
+            return Ok(());
+        }
+        let nonce = new_id();
+        let question = keys::message_id(&self.me, &nonce);
+        waiting.push(Waiting {
+            id: question.clone(),
+            nonce,
+            conversation: room_conversation(id),
+            action: Action::AskRoom {},
+            audience: BTreeSet::from([owner.clone()]),
+            place: Some(place.clone()),
+            at_ms: now_ms,
+        });
+        self.save("waiting", &waiting)?;
+        let wrong = before.map(|a| a.wrong.clone()).unwrap_or_default();
+        asked.insert(
+            id.into(),
+            Asked {
+                question,
+                by: from.into(),
+                at_ms: now_ms,
+                answered: false,
+                wrong,
+            },
+        );
+        self.save("asked", &asked)
+    }
+
+    /// The owner answered: the room is at `revision`. Whoever had named a
+    /// newer one before the question was wrong.
+    fn answered(&self, id: &str, question: &str, revision: u64, now_ms: u64) -> Result<()> {
+        let mut asked = self.asked()?;
+        let Some(open) = asked
+            .get_mut(id)
+            .filter(|a| a.question == question && !a.answered)
+        else {
+            return Ok(());
+        };
+        let held: Vec<Held> = self.load("held")?;
+        let (wrong, held): (Vec<Held>, Vec<Held>) = held.into_iter().partition(|h| {
+            h.at_ms <= open.at_ms
+                && h.room
+                    .as_ref()
+                    .is_some_and(|(room, claimed)| room == id && *claimed > revision)
+        });
+        open.wrong
+            .extend(wrong.into_iter().map(|h| h.delivery.from_node));
+        open.answered = true;
+        open.at_ms = now_ms;
+        self.save("held", &held)?;
+        self.save("asked", &asked)?;
+        let mut rooms = self.rooms()?;
+        if let Some(room) = rooms.get_mut(id) {
+            room.behind = 0;
+            self.save("rooms", &rooms)?;
+        }
+        Ok(())
+    }
+
+    /// The owner's word on a room.
+    fn room_changed(&self, id: &str, mut after: Room, at_ms: u64) -> Result<()> {
         let mut rooms = self.rooms()?;
         let before = rooms.get(id).cloned();
         if before
             .as_ref()
-            .is_some_and(|room| revision <= room.revision)
+            .is_some_and(|room| after.revision <= room.revision)
         {
             return Ok(());
         }
-        let known = before.as_ref().filter(|room| room.revision > 0);
-        if !members.contains(&self.me) {
+        if !after.members.contains(&self.me) {
             // Removed, or the room ended. Keep its name and history.
-            if let Some(room) = known {
-                let mut room = room.clone();
+            if let Some(mut room) = before {
                 let was_in = !room.left;
-                room.revision = revision;
+                room.revision = after.revision;
                 room.left = true;
                 rooms.insert(id.into(), room);
                 self.save("rooms", &rooms)?;
                 if was_in {
-                    self.room_line(
-                        id,
-                        &owner,
-                        format!(
-                            "{} removed this PC or ended the room",
-                            self.name(&self.contacts()?, &owner)
-                        ),
-                        at_ms,
-                    )?;
+                    let owner = self.name(&self.contacts()?, &after.owner);
+                    let text = format!("{owner} removed this PC or ended the room");
+                    self.room_line(id, &after.owner, text, at_ms)?;
                 }
             }
             return Ok(());
         }
-        ensure!(members.contains(&owner), "a room's owner is in it");
         ensure!(
-            before.is_some() || rooms.len() < MAX_ROOMS,
-            "at most {MAX_ROOMS} chat rooms"
+            after.members.contains(&after.owner),
+            "a room's owner is in it"
         );
-        let after = Room {
-            name,
-            owner,
-            members,
-            revision,
-            left: false,
-            behind: before.as_ref().map_or(0, |room| room.behind),
-        };
-        self.room_lines(id, known.filter(|room| !room.left), &after, at_ms)?;
+        if before.is_none() {
+            let others = rooms.values().filter(|r| r.owner != self.me).count();
+            let same = |r: &&Room| r.owner == after.owner && !r.left;
+            ensure!(
+                others < MAX_ROOMS && rooms.values().filter(same).count() < MAX_ROOMS_PER_OWNER,
+                "too many chat rooms"
+            );
+        }
+        after.behind = before.as_ref().map_or(0, |room| room.behind);
+        self.room_lines(id, before.as_ref().filter(|r| !r.left), &after, at_ms)?;
         rooms.insert(id.into(), after);
         self.save("rooms", &rooms)
     }
@@ -1605,7 +1811,11 @@ impl Chat {
             value["to"] = json!(node);
         }
         if own && msg.kind == Kind::Text {
-            value["state"] = json!(if msg.failed {
+            // Nobody got it: everyone it was for left or was out of reach.
+            let nobody = !msg.skipped.is_empty()
+                && msg.waiting_for.is_empty()
+                && msg.sent_to.is_subset(&msg.skipped);
+            value["state"] = json!(if msg.failed || nobody {
                 "failed"
             } else if msg.waiting_for.is_empty() {
                 "delivered"
@@ -1690,7 +1900,7 @@ impl Chat {
                 json!({"kind":"pc","name":self.name(&contacts, node),"members":[self.me, node]}),
             ));
         }
-        for (id, room) in rooms.iter().filter(|(_, room)| room.revision > 0) {
+        for (id, room) in &rooms {
             conversations.push((
                 room_conversation(id),
                 json!({"kind":"room","name":room.name,"members":room.members,

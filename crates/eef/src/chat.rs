@@ -13,8 +13,9 @@ use std::sync::Mutex;
 const MAX_PER_SENDER: usize = 200;
 const MAX_BYTES_PER_SENDER: usize = 2 << 20;
 const MAX_BYTES: usize = 16 << 20;
-/// Delivered messages remembered (without their content), to answer a repeat.
-const MAX_DELIVERED: usize = 2000;
+/// One sender's finished messages remembered (without their content), to
+/// answer a repeat and to say who has them.
+const MAX_FINISHED_PER_SENDER: usize = 200;
 /// One answer to an eef node.
 const MAX_PAGE: usize = 20;
 const MAX_PAGE_BYTES: usize = 1 << 20;
@@ -44,6 +45,16 @@ impl Item {
             .map_or(0, |body| body.len() + 256 * self.keys.len())
     }
 
+    /// `node` will never get it.
+    fn withhold(&mut self, node: &str) -> bool {
+        let waited = self.keys.remove(node).is_some();
+        if waited {
+            self.refused.push(node.into());
+            self.finish();
+        }
+        waited
+    }
+
     fn finish(&mut self) {
         if self.keys.is_empty() {
             self.body = None;
@@ -57,6 +68,7 @@ pub struct Synced {
     pub messages: Vec<Delivery>,
     pub more: bool,
     pub waiting: BTreeMap<String, Vec<String>>,
+    pub refused: BTreeMap<String, Vec<String>>,
     pub wake: BTreeSet<String>,
 }
 
@@ -81,8 +93,10 @@ impl Relay {
             .unwrap_or_default();
         state.cards.retain(|node, _| trusted(node));
         for item in &mut state.items {
-            item.keys.retain(|node, _| trusted(node));
-            item.finish();
+            let gone: Vec<String> = item.keys.keys().filter(|n| !trusted(n)).cloned().collect();
+            for node in gone {
+                item.withhold(&node);
+            }
         }
         state.items.retain(|item| trusted(&item.from));
         let relay = Self {
@@ -116,18 +130,7 @@ impl Relay {
             let before = state.items.len();
             state
                 .items
-                .retain(|item| item.at_ms + MAX_WAIT_MS >= now_ms);
-            let mut extra = state
-                .items
-                .iter()
-                .filter(|item| item.body.is_none())
-                .count()
-                .saturating_sub(MAX_DELIVERED);
-            state.items.retain(|item| {
-                let drop = extra > 0 && item.body.is_none();
-                extra -= usize::from(drop);
-                !drop
-            });
+                .retain(|item| item.at_ms.saturating_add(MAX_WAIT_MS) >= now_ms);
             Ok(((), state.items.len() != before))
         });
         if let Err(error) = result {
@@ -175,9 +178,15 @@ impl Relay {
                 let got = received
                     .iter()
                     .any(|r| r.id == item.id && r.from == item.from);
-                if (got || !takes_part) && item.keys.remove(node).is_some() {
-                    changed = true;
+                let done = if got {
+                    let waited = item.keys.remove(node).is_some();
                     item.finish();
+                    waited
+                } else {
+                    !takes_part && item.withhold(node)
+                };
+                if done {
+                    changed = true;
                     synced.wake.insert(item.from.clone());
                 }
             }
@@ -205,6 +214,9 @@ impl Relay {
                 if let Some(item) = item {
                     let waiting = item.keys.keys().cloned().collect();
                     synced.waiting.insert(id.clone(), waiting);
+                    if !item.refused.is_empty() {
+                        synced.refused.insert(id.clone(), item.refused.clone());
+                    }
                 }
             }
             synced.wake.remove(node);
@@ -267,6 +279,20 @@ impl Relay {
             );
             let wake = item.keys.keys().cloned().collect();
             state.items.push(item);
+            // Finished ones never use up the limits above, so they have their
+            // own: the sender's oldest give way.
+            let done = |item: &Item| item.from == from && item.body.is_none();
+            let mut extra = state
+                .items
+                .iter()
+                .filter(|item| done(item))
+                .count()
+                .saturating_sub(MAX_FINISHED_PER_SENDER);
+            state.items.retain(|item| {
+                let drop = extra > 0 && done(item);
+                extra -= usize::from(drop);
+                !drop
+            });
             Ok((
                 (
                     SendReply {
@@ -277,6 +303,26 @@ impl Relay {
                 ),
                 true,
             ))
+        })
+    }
+
+    /// `node` was removed from the network or got another credential: its card,
+    /// what it sent and what waits for it go. Returns whom to wake.
+    pub fn forget(&self, node: &str) -> Result<Vec<String>> {
+        self.change(|state| {
+            let mut changed = state.cards.remove(node).is_some();
+            let before = state.items.len();
+            state.items.retain(|item| item.from != node);
+            changed |= state.items.len() != before;
+            for item in &mut state.items {
+                changed |= item.withhold(node);
+            }
+            let wake = if changed {
+                state.cards.keys().cloned().collect()
+            } else {
+                vec![]
+            };
+            Ok((wake, changed))
         })
     }
 
@@ -439,6 +485,27 @@ mod tests {
             ..Default::default()
         };
         assert!(relay.sync("a", NET, stolen).is_err(), "another PC's card");
+
+        // Removed while running.
+        let sealed = send(&relay);
+        assert_eq!(relay.forget("b").unwrap(), ["a"]);
+        let request = SyncRequest {
+            card: Some(a.card("a", NET).unwrap()),
+            received: vec![],
+            ask: vec![sealed.id.clone()],
+        };
+        let answer = relay.sync("a", NET, request).unwrap();
+        assert!(answer.waiting[&sealed.id].is_empty());
+        assert_eq!(answer.refused[&sealed.id], ["b"], "not called delivered");
+        assert!(!relay.cards().contains_key("b"));
+        assert!(join(&relay, &b, "b").messages.is_empty());
+        send(&relay);
+        relay.forget("a").unwrap();
+        assert!(
+            join(&relay, &b, "b").messages.is_empty(),
+            "nor what it sent"
+        );
+        assert!(relay.forget("a").unwrap().is_empty(), "nothing left to do");
     }
 
     #[test]
@@ -460,5 +527,15 @@ mod tests {
         assert_eq!(join(&relay, &rings[1], "b").messages[0].id, quiet.id);
         let more = message(&rings[2], "c", &[(&rings[1], "b")]);
         relay.send("c", more, 4).unwrap();
+
+        // Messages for nobody do not pile up either.
+        let gone = Keyring::generate(1).unwrap();
+        for _ in 0..MAX_FINISHED_PER_SENDER + 20 {
+            let sealed = message(&rings[2], "c", &[(&gone, "gone")]);
+            relay.send("c", sealed, 5).unwrap();
+        }
+        let state = relay.state.lock().unwrap();
+        let finished = state.items.iter().filter(|i| i.body.is_none()).count();
+        assert_eq!(finished, MAX_FINISHED_PER_SENDER);
     }
 }

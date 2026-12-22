@@ -16,10 +16,37 @@ const FORGOTTEN: &str = "forgotten_before";
 /// Seen ids outlive the 8 days in which a message is still accepted.
 const SEEN_MS: u64 = 9 * 24 * 3600 * 1000;
 
+/// Live bytes of messages kept; beyond this the largest conversation gives way.
+const MESSAGE_BYTES: i64 = 40 << 20;
+
+/// This PC could not store something. The message it was about is not at fault.
+#[derive(Debug, thiserror::Error)]
+pub enum Trouble {
+    #[error("chat has used its {0} bytes of storage")]
+    Full(u64),
+    #[error("the chat store holds an unknown record")]
+    Damaged,
+}
+
+/// True when an error is this PC's storage and not a refusal, so that the
+/// message must be offered again.
+pub fn is_trouble(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.is::<Trouble>()
+            || cause.is::<std::io::Error>()
+            || cause.downcast_ref::<rusqlite::Error>().is_some_and(|e| {
+                // The same id twice stays wrong however often it is tried.
+                e.sqlite_error_code() != Some(rusqlite::ErrorCode::ConstraintViolation)
+            })
+    })
+}
+
 pub struct Store {
     db: Connection,
     key: [u8; 32],
     storage: ModuleStorage,
+    #[cfg(test)]
+    broken: std::cell::Cell<bool>,
 }
 
 /// A row to keep: `counts` marks one that adds to the unread number.
@@ -63,7 +90,13 @@ impl Store {
              CREATE TABLE IF NOT EXISTS seen(id TEXT PRIMARY KEY, at_ms INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS facts(name TEXT PRIMARY KEY, data BLOB NOT NULL);",
         )?;
-        Ok(Self { db, key, storage })
+        Ok(Self {
+            db,
+            key,
+            storage,
+            #[cfg(test)]
+            broken: Default::default(),
+        })
     }
 
     /// A keyed digest, so the file does not say who talks to whom.
@@ -80,8 +113,8 @@ impl Store {
     }
 
     fn reveal<T: DeserializeOwned>(&self, name: &str, data: &[u8]) -> Result<T> {
-        serde_json::from_slice(&decrypt(&self.key, name.as_bytes(), data)?)
-            .map_err(|_| anyhow::anyhow!("the chat store holds an unknown record"))
+        let plain = decrypt(&self.key, name.as_bytes(), data).map_err(|_| Trouble::Damaged)?;
+        Ok(serde_json::from_slice(&plain).map_err(|_| Trouble::Damaged)?)
     }
 
     pub fn fact<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
@@ -121,12 +154,29 @@ impl Store {
         )? == 1)
     }
 
+    #[cfg(test)]
+    pub fn break_for_test(&self, broken: bool) {
+        self.broken.set(broken);
+    }
+
+    /// Bytes in use. The file itself does not shrink; its free pages are used
+    /// again.
+    fn live_bytes(&self) -> Result<u64> {
+        let pages = |name| {
+            self.db
+                .pragma_query_value(None, name, |row| row.get::<_, i64>(0))
+        };
+        let used = pages("page_count")? - pages("freelist_count")?;
+        Ok((used * pages("page_size")?) as u64)
+    }
+
     pub fn add<T: Serialize>(&self, row: Row<'_, T>) -> Result<()> {
-        if self.storage.used_bytes() > self.storage.quota_bytes {
-            bail!(
-                "chat has used its {} bytes of storage",
-                self.storage.quota_bytes
-            )
+        #[cfg(test)]
+        if self.broken.get() {
+            return Err(Trouble::Full(0).into());
+        }
+        if self.live_bytes()? > self.storage.quota_bytes {
+            return Err(Trouble::Full(self.storage.quota_bytes).into());
         }
         self.db.execute(
             "INSERT INTO messages(id,conversation,counts,at_ms,data) VALUES(?1,?2,?3,?4,?5)",
@@ -217,14 +267,17 @@ impl Store {
         Ok(self.fact(FORGOTTEN)?.unwrap_or(0))
     }
 
-    /// Apply the limits: the newest `keep` messages, none older than
-    /// `oldest_ms`, and seen ids only as long as they matter.
+    /// Apply the limits: the newest `keep` messages of each conversation, none
+    /// older than `oldest_ms`, and seen ids only as long as they matter. One
+    /// busy conversation never costs another its messages.
     pub fn trim(&self, keep: usize, oldest_ms: Option<u64>, now_ms: u64) -> Result<()> {
         self.db.execute(
-            "DELETE FROM messages WHERE seq<=
-             (SELECT seq FROM messages ORDER BY seq DESC LIMIT 1 OFFSET ?1)",
+            "DELETE FROM messages WHERE seq IN (SELECT seq FROM
+             (SELECT seq, ROW_NUMBER() OVER (PARTITION BY conversation ORDER BY seq DESC) AS n
+              FROM messages) WHERE n>?1)",
             [keep as i64],
         )?;
+        self.shrink(MESSAGE_BYTES)?;
         if let Some(oldest) = oldest_ms {
             self.db
                 .execute("DELETE FROM messages WHERE at_ms<?1", [oldest as i64])?;
@@ -237,6 +290,31 @@ impl Store {
             self.set_fact(FORGOTTEN, &cutoff)?;
         }
         Ok(())
+    }
+}
+
+impl Store {
+    /// While the messages take more than `limit` bytes, drop the oldest tenth
+    /// of the conversation that takes the most.
+    fn shrink(&self, limit: i64) -> Result<()> {
+        loop {
+            let mut query = self.db.prepare_cached(
+                "SELECT conversation, COUNT(*), SUM(LENGTH(data)+200) AS bytes
+                 FROM messages GROUP BY conversation ORDER BY bytes DESC",
+            )?;
+            let sizes = query
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<(String, i64, i64)>>>()?;
+            if sizes.iter().map(|(_, _, bytes)| bytes).sum::<i64>() <= limit {
+                return Ok(());
+            }
+            let (conversation, count, _) = &sizes[0];
+            self.db.execute(
+                "DELETE FROM messages WHERE seq IN
+                 (SELECT seq FROM messages WHERE conversation=?1 ORDER BY seq LIMIT ?2)",
+                params![conversation, (count / 10).max(1)],
+            )?;
+        }
     }
 }
 
@@ -415,7 +493,8 @@ mod tests {
         assert!(earlier[2].1.ends_with("m6"));
         assert_eq!(store.unread("everyone", page[0].0).unwrap(), 2);
         store.trim(5, None, 100).unwrap();
-        assert_eq!(store.unread("everyone", 0).unwrap(), 4);
+        assert_eq!(store.unread("everyone", 0).unwrap(), 5);
+        assert_eq!(store.unread("pc:x", 0).unwrap(), 1, "its own limit");
         store.trim(5, Some(9), 100).unwrap();
         assert_eq!(store.unread("everyone", 0).unwrap(), 1);
         assert_eq!(store.clear("everyone").unwrap(), 1);
@@ -431,5 +510,25 @@ mod tests {
         assert!(store.first_time("x", "b", 102).unwrap(), "not burnt");
         store.trim(5, None, 200 + SEEN_MS).unwrap();
         assert_eq!(store.forgotten_before().unwrap(), 200);
+    }
+
+    #[test]
+    fn a_flood_only_costs_its_own_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        for n in 0..3 {
+            add(&store, &format!("quiet{n}"), "pc:quiet", n);
+        }
+        for n in 0..200 {
+            add(&store, &format!("loud{n}"), "pc:loud", n);
+        }
+        store.shrink(10_000).unwrap();
+        assert_eq!(store.unread("pc:quiet", 0).unwrap(), 3);
+        let left = store.unread("pc:loud", 0).unwrap();
+        assert!((1..60).contains(&left), "{left}");
+        assert!(
+            store.get::<String>("loud199").unwrap().is_some(),
+            "the newest stay"
+        );
     }
 }

@@ -48,7 +48,8 @@ see. Neither encryption nor deletion changes that.
 - Each PC remembers the first identity key it sees for every other PC. If it
   ever changes (a reinstall, or someone in the middle), nothing more is sealed
   to that PC until the person accepts the new key, and messages under the new
-  key are not shown as coming from that PC.
+  key are not shown as coming from that PC. A key that was replaced is never
+  offered again, so an old message or card cannot bring it back.
 - Chat works only on sessions with the PC's own credential
   (`credential_transport`). A PC still signing in with the old shared network
   key can publish no card and gets no messages, because anyone with that key
@@ -104,7 +105,13 @@ text are removed, both when sending and when receiving.
   The coordinator cannot add anyone. Everyone in the room sees who is in it,
   and sees a line when that changes.
 - Every room message names the revision its sender knew. A PC that sees a newer
-  one than its own sends nothing to the room until that change has arrived.
+  one than its own, from a member, asks the owner and sends nothing to the
+  room until the change or the owner's answer has arrived. A claim the owner
+  does not confirm is dropped, and that PC's claims are ignored for a day. So a
+  member can hold a room up only while its owner's PC is offline.
+- A room's id is made from its owner's node id and a random number, so no other
+  PC can claim to own it. A room is kept only once its owner's own message
+  about it arrives. One PC can have others in at most 40 of its rooms.
 - Rooms are separate from node groups. A node group belongs to the coordinator
   and may change automatically, so using one directly could add a reader
   without anyone in the room agreeing. The page may offer "start a room from
@@ -134,8 +141,12 @@ id and its identity key.
   plain-text journal (`data/chat.json`) is deleted when v2 first starts.
 - **Each PC** keeps its own history in the module's storage, encrypted with a
   random key. That key and the private keys are wrapped with Windows data
-  protection (DPAPI) for the current account. The newest 5,000 messages are
-  kept; the owner can set a number of days instead, also applied on a timer.
+  protection (DPAPI) for the current account. The newest 5,000 messages of
+  each conversation are kept, up to 40 MB in all; beyond that the largest
+  conversation loses its oldest first, so a flood in one never costs another
+  its history. The owner can also set a number of days, applied on a timer.
+- A message that a PC cannot store is not confirmed: it stays at the
+  coordinator and the sender still sees it as waiting.
 - **Delete my message** removes the text here, removes any copy still waiting
   at the coordinator, and asks the other PCs to remove it. Each shows "message
   deleted", also when the request arrives before the message. A PC that is
@@ -152,8 +163,9 @@ id and its identity key.
 
 ## A PC that leaves the network
 
-When the coordinator's owner removes or revokes a PC, its card and waiting
-messages are dropped and the others stop sealing to it, in rooms too. It keeps
+When the coordinator's owner removes a PC or gives it a new credential, its card
+and waiting messages are dropped at once and the others stop sealing to it, in
+rooms too. The sender sees that such a message was not delivered. It keeps
 the history it already has. Nobody can take that back remotely, and the page
 says so.
 
@@ -212,7 +224,7 @@ coordinator passes the same path to the eef node on its own PC. The CLI is
 | `room_leave` | `conversation` | |
 | `accept_key` | `node`, `safety_code` | After a key change |
 | `verify` | `node`, `safety_code`, `verified?` | After comparing codes |
-| `settings` | `changes`: `notices`, `show_text`, `seen`, `keep_days` | `keep_days` of 0 or null keeps the newest 5,000 |
+| `settings` | `changes`: `notices`, `show_text`, `seen`, `keep_days` | `keep_days` of 0 or null sets no limit in days |
 | `clear` | `conversation` | This PC only |
 | `reset_identity` | | A new identity key |
 | `reset` | | Moves this PC's chat data aside |
@@ -223,7 +235,8 @@ A refusal the page can act on is HTTP 409 with a `code`: `key_changed` (accept
 the new key first), `pair_again`, `not_member` or `off` (chat is off on this
 PC). Writing to another PC whose chat is off is not refused: the message waits
 here for up to 7 days. `problem` in `state` is null, `pair_again`,
-`needs_update` (the coordinator is too old) or `offline`.
+`needs_update` (the coordinator is too old), `storage` (this PC cannot store
+messages, for example because its disk is full) or `offline`.
 
 "Seen" is sent for direct messages and rooms only, and a PC can turn it off;
 it then neither sends nor shows it. Unread counts are kept by the PC, not the
