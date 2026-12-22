@@ -1,5 +1,8 @@
 # Independent node credentials (unreleased)
 
+To add a PC, use a one-use [invite](INVITES.md) instead of the codes on this
+page: these are reusable and do not expire.
+
 This development increment introduces opt-in exact-node credentials alongside
 the legacy network key. Independent credentials now require owner-pinned TLS 1.3.
 It does not complete execution grants, durable application replay fencing,
@@ -18,11 +21,9 @@ endpoint (not the node's advertised address):
 ```powershell
 eef credentials provision --node EXISTING_NODE_ID --address REACHABLE_EEF_ENDPOINT --json > private-pairing.json
 eef credentials show --json
-eef restart --json
 ```
 
-Verify the new coordinator runtime ID and applied policy with diagnostics and
-`credentials show`. Transfer the private file securely to the node owner, then
+The credential applies at once, without a coordinator restart. Transfer the private file securely to the node owner, then
 apply it through the running node:
 
 ```powershell
@@ -57,12 +58,10 @@ This owner-only command exports the **saved** exact-node credential and saved
 public TLS certificate. It never provisions, rotates, generates trust, writes
 configuration, restarts either role, resumes a paused node, grants permissions,
 downloads models or submits work. Unknown/revoked identities and missing TLS
-identity fail closed. A saved revocation blocks export even while an older
-applied session is still accepted until coordinator restart.
+identity fail closed.
 
 `changed: false` means no save. `restart_required` compares the whole saved and
-applied authentication policies; an exported invitation may need a previously
-pending explicit eef restart before it can connect. Export does not confirm that
+applied authentication policies. Export does not confirm that
 the requested endpoint is reachable, the node possesses this invitation, or
 registration is complete. The address is validated without probing and can be
 changed in the exported invitation without editing the coordinator policy.
@@ -169,8 +168,10 @@ After all required nodes migrate, optionally disable legacy sign-in:
 
 ```powershell
 eef credentials legacy --allow false --json
-eef restart --json
 ```
+
+This ends the sessions of eef nodes that signed in with the network key. Turning
+it back on applies after an eef restart.
 
 This also makes the old shared-key `eef invite` unavailable. Older nodes require
 an explicit compatible upgrade; there is no credential downgrade/fallback.
@@ -197,23 +198,21 @@ development nodes need an explicit `--rotate` invitation and pairing again; do n
 change IDs, reset permissions, enable legacy fallback or bypass certificate checks.
 An older credential policy without a TLS identity keeps the local owner service
 available but cannot accept credential connections. Explicit provisioning creates
-the identity, and coordinator restart applies it. Existing shared-key legacy nodes
+the identity and applies it. Existing shared-key legacy nodes
 are unchanged until the owner migrates them.
 
 ## Revocation and rotation
 
 ```powershell
 eef credentials revoke --node EXISTING_NODE_ID --json
-eef restart --json
 eef credentials provision --node EXISTING_NODE_ID --address REACHABLE_EEF_ENDPOINT --rotate --json > private-pairing.json
 ```
 
 Revocation retains an exact-ID tombstone, blocking shared-key impersonation as
 well as its previous credential. Re-provisioning requires `--rotate`, not an
-implicit overwrite. Apply a rotation with coordinator restart followed by node
-pairing as above. **Saved changes are not immediate revocation**: old sessions
-and applied keys stay usable until eef restart. A restart does not prove external
-side effects stopped. No job or remote mutation is automatically replayed.
+implicit overwrite. Both apply at once: the eef node's session ends and its old
+credential is refused. Pair a rotated eef node again as above. Ending a session
+does not prove external side effects stopped. No job or remote mutation is automatically replayed.
 
 ## Contract and trust boundary
 

@@ -139,6 +139,10 @@ pub fn pair_local(path: &Path) -> Result<bool> {
     Ok(false)
 }
 
+/// Marks a request made by a granted `http.request`. It comes from this PC,
+/// but not from its owner, so owner controls refuse it.
+pub const GRANTED_REQUEST_HEADER: &str = "x-eef-granted-request";
+
 /// Restrict owner controls to a real loopback socket peer, then reject cross-site
 /// browser requests/DNS rebinding. Host and forwarding headers are not peer proof.
 pub async fn local_ui_guard(
@@ -181,7 +185,8 @@ pub async fn local_ui_guard(
         .headers()
         .get("sec-fetch-site")
         .is_some_and(|v| v == "cross-site");
-    if !peer_is_local || !local || foreign || cross_site {
+    let granted = request.headers().contains_key(GRANTED_REQUEST_HEADER);
+    if !peer_is_local || !local || foreign || cross_site || granted {
         return (
             StatusCode::FORBIDDEN,
             "Open the app on this PC. Owner controls require a local connection.",

@@ -1,0 +1,493 @@
+//! One-use invites: how a new PC joins an eef network. The coordinator keeps
+//! only a hash of an invite's secret. The joining eef node makes its own
+//! credential and sends it once, inside TLS pinned to the coordinator's
+//! certificate from the invite, so a used, expired or cancelled invite is
+//! worth nothing to whoever finds it later.
+use anyhow::{Context, Result, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futures_util::future::BoxFuture;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::time::timeout;
+
+pub const SCHEMA_VERSION: u32 = 3;
+pub const MAX_ADDRESSES: usize = 4;
+/// Bounds the connect helper's own block, which eef passes on unread.
+pub const MAX_CONNECT_BYTES: usize = 2048;
+pub const MAX_CODE_BYTES: usize = 8192;
+pub(crate) const MAX_REQUEST_BYTES: usize = 1024;
+const MAX_ANSWER_BYTES: usize = 1024;
+const SELECTOR: &str = "node_invite";
+const STEP: Duration = Duration::from_secs(10);
+const JOIN_NOTE: &str = "This eef node joined with its own credential and is restarting its connection. Feature permissions are unchanged; the coordinator treats it as a borrowed PC unless its owner decided otherwise.";
+
+/// Why an invite was not accepted. Everything but `NotAccepted` is told only
+/// to someone who holds the invite's secret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    NotAccepted,
+    Expired,
+    Cancelled,
+    AlreadyUsed,
+    /// The invite was made for another eef node.
+    OtherNode,
+    /// The network already knows an eef node with this id.
+    NodeIdKnown,
+    /// The coordinator could not finish; the same invite may be tried again.
+    Unavailable,
+}
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotAccepted => {
+                "the coordinator did not accept this invite; check that the whole code was copied"
+            }
+            Self::Expired => "this invite has expired; ask for a new one",
+            Self::Cancelled => "this invite was cancelled; ask for a new one",
+            Self::AlreadyUsed => "this invite was already used by another eef node; ask for a new one",
+            Self::OtherNode => "this invite was made for another eef node; ask for one for this PC",
+            Self::NodeIdKnown => {
+                "the network already knows an eef node with this id; its owner can make an invite for exactly this node id"
+            }
+            Self::Unavailable => {
+                "the coordinator could not finish joining this eef node; try the same invite again"
+            }
+        })
+    }
+}
+
+/// The coordinator's side: checks, uses up and applies an invite.
+pub trait Authority: Send + Sync {
+    fn redeem(
+        &self,
+        invite_id: String,
+        request: JoinRequest,
+    ) -> BoxFuture<'static, Result<(), Refusal>>;
+}
+
+/// The code a person passes on. Private until it is used or expires.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Invitation {
+    pub schema_version: u32,
+    pub invite_id: String,
+    pub secret: String,
+    pub addresses: Vec<String>,
+    pub coordinator_certificate: String,
+    pub expires_ms: u64,
+    /// Set when the invite is for one known eef node only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    /// Settings for the optional connect helper, which defines its contents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect: Option<Value>,
+}
+impl std::fmt::Debug for Invitation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Invitation([PRIVATE])")
+    }
+}
+impl Invitation {
+    pub fn validate(&self) -> Result<()> {
+        if self.schema_version != SCHEMA_VERSION {
+            bail!("unsupported invite; both PCs need a matching eef version")
+        }
+        validate_id(&self.invite_id)?;
+        validate_secret(&self.secret)?;
+        validate_addresses(&self.addresses)?;
+        crate::tls::client_config(&self.coordinator_certificate)?;
+        if let Some(node) = &self.node_id {
+            crate::network::validate_remote_node_id(node)?;
+        }
+        if let Some(connect) = &self.connect {
+            validate_connect(connect)?;
+        }
+        Ok(())
+    }
+    pub fn encode(&self) -> Result<String> {
+        self.validate()?;
+        let code = STANDARD.encode(serde_json::to_vec(self)?);
+        if code.len() > MAX_CODE_BYTES {
+            bail!("invite exceeds bounds")
+        }
+        Ok(code)
+    }
+    /// Accepts the line breaks and spaces chat programs add to long text.
+    pub fn parse(code: &str) -> Result<Self> {
+        let code = compact(code)?;
+        let bytes = STANDARD
+            .decode(&code)
+            .map_err(|_| anyhow::anyhow!("this is not a complete eef invite"))?;
+        let value: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| anyhow::anyhow!("this is not a complete eef invite"))?;
+        if value["schema_version"] == 2 {
+            bail!(
+                "this is a credential pairing code, not an invite; use eefn connection pair-stdin"
+            )
+        }
+        let invitation: Self = serde_json::from_value(value).map_err(|_| {
+            anyhow::anyhow!("unsupported invite; both PCs need a matching eef version")
+        })?;
+        invitation.validate()?;
+        Ok(invitation)
+    }
+}
+
+fn compact(code: &str) -> Result<String> {
+    if code.len() > MAX_CODE_BYTES * 2 {
+        bail!("invite exceeds bounds")
+    }
+    let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    if code.is_empty() || code.len() > MAX_CODE_BYTES {
+        bail!("invite is empty or exceeds bounds")
+    }
+    Ok(code)
+}
+
+/// Whether a code is one of these invites, to point people to the command.
+pub fn looks_like_invite(code: &str) -> bool {
+    compact(code)
+        .ok()
+        .and_then(|code| STANDARD.decode(code).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|value| {
+            value["schema_version"] == SCHEMA_VERSION && value["invite_id"].is_string()
+        })
+}
+
+pub fn validate_id(id: &str) -> Result<()> {
+    if uuid::Uuid::parse_str(id).map_or(true, |parsed| parsed.is_nil() || parsed.to_string() != id)
+    {
+        bail!("invalid invite id")
+    }
+    Ok(())
+}
+fn validate_secret(secret: &str) -> Result<()> {
+    if !lower_hex(secret) {
+        bail!("invalid invite secret")
+    }
+    Ok(())
+}
+/// 32 bytes, in the one spelling eef writes.
+fn lower_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+pub fn validate_addresses(addresses: &[String]) -> Result<()> {
+    if addresses.is_empty() || addresses.len() > MAX_ADDRESSES {
+        bail!("an invite needs 1 to {MAX_ADDRESSES} addresses")
+    }
+    for (index, address) in addresses.iter().enumerate() {
+        crate::network::validate_address(address, true)?;
+        if addresses[..index].contains(address) {
+            bail!("invite addresses must differ")
+        }
+    }
+    Ok(())
+}
+pub fn validate_connect(connect: &Value) -> Result<()> {
+    if !connect.is_object() || serde_json::to_vec(connect)?.len() > MAX_CONNECT_BYTES {
+        bail!("invite connect settings must be an object of at most {MAX_CONNECT_BYTES} bytes")
+    }
+    Ok(())
+}
+
+pub fn generate_secret() -> String {
+    hex::encode(rand::random::<[u8; 32]>())
+}
+pub fn secret_sha256(secret: &str) -> String {
+    hex::encode(Sha256::digest(secret.as_bytes()))
+}
+/// The key the connect helper proves instead of seeing the invite's secret.
+pub fn join_key(secret: &str) -> Result<[u8; 32]> {
+    validate_secret(secret)?;
+    let secret = hex::decode(secret)?;
+    let mut key = [0; 32];
+    hkdf::Hkdf::<Sha256>::new(None, &secret)
+        .expand(b"eef-connect join v1", &mut key)
+        .map_err(|_| anyhow::anyhow!("join key derivation failed"))?;
+    Ok(key)
+}
+
+/// Sent once inside pinned TLS. Never logged.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JoinRequest {
+    pub schema_version: u32,
+    pub secret: String,
+    pub node_id: String,
+    /// Made by the joining eef node; the coordinator never chooses it.
+    pub credential: String,
+    /// The connect helper's public key on the joining PC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_key: Option<String>,
+}
+impl std::fmt::Debug for JoinRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JoinRequest([PRIVATE])")
+    }
+}
+impl JoinRequest {
+    pub(crate) fn parse(line: &[u8]) -> Result<Self> {
+        let request: Self =
+            serde_json::from_slice(line).map_err(|_| anyhow::anyhow!("invalid invite request"))?;
+        request.validate()?;
+        Ok(request)
+    }
+    pub fn validate(&self) -> Result<()> {
+        if self.schema_version != 1 {
+            bail!("unsupported invite request")
+        }
+        validate_secret(&self.secret)?;
+        crate::network::validate_remote_node_id(&self.node_id)?;
+        if !lower_hex(&self.credential)
+            || self.connect_key.as_deref().is_some_and(|k| !lower_hex(k))
+        {
+            bail!("invalid invite request")
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Answer {
+    schema_version: u32,
+    accepted: bool,
+    reason: Option<Refusal>,
+}
+impl From<&Result<(), Refusal>> for Answer {
+    fn from(result: &Result<(), Refusal>) -> Self {
+        Self {
+            schema_version: 1,
+            accepted: result.is_ok(),
+            reason: result.err(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selector {
+    r#type: String,
+    schema_version: u32,
+    invite_id: String,
+}
+/// The invite named by a connection's first line, or None for another kind.
+pub(crate) fn selected(line: &[u8]) -> Result<Option<String>> {
+    let kind: Value =
+        serde_json::from_slice(line).map_err(|_| anyhow::anyhow!("invalid credential selector"))?;
+    if kind["type"] != SELECTOR {
+        return Ok(None);
+    }
+    let selector: Selector =
+        serde_json::from_value(kind).map_err(|_| anyhow::anyhow!("invalid invite selector"))?;
+    if selector.schema_version != 1 {
+        bail!("invalid invite selector")
+    }
+    validate_id(&selector.invite_id)?;
+    Ok(Some(selector.invite_id))
+}
+
+async fn write_line<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    value: &impl Serialize,
+) -> Result<()> {
+    let mut bytes = serde_json::to_vec(value)?;
+    bytes.push(b'\n');
+    writer.write_all(&bytes).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+async fn ask(address: &str, invitation: &Invitation, request: &JoinRequest) -> Result<Answer> {
+    let mut stream = timeout(STEP, tokio::net::TcpStream::connect(address))
+        .await
+        .context("connection timed out")??;
+    let selector = Selector {
+        r#type: SELECTOR.into(),
+        schema_version: 1,
+        invite_id: invitation.invite_id.clone(),
+    };
+    timeout(STEP, write_line(&mut stream, &selector)).await??;
+    let config = crate::tls::client_config(&invitation.coordinator_certificate)?;
+    // The secret leaves this PC only after the pinned certificate matched.
+    let stream = timeout(
+        STEP,
+        crate::tls::connect(stream, &invitation.coordinator_certificate, config),
+    )
+    .await
+    .context("coordinator TLS timed out")??;
+    let (reader, mut writer) = tokio::io::split(stream);
+    timeout(STEP, write_line(&mut writer, request)).await??;
+    let mut reader = BufReader::new(reader);
+    let line = timeout(
+        STEP,
+        crate::protocol::read_wire_line(&mut reader, MAX_ANSWER_BYTES),
+    )
+    .await
+    .context("the coordinator's answer timed out")??
+    .context("the coordinator closed the connection without an answer")?;
+    let answer: Answer =
+        serde_json::from_slice(&line).map_err(|_| anyhow::anyhow!("invalid invite answer"))?;
+    if answer.schema_version != 1 || answer.accepted == answer.reason.is_some() {
+        bail!("invalid invite answer")
+    }
+    Ok(answer)
+}
+
+/// Use an invite at the first of its addresses that answers. Repeating the
+/// same request is safe: the coordinator ties an invite to its first user.
+pub async fn redeem(invitation: &Invitation, request: &JoinRequest) -> Result<String> {
+    invitation.validate()?;
+    request.validate()?;
+    let mut failure = anyhow::anyhow!("no address answered");
+    for _ in 0..2 {
+        for address in &invitation.addresses {
+            match ask(address, invitation, request).await {
+                Ok(Answer { reason: None, .. }) => return Ok(address.clone()),
+                Ok(Answer {
+                    reason: Some(refusal),
+                    ..
+                }) => bail!("{refusal}"),
+                Err(error) => {
+                    tracing::warn!(%address, %error, "invite address did not answer");
+                    failure = error;
+                }
+            }
+        }
+    }
+    Err(failure.context(
+        "the coordinator could not be reached at any address in this invite; check the network and try the same invite again",
+    ))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JoinCommand {
+    pub schema_version: u32,
+    pub expected_node_id: String,
+    pub code: String,
+    /// Leave the network this eef node has its own credential for.
+    #[serde(default)]
+    pub replace: bool,
+}
+impl std::fmt::Debug for JoinCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JoinCommand([PRIVATE])")
+    }
+}
+
+/// The credential offered with an invite, kept until joining is settled so a
+/// lost answer or a restart does not waste the invite.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pending {
+    schema_version: u32,
+    invite_id: String,
+    node_id: String,
+    credential: String,
+}
+fn pending_path(config: &Path) -> PathBuf {
+    config.with_extension("join.json")
+}
+fn offered_credential(path: &Path, invite_id: &str, node_id: &str) -> Result<String> {
+    if let Ok(bytes) = std::fs::read(path)
+        && let Ok(pending) = serde_json::from_slice::<Pending>(&bytes)
+        && pending.schema_version == 1
+        && pending.invite_id == invite_id
+        && pending.node_id == node_id
+        && lower_hex(&pending.credential)
+    {
+        return Ok(pending.credential);
+    }
+    let pending = Pending {
+        schema_version: 1,
+        invite_id: invite_id.into(),
+        node_id: node_id.into(),
+        credential: crate::authentication::generate_credential(),
+    };
+    crate::atomic_file::write(path, &serde_json::to_vec(&pending)?)?;
+    Ok(pending.credential)
+}
+
+impl crate::NodeService {
+    /// Join a network with an invite. Changes nothing unless the coordinator
+    /// accepted it; never changes feature permissions.
+    pub async fn join_command(&self, command: JoinCommand) -> Result<Value> {
+        if command.schema_version != 1 || command.expected_node_id != self.node_id {
+            bail!("join command schema or target node does not match this instance")
+        }
+        let invitation = Invitation::parse(&command.code)?;
+        if invitation
+            .node_id
+            .as_ref()
+            .is_some_and(|node| *node != self.node_id)
+        {
+            bail!("{}", Refusal::OtherNode)
+        }
+        let _joining = self
+            .local_enrollment
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("this eef node is already joining a network"))?;
+        let before = self.read_config()?;
+        if before["node_id"] != self.node_id {
+            bail!("saved node identity changed; restart eefn before joining")
+        }
+        if before["auth_mode"] == "node_credential" && !command.replace {
+            bail!(
+                "this eef node already belongs to a network; use --replace to leave it and join this one"
+            )
+        }
+        let path = pending_path(&self.config_path);
+        let request = JoinRequest {
+            schema_version: 1,
+            secret: invitation.secret.clone(),
+            node_id: self.node_id.clone(),
+            credential: offered_credential(&path, &invitation.invite_id, &self.node_id)?,
+            connect_key: None,
+        };
+        let address = redeem(&invitation, &request).await?;
+        // The address that answered is tried first from now on.
+        let mut addresses = vec![address.clone()];
+        addresses.extend(
+            invitation
+                .addresses
+                .iter()
+                .filter(|a| **a != address)
+                .cloned(),
+        );
+        let enabled = self.save_joined(
+            &addresses,
+            &request.credential,
+            &invitation.coordinator_certificate,
+            &crate::enrollment::connection_snapshot(&before),
+        )?;
+        if before["coordinator_certificate"] != invitation.coordinator_certificate {
+            // A takeover in the network this PC left says nothing about here.
+            crate::coordinator_epoch::forget(&self.config_path)?;
+        }
+        if let Err(error) = std::fs::remove_file(&path) {
+            tracing::warn!(%error, "could not remove the finished join record");
+        }
+        Ok(
+            json!({"schema_version":1,"report_type":"node_joined","success":true,
+            "node_id":self.node_id,"address":address,
+            "saved_coordinator_fingerprint":
+                crate::tls::certificate_fingerprint(&invitation.coordinator_certificate)?,
+            "saved_connection_enabled":enabled,"restart_requested":true,"execution_authorized":false,
+            "note":JOIN_NOTE}),
+        )
+    }
+}
+
+#[cfg(test)]
+#[path = "invites_tests.rs"]
+mod tests;

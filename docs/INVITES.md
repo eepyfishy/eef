@@ -1,0 +1,83 @@
+# Invites
+
+An invite adds one PC to an eef network. It works once, it expires, and it can
+be cancelled until it is used.
+
+## Adding a PC
+
+1. On the coordinator: `eef invites create`. It prints a code, valid for 60
+   minutes. Nothing restarts.
+2. Send the code to the other PC privately. Whoever uses it first joins.
+3. On that PC: `eefn connection join`, then paste the code. It connects after a
+   short restart of the eef node.
+
+The new PC starts as **borrowed**: nothing runs on it unless a request names it.
+Mark your own PCs with `eef nodes trust --node <id> --owned`. Joining changes no
+feature permission on the PC that joins.
+
+| `eef invites` | |
+| --- | --- |
+| `show` | Invites, their state, and which eef node used each |
+| `create --minutes <5-10080>` | How long it can be used; 60 by default |
+| `create --address <host:port>` | Where the other PC reaches this one, up to 4 times. Left out, this PC's own addresses are used |
+| `create --label <text>` | A note for your own list |
+| `create --node <id>` | Only that eef node can use it |
+| `create --node <id> --owned` | It is your own PC, not a borrowed one |
+| `create --node <id> --rejoin` | It was in this network before; its old sign-in is replaced |
+| `cancel --id <id>` | Cancel an invite that was not used |
+
+`eefn connection join` also takes the code as an argument, from `--code-file`,
+or through a pipe. An eef node that already has its own credential for a network
+refuses to join another one unless you add `--replace`.
+
+The same commands are at `/api/commands/invites` on the coordinator and
+`/api/commands/connection/join` on the eef node, for the owner on that PC only.
+
+## Removing a PC
+
+`eef credentials revoke --node <id>` takes effect at once: its connection ends
+and its credential no longer works. It cannot come back with an old invite, nor
+with the network-wide key. Only an invite made with `--node <id> --rejoin`, or
+an explicit `eef credentials provision --rotate`, lets it back in.
+
+## What is in the code
+
+The coordinator's addresses and public certificate, the invite's id, its expiry
+and a random 256-bit secret. It holds no network key and no credential.
+
+- The joining eef node connects with TLS 1.3 pinned to that certificate before
+  it sends anything private, so another PC at that address learns nothing but
+  the invite's id.
+- It then sends the secret and a credential it made itself. The coordinator
+  stores only the SHA-256 of the secret, marks the invite used and saves the
+  credential.
+- If the answer is lost, the same eef node can send the same request again and
+  gets the same answer. Nobody else can, and a retry never brings back an eef
+  node that was removed since.
+- A wrong secret and an unknown invite get the same answer. Reasons such as
+  "expired" are given only to someone who has the secret.
+- An invite never takes over an id the network already knows, whether its eef
+  node is connected, was marked, or was removed. Use `--node` for those.
+
+At most 32 invites can be open at once.
+
+## Older codes
+
+`eef invite` still makes the 0.4 code, which contains the network-wide key. It
+never expires and works for any number of PCs, so use invites instead. Once
+every eef node has its own credential, turn that key off with
+`eef credentials legacy --allow false`. An eef node older than 0.5 cannot use an
+invite.
+
+## Limits on connections that have not signed in
+
+The node port keeps at most 256 connections waiting to sign in, and at most 16
+from one address outside this PC. More are closed at once. A failed accept does
+not close the port.
+
+## Events
+
+`node.invite_used` names the invite and the eef node. `node.credential_replaced`
+names an eef node that was removed or got a new credential, with `removed` and,
+in `connect`, the invites (`invite_id`, `connect_key`) whose connect settings no
+longer belong to it.

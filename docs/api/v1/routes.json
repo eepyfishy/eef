@@ -326,6 +326,22 @@
       "contract": "published"
     },
     {
+      "operation": "invites_status",
+      "method": "GET",
+      "path": "/api/commands/invites",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "invites_command",
+      "method": "POST",
+      "path": "/api/commands/invites",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "principals_status",
       "method": "GET",
       "path": "/api/commands/principals",

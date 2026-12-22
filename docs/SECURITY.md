@@ -45,6 +45,9 @@ artifact scans; a clean scan does not constitute a malware-free guarantee.
   unless private networking is explicitly enabled, DNS answers are rejected
   if any resolve to a private/non-routable address and the accepted address is
   pinned for the request.
+  A request that may reach this PC is marked, and the owner controls of eef and
+  eefn refuse marked requests: a grant to send HTTP is not a grant to change
+  settings, permissions or pairing.
   Full `http.request` access includes private-network destinations and arbitrary
   HTTP methods; it retains scheme validation, disabled redirects, and response
   limits. Full `network.wol` removes target allowlists, not MAC/address validation.

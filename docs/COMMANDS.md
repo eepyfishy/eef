@@ -1821,8 +1821,7 @@ receipt. See [input, privacy, bounds and setup limits](NODE-CREDENTIALS.md#file-
 saved identity without rotation, configuration writes or either app's restart.
 It refuses saved revocations, missing identities and missing TLS trust; it never
 auto-provisions. The output can be piped into `eefn connection pair-stdin --json`
-on the same PC without a new secret file. Saved pending trust may still require
-an explicit eef restart; pairing requests a node restart, not verified connection.
+on the same PC without a new secret file. Pairing requests a node restart, not verified connection.
 See [private invitation recovery and remaining setup limits](NODE-CREDENTIALS.md#recover-an-existing-private-invitation-unreleased-after-alpha6).
 
 `eefn setup --local` inspects the running same-PC coordinator without node IDs,
@@ -2572,6 +2571,12 @@ fix required for this regression to pass.
 mark nodes as owner-controlled or borrowed. The scheduler and model routing skip
 borrowed nodes unless a request names the node. Trust is coordinator-local and
 grants nothing. See [NODE-TRUST.md](NODE-TRUST.md).
+
+## v0.5 (validation branch): invites
+
+`eef invites show|create|cancel` on the coordinator and `eefn connection join`
+on the PC that joins. An invite works once and expires. See
+[INVITES.md](INVITES.md).
 
 ## v0.5 (validation branch): principals
 

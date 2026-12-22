@@ -54,7 +54,8 @@ Rows are written by:
 - **The upgrade step (`upgrade_migration`).** The first time a coordinator with
   node trust starts on a journal, every node that already has its own credential
   is recorded as owner-controlled. This runs once per journal. A credential
-  provisioned afterwards has no row, so that node starts **borrowed**.
+  provisioned afterwards, or made with an [invite](INVITES.md), has no row, so
+  that node starts **borrowed**.
 - **The owner (`owner_command`)**, with `eef nodes trust`.
 - **Same-PC enrollment (`same_pc_enrollment`).** Enrolling an eef node that runs
   on the coordinator's own PC records it as owner-controlled, unless the owner
