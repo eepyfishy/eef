@@ -60,6 +60,7 @@ const api = {
     {node_id: 'node-a', tier: 'low', score: 21, auto_score: 21, source: 'eef', reasons: ['ram_mb:8192', 'no_gpu_reported'], missing: ['gpu']}]}),
 };
 const replies = {
+  '/api/chat': () => ({reply: 'Done.'}),
   '/api/commands/node-names': body => { names[body.node_id] = body.name; return {ok: true}; },
   '/api/commands/node-groups': body => {
     if (body.create) groups.groups.push({...body.create, members: [], preset: {}});
@@ -284,6 +285,14 @@ try {
     }
     assert.equal(await run(`document.querySelector('#page-title').textContent`), (await run(`document.querySelector('#nav a[data-page="${page}"] span').textContent`)));
   }
+  // Asking the network goes to the coordinator only, never to the chat.
+  await run(`location.hash = '#pc'`);
+  await until(() => run(`Boolean(document.querySelector('.ask-form textarea'))`), 'the ask box');
+  posts.length = 0;
+  await run(`(() => { const f = document.querySelector('.ask-form textarea'); f.focus(); f.value = 'my private question'; f.dispatchEvent(new Event('input', {bubbles: true})); f.form.requestSubmit(); })()`);
+  await until(() => posts.some(([path]) => path === '/api/chat'), 'the question to be sent');
+  await sleep(500);
+  assert.deepEqual(posts.filter(([, body]) => JSON.stringify(body).includes('my private question')), [['/api/chat', {message: 'my private question'}]]);
   await run(`location.hash = '#settings'`);
   await until(() => run(`Boolean(document.querySelector('#view input[maxlength="100"]'))`), 'the settings page');
   await run(`document.querySelector('#view input[maxlength="100"]').select()`);
