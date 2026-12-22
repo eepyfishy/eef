@@ -209,7 +209,7 @@ mod tests {
             route(Method::Get, "/api/commands/ui"),
             route(Method::Post, "/api/commands/ui/module-token"),
             route(Method::Get, "/api/events"),
-            route(Method::Get, "/api/node-chat"),
+            route(Method::Post, "/api/commands/chat"),
             route(Method::Post, "/api/jobs/{id}"),
             route(Method::Get, "/api/jobs/{job}"),
             route(Method::Get, "/api/{any}"),

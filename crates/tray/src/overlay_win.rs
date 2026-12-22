@@ -824,7 +824,16 @@ impl Overlay {
         for notice in notices {
             let id = notice["id"].as_str().unwrap_or_default();
             let title = notice["title"].as_str().unwrap_or_default();
-            let body = notice["body"].as_str().unwrap_or_default();
+            let mut body = notice["body"].as_str().unwrap_or_default();
+            // Chat text stays out of screen shares, streams and recordings.
+            // The whole window does from then on; where Windows cannot do
+            // that, only who wrote is shown.
+            // SAFETY: our own window.
+            if notice["private"] == true
+                && unsafe { SetWindowDisplayAffinity(self.window, WDA_EXCLUDEFROMCAPTURE) } == 0
+            {
+                body = "New message";
+            }
             let fits = |text: &str| self.measure(self.fonts.body, text).1 <= line * 3;
             let pages = overlay::notice_pages(id, title, body, &fits);
             // Media shows above the notice's first page. An overlay opened

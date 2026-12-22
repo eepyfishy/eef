@@ -632,22 +632,11 @@ impl Client {
         .await
     }
 
-    /// GET /api/node-chat
-    pub async fn node_chat_list(&self, query: &[(&str, String)]) -> Result<Value, Error> {
-        self.call(
-            reqwest::Method::GET,
-            "/api/node-chat".to_owned(),
-            query,
-            None,
-        )
-        .await
-    }
-
-    /// POST /api/node-chat
-    pub async fn node_chat_send(&self, body: &Value) -> Result<Value, Error> {
+    /// POST /api/commands/chat
+    pub async fn chat_command(&self, body: &Value) -> Result<Value, Error> {
         self.call(
             reqwest::Method::POST,
-            "/api/node-chat".to_owned(),
+            "/api/commands/chat".to_owned(),
             &[],
             Some(body),
         )

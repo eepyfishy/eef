@@ -1,17 +1,19 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
+use crate::local_peer::OwnPort;
 use crate::service::NodeService;
 
 pub(crate) struct ApiError(anyhow::Error);
@@ -106,10 +108,8 @@ impl NodeService {
                 get(notification_settings).put(notification_settings_set),
             )
             .route(
-                "/api/v1/chat",
-                get(chat_history)
-                    .post(chat_send)
-                    .layer(axum::extract::DefaultBodyLimit::max(8192)),
+                crate::chat::COMMAND_PATH,
+                post(chat_command).layer(axum::extract::DefaultBodyLimit::max(32 * 1024)),
             )
             .route("/api/commands/notifications", post(notifications_command))
             .route("/api/commands/busy", post(busy_command))
@@ -317,6 +317,7 @@ impl NodeService {
             .route("/api/update/check", post(update_check))
             .route("/api/update/apply", post(update_apply))
             .layer(axum::middleware::from_fn(crate::setup::local_ui_guard))
+            .layer(Extension(OwnPort(actual_port)))
             .with_state(self.clone());
         info!(host, port = actual_port, "eefn command API listening");
         Ok(ApiServer {
@@ -414,26 +415,25 @@ async fn notifications_show(
 ) -> Result<Json<Value>, ApiError> {
     notify(&state, crate::notifications::Action::Show { id })
 }
-/// Node chat on this PC (crate::chat): its history in eef.chat's storage.
-async fn chat_history(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
-    let messages = crate::chat::History::open(&state.config_path)?.list()?;
-    Ok(Json(json!({"schema_version":1,"node_id":state.node_id,
-        "enabled":crate::chat::enabled(&state.config_path),"messages":messages})))
-}
-/// Send to node chat as the person at this PC, through the running eef node.
-async fn chat_send(
+/// Node chat on this PC (crate::chat), for this Windows account only.
+async fn chat_command(
     State(state): State<Arc<NodeService>>,
-    Json(post): Json<crate::chat::Post>,
-) -> Result<Json<Value>, ApiError> {
-    Ok(Json(
-        state
-            .execute_network_command(crate::network::CommandRequest {
-                schema_version: 1,
-                expected_node_id: state.node_id.clone(),
-                command: crate::network::NetworkCommand::Chat { post },
-            })
-            .await?,
-    ))
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
+    Json(command): Json<crate::chat::Command>,
+) -> Result<Response, ApiError> {
+    crate::chat::check_caller(peer, port)?;
+    match state.chat.execute(&state, command).await {
+        Ok(value) => Ok(Json(value).into_response()),
+        Err(error) => match error.downcast_ref::<crate::chat::Refused>() {
+            Some(refused) => Ok((
+                StatusCode::CONFLICT,
+                Json(json!({"success":false,"code":refused.code,"error":refused.text})),
+            )
+                .into_response()),
+            None => Err(error.into()),
+        },
+    }
 }
 async fn notifications_respond(
     State(state): State<Arc<NodeService>>,
@@ -469,6 +469,8 @@ async fn notifications_respond(
 /// without one it is the built-in tray overlay.
 async fn notifications_deliver(
     State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
     #[derive(Deserialize)]
@@ -484,19 +486,27 @@ async fn notifications_deliver(
             .renderer
     };
     let now = crate::notifications::now_ms();
-    Ok(Json(crate::notifications::deliver_while(
+    let mut delivery = crate::notifications::deliver_while(
         &state.config_path,
         now,
         crate::notifications::local_now(),
         &renderer,
         crate::local_activity::busy_now(now),
-    )?))
+    )?;
+    // Only eef's own overlay, on this account, gets chat text.
+    if renderer == crate::notifications::BUILT_IN_RENDERER
+        && crate::chat::check_caller(peer, port).is_ok()
+    {
+        state.chat.fill(&state, &mut delivery);
+    }
+    Ok(Json(delivery))
 }
 /// The renderer finished showing a notice.
 async fn notifications_shown(
     State(state): State<Arc<NodeService>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    state.chat.notice_shown(&id);
     Ok(Json(crate::notifications::shown(
         &state.config_path,
         &id,

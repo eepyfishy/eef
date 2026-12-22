@@ -80,8 +80,8 @@ pub struct Runtime {
     pub pending_restart: AtomicBool,
     /// Installed dashboard modules (`data/ui-modules`), served at /app/<id>/.
     pub ui_modules: PathBuf,
-    /// Node chat: the bounded journal of messages relayed (docs/CHAT.md).
-    pub chat: Arc<crate::chat::ChatLog>,
+    /// Node chat: sealed messages on their way (docs/CHAT.md).
+    chat: Arc<crate::chat::Relay>,
     /// The network's default notice sound (crate::network_sound).
     pub network_sound: Arc<crate::network_sound::Store>,
     /// Node groups and presets (crate::node_groups).
@@ -105,38 +105,94 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// Relay a chat post: stamp it with its sender, keep it, forward it to
-    /// every connected eef node it is for, and tell dashboards.
-    pub async fn chat_post(
+    /// Node chat from an eef node (docs/CHAT.md). Only over its own
+    /// credential: anyone with the shared network key could use its name.
+    async fn chat_submission(
         &self,
-        from_node: &str,
-        post: eefn::chat::Post,
-    ) -> anyhow::Result<eefn::chat::Message> {
-        let summary = self.world.summary().await;
-        let coordinator = (from_node == self.coordinator_id).then(eefn::setup::hostname);
-        let name = summary["devices"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|d| d["node_id"] == from_node)
-            .and_then(|d| d["name"].as_str())
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .or(coordinator)
-            .unwrap_or_else(|| from_node.to_owned());
-        let message = self
-            .chat
-            .post(from_node, &name, post, eefn::notifications::now_ms())?;
-        for node in self.node_server.connected_nodes().await.into_keys() {
-            if crate::chat::deliver_to(&message, &node) {
-                let _ = self
-                    .node_server
-                    .send_to_node(&node, json!({"type":"chat","message":message}))
-                    .await;
+        kind: &str,
+        node: &str,
+        credential_transport: bool,
+        payload: Value,
+    ) -> Result<Value> {
+        let policy = self.node_server.authentication_policy();
+        let trusted = |id: &str| matches!(policy.credentials.get(id), Some(Some(_)));
+        let network = policy
+            .tls
+            .as_ref()
+            .map(|tls| tls.fingerprint())
+            .transpose()?;
+        let (true, Some(network)) = (credential_transport && trusted(node), network) else {
+            bail!("pair this eef node again to use chat")
+        };
+        let malformed = |_| anyhow::anyhow!("Invalid chat request");
+        let (value, wake) = match kind {
+            eefn::chat::SYNC => {
+                let request = serde_json::from_value(payload).map_err(malformed)?;
+                let synced = self.chat.sync(node, &network, request)?;
+                let trust = self.registry.node_trust();
+                let connected = self.node_server.connected_nodes().await;
+                let world = self.world.summary().await;
+                let name = |id: &str| {
+                    let devices = world["devices"].as_array().into_iter().flatten();
+                    devices
+                        .filter(|device| device["node_id"] == id)
+                        .find_map(|device| device["name"].as_str())
+                        .unwrap_or(id)
+                        .to_owned()
+                };
+                let people = self
+                    .chat
+                    .cards()
+                    .into_iter()
+                    .map(|(id, card)| eefn::chat::Person {
+                        name: name(&id),
+                        online: connected.contains_key(&id),
+                        borrowed: trust.trust(&id) == crate::node_trust::Trust::Borrowed,
+                        node_id: id,
+                        card,
+                    })
+                    .collect();
+                let reply = eefn::chat::SyncReply {
+                    people,
+                    messages: synced.messages,
+                    more: synced.more,
+                    waiting: synced.waiting,
+                };
+                (json!(reply), synced.wake.into_iter().collect())
             }
+            eefn::chat::SEND => {
+                let envelope = serde_json::from_value(payload).map_err(malformed)?;
+                let (reply, wake) =
+                    self.chat
+                        .send(node, envelope, eefn::notifications::now_ms())?;
+                (json!(reply), wake)
+            }
+            eefn::chat::DROP => {
+                self.chat
+                    .drop_message(node, payload["id"].as_str().unwrap_or_default())?;
+                (json!({"success":true}), vec![])
+            }
+            _ => bail!("Invalid chat request"),
+        };
+        for node in wake {
+            self.chat_wake(&node).await;
         }
-        self.bus.publish("chat.message", json!(message)).await;
-        Ok(message)
+        Ok(value)
+    }
+
+    /// Someone came or went: everyone in chat sees it.
+    async fn chat_wake_all(&self) {
+        for node in self.chat.cards().into_keys() {
+            self.chat_wake(&node).await;
+        }
+    }
+
+    /// Tell one eef node to ask again. A lost wake costs a minute at most.
+    async fn chat_wake(&self, node: &str) {
+        let _ = self
+            .node_server
+            .send_to_node(node, json!({"type":eefn::chat::WAKE}))
+            .await;
     }
 
     /// Bring one eef node's copy of the network sound in line with ours.
@@ -310,20 +366,6 @@ impl Runtime {
             "nodes":nodes}),
         )
     }
-
-    /// What a reconnecting eef node missed: its recent messages, which it
-    /// keeps without showing them again.
-    async fn chat_backlog(&self, node: &str) {
-        for message in self.chat.list(Some(node), 20) {
-            let _ = self
-                .node_server
-                .send_to_node(
-                    node,
-                    json!({"type":"chat","message":message,"backlog":true}),
-                )
-                .await;
-        }
-    }
 }
 
 impl Runtime {
@@ -456,11 +498,16 @@ impl Runtime {
             Path::new("config/default_identity.yaml"),
             Path::new("data/ui-modules"),
         );
-        let chat = Arc::new(crate::chat::ChatLog::open(layout.default_data_directory(
-            config.source().unwrap_or_else(|| Path::new("")),
-            Path::new("config/default_identity.yaml"),
-            Path::new("data/chat.json"),
-        )));
+        let credentials = &node_server.authentication_policy().credentials;
+        let chat = Arc::new(crate::chat::Relay::open(
+            layout.default_data_directory(
+                config.source().unwrap_or_else(|| Path::new("")),
+                Path::new("config/default_identity.yaml"),
+                Path::new("data/chat-relay.json"),
+            ),
+            |node| matches!(credentials.get(node), Some(Some(_))),
+            eefn::notifications::now_ms(),
+        ));
         let network_sound = Arc::new(crate::network_sound::Store::new(
             layout.default_data_directory(
                 config.source().unwrap_or_else(|| Path::new("")),
@@ -1258,6 +1305,14 @@ impl Runtime {
         background.push(self.world.start(&self.bus));
         background.push(self.assistant.start_event_listener());
         background.push(self.start_node_event_listener());
+        let chat = self.chat.clone();
+        background.push(tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(600));
+            loop {
+                ticker.tick().await;
+                chat.expire(eefn::notifications::now_ms());
+            }
+        }));
         // Answer coordinator discovery on the local network, only when the
         // owner turned it on (docs/LAN-DISCOVERY.md).
         if self.config.bool("lan_discovery.enabled", false) {
@@ -1426,7 +1481,7 @@ impl Runtime {
                         if let Some(id) = message["node_id"].as_str()
                             && message["gateway_registration_refresh"] != json!(true)
                         {
-                            runtime.chat_backlog(id).await;
+                            runtime.chat_wake_all().await;
                             let runtime = runtime.clone();
                             let id = id.to_owned();
                             tokio::spawn(async move {
@@ -1477,7 +1532,10 @@ impl Runtime {
                         let worker = runtime.clone();
                         submissions.spawn(async move { worker.on_node_submission(message).await });
                     }
-                    Ok(NodeEvent::Down(node_id)) => runtime.sync_node_state(&node_id, true).await,
+                    Ok(NodeEvent::Down(node_id)) => {
+                        runtime.sync_node_state(&node_id, true).await;
+                        runtime.chat_wake_all().await;
+                    }
                     Ok(NodeEvent::GrantAccepted(_)) => {} // Direct durable observers own grant checkpoints; this broadcast is informational only.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
                         let _ = runtime.node_event_loss_count.fetch_update(
@@ -2247,14 +2305,14 @@ impl Runtime {
                 }
                 Ok(json!({"schema_version":1,"received":true}))
             }
-            // Node chat from an eef node: its id is the authenticated one.
-            "chat.post" => {
-                let post: eefn::chat::Post = serde_json::from_value(message["payload"].clone())
-                    .context("Invalid chat post")?;
-                if node_id == self.coordinator_id {
-                    bail!("an eef node cannot post as the coordinator")
-                }
-                Ok(json!(self.chat_post(node_id, post).await?))
+            eefn::chat::SYNC | eefn::chat::SEND | eefn::chat::DROP => {
+                self.chat_submission(
+                    kind,
+                    node_id,
+                    credential_transport,
+                    message["payload"].clone(),
+                )
+                .await
             }
             "network.peers" => {
                 self.discovery

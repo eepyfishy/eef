@@ -241,13 +241,9 @@ class EefClient:
         """POST /api/commands/node/modules (shape only)."""
         return self._call("POST", "/api/commands/node/modules", query=None, body=body)
 
-    def node_chat_list(self, query=None):
-        """GET /api/node-chat (shape only)."""
-        return self._call("GET", "/api/node-chat", query=query)
-
-    def node_chat_send(self, body):
-        """POST /api/node-chat (shape only)."""
-        return self._call("POST", "/api/node-chat", query=None, body=body)
+    def chat_command(self, body):
+        """POST /api/commands/chat (shape only)."""
+        return self._call("POST", "/api/commands/chat", query=None, body=body)
 
     def events(self, query=None):
         """GET /api/events (shape only)."""

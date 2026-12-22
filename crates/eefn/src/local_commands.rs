@@ -174,6 +174,23 @@ pub fn read_owner_coordinator(path: &Path) -> Result<Option<OwnerCoordinator>> {
 pub fn node_advertisement_path() -> Option<PathBuf> {
     Some(crate::setup::discovery_path()?.with_file_name("local-eefn.json"))
 }
+/// The local API of the eef node that advertised itself on this PC.
+pub fn advertised_node() -> Option<SocketAddr> {
+    let read = |path: &Path| -> Option<Value> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(4096)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        serde_json::from_slice(&bytes).ok()
+    };
+    let advertised = read(&node_advertisement_path()?)?;
+    let config = PathBuf::from(advertised["config"].as_str()?);
+    let endpoint: Endpoint = serde_json::from_value(read(&marker(&config).ok()?)?).ok()?;
+    (endpoint.address.ip().is_loopback() && endpoint.address.port() != 0)
+        .then_some(endpoint.address)
+}
 pub fn advertise_node(path: &Path, config: &Path) -> Result<()> {
     let config = std::path::absolute(config)?;
     let config = config.to_str().context("settings path is not text")?;

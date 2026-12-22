@@ -1,70 +1,242 @@
-# Node chat (planned)
+# Node chat
 
-Text chat between the people at the PCs of one eef network, like the chat in
-a LAN VPN client. It is people-to-people only; talking to a model is eve's.
-Status: in progress on `validation/v0.5/chat`. Built: the coordinator's
-relay and journal (`GET`/`POST /api/node-chat`), delivery over the eef
-nodes' sessions, history and notices on eef nodes with `eef.chat` enabled
-(`eefn modules enable eef.chat`), and the dashboard's chat page, which writes
-as the coordinator's PC. From an eef node: `eefn network chat "text" [--to
-<node>]` sends through the running eef node (a `chat.post` submission, so the
-coordinator stamps the authenticated sender), and `eefn network chat-history`
-reads this PC's history. The overlay notice is click-through, so a reply
-goes from the tray: its Chat item opens the eef node app's chat view
-(`/chat`, served by the eef node on this PC), which reads and sends through
-`GET`/`POST /api/v1/chat`. Each notice ends with that hint.
+Text chat between the people at the PCs of one eef network: a channel for
+everyone, direct messages and rooms. It is people-to-people only; talking to a
+model is eve's. Chat is the optional module `eef.chat`, off until a PC's owner
+enables it. This page describes v2. Everything here is built except
+[files](#files).
 
-## Shape
+v1 (0.5 test builds up to test.7) let the coordinator read and store every
+message as plain text, direct messages included. v2 replaces it.
 
-- An optional module, `eef.chat`, built only on eef's public API. Without it
-  nothing about chat runs or is stored.
-- One network channel that every PC in the network sees, and direct
-  messages between two PCs (later: between principals, once 0.5 principals
-  exist).
-- A message is plain text, at most 4 KiB, with its sender PC, sender name,
-  time and a random id. Attachments (images, files) come later, through the
-  existing reviewed file transfer, never inline.
+## The privacy rule
 
-## Delivery
+**Only the PCs in a conversation can read it.** Messages are encrypted on the
+sender's PC and decrypted on each recipient's PC. The coordinator passes on
+sealed messages that it cannot open. There is no plain-text fallback: a PC
+that cannot receive sealed messages, because chat is off there or its eef node
+is too old, is shown as "off" and gets nothing.
 
-- The sender's eef node hands the message to the coordinator, which checks
-  that the sender is a trusted node of this network and that the recipient
-  is (for a direct message), journals it, and forwards it to the connected
-  recipients over their existing authenticated sessions. Radmin VPN or LAN
-  links work the same, since nothing new listens.
-- A recipient that is offline gets it when it reconnects, from the
-  coordinator's journal, up to a bounded backlog (for example 500 messages
-  or 7 days, whichever is first).
-- No message runs anything. Text is shown as text, never as markup or links
-  that open by themselves.
+| Who | What they can see |
+| --- | --- |
+| PCs in the conversation | The messages sent while they were in it |
+| Other PCs in the network | Nothing |
+| The coordinator, its owner, its backups and snapshots | Which PC sent something to which PCs, when, and its rounded size. Never the text, the room's name, a like, or a file's name |
+| Someone listening on the network | Encrypted traffic |
+| eve, a model, or a client with a grant | Nothing. There is no chat grant, so no chat request can be made with one |
+| A Python module, or the active dashboard | **They can read chat today.** A Python module runs as the same Windows user, and the dashboard is the page that shows chat. This stays true until modules run in a sandbox, so install only ones you trust |
+| Another Windows account, or someone with a copy of the files | Nothing readable: history and keys are encrypted for this Windows account, and chat requests from another account are refused |
+| Any other program running as the same Windows user | It can read chat, like anything else that user can open. eef cannot prevent this |
+| A screen recording or stream | Not the overlay, when it shows chat text (see [notices](#logs-events-and-notices)). The chat page is an ordinary window and is captured |
 
-## Showing it
+A person at a PC in the conversation can always copy or photograph what they
+see. Neither encryption nor deletion changes that.
 
-- A new message appears through the notification overlay, with the sender's
-  name. Long messages page like subtitles, a few lines at a time; the owner's
-  notification settings (quiet hours, full-screen, sounds) apply to chat too.
-- The module adds a "chat" page to the dashboard: the channel, the direct
-  conversations, unread counts and a box to write in.
-- CLI: `eef chat send [--to PC] TEXT` and `eef chat list [--with PC]
-  [--limit N]`, both `--json`.
+## Keys
 
-## Storage
+- With `eef.chat` enabled, an eef node makes a long-lived Ed25519 **identity
+  key** and an X25519 **sealing key**. The private halves never leave the PC.
+- The sealing key is replaced every day. The old one is destroyed 8 days
+  after that, once no waiting message can need it. A key stolen later does not
+  open older traffic that someone recorded.
+- An eef node publishes a **card**: its node id, both public keys, the
+  coordinator's certificate fingerprint and a generation number that only
+  grows, signed by its identity key. The coordinator hands out the cards of
+  trusted PCs that have chat enabled. Others refuse a card for another
+  coordinator, or with a lower generation than one they have seen, so an old
+  card cannot be handed out again.
+- Each PC remembers the first identity key it sees for every other PC. If it
+  ever changes (a reinstall, or someone in the middle), nothing more is sealed
+  to that PC until the person accepts the new key, and messages under the new
+  key are not shown as coming from that PC.
+- Chat works only on sessions with the PC's own credential
+  (`credential_transport`). A PC still signing in with the old shared network
+  key can publish no card and gets no messages, because anyone with that key
+  could sign in under its name. It is shown as "pair again to chat".
+- The coordinator hands out the cards, so a hostile coordinator could give
+  false ones the first time two PCs meet. To rule that out, both people can
+  compare a **safety code** by voice or side by side, and mark the PC as
+  verified. It is 60 digits: 30 for each PC, made from its node id and identity
+  key. Accepting a key or marking a PC verified must carry the exact code that
+  was shown, so a key that changes in between is not accepted by accident.
+- `reset_identity` replaces this PC's identity key, for when it may have been
+  stolen. Every other PC must then accept the new key.
 
-Chat history needs per-module storage, a core piece (built:
-`crates/eefn/src/module_storage.rs`, `module-data/<id>/` beside the config,
-64 MiB by default):
+## A sealed message
 
-- each module id gets its own data folder under the PC's data directory,
-  with a size quota the owner can see and change;
-- a module reads and writes only its own folder, through the API;
-- removing the module removes its folder (moved aside first, like removed
-  dashboards), and the dashboard says how much it frees.
+Standard pieces only: HPKE (RFC 9180, X25519, HKDF-SHA256, AES-256-GCM),
+AES-256-GCM and Ed25519.
 
-Each PC keeps its own history in `eef.chat`'s folder; the coordinator keeps
-only the bounded delivery journal.
+1. The content is JSON: conversation, send time, the list of recipients, the
+   coordinator's fingerprint, the room's revision, and one action (text, like,
+   delete, read, room, leave). It is signed with the identity key over a fixed domain string,
+   the message id, the sender, the recipients and the content, then padded to
+   a multiple of 256 bytes.
+2. A fresh random key encrypts it once. The message id and sender are bound in
+   as associated data.
+3. That key is sealed with HPKE to each recipient's sealing key, bound to the
+   message id, sender and that recipient.
 
-## Not in scope
+The coordinator adds only the sender, taken from the authenticated session, and
+the time it arrived. It forwards to each recipient the shared body and that
+recipient's own key.
 
-Voice, video, presence beyond "online", read receipts, end-to-end keys
-separate from the network's own session keys, and chat with people outside
-the network.
+A recipient refuses a message when the signature is not from the remembered
+identity key; when the signed sender, id or recipients differ from the
+envelope; when it was made for another coordinator; when that sender's id was
+seen before; when the send time is more than 8 days old or 10 minutes ahead; or
+when the sender is not a member of the room. A direct message is filed under
+its sender, whatever it claims.
+
+An id is recorded only once the signature is checked, together with the
+message, and under its sender, so nobody can use up someone else's id. Seen ids
+are kept for 9 days, separately from history, so deleting a message does not
+let it be replayed. Anything older than the ids already forgotten is refused,
+even if this PC's clock was wrong for a while.
+
+Line breaks aside, control characters and the invisible characters that reorder
+text are removed, both when sending and when receiving.
+
+## Rooms
+
+- A room has a random id, a name, an owner (the PC that made it), members and
+  a revision. Only the owner's signed changes count, and only newer revisions.
+  The coordinator cannot add anyone. Everyone in the room sees who is in it,
+  and sees a line when that changes.
+- Every room message names the revision its sender knew. A PC that sees a newer
+  one than its own sends nothing to the room until that change has arrived.
+- Rooms are separate from node groups. A node group belongs to the coordinator
+  and may change automatically, so using one directly could add a reader
+  without anyone in the room agreeing. The page may offer "start a room from
+  this group", which copies the members once.
+- A new member sees only messages sent after they joined. A removed member
+  keeps what they already received and gets nothing new.
+- **Everyone** is every trusted PC with chat enabled. The coordinator's owner
+  decides which PCs those are, so it is only as private as the network. The
+  page says so. It includes borrowed PCs, which are marked in the list. A PC
+  that joins later gets none of the earlier messages: they were not sealed to
+  it. There is no shared channel key to replace when a PC leaves.
+
+## Names
+
+A name shown in chat comes from the coordinator owner's name for that PC, else
+the PC's own name. When two PCs would show the same name, both show their node
+id beside it. Renaming never changes who a message is from: that is the node
+id and its identity key.
+
+## Storage and deletion
+
+- **The coordinator** holds sealed messages only until each recipient confirms
+  it has stored them, at most 7 days. One PC can have 200 messages and 2 MiB
+  waiting, and all together 16 MiB. A PC over its limit is refused; it never
+  pushes out anyone else's messages. The age limit runs on a timer and at
+  start, not only when someone writes. The v1
+  plain-text journal (`data/chat.json`) is deleted when v2 first starts.
+- **Each PC** keeps its own history in the module's storage, encrypted with a
+  random key. That key and the private keys are wrapped with Windows data
+  protection (DPAPI) for the current account. The newest 5,000 messages are
+  kept; the owner can set a number of days instead, also applied on a timer.
+- **Delete my message** removes the text here, removes any copy still waiting
+  at the coordinator, and asks the other PCs to remove it. Each shows "message
+  deleted", also when the request arrives before the message. A PC that is
+  offline does so when it reconnects. A changed copy of
+  eef could ignore this, and the page must not promise otherwise.
+- **Clear a conversation** removes it from this PC only.
+- **Turning chat off** withdraws the card, so nothing more is sent here.
+  Removing the module removes its folder.
+- v1 history on a PC is encrypted into the new store, then the old file is
+  deleted.
+- If the store cannot be opened (its files came from another account, for
+  example), chat says so and does nothing. `reset` moves the old files aside
+  and starts over with a new identity.
+
+## A PC that leaves the network
+
+When the coordinator's owner removes or revokes a PC, its card and waiting
+messages are dropped and the others stop sealing to it, in rooms too. It keeps
+the history it already has. Nobody can take that back remotely, and the page
+says so.
+
+A sender that is offline when a room changes learns of it before it can send,
+because waiting messages are delivered first. Two actions at the same moment
+can still cross: a message sent in that instant may reach the PC being removed.
+
+## Logs, events and notices
+
+- No chat text, room name, file name or key goes to a log, the event history,
+  diagnostics, a support report, a coordinator snapshot or an error message.
+  The coordinator publishes no chat event.
+- A received message shows through the notification overlay. The notice list
+  stores only "New message", never the text. Only eef's own overlay is given
+  the text; a replacement overlay from a module gets "New message".
+- The overlay is left out of screenshots, recordings and streams while it shows
+  chat text. If Windows refuses that, it shows "New message" instead.
+- Each PC's owner chooses what the overlay shows: the text (default), only who
+  wrote, or nothing; and for which messages: all (default), direct messages
+  and rooms, or only those sent with "also show on their screen".
+- Text is shown as text: no markup, no link previews, no fetching.
+
+## Files
+
+Not built yet. The key and SHA-256 of a file travel inside the sealed
+message; its encrypted pieces are pulled through the coordinator, which never
+stores them. Nothing downloads until the recipient presses Save, nothing opens
+by itself, and saved files carry the Windows "from another computer" mark.
+100 MB per file. The sender's encrypted copy is removed once everyone has it,
+on delete, or after 7 days.
+
+## Using it
+
+The person at a PC chats as that PC's eef node, on the coordinator's PC too:
+the coordinator itself has no chat identity, so nothing can write as a person
+from there. Its dashboard passes chat requests to the eef node on the same PC.
+Chat is never readable through the coordinator for another PC.
+
+Everything goes through one command, on loopback only and behind the owner
+API's origin checks. The caller must run under the same Windows account as the
+eef node, and the coordinator checks that the eef node it passes a request to
+does too. The eef node serves it at `/api/commands/chat`; the
+coordinator passes the same path to the eef node on its own PC. The CLI is
+`eefn chat ...`, or `eef chat ...` on the coordinator's PC.
+
+| `operation` | Fields | |
+| --- | --- | --- |
+| `state` | | People, conversations with unread counts and a `revision` that grows with every change, settings, features, `problem` |
+| `messages` | `conversation`, `before?`, `limit?` | One conversation, oldest first |
+| `send` | `conversation`, `text`, `reply_to?`, `show?`, `client_id?` | At most 4,096 bytes. A `client_id` (a UUID) makes sending again safe |
+| `like` | `message`, `on` | |
+| `delete` | `message` | Own messages only |
+| `read` | `conversation`, `message` | Marks read up to it |
+| `room_create` | `name`, `members` | |
+| `room_set` | `conversation`, `name?`, `members?` | Owner only |
+| `room_leave` | `conversation` | |
+| `accept_key` | `node`, `safety_code` | After a key change |
+| `verify` | `node`, `safety_code`, `verified?` | After comparing codes |
+| `settings` | `changes`: `notices`, `show_text`, `seen`, `keep_days` | `keep_days` of 0 or null keeps the newest 5,000 |
+| `clear` | `conversation` | This PC only |
+| `reset_identity` | | A new identity key |
+| `reset` | | Moves this PC's chat data aside |
+
+A conversation id is `everyone`, `pc:<node id>` or `room:<uuid>`.
+
+A refusal the page can act on is HTTP 409 with a `code`: `key_changed` (accept
+the new key first), `pair_again`, `not_member` or `off` (chat is off on this
+PC). Writing to another PC whose chat is off is not refused: the message waits
+here for up to 7 days. `problem` in `state` is null, `pair_again`,
+`needs_update` (the coordinator is too old) or `offline`.
+
+"Seen" is sent for direct messages and rooms only, and a PC can turn it off;
+it then neither sends nor shows it. Unread counts are kept by the PC, not the
+browser.
+
+## Known limits
+
+- The coordinator learns who talks to whom and when, and could delay or drop
+  messages. It cannot read, change or invent them.
+- The first exchange of keys trusts the coordinator until codes are compared.
+- Someone who steals a PC's current keys can read what is sent to it for up to
+  9 days, and can write as it until its key is replaced.
+- There is no message-by-message key ratchet (as in Signal or MLS).
+- Each PC has its own history. One person's two PCs do not share it.
+
+Out of scope: voice, video, and chat with people outside the network.

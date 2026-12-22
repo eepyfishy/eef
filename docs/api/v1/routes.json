@@ -422,21 +422,9 @@
       "contract": "shape_only"
     },
     {
-      "operation": "node_chat_list",
-      "method": "GET",
-      "path": "/api/node-chat",
-      "query": {
-        "limit": {},
-        "node": {}
-      },
-      "request": null,
-      "response": "schemas/object.json",
-      "contract": "shape_only"
-    },
-    {
-      "operation": "node_chat_send",
+      "operation": "chat_command",
       "method": "POST",
-      "path": "/api/node-chat",
+      "path": "/api/commands/chat",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"

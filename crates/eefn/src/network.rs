@@ -182,16 +182,8 @@ impl NetworkChanges {
 pub enum NetworkCommand {
     Show,
     Diagnose,
-    Set {
-        changes: NetworkChanges,
-    },
-    Peers {
-        query: PeerQuery,
-    },
-    /// Node chat through the coordinator (crate::chat); needs eef.chat.
-    Chat {
-        post: crate::chat::Post,
-    },
+    Set { changes: NetworkChanges },
+    Peers { query: PeerQuery },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
