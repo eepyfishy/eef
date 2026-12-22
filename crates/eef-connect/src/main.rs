@@ -1,0 +1,299 @@
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use eef_connect::{
+    check,
+    engine::{Engine, Options},
+    lookup::Lookup,
+    record::Role,
+    state::{Peer, Relay, Store},
+};
+use iroh::EndpointId;
+use std::{io::Read, net::SocketAddr, path::PathBuf, time::Duration};
+
+#[derive(Parser)]
+#[command(
+    name = "eef-connect",
+    version,
+    about = "Connects eef PCs that are on different networks"
+)]
+struct Cli {
+    /// Use these lookup nodes instead of the public network (for tests).
+    #[arg(long, global = true, hide = true)]
+    bootstrap: Vec<String>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Check whether two PCs can connect. Gives no access to either PC.
+    Check {
+        #[command(subcommand)]
+        side: Side,
+    },
+    /// Keep connections open for eef.
+    Run {
+        #[arg(long)]
+        data: PathBuf,
+        /// Coordinator only: eef's connect port on this PC.
+        #[arg(long)]
+        target: Option<SocketAddr>,
+        /// JSON file with `target` and `relay`, as eefn's module host writes it.
+        #[arg(long)]
+        settings: Option<PathBuf>,
+    },
+    /// Show this PC's public key as JSON.
+    Id {
+        #[arg(long)]
+        data: PathBuf,
+    },
+    /// Add a PC. Reads the 32-byte pair secret as hex from standard input.
+    Add {
+        #[arg(long)]
+        data: PathBuf,
+        #[arg(long)]
+        name: String,
+        /// Key of the coordinator to join. Leave out on the coordinator.
+        #[arg(long)]
+        join: Option<EndpointId>,
+        #[arg(long)]
+        expires_ms: u64,
+        #[arg(long)]
+        address: Vec<SocketAddr>,
+        /// Loopback address eefn connects to. Needed when joining.
+        #[arg(long)]
+        listen: Option<SocketAddr>,
+    },
+    /// Remove a PC and close its connection.
+    Remove {
+        #[arg(long)]
+        data: PathBuf,
+        name: String,
+    },
+    /// List known PCs as JSON, without secrets.
+    List {
+        #[arg(long)]
+        data: PathBuf,
+    },
+    /// Choose the relay: off, public, or your own relay's https address.
+    Relay {
+        #[arg(long)]
+        data: PathBuf,
+        choice: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum Side {
+    /// Start a check and print a code for the other PC.
+    Start {
+        /// Allow iroh's free relays, which see both PCs' IP addresses.
+        #[arg(long)]
+        public_relay: bool,
+    },
+    /// Join a check with the other PC's code.
+    Join {
+        code: String,
+        #[arg(long)]
+        public_relay: bool,
+        #[arg(long, default_value_t = 180)]
+        seconds: u64,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let lookup = Lookup {
+        bootstrap: cli.bootstrap,
+    };
+    match cli.command {
+        Command::Check {
+            side: Side::Start { public_relay },
+        } => {
+            eprintln!("Getting ready...");
+            check::host(public_relay, lookup, |code| {
+                println!("{code}");
+                eprintln!(
+                    "Give this code to the other PC. It works for 20 minutes. Press Ctrl+C to stop."
+                );
+            })
+            .await?;
+            println!("Done. The other PC finished its check.");
+        }
+        Command::Check {
+            side:
+                Side::Join {
+                    code,
+                    public_relay,
+                    seconds,
+                },
+        } => {
+            let result =
+                check::guest(&code, public_relay, lookup, Duration::from_secs(seconds)).await?;
+            println!("Connected: yes");
+            println!(
+                "Path: {}",
+                serde_json::to_value(result.path)?
+                    .as_str()
+                    .unwrap_or("unknown")
+            );
+            println!(
+                "Time to connect: {:.1} s",
+                result.connected_after.as_secs_f64()
+            );
+            println!("Ping: {:.1} ms", result.ping.as_secs_f64() * 1000.0);
+            println!("Upload: {:.1} Mbit/s", result.upload_mbit);
+            println!("Download: {:.1} Mbit/s", result.download_mbit);
+        }
+        Command::Run {
+            data,
+            target,
+            settings,
+        } => {
+            let settings = Settings::read(settings.as_deref())?;
+            let target = target.or(settings.target);
+            if let Some(choice) = &settings.relay {
+                let relay = parse_relay(choice)?;
+                Store::Folder(data.clone()).change(|state| {
+                    state.relay = relay;
+                    Ok(())
+                })?;
+            }
+            let (engine, mut events) = Engine::start(Options {
+                store: Store::Folder(data),
+                target,
+                lookup,
+                measure: false,
+            })
+            .await?;
+            loop {
+                tokio::select! {
+                    event = events.recv() => match event {
+                        Some(event) => println!("{}", serde_json::to_string(&event)?),
+                        None => break,
+                    },
+                    _ = tokio::signal::ctrl_c() => break,
+                }
+            }
+            engine.stop().await;
+        }
+        Command::Id { data } => {
+            let id = Store::Folder(data).load()?.secret_key().public();
+            println!(
+                "{}",
+                serde_json::json!({ "version": 1, "id": id.to_string() })
+            );
+        }
+        Command::Add {
+            data,
+            name,
+            join,
+            expires_ms,
+            address,
+            listen,
+        } => {
+            if join.is_some() != listen.is_some() {
+                bail!("--join and --listen belong together");
+            }
+            let peer = Peer {
+                name,
+                role: if join.is_some() {
+                    Role::Guest
+                } else {
+                    Role::Host
+                },
+                secret: read_secret()?,
+                id: join,
+                expires_ms: Some(expires_ms),
+                hints: address,
+                listen,
+            };
+            Store::Folder(data).change(|state| {
+                let now = eef_connect::now_ms();
+                state.peers.retain(|known| known.usable(now));
+                state.add(peer)
+            })?;
+        }
+        Command::Remove { data, name } => Store::Folder(data).change(|state| {
+            let before = state.peers.len();
+            state.peers.retain(|peer| peer.name != name);
+            if state.peers.len() == before {
+                bail!("no PC named {name}");
+            }
+            Ok(())
+        })?,
+        Command::List { data } => {
+            let peers: Vec<_> = Store::Folder(data)
+                .load()?
+                .peers
+                .iter()
+                .map(|peer| {
+                    serde_json::json!({
+                        "name": peer.name,
+                        "id": peer.id.map(|id| id.to_string()),
+                        "waiting_until_ms": peer.expires_ms,
+                        "listen": peer.listen,
+                    })
+                })
+                .collect();
+            println!("{}", serde_json::Value::from(peers));
+        }
+        Command::Relay { data, choice } => {
+            let relay = parse_relay(&choice)?;
+            Store::Folder(data).change(|state| {
+                state.relay = relay;
+                Ok(())
+            })?;
+            eprintln!("Restart the helper to use this choice.");
+        }
+    }
+    Ok(())
+}
+
+/// Settings the person at this PC gives the module.
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    target: Option<SocketAddr>,
+    relay: Option<String>,
+}
+
+impl Settings {
+    fn read(path: Option<&std::path::Path>) -> Result<Self> {
+        match path.map(std::fs::read) {
+            None => Ok(Self::default()),
+            Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Some(bytes) => serde_json::from_slice(&bytes.context("could not read the settings")?)
+                .context("the settings are not valid"),
+        }
+    }
+}
+
+fn parse_relay(choice: &str) -> Result<Relay> {
+    Ok(match choice {
+        "off" => Relay::Off,
+        "public" => Relay::Public,
+        url if url.starts_with("https://") => {
+            url.parse::<iroh::RelayUrl>()
+                .context("not a relay address")?;
+            Relay::Custom(url.into())
+        }
+        _ => bail!("choose off, public, or an https address"),
+    })
+}
+
+fn read_secret() -> Result<[u8; 32]> {
+    let mut text = zeroize::Zeroizing::new(String::new());
+    std::io::stdin().take(256).read_to_string(&mut text)?;
+    let text = text.trim();
+    if text.len() != 64 || !text.is_ascii() {
+        bail!("expected 64 hex digits on standard input");
+    }
+    let mut secret = [0; 32];
+    for (byte, pair) in secret.iter_mut().zip(text.as_bytes().chunks(2)) {
+        *byte =
+            u8::from_str_radix(std::str::from_utf8(pair)?, 16).context("expected hex digits")?;
+    }
+    Ok(secret)
+}

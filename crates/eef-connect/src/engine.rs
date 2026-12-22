@@ -1,0 +1,889 @@
+//! Keeps an encrypted path open to every known PC.
+//!
+//! Without a relay nobody can coordinate the two sides, so both dial each
+//! other from one fixed UDP port. Each side's own packets open its router and
+//! firewall for the other's, which needs no forwarded port.
+
+use crate::{
+    lookup::Lookup,
+    now_ms,
+    record::{MAX_ADDRESSES, Record, Role},
+    state::{Peer, Relay, State, Store},
+};
+use anyhow::{Context, Result, bail};
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, TransportAddr,
+    endpoint::{BindOpts, Connection, Incoming, RecvStream, SendStream, presets},
+};
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::{Notify, Semaphore, mpsc},
+    task::{AbortHandle, JoinSet},
+};
+
+const ALPN: &[u8] = b"eef-connect/1";
+const STEP: Duration = Duration::from_secs(5);
+const PUBLISH_EVERY: Duration = Duration::from_secs(30 * 60);
+/// eef cannot tell PCs apart behind the helper, so each gets its own limit.
+const TUNNELS_PER_PEER: usize = 8;
+const PATHS_PER_PEER: usize = 4;
+const HANDSHAKES: usize = 32;
+
+const OPEN_TUNNEL: u8 = 1;
+const JOIN: u8 = 2;
+pub(crate) const MEASURE: u8 = 3;
+pub(crate) const MAX_MEASURE: u32 = 16 << 20;
+
+const CLOSE_REMOVED: u32 = 1;
+const CLOSE_UNKNOWN: u32 = 2;
+const CLOSE_SPARE: u32 = 3;
+
+/// How the current path runs. Never names an address.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathKind {
+    Local,
+    DirectIpv4,
+    DirectIpv6,
+    Relay,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    Ready {
+        id: String,
+        lookup: bool,
+        port_kept: Option<bool>,
+    },
+    Joined {
+        peer: String,
+        id: String,
+    },
+    Connected {
+        peer: String,
+        path: PathKind,
+        after_ms: u64,
+    },
+    PathChanged {
+        peer: String,
+        path: PathKind,
+    },
+    Disconnected {
+        peer: String,
+    },
+    Removed {
+        peer: String,
+    },
+    /// `local_port` is what eef sees, so its logs can name the real PC.
+    TunnelOpened {
+        peer: String,
+        local_port: u16,
+    },
+    Refused {
+        reason: &'static str,
+    },
+    Problem {
+        detail: String,
+    },
+}
+
+pub struct Options {
+    pub store: Store,
+    /// The only place a host passes traffic to. Always on this PC.
+    pub target: Option<SocketAddr>,
+    pub lookup: Lookup,
+    /// Answers speed measurements. Only the connection check turns this on.
+    pub measure: bool,
+}
+
+struct Shared {
+    options: Options,
+    endpoint: Endpoint,
+    relay: Relay,
+    port: u16,
+    paths: Mutex<HashMap<String, Vec<Connection>>>,
+    found: Mutex<HashMap<String, Record>>,
+    tunnels: Mutex<HashMap<String, Arc<Semaphore>>>,
+    mapped: Mutex<Option<SocketAddrV4>>,
+    handshakes: Semaphore,
+    look_now: Notify,
+    events: mpsc::UnboundedSender<Event>,
+}
+
+pub struct Engine {
+    shared: Arc<Shared>,
+    _tasks: JoinSet<()>,
+}
+
+impl Engine {
+    pub async fn start(options: Options) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
+        if options
+            .target
+            .is_some_and(|target| !target.ip().is_loopback())
+        {
+            bail!("the helper only passes traffic to a port on this PC");
+        }
+        let state = options.store.load()?;
+        // Asking from the port iroh is about to use shows the address other
+        // PCs must dial, even where the router picks a different port.
+        let mapped = match options.lookup.client(state.port).await {
+            Ok(client) => client.public_address().await,
+            Err(_) => None,
+        };
+        let endpoint = bind(&state).await?;
+        if let Some(address) = mapped {
+            endpoint.add_external_addr(address.into()).await;
+        }
+        let (events, receiver) = mpsc::unbounded_channel();
+        let _ = events.send(Event::Ready {
+            id: endpoint.id().to_string(),
+            lookup: mapped.is_some(),
+            port_kept: mapped.map(|address| address.port() == state.port),
+        });
+        let shared = Arc::new(Shared {
+            options,
+            endpoint,
+            relay: state.relay,
+            port: state.port,
+            paths: Mutex::default(),
+            found: Mutex::default(),
+            tunnels: Mutex::default(),
+            mapped: Mutex::new(mapped),
+            handshakes: Semaphore::new(HANDSHAKES),
+            look_now: Notify::new(),
+            events,
+        });
+        let mut tasks = JoinSet::new();
+        tasks.spawn(accept(shared.clone()));
+        tasks.spawn(supervise(shared.clone()));
+        tasks.spawn(look(shared.clone()));
+        Ok((
+            Self {
+                shared,
+                _tasks: tasks,
+            },
+            receiver,
+        ))
+    }
+
+    pub fn id(&self) -> EndpointId {
+        self.shared.endpoint.id()
+    }
+
+    /// Addresses worth putting in an invite.
+    pub fn addresses(&self) -> Vec<SocketAddr> {
+        self.shared.addresses()
+    }
+
+    pub(crate) fn connection(&self, peer: &str) -> Option<Connection> {
+        self.shared.live(peer)
+    }
+
+    pub async fn stop(self) {
+        self.shared.endpoint.close().await;
+    }
+}
+
+async fn bind(state: &State) -> Result<Endpoint> {
+    let relay = match &state.relay {
+        Relay::Off => RelayMode::Disabled,
+        Relay::Public => RelayMode::Default,
+        Relay::Custom(url) => RelayMode::custom([url.parse::<RelayUrl>()?]),
+    };
+    let mut last = None;
+    // The lookup client may need a moment to let go of the port.
+    for _ in 0..20 {
+        let attempt = Endpoint::builder(presets::Minimal)
+            .secret_key(state.secret_key())
+            .alpns(vec![ALPN.to_vec()])
+            .relay_mode(relay.clone())
+            .clear_ip_transports()
+            .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, state.port)))?
+            .bind_addr_with_opts(
+                SocketAddr::from((Ipv6Addr::UNSPECIFIED, state.port)),
+                BindOpts::default().set_is_required(false),
+            )?
+            .bind()
+            .await;
+        match attempt {
+            Ok(endpoint) => return Ok(endpoint),
+            Err(error) => last = Some(error),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(anyhow::anyhow!(
+        "could not open the helper's UDP port: {}",
+        last.expect("at least one attempt")
+    ))
+}
+
+pub fn path_kind(connection: &Connection) -> PathKind {
+    connection
+        .paths()
+        .iter()
+        .find(|path| path.is_selected())
+        .map_or(PathKind::Unknown, |path| match path.remote_addr() {
+            TransportAddr::Relay(_) => PathKind::Relay,
+            TransportAddr::Ip(address) => match address.ip().to_canonical() {
+                IpAddr::V4(ip) if ip.is_private() || ip.is_loopback() || ip.is_link_local() => {
+                    PathKind::Local
+                }
+                IpAddr::V4(_) => PathKind::DirectIpv4,
+                IpAddr::V6(ip) if is_global_v6(&ip) => PathKind::DirectIpv6,
+                IpAddr::V6(_) => PathKind::Local,
+            },
+            _ => PathKind::Unknown,
+        })
+}
+
+fn is_global_v6(ip: &Ipv6Addr) -> bool {
+    ip.segments()[0] & 0xe000 == 0x2000
+}
+
+impl Shared {
+    fn emit(&self, event: Event) {
+        let _ = self.events.send(event);
+    }
+
+    fn live(&self, peer: &str) -> Option<Connection> {
+        let mut paths = self.paths.lock().unwrap();
+        let list = paths.get_mut(peer)?;
+        list.retain(|connection| connection.close_reason().is_none());
+        list.last().cloned()
+    }
+
+    fn addresses(&self) -> Vec<SocketAddr> {
+        let own: Vec<SocketAddr> = self.endpoint.addr().ip_addrs().copied().collect();
+        choose_addresses(&own, *self.mapped.lock().unwrap())
+    }
+
+    /// Addresses to dial. A relay is used only if this PC's owner allowed it.
+    fn dial_target(&self, id: EndpointId, peer: &Peer) -> Option<EndpointAddr> {
+        let found = self.found.lock().unwrap().get(&peer.name).cloned();
+        let mut addresses: HashSet<SocketAddr> = peer.hints.iter().copied().collect();
+        let mut target = EndpointAddr::new(id);
+        if let Some(record) = found.filter(|record| record.id == id) {
+            addresses.extend(record.addresses);
+            if let Some(url) = record
+                .relay
+                .and_then(|relay| relay.parse::<RelayUrl>().ok())
+                && relay_allowed(&self.relay, &url)
+            {
+                target = target.with_relay_url(url);
+            }
+        }
+        for address in addresses {
+            target = target.with_ip_addr(address);
+        }
+        (!target.is_empty()).then_some(target)
+    }
+
+    fn peer(&self, name: &str) -> Option<Peer> {
+        self.options
+            .store
+            .load()
+            .ok()?
+            .peers
+            .into_iter()
+            .find(|peer| peer.name == name)
+    }
+
+    fn claim(&self, name: &str, id: EndpointId) -> bool {
+        let claimed = self
+            .options
+            .store
+            .change(|state| Ok(state.claim(name, id, now_ms())));
+        if let Ok(Some(peer)) = &claimed {
+            self.emit(Event::Joined {
+                peer: peer.clone(),
+                id: id.to_string(),
+            });
+        }
+        matches!(claimed, Ok(Some(_)))
+    }
+}
+
+fn relay_allowed(own: &Relay, url: &RelayUrl) -> bool {
+    match own {
+        Relay::Off => false,
+        Relay::Public => url
+            .host_str()
+            .is_some_and(|host| host.trim_end_matches('.').ends_with(".relay.n0.iroh.link")),
+        Relay::Custom(allowed) => allowed
+            .parse::<RelayUrl>()
+            .is_ok_and(|allowed| allowed == *url),
+    }
+}
+
+/// Best first: IPv6 needs no address translation, then the public IPv4
+/// address, then addresses that only work on the same home network.
+fn choose_addresses(own: &[SocketAddr], mapped: Option<SocketAddrV4>) -> Vec<SocketAddr> {
+    let v6 = own
+        .iter()
+        .filter(|address| matches!(address.ip(), IpAddr::V6(ip) if is_global_v6(&ip)))
+        .take(4);
+    let v4 = own
+        .iter()
+        .filter(|address| matches!(address.ip(), IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_link_local()));
+    let mut chosen = Vec::new();
+    for address in v6
+        .copied()
+        .chain(mapped.map(SocketAddr::from))
+        .chain(v4.copied())
+    {
+        if !chosen.contains(&address) && chosen.len() < MAX_ADDRESSES {
+            chosen.push(address);
+        }
+    }
+    chosen
+}
+
+/// Starts and stops one task per known PC as the state changes.
+async fn supervise(shared: Arc<Shared>) {
+    let mut running: HashMap<String, ([u8; 32], AbortHandle)> = HashMap::new();
+    let mut tasks = JoinSet::new();
+    loop {
+        match shared.options.store.load() {
+            Ok(state) => {
+                let now = now_ms();
+                let wanted: HashMap<_, _> = state
+                    .peers
+                    .into_iter()
+                    .filter(|peer| peer.usable(now))
+                    .map(|peer| (peer.name.clone(), peer))
+                    .collect();
+                running.retain(|name, (secret, task)| {
+                    if wanted.get(name).is_some_and(|peer| peer.secret == *secret) {
+                        return true;
+                    }
+                    task.abort();
+                    for connection in shared
+                        .paths
+                        .lock()
+                        .unwrap()
+                        .remove(name)
+                        .unwrap_or_default()
+                    {
+                        connection.close(CLOSE_REMOVED.into(), b"removed");
+                    }
+                    shared.found.lock().unwrap().remove(name);
+                    shared.tunnels.lock().unwrap().remove(name);
+                    shared.emit(Event::Removed { peer: name.clone() });
+                    false
+                });
+                for (name, peer) in wanted {
+                    if !running.contains_key(&name) {
+                        let task = tasks.spawn(keep(shared.clone(), peer.clone()));
+                        running.insert(name, (peer.secret, task));
+                        shared.look_now.notify_one();
+                    }
+                }
+            }
+            Err(error) => shared.emit(Event::Problem {
+                detail: format!("{error:#}"),
+            }),
+        }
+        while tasks.try_join_next().is_some() {}
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// Dials one PC until a path exists, then watches it.
+async fn keep(shared: Arc<Shared>, peer: Peer) {
+    let mut children = JoinSet::new();
+    if let Some(listen) = peer.listen {
+        children.spawn(offer(shared.clone(), peer.name.clone(), listen));
+    }
+    let mut started = Instant::now();
+    let mut pause = Duration::from_millis(500);
+    let mut shown: Option<PathKind> = None;
+    loop {
+        if let Some(connection) = shared.live(&peer.name) {
+            let kind = path_kind(&connection);
+            if shown.is_none() && peer.role == Role::Guest && peer.expires_ms.is_some() {
+                joined(&shared, &peer.name);
+            }
+            match shown {
+                None => shared.emit(Event::Connected {
+                    peer: peer.name.clone(),
+                    path: kind,
+                    after_ms: started.elapsed().as_millis() as u64,
+                }),
+                Some(old) if old != kind && kind != PathKind::Unknown => {
+                    shared.emit(Event::PathChanged {
+                        peer: peer.name.clone(),
+                        path: kind,
+                    });
+                }
+                _ => {}
+            }
+            if kind != PathKind::Unknown || shown.is_none() {
+                shown = Some(kind);
+            }
+            let _ = tokio::time::timeout(Duration::from_secs(1), connection.closed()).await;
+            continue;
+        }
+        if shown.take().is_some() {
+            shared.emit(Event::Disconnected {
+                peer: peer.name.clone(),
+            });
+            started = Instant::now();
+            pause = Duration::from_millis(500);
+            shared.look_now.notify_one();
+        }
+        // A host learns the guest's key only when the invite is used.
+        let id = match peer.id {
+            Some(id) => Some(id),
+            None => shared.peer(&peer.name).and_then(|known| known.id),
+        };
+        if let Some(target) = id.and_then(|id| shared.dial_target(id, &peer)) {
+            match tokio::time::timeout(STEP, shared.endpoint.connect(target, ALPN)).await {
+                Ok(Ok(connection)) => {
+                    // The other side may have come in meanwhile.
+                    if shared.live(&peer.name).is_some() {
+                        connection.close(CLOSE_SPARE.into(), b"spare");
+                    } else {
+                        serve(&shared, peer.name.clone(), peer.role, connection.clone());
+                        if peer.role == Role::Guest
+                            && let Err(error) = join(&shared, &peer, &connection).await
+                        {
+                            connection.close(CLOSE_UNKNOWN.into(), b"not joined");
+                            shared.emit(Event::Problem {
+                                detail: format!("could not join: {error:#}"),
+                            });
+                        }
+                    }
+                }
+                _ => pause = (pause * 3 / 2).min(Duration::from_secs(15)),
+            }
+        }
+        tokio::time::sleep(pause).await;
+    }
+}
+
+/// A host only keeps a path to a PC it has accepted, so the invite is used up.
+fn joined(shared: &Shared, name: &str) {
+    let saved = shared.options.store.change(|state| {
+        if let Some(known) = state.peers.iter_mut().find(|known| known.name == name) {
+            known.expires_ms = None;
+        }
+        Ok(())
+    });
+    if let Err(error) = saved {
+        shared.emit(Event::Problem {
+            detail: format!("{error:#}"),
+        });
+    }
+}
+
+/// Shows the invite's proof. A host that already knows this PC just agrees.
+async fn join(shared: &Shared, peer: &Peer, connection: &Connection) -> Result<()> {
+    let (mut send, mut receive) = tokio::time::timeout(STEP, connection.open_bi()).await??;
+    send.write_all(&[JOIN]).await?;
+    send.write_all(&peer.join_proof(&connection.remote_id(), &shared.endpoint.id()))
+        .await?;
+    send.finish()?;
+    let answer = tokio::time::timeout(STEP, receive.read_to_end(8)).await??;
+    if answer != b"ok" {
+        bail!("the invite was refused");
+    }
+    Ok(())
+}
+
+async fn accept(shared: Arc<Shared>) {
+    let mut tasks = JoinSet::new();
+    while let Some(incoming) = shared.endpoint.accept().await {
+        while tasks.try_join_next().is_some() {}
+        if tasks.len() >= HANDSHAKES {
+            incoming.ignore();
+            continue;
+        }
+        if tasks.len() >= HANDSHAKES / 4 && !incoming.remote_addr_validated() {
+            // Under load, make senders prove they own their address first.
+            let _ = incoming.retry();
+            continue;
+        }
+        let shared = shared.clone();
+        tasks.spawn(async move {
+            let Ok(_permit) = shared.handshakes.acquire().await else {
+                return;
+            };
+            let _ = tokio::time::timeout(STEP * 2, admit(&shared, incoming)).await;
+        });
+    }
+}
+
+/// Lets in known PCs, and one new PC per open invite.
+async fn admit(shared: &Arc<Shared>, incoming: Incoming) -> Result<()> {
+    let connection = incoming.await?;
+    let id = connection.remote_id();
+    let state = shared.options.store.load()?;
+    let now = now_ms();
+    if let Some(peer) = state
+        .peers
+        .iter()
+        .find(|peer| peer.id == Some(id) && peer.usable(now))
+    {
+        serve(shared, peer.name.clone(), peer.role, connection);
+        return Ok(());
+    }
+    let waiting: Vec<_> = state
+        .peers
+        .iter()
+        .filter(|peer| peer.role == Role::Host && peer.id.is_none() && peer.usable(now))
+        .collect();
+    if waiting.is_empty() {
+        connection.close(CLOSE_UNKNOWN.into(), b"unknown");
+        shared.emit(Event::Refused {
+            reason: "unknown PC",
+        });
+        return Ok(());
+    }
+    let (mut send, mut receive) = connection.accept_bi().await?;
+    let message = receive.read_to_end(33).await?;
+    let host = shared.endpoint.id();
+    let name = message
+        .split_first()
+        .filter(|(kind, _)| **kind == JOIN)
+        .and_then(|(_, proof)| {
+            waiting
+                .iter()
+                .find(|peer| same(proof, &peer.join_proof(&host, &id)))
+        })
+        .map(|peer| peer.name.clone());
+    match name.filter(|name| shared.claim(name, id)) {
+        Some(name) => {
+            send.write_all(b"ok").await?;
+            send.finish()?;
+            serve(shared, name, Role::Host, connection);
+        }
+        None => {
+            connection.close(CLOSE_UNKNOWN.into(), b"unknown");
+            shared.emit(Event::Refused {
+                reason: "wrong invite",
+            });
+        }
+    }
+    Ok(())
+}
+
+fn same(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len() && left.iter().zip(right).fold(0, |sum, (a, b)| sum | (a ^ b)) == 0
+}
+
+/// Registers a path and answers what the peer opens on it.
+fn serve(shared: &Arc<Shared>, name: String, role: Role, connection: Connection) {
+    {
+        let mut paths = shared.paths.lock().unwrap();
+        let list = paths.entry(name.clone()).or_default();
+        list.retain(|known| known.close_reason().is_none());
+        while list.len() >= PATHS_PER_PEER {
+            list.remove(0).close(CLOSE_SPARE.into(), b"spare");
+        }
+        list.push(connection.clone());
+    }
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        let mut tasks = JoinSet::new();
+        while let Ok((send, receive)) = connection.accept_bi().await {
+            while tasks.try_join_next().is_some() {}
+            let limit = shared
+                .tunnels
+                .lock()
+                .unwrap()
+                .entry(name.clone())
+                .or_insert_with(|| Arc::new(Semaphore::new(TUNNELS_PER_PEER)))
+                .clone();
+            let Ok(permit) = limit.try_acquire_owned() else {
+                shared.emit(Event::Refused {
+                    reason: "too many connections from one PC",
+                });
+                continue;
+            };
+            let (shared, name, connection) = (shared.clone(), name.clone(), connection.clone());
+            tasks.spawn(async move {
+                let _permit = permit;
+                let _ = answer(&shared, &name, role, &connection, send, receive).await;
+            });
+        }
+    });
+}
+
+async fn answer(
+    shared: &Shared,
+    name: &str,
+    role: Role,
+    connection: &Connection,
+    mut send: SendStream,
+    mut receive: RecvStream,
+) -> Result<()> {
+    match tokio::time::timeout(STEP, receive.read_u8()).await?? {
+        OPEN_TUNNEL if role == Role::Host => {
+            let target = shared.options.target.context("nothing to connect to")?;
+            let local = TcpStream::connect(target).await?;
+            shared.emit(Event::TunnelOpened {
+                peer: name.into(),
+                local_port: local.local_addr()?.port(),
+            });
+            carry(local, send, receive).await
+        }
+        JOIN if role == Role::Host => {
+            let proof = tokio::time::timeout(STEP, receive.read_to_end(32)).await??;
+            let peer = shared.peer(name).context("removed")?;
+            let good = same(
+                &proof,
+                &peer.join_proof(&shared.endpoint.id(), &connection.remote_id()),
+            );
+            send.write_all(if good { b"ok" } else { b"no" }).await?;
+            send.finish()?;
+            Ok(())
+        }
+        MEASURE if shared.options.measure => {
+            let (upload, download) = (receive.read_u32().await?, receive.read_u32().await?);
+            if upload > MAX_MEASURE || download > MAX_MEASURE {
+                bail!("measurement too large");
+            }
+            tokio::io::copy(
+                &mut (&mut receive).take(upload.into()),
+                &mut tokio::io::sink(),
+            )
+            .await?;
+            tokio::io::copy(
+                &mut tokio::io::repeat(0x5a).take(download.into()),
+                &mut send,
+            )
+            .await?;
+            send.finish()?;
+            let _ = send.stopped().await;
+            Ok(())
+        }
+        _ => bail!("not allowed"),
+    }
+}
+
+async fn carry(mut local: TcpStream, send: SendStream, receive: RecvStream) -> Result<()> {
+    local.set_nodelay(true)?;
+    let mut remote = tokio::io::join(receive, send);
+    tokio::io::copy_bidirectional_with_sizes(&mut local, &mut remote, 64 << 10, 64 << 10).await?;
+    Ok(())
+}
+
+/// Offers the host's node port on this PC's loopback address.
+async fn offer(shared: Arc<Shared>, name: String, listen: SocketAddr) {
+    let listener = loop {
+        match TcpListener::bind(listen).await {
+            Ok(listener) => break listener,
+            Err(error) => {
+                shared.emit(Event::Problem {
+                    detail: format!("port {} is busy: {error}", listen.port()),
+                });
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+    };
+    let mut tasks = JoinSet::new();
+    loop {
+        let Ok((local, _)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        while tasks.try_join_next().is_some() {}
+        // Without a path, closing at once lets eefn move on to its next address.
+        let Some(connection) = shared.live(&name) else {
+            continue;
+        };
+        if tasks.len() >= TUNNELS_PER_PEER {
+            continue;
+        }
+        tasks.spawn(async move {
+            let opened: Result<()> = async {
+                let (mut send, receive) =
+                    tokio::time::timeout(STEP, connection.open_bi()).await??;
+                send.write_u8(OPEN_TUNNEL).await?;
+                carry(local, send, receive).await
+            }
+            .await;
+            let _ = opened;
+        });
+    }
+}
+
+/// Publishes this PC's address and looks up PCs that have no path yet.
+async fn look(shared: Arc<Shared>) {
+    let mut published: HashMap<String, (Instant, Vec<SocketAddr>)> = HashMap::new();
+    let mut pause = Duration::from_secs(5);
+    loop {
+        let peers: Vec<Peer> = shared
+            .options
+            .store
+            .load()
+            .map(|state| {
+                state
+                    .peers
+                    .into_iter()
+                    .filter(|peer| peer.usable(now_ms()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        published.retain(|name, _| peers.iter().any(|peer| peer.name == *name));
+        let missing = peers.iter().any(|peer| shared.live(&peer.name).is_none());
+        let due = |peer: &Peer,
+                   published: &HashMap<String, (Instant, Vec<SocketAddr>)>,
+                   now: &[SocketAddr]| {
+            published
+                .get(&peer.name)
+                .is_none_or(|(when, addresses)| when.elapsed() > PUBLISH_EVERY || addresses != now)
+        };
+        let current = shared.addresses();
+        if missing || peers.iter().any(|peer| due(peer, &published, &current)) {
+            match shared.options.lookup.client(0).await {
+                Ok(client) => {
+                    if let Some(seen) = client.public_address().await {
+                        moved(&shared, seen).await;
+                    }
+                    let addresses = shared.addresses();
+                    let relay = shared
+                        .endpoint
+                        .addr()
+                        .relay_urls()
+                        .next()
+                        .map(ToString::to_string);
+                    for peer in &peers {
+                        if due(peer, &published, &addresses) {
+                            let record = Record {
+                                id: shared.endpoint.id(),
+                                written_ms: now_ms(),
+                                addresses: addresses.clone(),
+                                relay: relay.clone(),
+                            };
+                            match client
+                                .publish(
+                                    &peer.secret,
+                                    peer.role,
+                                    shared.endpoint.secret_key(),
+                                    &record,
+                                )
+                                .await
+                            {
+                                Ok(()) => {
+                                    published.insert(
+                                        peer.name.clone(),
+                                        (Instant::now(), addresses.clone()),
+                                    );
+                                }
+                                Err(error) => shared.emit(Event::Problem {
+                                    detail: format!("{error:#}"),
+                                }),
+                            }
+                        }
+                        if shared.live(&peer.name).is_none()
+                            && let Some(record) = client.find(&peer.secret, peer.role.other()).await
+                        {
+                            learned(&shared, peer, record);
+                        }
+                    }
+                }
+                Err(error) => shared.emit(Event::Problem {
+                    detail: format!("{error:#}"),
+                }),
+            }
+        }
+        let wait = if missing {
+            pause
+        } else {
+            Duration::from_secs(60)
+        };
+        tokio::select! {
+            () = tokio::time::sleep(wait) => pause = (pause * 3 / 2).min(Duration::from_secs(300)),
+            () = shared.look_now.notified() => pause = Duration::from_secs(5),
+        }
+    }
+}
+
+/// Only the invited PC can write this record, so it also counts as joining.
+fn learned(shared: &Shared, peer: &Peer, record: Record) {
+    let known = shared.peer(&peer.name).and_then(|known| known.id);
+    let accepted = match known {
+        Some(id) => id == record.id,
+        None => peer.role == Role::Host && shared.claim(&peer.name, record.id),
+    };
+    if accepted {
+        shared
+            .found
+            .lock()
+            .unwrap()
+            .insert(peer.name.clone(), record);
+    }
+}
+
+/// Follows a changed public address after a reconnect at the provider.
+async fn moved(shared: &Shared, seen: SocketAddrV4) {
+    let old = *shared.mapped.lock().unwrap();
+    if old.is_some_and(|old| old.ip() == seen.ip()) {
+        return;
+    }
+    // The router's choice for iroh's own port is unknown now; most keep it.
+    let new = SocketAddrV4::new(*seen.ip(), shared.port);
+    *shared.mapped.lock().unwrap() = Some(new);
+    if let Some(old) = old {
+        shared.endpoint.remove_external_addr(&old.into()).await;
+    }
+    shared.endpoint.add_external_addr(new.into()).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_are_ordered_and_limited() {
+        let own: Vec<SocketAddr> = [
+            "192.168.1.2:9",
+            "[fe80::1]:9",
+            "[2001:db8::1]:9",
+            "127.0.0.1:9",
+            "[fd00::1]:9",
+        ]
+        .iter()
+        .map(|text| text.parse().unwrap())
+        .collect();
+        let chosen = choose_addresses(&own, Some("203.0.113.5:9".parse().unwrap()));
+        let expected: Vec<SocketAddr> = ["[2001:db8::1]:9", "203.0.113.5:9", "192.168.1.2:9"]
+            .iter()
+            .map(|text| text.parse().unwrap())
+            .collect();
+        assert_eq!(chosen, expected);
+        let many: Vec<SocketAddr> = (1..60)
+            .map(|n| SocketAddr::from(([10, 0, 0, n], 9)))
+            .collect();
+        assert_eq!(choose_addresses(&many, None).len(), MAX_ADDRESSES);
+    }
+
+    #[test]
+    fn a_relay_needs_this_owners_permission() {
+        let public: RelayUrl = "https://aps1-1.relay.n0.iroh.link.".parse().unwrap();
+        let other: RelayUrl = "https://relay.example".parse().unwrap();
+        let fake: RelayUrl = "https://relay.n0.iroh.link.example".parse().unwrap();
+        assert!(!relay_allowed(&Relay::Off, &public));
+        assert!(relay_allowed(&Relay::Public, &public));
+        assert!(!relay_allowed(&Relay::Public, &other) && !relay_allowed(&Relay::Public, &fake));
+        assert!(relay_allowed(
+            &Relay::Custom("https://relay.example".into()),
+            &other
+        ));
+        assert!(!relay_allowed(
+            &Relay::Custom("https://relay.example".into()),
+            &public
+        ));
+    }
+}
