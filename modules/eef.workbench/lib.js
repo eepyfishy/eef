@@ -47,18 +47,19 @@ export const areaPath = (runs, height) => runs.map(r => `M${r[0][0].toFixed(1)} 
 // middle and the others on an ellipse. One other node sits beside it.
 export function mapSpots(devices, isHub) {
   const hub = devices.find(isHub) ?? null, others = devices.filter(d => d !== hub), out = [];
-  if (hub || others.length) out.push({device: hub, x: others.length === 1 ? 30 : 50, y: 45, hub: true});
+  if (hub || others.length) out.push({device: hub, x: others.length === 1 ? 22 : 50, y: 45, hub: true});
   others.forEach((device, i) => {
     const a = 2 * Math.PI * i / others.length;
-    out.push(others.length === 1 ? {device, x: 70, y: 45} : {device, x: 50 + 38 * Math.cos(a), y: 45 + 32 * Math.sin(a)});
+    out.push(others.length === 1 ? {device, x: 78, y: 45} : {device, x: 50 + 38 * Math.cos(a), y: 45 + 32 * Math.sin(a)});
   });
   return out;
 }
 // Tall enough that the circles at the sides do not touch.
 export const mapHeight = others => others < 2 ? 390 : Math.max(540, 68 * others);
-// One link is drawn with the beak of the o-v-o in its middle.
-export const mapLine = (a, b, pair) => pair ? `M${a.x} ${a.y}L43 ${a.y}M57 ${b.y}L${b.x} ${b.y}` : `M${a.x} ${a.y}L${b.x} ${b.y}`;
-export const BEAK = 'M44.5 35L50 59L55.5 35';
+// One link is drawn with the beak of the o-v-o in its middle. Its two halves
+// start on the sides of the beak, so that even a dashed one touches it.
+export const mapLine = (a, b, pair) => pair ? `M44.75 ${a.y}L${a.x} ${a.y}M55.25 ${b.y}L${b.x} ${b.y}` : `M${a.x} ${a.y}L${b.x} ${b.y}`;
+export const BEAK = 'M41 35L50 59L59 35';
 export const linkWord = (link, connected) => !connected ? 'Offline' : {good: 'Good', degraded: 'OK', bad: 'Poor'}[link?.grade] ?? 'Not measured';
 export const isNotice = g => String(g?.graph_id ?? '').startsWith('notice-');
 export const placedOn = p => p.placed_on || p.node_id;

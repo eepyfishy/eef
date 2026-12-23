@@ -39,7 +39,7 @@ input[type=checkbox]{min-height:0;width:20px;height:20px;margin:0;accent-color:v
 #nav a span+span{color:var(--soft);font-weight:400}
 #nav .sep{height:1px;background:var(--line);margin:8px 12px}
 #about{margin:auto 0 0 12px;font-size:14px;color:var(--soft)}
-main{min-width:0;padding:24px 28px 40px;display:flex;flex-direction:column;gap:24px;max-width:1500px}
+main{min-width:0;padding:24px 28px 40px;display:flex;flex-direction:column;gap:24px}
 #top{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 #heading{margin-right:auto;min-width:0}
 #under{color:var(--soft)}
@@ -109,10 +109,14 @@ code{font-family:'Cascadia Mono',Consolas,monospace;font-size:14px;background:va
 .answer{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);border-radius:8px;padding:16px 18px;max-height:50vh;overflow:auto}
 
 .map{position:relative;min-width:680px;height:390px;background:var(--panel);border-radius:8px}
+.map.few{min-width:0}
+.map .stage{position:relative;height:100%;max-width:1280px;margin:0 auto}
+.map.few .stage{max-width:640px}
 .map svg{position:absolute;inset:0;width:100%;height:100%}
 .map path{fill:none;stroke:var(--c1);stroke-width:5;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
 .map path.poor{stroke:var(--main);stroke-dasharray:10 12}
 .map path.gone{stroke:var(--edge);stroke-dasharray:1 12}
+.map.few path{stroke-width:8}
 .map path.beak{stroke-dasharray:none}
 .map .ping{position:absolute;left:50%;top:37%;transform:translate(-50%,-50%);font-size:16px;font-weight:600;white-space:nowrap}
 .map a{position:absolute;transform:translate(-50%,-50%);width:92px;height:92px;border:8px solid var(--c1);border-radius:50%;background:var(--panel);color:var(--text);text-decoration:none;text-align:center}
