@@ -45,12 +45,15 @@ assert.match(v.areaPath(runs, 100), /^M50\.0 100L.*Z$/);
 // The map works for none, one, two and many nodes.
 const nodes = n => Array.from({length: n}, (_, i) => ({node_id: String(i)})), hub = d => d.node_id === '0';
 assert.deepEqual(v.mapSpots([], hub), []);
-assert.deepEqual(v.mapSpots(nodes(1), hub).map(s => [s.x, s.y]), [[50, 50]]);
+assert.deepEqual(v.mapSpots(nodes(1), hub).map(s => [s.x, s.y]), [[50, 45]]);
 assert.deepEqual(v.mapSpots(nodes(2), hub).map(s => s.x), [30, 70]);
 const many = v.mapSpots(nodes(9), hub);
 assert.equal(new Set(many.map(s => `${s.x.toFixed(2)} ${s.y.toFixed(2)}`)).size, 9);
 assert(many.every(s => s.x >= 10 && s.x <= 90 && s.y >= 10 && s.y <= 90));
 assert.equal(v.mapSpots(nodes(2), () => false).filter(s => s.hub && !s.device).length, 1, 'a coordinator whose own node is away still has a place');
+assert.match(v.mapLine({x: 30, y: 45}, {x: 70, y: 45}, true), /L50 57L/, 'two nodes make the o-v-o');
+assert.equal(v.mapLine({x: 50, y: 45}, {x: 88, y: 45}, false), 'M50 45L88 45');
+for (const n of [2, 8, 30]) assert(v.mapHeight(n) * 0.32 * 2 * Math.PI / n >= 130, `${n} circles do not touch`);
 // The owner's layout.
 assert.deepEqual(v.readLayout(null, ['a']), ['a']);
 assert.deepEqual(v.readLayout([], ['a']), [], 'an empty page stays empty');

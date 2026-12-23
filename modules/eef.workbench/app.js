@@ -1,7 +1,7 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {$, ago, answerText, areaPath, chartRuns, chatList, forget, get, gib, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapSpots, matchItems, modulePlan,
+import {$, ago, answerText, areaPath, chartRuns, chatList, forget, get, gib, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapHeight, mapLine, mapSpots, matchItems, modulePlan,
   moduleOn, moduleViews, morph, morphChildren, moveIn, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
@@ -178,9 +178,9 @@ ACT.member = async el => { await changeGroups({[el.checked ? 'add' : 'remove']: 
 function networkPage() {
   const spots = mapSpots(devices(), isHub), hub = spots.find(s => s.hub), others = devices().filter(d => !isHub(d));
   const kind = d => !d.connected ? 'gone' : about(d.node_id).link?.grade === 'bad' ? 'poor' : '';
-  const lines = svg('svg', {viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true'}, ...spots.filter(s => !s.hub).map(s => svg('path', {class: kind(s.device) || null, d: `M${hub.x} ${hub.y}L${s.x} ${s.y}`})));
-  return h('div', {class: 'page'}, spots.length ? h('div', {class: 'scroll', 'data-key': 'map'}, h('div', {class: 'map'}, lines, spots.map(({device: d, x, y, hub: middle}) => h('a', {'data-key': d?.node_id ?? 'hub', href: d ? routeTo('nodes', d.node_id) : '#network', class: middle ? 'hub' : kind(d) || null, vars: {left: `${x}%`, top: `${y}%`}},
-    h('strong', null, d?.name ?? state.status?.coordinator?.pc ?? 'Coordinator'), h('span', null, middle ? 'coordinator' : linkText(d)))))) : none('No node has joined yet. Press Add a node.'),
+  const lines = svg('svg', {viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true'}, ...spots.filter(s => !s.hub).map(s => svg('path', {class: kind(s.device) || null, d: mapLine(hub, s, others.length === 1)})));
+  return h('div', {class: 'page'}, spots.length ? h('div', {class: 'scroll', 'data-key': 'map'}, h('div', {class: 'map', vars: {height: `${mapHeight(others.length)}px`}}, lines, spots.map(({device: d, x, y, hub: middle}) => h('a', {'data-key': d?.node_id ?? 'hub', href: d ? routeTo('nodes', d.node_id) : '#network', class: middle ? 'hub' : kind(d) || null, vars: {left: `${x}%`, top: `${y}%`}},
+    h('b', null, d?.connected ? percent(useOf(d).cpu) : '–', h('small', null, 'CPU')), h('span', null, h('strong', null, d?.name ?? state.status?.coordinator?.pc ?? 'Coordinator'), middle ? 'coordinator' : linkText(d)))))) : none('No node has joined yet. Press Add a node.'),
   section('Links', table(['Node', 'Quality', 'Ping', 'Slowest 5%', 'Varies by', 'Lost', 'Address'], others.map(d => {
     const l = about(d.node_id).link, ms = v => d.connected && Number.isFinite(v) ? `${v} ms` : '–', q = linkWord(l, d.connected);
     return h('tr', {'data-key': d.node_id, class: d.connected ? null : 'away'}, rowLink(routeTo('nodes', d.node_id), d.name), h('td', {class: q === 'Poor' ? 'warn' : null}, q), h('td', null, ms(l?.rtt_ms)), h('td', null, ms(l?.rtt_p95_ms)), h('td', null, ms(l?.jitter_ms)), h('td', null, l && d.connected ? `${l.loss_percent}%` : '–'), h('td', null, d.network?.advertised_address ?? 'not reported'));
