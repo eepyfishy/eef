@@ -1,7 +1,7 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {$, BEAK, ago, answerText, areaPath, chartRuns, chatList, forget, get, gib, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapHeight, mapLine, mapSpots, matchItems, modulePlan,
+import {$, LOGO, LOGO_MIDDLE, ago, answerText, areaPath, chartRuns, chatList, forget, get, gib, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
   moduleOn, moduleViews, morph, morphChildren, moveIn, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
@@ -13,6 +13,8 @@ const state = {status: null, nodes: null, graphs: [], ui: null, groups: null, ra
 const devices = () => state.status?.world?.devices ?? [];
 const online = () => devices().filter(d => d.connected);
 const device = id => devices().find(d => d.node_id === id);
+// A node's address uses its name; its id when another node has that name.
+const nodeLink = id => { const name = device(id)?.name; return routeTo('nodes', name && !device(name) && devices().filter(d => d.name === name).length === 1 ? name : id); };
 const nameOf = id => device(id)?.name || id || 'a node';
 const about = id => (state.nodes?.nodes ?? []).find(n => n.node_id === id) ?? {};
 const isHub = d => { const pc = state.status?.coordinator?.pc; return Boolean(pc) && (d.specs?.hostname === pc || d.node_name === pc || d.name === pc); };
@@ -57,7 +59,7 @@ const frame = (v, node) => h('iframe', {class: 'frame', 'data-key': v.key, 'data
 // ---- blocks: what Home and each node's page can hold
 // {title, places, width of 6, build(node)}. The owner picks and orders them.
 const BLOCKS = {
-  nodes: {title: 'Nodes', places: ['home'], width: 6, build: () => devices().length ? h('div', {class: 'cards'}, devices().map(d => h('a', {class: `card${d.connected ? '' : ' away'}`, href: routeTo('nodes', d.node_id), 'data-key': d.node_id},
+  nodes: {title: 'Nodes', places: ['home'], width: 6, build: () => devices().length ? h('div', {class: 'cards'}, devices().map(d => h('a', {class: `card${d.connected ? '' : ' away'}`, href: nodeLink(d.node_id), 'data-key': d.node_id},
     h('div', {class: 'between'}, h('h2', null, d.name || d.node_id), h('span', {class: 'soft'}, nodeState(d))), chart(d.node_id, 1, `CPU use of ${d.name}`),
     h('div', {class: 'figures'}, d.connected ? mainFigures(d) : h('span', {class: 'soft'}, `Last heard ${ago(d.last_seen_ms, Date.now())}`))))) : none('No node has joined yet. Add one from the Network page.')},
   jobs: {title: 'Jobs', places: ['home'], width: 4, build: () => table(['Job', 'State', 'Parts done', 'Started'], jobs().slice(0, 6).map(g => {
@@ -99,7 +101,7 @@ function waiting() {
   const u = state.status?.update;
   if (u?.update_available) out.push({key: 'update', title: `eef ${u.latest_version} is ready`, text: `You have ${u.current_version}. Install it in a terminal:`, act: h('code', null, 'eef update')});
   if (u?.restart_required) out.push({key: 'restart', title: 'Restart eef', text: 'An update is installed and starts with the next restart.'});
-  for (const d of devices().filter(x => about(x.node_id).trust === undefined && x.connected && state.nodes)) out.push({key: d.node_id, title: d.name, text: 'A new node. Say on its page whether it is yours or borrowed.', act: h('a', {class: 'btn', href: routeTo('nodes', d.node_id)}, 'Open it')});
+  for (const d of devices().filter(x => about(x.node_id).trust === undefined && x.connected && state.nodes)) out.push({key: d.node_id, title: d.name, text: 'A new node. Say on its page whether it is yours or borrowed.', act: h('a', {class: 'btn', href: nodeLink(d.node_id)}, 'Open it')});
   return out;
 }
 const feed = list => list.length ? h('ol', {class: 'feed'}, list.map(([ms, text]) => h('li', null, h('time', null, clock(ms)), h('span', null, text)))) : none('Nothing yet.');
@@ -123,7 +125,7 @@ function blocks(place, d) {
   });
   return h('div', {class: 'page'}, edit ? h('div', {class: 'panel row', 'data-key': 'edit'}, h('strong', null, place === 'home' ? 'Arrange Home' : 'Arrange every node’s page'),
     left.length ? h('select', {'data-on': 'block-add', 'data-place': place, 'aria-label': 'Add a block'}, options([['', 'Add a block…'], ...left], '')) : none('Everything is on the page.'), btn('Put it back as it was', 'block-reset', {'data-place': place}), btn('Done', 'edit', {}, 'main')) : null,
-  h('div', {class: 'blocks', 'data-key': 'blocks'}, items.some(Boolean) ? items : none('Nothing is on this page. Press Arrange to add blocks.')));
+  h('div', {class: `blocks on-${place}`, 'data-key': 'blocks'}, items.some(Boolean) ? items : none('Nothing is on this page. Press Arrange to add blocks.')));
 }
 const setLayout = (place, list) => { store(layoutKey(place), list); render(); };
 ACT.edit = () => { state.editing = !state.editing; render(); };
@@ -134,12 +136,16 @@ ACT['block-add'] = el => { const id = el.value; el.value = ''; el.blur(); if (id
 ACT.chart = el => { state.chartOf = Number(el.dataset.id); render(); };
 
 // ---- nodes
+const useBar = (name, v) => v === null ? null : h('div', {class: 'meter'}, h('span', {class: 'soft'}, name), h('div', {class: 'bar'}, h('i', {vars: {width: `${Math.min(100, v)}%`}})), h('span', null, percent(v)));
+function nodeCard(d) {
+  const u = useOf(d), free = d.telemetry?.disk_free_gb, gpu = d.telemetry?.gpus?.gpus?.[0]?.name ?? d.specs?.gpu_model, link = isHub(d) ? null : linkText(d);
+  return h('a', {class: `card node${d.connected ? '' : ' away'}`, href: nodeLink(d.node_id), 'data-key': d.node_id},
+    h('div', null, h('div', {class: 'between'}, h('h2', null, d.name || d.node_id), h('span', {class: 'soft'}, nodeState(d))), gpu ? h('p', {class: 'soft small'}, gpu) : null),
+    d.connected ? h('div', {class: 'stack bars'}, useBar('CPU', u.cpu), useBar('GPU', u.gpu), useBar('Memory', u.memory)) : h('p', {class: 'soft'}, `Last heard ${ago(d.last_seen_ms, Date.now())}`),
+    d.connected ? facts([['Working on', listed([...new Set(runningOn(d.node_id).map(r => r.job))]) || 'nothing'], ['Link', link], ['Disk free', Number.isFinite(free) ? `${free} GB` : null], ['Strength', strength(d.node_id)]]) : null);
+}
 function nodesPage() {
-  return h('div', {class: 'page'}, table(['Node', 'State', 'CPU', 'GPU', 'Memory', 'Disk free', 'Strength', 'Working on'], devices().map(d => {
-    const u = useOf(d), on = d.connected, free = d.telemetry?.disk_free_gb;
-    return h('tr', {'data-key': d.node_id, class: on ? null : 'away'}, rowLink(routeTo('nodes', d.node_id), d.name || d.node_id, d.telemetry?.gpus?.gpus?.[0]?.name ?? d.specs?.gpu_model), h('td', null, nodeState(d)), h('td', null, on ? percent(u.cpu) : '–'), h('td', null, on ? percent(u.gpu) : '–'),
-      h('td', null, on ? percent(u.memory) : '–'), h('td', null, Number.isFinite(free) ? `${free} GB` : '–'), h('td', null, strength(d.node_id) ?? '–'), h('td', null, listed([...new Set(runningOn(d.node_id).map(r => r.job))]) || 'nothing'));
-  }), 'No node has joined yet. Press Add a node.'));
+  return h('div', {class: 'page'}, devices().length ? h('div', {class: 'cards'}, devices().map(nodeCard)) : none('No node has joined yet. Press Add a node.'));
 }
 function nodePage(id) {
   const d = device(id);
@@ -175,19 +181,35 @@ const changeGroups = async change => { const r = await post('/api/commands/node-
 ACT.member = async el => { await changeGroups({[el.checked ? 'add' : 'remove']: {id: el.dataset.id, node: el.dataset.node}}); toast('Saved.'); };
 
 // ---- network
+const kind = d => !d.connected ? 'gone' : about(d.node_id).link?.grade === 'bad' ? 'poor' : '';
+// One or two nodes: the page is the o-v-o, with a PC in each eye.
+function owl(hub, other) {
+  const link = other && about(other.node_id).link, on = other?.connected, ping = on && Number.isFinite(link?.rtt_ms) ? link.rtt_ms : null;
+  const inside = d => { const u = useOf(d); return d.connected ? [h('b', null, percent(u.cpu)), h('span', null, 'CPU'), h('small', null, [u.gpu === null ? null : `GPU ${percent(u.gpu)}`, u.memory === null ? null : `Memory ${percent(u.memory)}`].filter(Boolean).join('  '))] : h('span', null, 'Offline'); };
+  const eye = (d, side) => d ? h('a', {'data-key': side, class: `eye ${side}`, href: nodeLink(d.node_id), 'aria-label': d.name}, inside(d)) : side === 'right' ? h('button', {type: 'button', 'data-key': side, class: `eye ${side}`, 'data-do': 'add-node'}, h('b', null, '+'), h('span', null, 'Add a node')) : null;
+  const under = d => h('div', null, h('strong', null, d.name), h('span', null, isHub(d) ? ['Coordinator', about(d.node_id).busy ? 'in use' : null].filter(Boolean).join(', ') : !d.connected ? 'Offline' : about(d.node_id).busy ? 'In use' : 'Free'));
+  const tone = other ? kind(other) || 'good' : 'none';
+  return h('div', {class: 'owl', 'data-key': 'owl'},
+    h('div', {class: 'face'}, svg('svg', {viewBox: '8 82 240 81', 'aria-hidden': 'true'}, svg('path', {class: tone, d: LOGO_MIDDLE}), svg('path', {class: 'hub', d: LOGO.eyes[0]}), svg('path', {class: tone, d: LOGO.eyes[1]})), eye(hub, 'left'), eye(other, 'right')),
+    h('div', {class: 'names'}, hub ? under(hub) : h('div', null, h('strong', null, state.status?.coordinator?.pc ?? 'Coordinator'), h('span', null, 'Coordinator')),
+      h('div', {class: 'ping'}, ping === null ? null : h('strong', null, `${ping < 10 ? ping : Math.round(ping)} ms`), other ? h('span', {class: tone === 'poor' ? 'warn' : null}, linkWord(link, on)) : null, ping !== null && link.loss_percent > 0 ? h('span', {class: 'warn'}, `${link.loss_percent}% lost`) : null),
+      other ? under(other) : h('div', null, h('span', null, 'Room for another PC'))));
+}
+function star() {
+  const spots = mapSpots(devices(), isHub), hub = spots[0], others = spots.slice(1);
+  return h('div', {class: 'scroll', 'data-key': 'map'}, h('div', {class: 'map', vars: {height: `${mapHeight(others.length)}px`}},
+    svg('svg', {viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true'}, ...others.map(s => svg('path', {class: kind(s.device) || null, d: `M${hub.x} ${hub.y}L${s.x} ${s.y}`}))),
+    spots.map(({device: d, x, y, hub: middle}) => h('a', {'data-key': d?.node_id ?? 'hub', href: d ? nodeLink(d.node_id) : '#network', class: middle ? 'hub' : kind(d) || null, vars: {left: `${x}%`, top: `${y}%`}},
+      h('b', null, d?.connected ? percent(useOf(d).cpu) : '–', h('small', null, 'CPU')), h('span', null, h('strong', null, d?.name ?? state.status?.coordinator?.pc ?? 'Coordinator'), middle ? 'Coordinator' : linkText(d))))));
+}
 function networkPage() {
-  const spots = mapSpots(devices(), isHub), hub = spots.find(s => s.hub), others = devices().filter(d => !isHub(d));
-  const kind = d => !d.connected ? 'gone' : about(d.node_id).link?.grade === 'bad' ? 'poor' : '';
-  const lines = svg('svg', {viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true'}, ...spots.filter(s => !s.hub).map(s => svg('path', {class: kind(s.device) || null, d: mapLine(hub, s, others.length === 1)})), ...(others.length === 1 ? [svg('path', {class: `beak ${kind(others[0])}`, d: BEAK})] : []));
-  const pair = others.length === 1 ? others[0] : null, ping = pair?.connected ? about(pair.node_id).link?.rtt_ms : null, inBeak = Number.isFinite(ping);
-  const under = d => inBeak ? [linkWord(about(d.node_id).link, true), about(d.node_id).link.loss_percent > 0 ? `${about(d.node_id).link.loss_percent}% lost` : null].filter(Boolean).join(', ') : linkText(d);
-  return h('div', {class: 'page'}, spots.length ? h('div', {class: 'scroll', 'data-key': 'map'}, h('div', {class: others.length < 2 ? 'map few' : 'map', vars: {height: `${mapHeight(others.length)}px`}}, h('div', {class: 'stage'}, lines, inBeak ? h('span', {class: 'ping', 'data-key': 'ping'}, `${ping < 10 ? ping : Math.round(ping)} ms`) : null, spots.map(({device: d, x, y, hub: middle}) => h('a', {'data-key': d?.node_id ?? 'hub', href: d ? routeTo('nodes', d.node_id) : '#network', class: middle ? 'hub' : kind(d) || null, vars: {left: `${x}%`, top: `${y}%`}},
-    h('b', null, d?.connected ? percent(useOf(d).cpu) : '–', h('small', null, 'CPU')), h('span', null, h('strong', null, d?.name ?? state.status?.coordinator?.pc ?? 'Coordinator'), middle ? 'coordinator' : under(d))))))) : none('No node has joined yet. Press Add a node.'),
-  section('Links', table(['Node', 'Quality', 'Ping', 'Slowest 5%', 'Varies by', 'Lost', 'Address'], others.map(d => {
-    const l = about(d.node_id).link, ms = v => d.connected && Number.isFinite(v) ? `${v} ms` : '–', q = linkWord(l, d.connected);
-    return h('tr', {'data-key': d.node_id, class: d.connected ? null : 'away'}, rowLink(routeTo('nodes', d.node_id), d.name), h('td', {class: q === 'Poor' ? 'warn' : null}, q), h('td', null, ms(l?.rtt_ms)), h('td', null, ms(l?.rtt_p95_ms)), h('td', null, ms(l?.jitter_ms)), h('td', null, l && d.connected ? `${l.loss_percent}%` : '–'), h('td', null, d.network?.advertised_address ?? 'not reported'));
-  }), 'No other node has joined, so there is no link to measure yet.')),
-  h('div', {class: 'columns'}, section('Joining and leaving', feed(state.feed.filter(e => e[2] === 'link').slice(-8).reverse())), section('This coordinator', coordinatorFacts())));
+  const all = devices(), hub = all.find(isHub), others = all.filter(d => d !== hub), placed = others.some(d => d.network?.advertised_address);
+  return h('div', {class: 'page'}, !all.length ? none('No node has joined yet. Press Add a node.') : others.length < 2 ? owl(hub, others[0]) : star(),
+    others.length ? section('Links', table(['Node', 'Quality', 'Ping', 'Slowest 5%', 'Varies by', 'Lost', placed ? 'Address' : null].filter(Boolean), others.map(d => {
+      const l = about(d.node_id).link, ms = v => d.connected && Number.isFinite(v) ? `${v} ms` : '–', q = linkWord(l, d.connected);
+      return h('tr', {'data-key': d.node_id, class: d.connected ? null : 'away'}, rowLink(nodeLink(d.node_id), d.name), h('td', {class: q === 'Poor' ? 'warn' : null}, q), h('td', null, ms(l?.rtt_ms)), h('td', null, ms(l?.rtt_p95_ms)), h('td', null, ms(l?.jitter_ms)), h('td', null, l && d.connected ? `${l.loss_percent}%` : '–'), placed ? h('td', null, d.network?.advertised_address ?? 'not reported') : null);
+    }))) : null,
+    h('div', {class: 'columns'}, section('Joining and leaving', feed(state.feed.filter(e => e[2] === 'link').slice(-6).reverse())), section('This coordinator', coordinatorFacts())));
 }
 const coordinatorFacts = () => { const c = state.status?.coordinator ?? {}, up = state.status?.world?.uptime; return facts([['PC', c.pc], ['State', words(c.state)], ['Version', state.status?.version], ['Nodes connected', c.connected_nodes], ['Running since', Number.isFinite(up) ? when(Date.now() - up * 1000) : null]]); };
 ACT['add-node'] = async () => {
@@ -209,7 +231,7 @@ function jobPage(id) {
   const moves = (g.parts ?? []).flatMap(p => (p.timeline?.moves ?? []).map(m => [m.at_ms, `${p.part_id} moved from ${nameOf(m.from_node)} to ${nameOf(m.to_node)}: ${words(m.reason)}`]));
   return h('div', {class: 'page'}, h('div', {class: 'figures big panel'}, figure(jobState(g.status), 'State'), figure(`${(g.parts ?? []).filter(p => p.status === 'succeeded').length} of ${(g.parts ?? []).length}`, 'Parts done'), figure(tookText(g, Date.now()), 'Took')),
     g.status === 'proposed' ? h('p', null, 'It waits for your OK, given in a terminal: ', h('code', null, `eef graphs approve --graph ${id}`)) : null,
-    section('Parts', table(['Part', 'Does', 'Node', 'State', 'After', ''], (g.parts ?? []).map(p => h('tr', {'data-key': p.part_id}, h('th', {scope: 'row'}, p.part_id), h('td', null, CAN[p.capability] ?? p.capability), h('td', null, h('a', {href: routeTo('nodes', placedOn(p))}, nameOf(placedOn(p)))),
+    section('Parts', table(['Part', 'Does', 'Node', 'State', 'After', ''], (g.parts ?? []).map(p => h('tr', {'data-key': p.part_id}, h('th', {scope: 'row'}, p.part_id), h('td', null, CAN[p.capability] ?? p.capability), h('td', null, h('a', {href: nodeLink(placedOn(p))}, nameOf(placedOn(p)))),
       h('td', {class: `wrap${jobBad(p.status) ? ' warn' : ''}`}, jobState(p.status), p.refusal || p.pause_reason ? h('small', null, ` ${words(p.refusal || p.pause_reason)}`) : null), h('td', null, listed(p.depends_on ?? []) || '–'), h('td', null, p.attempts ? btn('Show result', 'output', {'data-id': id, 'data-part': p.part_id}, 'slim') : null))), 'It has no parts.')),
     state.output?.graph === id ? section(`Result of ${state.output.part}`, h('pre', {class: 'answer'}, state.output.text)) : null, moves.length ? section('Moved', feed(moves)) : null,
     section('Times', facts([['Created', when(g.created_ms)], ['Approved', g.approved_ms ? when(g.approved_ms) : 'not yet'], ['Last change', when(g.updated_ms)]])));
@@ -406,9 +428,28 @@ const PAGES = [
 const modulePages = () => views().pages.map(v => ({id: v.key, title: v.title, build: () => h('div', {class: 'page'}, frame(v)), heading: () => [v.title, `Added by ${v.module}`]}));
 
 // ---- the page itself
+// The address stays short: this page is what / opens while it is the chosen
+// dashboard, and a node's page is named after the node, also after a rename.
+let nodeAt = {};
+function route() {
+  let {page, rest} = state.route;
+  if (page === 'nodes' && rest[0]) {
+    const [key] = rest, named = devices().filter(d => d.name === key);
+    const id = device(key)?.node_id ?? (nodeAt.key === key && device(nodeAt.id) ? nodeAt.id : named.length === 1 ? named[0].node_id : null);
+    if (id) {
+      const hash = nodeLink(id);
+      if (location.hash !== hash) window.history.replaceState(null, '', hash);
+      state.route = parseRoute(hash);
+      nodeAt = {key: state.route.rest[0], id};
+      rest = [id];
+    }
+  }
+  if (state.ui?.active === 'eef.workbench' && location.pathname !== '/') window.history.replaceState(null, '', `/${location.hash}`);
+  return {page, rest};
+}
 let shown = '';
 function render() {
-  const {page, rest} = state.route, extra = modulePages(), all = [...PAGES, ...extra], def = all.find(p => p.id === page) ?? {title: state.ui ? 'Page not found' : '…', build: () => none(state.ui ? 'This page does not exist, or its module is off.' : 'Reading…')};
+  const {page, rest} = route(), extra = modulePages(), all = [...PAGES, ...extra], def = all.find(p => p.id === page) ?? {title: state.ui ? 'Page not found' : '…', build: () => none(state.ui ? 'This page does not exist, or its module is off.' : 'Reading…')};
   const [title, under] = def.heading?.(rest) ?? [def.title, ''], key = location.hash;
   $('title').textContent = title;
   $('under').textContent = under;
@@ -453,7 +494,7 @@ addEventListener('keydown', e => {
 });
 
 // ---- find
-const findable = () => [...PAGES, ...modulePages()].map(p => ({label: p.title, kind: 'page', href: routeTo(p.id)})).concat(devices().map(d => ({label: d.name || d.node_id, kind: 'node', href: routeTo('nodes', d.node_id)})), [...new Set((state.status?.models ?? []).map(m => m.model_id))].map(m => ({label: m, kind: 'model', href: '#models'})), jobs().slice(0, 200).map(g => ({label: g.graph_id, kind: 'job', href: routeTo('jobs', g.graph_id)})));
+const findable = () => [...PAGES, ...modulePages()].map(p => ({label: p.title, kind: 'page', href: routeTo(p.id)})).concat(devices().map(d => ({label: d.name || d.node_id, kind: 'node', href: nodeLink(d.node_id)})), [...new Set((state.status?.models ?? []).map(m => m.model_id))].map(m => ({label: m, kind: 'model', href: '#models'})), jobs().slice(0, 200).map(g => ({label: g.graph_id, kind: 'job', href: routeTo('jobs', g.graph_id)})));
 let at = 0;
 function results() { const list = matchItems(findable(), $('search').value); at = Math.min(at, Math.max(0, list.length - 1)); $('results').hidden = !list.length; $('results').replaceChildren(...list.map((r, i) => h('li', null, h('a', {href: r.href, class: i === at ? 'at' : null}, h('span', null, r.label), h('small', null, r.kind))))); return list; }
 const endFind = () => { $('search').value = ''; $('results').hidden = true; };
@@ -512,6 +553,59 @@ async function loop() { clearTimeout(timer); if (document.visibilityState === 'v
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') loop(); });
 
 theme();
-$('brand').append(svg('svg', {viewBox: '0 70 256 110', 'aria-hidden': 'true'}, (() => { const g = svg('g', {fill: 'none', stroke: 'currentColor', 'stroke-width': 15, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'}); g.append(svg('circle', {cx: 48.7, cy: 122.5, r: 34.7}), svg('circle', {cx: 207.3, cy: 122.5, r: 34.7}), svg('path', {d: 'M83.4 122.5H104l24 34.7 24-34.7h20.6'})); return g; })()));
+// The logo as the tray and the other dashboard draw it: the beak, the bars,
+// then the eyes. paint(t) draws it up to t, 0 to 1.
+const smooth = x => x * x * (3 - 2 * x), clamp01 = x => Math.max(0, Math.min(1, x));
+function logo() {
+  const mark = svg('svg', {viewBox: '0 80 256 90', class: 'logo', 'aria-hidden': 'true'});
+  const parts = [[LOGO.beak, 0, 0.28], [LOGO.bars, 0.28, 0.32], [LOGO.eyes, 0.6, 0.4]].map(([ds, start, span]) => [ds.map(d => svg('path', {d, pathLength: 1, 'stroke-dasharray': '1 2'})), start, span]);
+  mark.append(...parts.flatMap(p => p[0]));
+  const paint = t => { for (const [paths, start, span] of parts) for (const path of paths) { const f = smooth(clamp01((t - start) / span)); path.setAttribute('stroke-dashoffset', String(1 - f)); path.style.visibility = f > 0 ? '' : 'hidden'; } };
+  return {mark, paint};
+}
+// Opening the page plays it large, moves it to its place and fades the page
+// in. So does every reload; moving between pages does not. Times in ms.
+const INTRO = {build: 1000, pause: 250, move: 400, fade: 450}, INTRO_KEY = 'eef.workbench-intro';
+const easeInOut = x => x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2;
+function intro(small) {
+  let played = false;
+  try { played = Boolean(sessionStorage.getItem(INTRO_KEY)) && performance.getEntriesByType('navigation')[0]?.type !== 'reload'; sessionStorage.setItem(INTRO_KEY, '1'); } catch { /* no storage: play */ }
+  if (played || matchMedia('(prefers-reduced-motion: reduce)').matches) { small.paint(1); return; }
+  const big = logo(), layer = $('intro'), shell = $('shell');
+  layer.append(big.mark);
+  layer.hidden = false;
+  small.paint(1);
+  small.mark.style.visibility = 'hidden';
+  shell.style.setProperty('--fade', '0');
+  big.paint(0);
+  let began = null;
+  const step = now => {
+    began ??= now;
+    const elapsed = now - began, fadeStart = INTRO.build + INTRO.pause + INTRO.move - 50;
+    big.paint(clamp01(elapsed / INTRO.build));
+    const moved = easeInOut(clamp01((elapsed - INTRO.build - INTRO.pause) / INTRO.move));
+    big.mark.style.transform = 'none';
+    const from = big.mark.getBoundingClientRect(), to = small.mark.getBoundingClientRect();
+    big.mark.style.transform = `translate(${(to.left - from.left) * moved}px,${(to.top - from.top) * moved}px) scale(${1 + (to.width / from.width - 1) * moved})`;
+    shell.style.setProperty('--fade', String(smooth(clamp01((elapsed - fadeStart) / INTRO.fade))));
+    if (elapsed < fadeStart + INTRO.fade) { requestAnimationFrame(step); return; }
+    small.mark.style.visibility = '';
+    layer.replaceChildren();
+    layer.hidden = true;
+    shell.style.removeProperty('--fade');
+  };
+  requestAnimationFrame(step);
+}
+// F5 and Ctrl+R: read every file of this page again past the browser's cache.
+async function fullReload() {
+  try { sessionStorage.removeItem(INTRO_KEY); } catch { /* it plays anyway */ }
+  await Promise.allSettled(['app.js', 'lib.js', 'app.css', './'].map(file => fetch(new URL(file, import.meta.url), {cache: 'reload'})));
+  location.reload();
+}
+addEventListener('keydown', e => { if (e.key === 'F5' || (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'r') { e.preventDefault(); fullReload(); } });
+document.querySelector('link[rel=icon]').href = new URL('icon.svg', import.meta.url).href;
+const brandLogo = logo();
+$('brand').append(brandLogo.mark);
+intro(brandLogo);
 render();
 loop();

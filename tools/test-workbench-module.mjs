@@ -46,14 +46,17 @@ assert.match(v.areaPath(runs, 100), /^M50\.0 100L.*Z$/);
 const nodes = n => Array.from({length: n}, (_, i) => ({node_id: String(i)})), hub = d => d.node_id === '0';
 assert.deepEqual(v.mapSpots([], hub), []);
 assert.deepEqual(v.mapSpots(nodes(1), hub).map(s => [s.x, s.y]), [[50, 45]]);
-assert.deepEqual(v.mapSpots(nodes(2), hub).map(s => s.x), [22, 78]);
+assert.deepEqual(v.mapSpots(nodes(3), hub).map(s => Math.round(s.x)), [50, 90, 10]);
 const many = v.mapSpots(nodes(9), hub);
 assert.equal(new Set(many.map(s => `${s.x.toFixed(2)} ${s.y.toFixed(2)}`)).size, 9);
 assert(many.every(s => s.x >= 10 && s.x <= 90 && s.y >= 10 && s.y <= 90));
 assert.equal(v.mapSpots(nodes(2), () => false).filter(s => s.hub && !s.device).length, 1, 'a coordinator whose own node is away still has a place');
-assert.equal(v.mapLine({x: 22, y: 45}, {x: 78, y: 45}, true), 'M45.86 45L22 45M54.14 45L78 45', 'the link meets the beak');
-assert.equal(v.mapLine({x: 50, y: 45}, {x: 88, y: 45}, false), 'M50 45L88 45');
-for (const n of [2, 8, 30]) assert(v.mapHeight(n) * 0.32 * 2 * Math.PI / n >= 130, `${n} circles do not touch`);
+// The logo is the tray's: the beak starts level with the bars and dips.
+const tray = readFileSync(new URL('../crates/tray/src/logo.rs', import.meta.url), 'utf8');
+for (const [name, value] of [['R', '34.7'], ['CY', '122.5'], ['DX', '79.3'], ['HALF', '22.0']]) assert(tray.includes(`const ${name}: f32 = ${value};`), `the tray's logo changed: ${name}`);
+assert(v.LOGO_MIDDLE.startsWith('M83.4 122.5H106L128 157.2'));
+assert(v.LOGO.eyes.every(d => d.includes('34.7 34.7')) && html.includes('id="intro"'));
+for (const n of [2, 8, 30]) assert(v.mapHeight(n) * 0.33 * 2 * Math.PI / n >= 160, `${n} circles do not touch`);
 // The owner's layout.
 assert.deepEqual(v.readLayout(null, ['a']), ['a']);
 assert.deepEqual(v.readLayout([], ['a']), [], 'an empty page stays empty');

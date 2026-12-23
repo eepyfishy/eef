@@ -47,19 +47,23 @@ export const areaPath = (runs, height) => runs.map(r => `M${r[0][0].toFixed(1)} 
 // middle and the others on an ellipse. One other node sits beside it.
 export function mapSpots(devices, isHub) {
   const hub = devices.find(isHub) ?? null, others = devices.filter(d => d !== hub), out = [];
-  if (hub || others.length) out.push({device: hub, x: others.length === 1 ? 22 : 50, y: 45, hub: true});
+  if (hub || others.length) out.push({device: hub, x: 50, y: 45, hub: true});
   others.forEach((device, i) => {
     const a = 2 * Math.PI * i / others.length;
-    out.push(others.length === 1 ? {device, x: 78, y: 45} : {device, x: 50 + 38 * Math.cos(a), y: 45 + 32 * Math.sin(a)});
+    out.push({device, x: 50 + 40 * Math.cos(a), y: 45 + 33 * Math.sin(a)});
   });
   return out;
 }
 // Tall enough that the circles at the sides do not touch.
-export const mapHeight = others => others < 2 ? 390 : Math.max(540, 68 * others);
-// One link is drawn with the beak of the o-v-o in its middle. Its two halves
-// start on the sides of the beak, so that even a dashed one touches it.
-export const mapLine = (a, b, pair) => pair ? `M45.86 ${a.y}L${a.x} ${a.y}M54.14 ${b.y}L${b.x} ${b.y}` : `M${a.x} ${a.y}L${b.x} ${b.y}`;
-export const BEAK = 'M43 36L50 58L57 36';
+export const mapHeight = others => Math.max(620, 82 * others);
+// The o-v-o, as the tray draws it (crates/tray/src/logo.rs): the beak from its
+// tip, the bars out of it, then each eye around from its bar.
+export const LOGO = {
+  beak: ['M128 157.2L106 122.5', 'M128 157.2L150 122.5'],
+  bars: ['M106 122.5H83.4', 'M150 122.5H172.6'],
+  eyes: ['M83.4 122.5a34.7 34.7 0 1 0-69.4 0a34.7 34.7 0 1 0 69.4 0', 'M172.6 122.5a34.7 34.7 0 1 1 69.4 0a34.7 34.7 0 1 1-69.4 0'],
+};
+export const LOGO_MIDDLE = 'M83.4 122.5H106L128 157.2L150 122.5H172.6';
 export const linkWord = (link, connected) => !connected ? 'Offline' : {good: 'Good', degraded: 'OK', bad: 'Poor'}[link?.grade] ?? 'Not measured';
 export const isNotice = g => String(g?.graph_id ?? '').startsWith('notice-');
 export const placedOn = p => p.placed_on || p.node_id;
