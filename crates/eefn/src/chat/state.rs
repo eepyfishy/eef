@@ -2252,9 +2252,12 @@ impl Chat {
             ));
         }
         for (id, room) in &rooms {
+            // Out of a room, or once it ended, this PC no longer hears who is
+            // in it, so its last list is not shown.
+            let members: &[String] = if room.left { &[] } else { &room.members };
             conversations.push((
                 room_conversation(id),
-                json!({"kind":"room","name":room.name,"members":room.members,
+                json!({"kind":"room","name":room.name,"members":members,
                     "owner":room.owner,"left":room.left}),
             ));
         }

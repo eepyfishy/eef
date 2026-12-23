@@ -325,6 +325,7 @@ fn rooms_reach_members_only_and_only_the_owner_changes_them() {
     assert_eq!(net.texts("c", &room), ["secret plan"]);
     assert_eq!(net.texts("d", &room), ["after the change"]);
     assert_eq!(net.conversation("c", &room)["left"], true);
+    assert_eq!(net.conversation("c", &room)["members"], json!([]));
     let refused = net.run(
         "c",
         json!({"operation":"send","conversation":room,"text":"x"}),
@@ -337,6 +338,7 @@ fn rooms_reach_members_only_and_only_the_owner_changes_them() {
     net.run("a", json!({"operation":"room_leave","conversation":room}))
         .unwrap();
     assert_eq!(net.conversation("b", &room)["left"], true);
+    assert_eq!(net.conversation("b", &room)["members"], json!([]));
 }
 
 #[test]

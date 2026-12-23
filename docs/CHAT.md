@@ -115,6 +115,8 @@ text are removed, both when sending and when receiving.
   and may change automatically, so using one directly could add a reader
   without anyone in the room agreeing. The page may offer "start a room from
   this group", which copies the members once.
+- A room you left, or that ended, shows no members: your PC no longer hears who is
+  in it.
 - A new member sees only messages sent after they joined. A removed member
   keeps what they already received and gets nothing new.
 - **Everyone** is every trusted PC with chat enabled. The coordinator's owner
