@@ -276,7 +276,9 @@ async fn saved_addresses_are_enough_after_both_restart() {
     let knows = |store: &Store, engine: &Engine| {
         let hints = store.load().unwrap().peers[0].hints.clone();
         let own = engine.addresses();
-        !own.is_empty() && own.iter().all(|address| hints.contains(address))
+        // On this private lookup network the public address is this PC itself.
+        let mut own = own.iter().filter(|address| !address.ip().is_loopback());
+        !hints.is_empty() && own.all(|address| hints.contains(address))
     };
     for _ in 0..100 {
         if knows(&host, &guest_engine) && knows(&guest, &host_engine) {

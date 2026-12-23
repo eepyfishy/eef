@@ -71,7 +71,8 @@ try{
  let coordinator=startOwner();
  await until(async()=>(await owner(['diagnostics'])).initialized,'coordinator');
  // Nothing answers at this address, as when both PCs are behind home routers.
- const create=(...more)=>owner(['invites','create','--address','127.0.0.1:1',...more]);
+ // With 127.0.0.1 alone the invite would be for this PC, without the helper.
+ const create=(...more)=>owner(['invites','create','--address','127.0.0.2:1',...more]);
  step('cancel');
  const unused=await create();assert.equal(unused.connect_from_anywhere,true);
  await until(async()=>(await helper('home')).some(p=>p.name===unused.created.invite_id),'the helper expects the invited PC');
@@ -84,7 +85,7 @@ try{
  const joined=await friend.run(['connection','join'],true,invite.code);
  console.log('Joined after '+((Date.now()-began)/1000).toFixed(1)+' s');
  assert.equal(joined.through_connect_helper,true);
- assert.deepEqual(JSON.parse(await readFile(friend.file,'utf8')).endpoints.map(e=>e.address),['127.0.0.1:1'],'the helper port is not saved');
+ assert.deepEqual(JSON.parse(await readFile(friend.file,'utf8')).endpoints.map(e=>e.address),['127.0.0.2:1'],'the helper port is not saved');
  await until(()=>connected(1),'connected through the helper');
  console.log('Connected after '+((Date.now()-began)/1000).toFixed(1)+' s');
  for(const place of ['home','friend'])await until(async()=>{const [p,...rest]=await helper(place);return !rest.length&&p.name===decoded.invite_id&&p.id&&p.expires_ms===null;},place+' keeps the pairing');

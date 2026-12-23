@@ -34,6 +34,9 @@ const STEP: Duration = Duration::from_secs(5);
 /// How long the first question about the own public address may hold up the
 /// start. Without internet, PCs on the same network should still connect soon.
 const FIRST_LOOK: Duration = Duration::from_secs(8);
+/// The first wait before looking for a missing PC again. It grows from here.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+const KEEP_CLIENT: Duration = Duration::from_secs(15);
 const PUBLISH_EVERY: Duration = Duration::from_secs(30 * 60);
 /// eef cannot tell PCs apart behind the helper, so each gets its own limit.
 const TUNNELS_PER_PEER: usize = 8;
@@ -983,7 +986,10 @@ async fn offer(shared: Arc<Shared>, name: String, listen: SocketAddr) {
 /// Publishes this PC's address and looks up PCs that have no path yet.
 async fn look(shared: Arc<Shared>, mut ready: JoinSet<Result<Client>>) {
     let mut published: HashMap<String, (Instant, Vec<SocketAddr>)> = HashMap::new();
-    let mut pause = Duration::from_secs(5);
+    let mut pause = LOOK_AGAIN;
+    // Joining the lookup network takes seconds, so while a PC is missing the
+    // client stays for the first, frequent rounds.
+    let mut kept: Option<Client> = None;
     loop {
         let peers: Vec<Peer> = shared
             .options
@@ -1008,13 +1014,15 @@ async fn look(shared: Arc<Shared>, mut ready: JoinSet<Result<Client>>) {
         };
         let current = shared.addresses();
         if missing || peers.iter().any(|peer| due(peer, &published, &current)) {
-            let client = match ready.join_next().await {
-                Some(client) => client.unwrap_or_else(|error| Err(error.into())),
-                None => shared.options.lookup.client(0).await,
+            let client = match (kept.take(), ready.join_next().await) {
+                (Some(client), _) => Ok(client),
+                (None, Some(client)) => client.unwrap_or_else(|error| Err(error.into())),
+                (None, None) => shared.options.lookup.client(0).await,
             };
             match client {
                 Ok(client) => {
-                    if let Some(seen) = client.public_address().await {
+                    let seen = client.public_address().await;
+                    if let Some(seen) = seen {
                         moved(&shared, seen).await;
                     }
                     let addresses = shared.addresses();
@@ -1057,6 +1065,8 @@ async fn look(shared: Arc<Shared>, mut ready: JoinSet<Result<Client>>) {
                             None => {}
                         }
                     }
+                    // One that nobody answered would not get better.
+                    kept = (missing && seen.is_some() && pause < KEEP_CLIENT).then_some(client);
                 }
                 Err(error) => shared.emit(Event::Problem {
                     detail: format!("{error:#}"),
@@ -1070,7 +1080,7 @@ async fn look(shared: Arc<Shared>, mut ready: JoinSet<Result<Client>>) {
         };
         tokio::select! {
             () = tokio::time::sleep(wait) => pause = (pause * 3 / 2).min(Duration::from_secs(300)),
-            () = shared.look_now.notified() => pause = Duration::from_secs(5),
+            () = shared.look_now.notified() => pause = LOOK_AGAIN,
         }
     }
 }
