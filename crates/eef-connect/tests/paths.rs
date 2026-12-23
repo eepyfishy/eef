@@ -237,6 +237,50 @@ async fn wrong_reused_and_expired_invites_are_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_found_address_replaces_a_dead_one_at_once() {
+    let (_network, lookup) = network();
+    let (host, guest) = (memory(), memory());
+    let secret = rand::random();
+    invite(&host, "laptop", secret, 60_000);
+    // Nobody answers here (an address for documentation only).
+    let dead = "203.0.113.1:5000".parse().unwrap();
+    accept_invite(&guest, id(&host), secret, free_port().await, vec![dead]);
+    let (_host, _host_events) = start(&host, Some(echo().await), &lookup).await;
+    let (_guest, mut guest_events) = start(&guest, None, &lookup).await;
+    let mut took = None;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(event) = guest_events.recv().await {
+            if let Event::Connected { after_ms, .. } = event {
+                took = Some(after_ms);
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    // One attempt at a dead address alone lasts 5 seconds.
+    assert!(took.unwrap() < 4_500, "{took:?} ms");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pc_starts_soon_without_a_lookup_network() {
+    let lookup = Lookup {
+        bootstrap: vec!["127.0.0.1:1".into()],
+    };
+    let (host, guest) = (memory(), memory());
+    let secret = rand::random();
+    invite(&host, "laptop", secret, 120_000);
+    let began = std::time::Instant::now();
+    let (engine, _host_events) = start(&host, Some(echo().await), &lookup).await;
+    assert!(began.elapsed() < Duration::from_secs(20));
+    let hints = engine.addresses();
+    accept_invite(&guest, id(&host), secret, free_port().await, hints);
+    let (_guest, mut guest_events) = start(&guest, None, &lookup).await;
+    // The addresses in the invite are enough on the same network.
+    assert!(until(&mut guest_events, 20, connected).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_restarted_helper_reconnects_by_itself() {
     let (_network, lookup) = network();
     let (host, guest) = (memory(), memory());

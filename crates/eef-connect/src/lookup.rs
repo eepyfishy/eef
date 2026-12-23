@@ -7,6 +7,7 @@
 
 use crate::record::{self, Record, Role};
 use anyhow::{Context, Result};
+use futures_util::StreamExt;
 use iroh::SecretKey;
 use mainline::{MutableItem, async_dht::AsyncDht};
 use std::{net::SocketAddrV4, time::Duration};
@@ -71,15 +72,22 @@ impl Client {
         Ok(())
     }
 
-    /// Newest valid record of the other PC, if it has published one.
-    pub async fn find(&self, secret: &[u8; 32], writer: Role) -> Option<Record> {
+    /// Hands over each valid record of the other PC as it arrives. The first
+    /// one usually comes long before the last node has answered; a later one
+    /// may be newer.
+    pub async fn find(&self, secret: &[u8; 32], writer: Role, mut found: impl FnMut(Record)) {
         let key = record::storage_key(secret, writer)
             .verifying_key()
             .to_bytes();
-        let item = tokio::time::timeout(LIMIT, self.0.get_mutable_most_recent(&key, Some(SALT)))
-            .await
-            .ok()??;
-        record::open(secret, writer, item.value(), crate::now_ms()).ok()
+        let mut items = std::pin::pin!(self.0.get_mutable(&key, Some(SALT), None));
+        let _ = tokio::time::timeout(LIMIT, async {
+            while let Some(item) = items.next().await {
+                if let Ok(record) = record::open(secret, writer, item.value(), crate::now_ms()) {
+                    found(record);
+                }
+            }
+        })
+        .await;
     }
 }
 
@@ -96,5 +104,38 @@ mod tests {
         let client = lookup.client(0).await.unwrap();
         let port = client.0.info().await.local_addr().port();
         assert!(port != 0 && port != 6881);
+    }
+
+    #[tokio::test]
+    async fn a_record_is_found_by_its_reader_only() {
+        let network = mainline::Testnet::builder(3).build().unwrap();
+        let lookup = Lookup {
+            bootstrap: network.bootstrap.clone(),
+        };
+        let client = lookup.client(0).await.unwrap();
+        let (secret, key) = ([5; 32], SecretKey::generate());
+        for port in [5000, 5001] {
+            let record = Record {
+                id: key.public(),
+                written_ms: crate::now_ms() + port,
+                addresses: vec![format!("192.0.2.1:{port}").parse().unwrap()],
+                relay: None,
+            };
+            client
+                .publish(&secret, Role::Host, &key, &record)
+                .await
+                .unwrap();
+        }
+        let mut found = vec![];
+        client
+            .find(&secret, Role::Host, |record| found.push(record))
+            .await;
+        let newest = found.iter().max_by_key(|record| record.written_ms).unwrap();
+        assert_eq!(newest.addresses[0].port(), 5001);
+        for (secret, writer) in [([6; 32], Role::Host), (secret, Role::Guest)] {
+            client
+                .find(&secret, writer, |_| panic!("not this reader's record"))
+                .await;
+        }
     }
 }

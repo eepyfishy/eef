@@ -77,6 +77,8 @@ traffic, but it sees both IP addresses.
   local port, since eef sees every one as 127.0.0.1.
 - The key and pair secrets are kept in `state.bin`, protected with DPAPI on
   Windows and file mode 0600 elsewhere.
+- Publishing and looking up run side by side, and the first valid record is dialed
+  at once. Without internet, the helper starts after at most 8 seconds.
 - DHT nodes see that an IP address does a lookup, as with any torrent app. The
   helper runs only short lookups and never serves other people's.
 

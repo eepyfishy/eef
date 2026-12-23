@@ -5,7 +5,7 @@
 //! firewall for the other's, which needs no forwarded port.
 
 use crate::{
-    lookup::Lookup,
+    lookup::{Client, Lookup},
     now_ms,
     record::{MAX_ADDRESSES, Record, Role},
     state::{Peer, Relay, State, Store, new_port},
@@ -31,6 +31,9 @@ use tokio::{
 
 const ALPN: &[u8] = b"eef-connect/1";
 const STEP: Duration = Duration::from_secs(5);
+/// How long the first question about the own public address may hold up the
+/// start. Without internet, PCs on the same network should still connect soon.
+const FIRST_LOOK: Duration = Duration::from_secs(8);
 const PUBLISH_EVERY: Duration = Duration::from_secs(30 * 60);
 /// eef cannot tell PCs apart behind the helper, so each gets its own limit.
 const TUNNELS_PER_PEER: usize = 8;
@@ -113,6 +116,8 @@ pub struct Options {
     pub measure: bool,
 }
 
+type Places = Option<(EndpointId, Vec<SocketAddr>, Option<String>)>;
+
 struct Shared {
     options: Options,
     endpoint: Endpoint,
@@ -124,6 +129,8 @@ struct Shared {
     mapped: Mutex<Option<SocketAddrV4>>,
     handshakes: Semaphore,
     look_now: Notify,
+    /// A PC's address record changed.
+    learned: Notify,
     events: mpsc::UnboundedSender<Event>,
 }
 
@@ -141,13 +148,21 @@ impl Engine {
             bail!("the helper only passes traffic to a port on this PC");
         }
         let mut state = options.store.load()?;
+        // The first question needs iroh's port and must give it back. A second
+        // client gets ready meanwhile, so that looking up can start at once.
+        let mut ready = JoinSet::new();
+        if state.peers.iter().any(|peer| peer.usable(now_ms())) {
+            let lookup = options.lookup.clone();
+            ready.spawn(async move { lookup.client(0).await });
+        }
         let mut tries = 0;
         let (mapped, endpoint) = loop {
             // Asking from the port iroh is about to use shows the address other
             // PCs must dial, even where the router picks a different port.
-            let mapped = match options.lookup.client(state.port).await {
-                Ok(client) => client.public_address().await,
-                Err(_) => None,
+            let first = options.lookup.client(state.port);
+            let mapped = match tokio::time::timeout(FIRST_LOOK, first).await {
+                Ok(Ok(client)) => client.public_address().await,
+                _ => None,
             };
             match bind(&state).await {
                 Ok(endpoint) => break (mapped, endpoint),
@@ -183,12 +198,13 @@ impl Engine {
             mapped: Mutex::new(mapped),
             handshakes: Semaphore::new(HANDSHAKES),
             look_now: Notify::new(),
+            learned: Notify::new(),
             events,
         });
         let mut tasks = JoinSet::new();
         tasks.spawn(accept(shared.clone()));
         tasks.spawn(supervise(shared.clone()));
-        tasks.spawn(look(shared.clone()));
+        tasks.spawn(look(shared.clone(), ready));
         Ok((
             Self {
                 shared,
@@ -323,6 +339,27 @@ impl Shared {
             target = target.with_ip_addr(address);
         }
         (!target.is_empty()).then_some(target)
+    }
+
+    /// Where a PC's record says it can be reached.
+    fn places(&self, name: &str) -> Places {
+        let found = self.found.lock().unwrap();
+        found
+            .get(name)
+            .map(|record| (record.id, record.addresses.clone(), record.relay.clone()))
+    }
+
+    /// Returns once a PC's record names other places than `tried`.
+    async fn moved_from(&self, name: &str, tried: &Places) {
+        loop {
+            let mut change = std::pin::pin!(self.learned.notified());
+            // Listen first, so that no change falls between the two.
+            change.as_mut().enable();
+            if self.places(name) != *tried {
+                return;
+            }
+            change.await;
+        }
     }
 
     fn peer(&self, name: &str) -> Option<Peer> {
@@ -490,11 +527,21 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
             pause = Duration::from_millis(500);
             shared.look_now.notify_one();
         }
+        let tried = shared.places(&peer.name);
         // A host learns the guest's key only when the invite is used.
         let id = shared.peer(&peer.name).and_then(|known| known.id);
         if let Some(target) = id.and_then(|id| shared.dial_target(id, &peer)) {
             let addresses = target.ip_addrs().count();
-            match tokio::time::timeout(STEP, shared.endpoint.connect(target, ALPN)).await {
+            let dial = tokio::time::timeout(STEP, shared.endpoint.connect(target, ALPN));
+            let dialed = tokio::select! {
+                dialed = dial => dialed,
+                // The addresses being tried are out of date: use the new ones.
+                () = shared.moved_from(&peer.name, &tried) => {
+                    pause = Duration::from_millis(500);
+                    continue;
+                }
+            };
+            match dialed {
                 Ok(Ok(connection)) => {
                     // The other side may have come in meanwhile.
                     if shared.live(&peer.name).is_some() {
@@ -539,7 +586,10 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
                 told = detail.into();
             }
         }
-        tokio::time::sleep(pause).await;
+        tokio::select! {
+            () = tokio::time::sleep(pause) => {}
+            () = shared.moved_from(&peer.name, &tried) => pause = Duration::from_millis(500),
+        }
     }
 }
 
@@ -835,7 +885,7 @@ async fn offer(shared: Arc<Shared>, name: String, listen: SocketAddr) {
 }
 
 /// Publishes this PC's address and looks up PCs that have no path yet.
-async fn look(shared: Arc<Shared>) {
+async fn look(shared: Arc<Shared>, mut ready: JoinSet<Result<Client>>) {
     let mut published: HashMap<String, (Instant, Vec<SocketAddr>)> = HashMap::new();
     let mut pause = Duration::from_secs(5);
     loop {
@@ -862,7 +912,11 @@ async fn look(shared: Arc<Shared>) {
         };
         let current = shared.addresses();
         if missing || peers.iter().any(|peer| due(peer, &published, &current)) {
-            match shared.options.lookup.client(0).await {
+            let client = match ready.join_next().await {
+                Some(client) => client.unwrap_or_else(|error| Err(error.into())),
+                None => shared.options.lookup.client(0).await,
+            };
+            match client {
                 Ok(client) => {
                     if let Some(seen) = client.public_address().await {
                         moved(&shared, seen).await;
@@ -875,37 +929,36 @@ async fn look(shared: Arc<Shared>) {
                         .next()
                         .map(ToString::to_string);
                     for peer in &peers {
-                        if due(peer, &published, &addresses) {
+                        // Both take seconds, so they run side by side.
+                        let publish = async {
+                            if !due(peer, &published, &addresses) {
+                                return None;
+                            }
                             let record = Record {
                                 id: shared.endpoint.id(),
                                 written_ms: now_ms(),
                                 addresses: addresses.clone(),
                                 relay: relay.clone(),
                             };
-                            match client
-                                .publish(
-                                    &peer.secret,
-                                    peer.role,
-                                    shared.endpoint.secret_key(),
-                                    &record,
-                                )
-                                .await
-                            {
-                                Ok(()) => {
-                                    published.insert(
-                                        peer.name.clone(),
-                                        (Instant::now(), addresses.clone()),
-                                    );
-                                }
-                                Err(error) => shared.emit(Event::Problem {
-                                    detail: format!("{error:#}"),
-                                }),
+                            let key = shared.endpoint.secret_key();
+                            Some(client.publish(&peer.secret, peer.role, key, &record).await)
+                        };
+                        let find = async {
+                            if shared.live(&peer.name).is_none() {
+                                let found = |record| learned(&shared, peer, record);
+                                client.find(&peer.secret, peer.role.other(), found).await;
                             }
-                        }
-                        if shared.live(&peer.name).is_none()
-                            && let Some(record) = client.find(&peer.secret, peer.role.other()).await
-                        {
-                            learned(&shared, peer, record);
+                        };
+                        let (sent, ()) = tokio::join!(publish, find);
+                        match sent {
+                            Some(Ok(())) => {
+                                published
+                                    .insert(peer.name.clone(), (Instant::now(), addresses.clone()));
+                            }
+                            Some(Err(error)) => shared.emit(Event::Problem {
+                                detail: format!("{error:#}"),
+                            }),
+                            None => {}
                         }
                     }
                 }
@@ -940,6 +993,8 @@ fn learned(shared: &Shared, peer: &Peer, record: Record) {
         .is_none_or(|known| known.written_ms < record.written_ms);
     if accepted && newer {
         found.insert(peer.name.clone(), record);
+        drop(found);
+        shared.learned.notify_waiters();
     }
 }
 
