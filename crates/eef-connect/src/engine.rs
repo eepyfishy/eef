@@ -43,6 +43,11 @@ const HANDSHAKES: usize = 32;
 const OPEN_TUNNEL: u8 = 1;
 const JOIN: u8 = 2;
 pub(crate) const MEASURE: u8 = 3;
+/// Names the sender's current addresses, so that the next connection needs no
+/// lookup.
+const ANNOUNCE: u8 = 4;
+const MAX_ANNOUNCE: usize = 2048;
+const ANNOUNCE_EVERY: Duration = Duration::from_secs(10);
 pub(crate) const MAX_MEASURE: u32 = 16 << 20;
 
 const CLOSE_REMOVED: u32 = 1;
@@ -131,6 +136,8 @@ struct Shared {
     look_now: Notify,
     /// A PC's address record changed.
     learned: Notify,
+    /// When each PC last announced its addresses.
+    announced: Mutex<HashMap<String, Instant>>,
     events: mpsc::UnboundedSender<Event>,
 }
 
@@ -155,14 +162,25 @@ impl Engine {
             let lookup = options.lookup.clone();
             ready.spawn(async move { lookup.client(0).await });
         }
+        // With a saved address to dial, and a router known to keep this port,
+        // nothing has to be asked first.
+        let mut saved = options.store.public_address().filter(|address| {
+            address.port() == state.port
+                && state.peers.iter().any(|peer| {
+                    peer.usable(now_ms()) && peer.id.is_some() && !peer.hints.is_empty()
+                })
+        });
         let mut tries = 0;
         let (mapped, endpoint) = loop {
             // Asking from the port iroh is about to use shows the address other
             // PCs must dial, even where the router picks a different port.
             let first = options.lookup.client(state.port);
-            let mapped = match tokio::time::timeout(FIRST_LOOK, first).await {
-                Ok(Ok(client)) => client.public_address().await,
-                _ => None,
+            let mapped = match saved.take() {
+                Some(address) => Some(address),
+                None => match tokio::time::timeout(FIRST_LOOK, first).await {
+                    Ok(Ok(client)) => client.public_address().await,
+                    _ => None,
+                },
             };
             match bind(&state).await {
                 Ok(endpoint) => break (mapped, endpoint),
@@ -179,6 +197,7 @@ impl Engine {
             }
         };
         if let Some(address) = mapped {
+            options.store.keep_public_address(Some(address));
             endpoint.add_external_addr(address.into()).await;
         }
         let (events, receiver) = mpsc::unbounded_channel();
@@ -199,6 +218,7 @@ impl Engine {
             handshakes: Semaphore::new(HANDSHAKES),
             look_now: Notify::new(),
             learned: Notify::new(),
+            announced: Mutex::default(),
             events,
         });
         let mut tasks = JoinSet::new();
@@ -284,6 +304,17 @@ pub fn path_kind(connection: &Connection) -> PathKind {
         })
 }
 
+/// The address the other PC is reached at now, unless that is a relay.
+fn direct_address(connection: &Connection) -> Option<SocketAddr> {
+    let paths = connection.paths();
+    match paths.iter().find(|path| path.is_selected())?.remote_addr() {
+        TransportAddr::Ip(address) => {
+            Some(SocketAddr::new(address.ip().to_canonical(), address.port()))
+        }
+        _ => None,
+    }
+}
+
 /// The other PC names these addresses, so it must not be able to point this
 /// one at its own services or at a whole network.
 fn dialable(address: &SocketAddr) -> bool {
@@ -339,6 +370,24 @@ impl Shared {
             target = target.with_ip_addr(address);
         }
         (!target.is_empty()).then_some(target)
+    }
+
+    /// Saves where a PC can be reached, for the next start.
+    fn remember(&self, name: &str, id: EndpointId, addresses: &[SocketAddr]) {
+        let good: Vec<SocketAddr> = addresses.iter().copied().filter(dialable).collect();
+        // Look first: most of the time there is nothing to write.
+        let news = |state: &mut State| state.remember(name, id, &good);
+        if self
+            .options
+            .store
+            .load()
+            .is_ok_and(|mut state| news(&mut state))
+            && let Err(error) = self.options.store.change(|state| Ok(news(state)))
+        {
+            self.emit(Event::Problem {
+                detail: format!("{error:#}"),
+            });
+        }
     }
 
     /// Where a PC's record says it can be reached.
@@ -496,6 +545,8 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
     let mut pause = Duration::from_millis(500);
     let mut shown: Option<PathKind> = None;
     let mut told = String::new();
+    // The connection, the addresses named on it, and when.
+    let mut named: Option<(usize, Vec<SocketAddr>, Instant)> = None;
     loop {
         if let Some(connection) = shared.live(&peer.name) {
             let kind = path_kind(&connection);
@@ -516,6 +567,18 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
             if kind != PathKind::Unknown || shown.is_none() {
                 shown = Some(kind);
             }
+            let (this, addresses) = (connection.stable_id(), shared.addresses());
+            let due = named.as_ref().is_none_or(|(on, sent, when)| {
+                *on != this || *sent != addresses && when.elapsed() > ANNOUNCE_EVERY
+            });
+            if due {
+                if let Some(address) = direct_address(&connection) {
+                    shared.remember(&peer.name, connection.remote_id(), &[address]);
+                }
+                // An older helper refuses this, which does no harm.
+                let _ = tokio::time::timeout(STEP, announce(&connection, &addresses)).await;
+                named = Some((this, addresses, Instant::now()));
+            }
             let _ = tokio::time::timeout(Duration::from_secs(1), connection.closed()).await;
             continue;
         }
@@ -529,8 +592,10 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
         }
         let tried = shared.places(&peer.name);
         // A host learns the guest's key only when the invite is used.
-        let id = shared.peer(&peer.name).and_then(|known| known.id);
-        if let Some(target) = id.and_then(|id| shared.dial_target(id, &peer)) {
+        let known = shared.peer(&peer.name);
+        let id = known.as_ref().and_then(|known| known.id);
+        let target = known.and_then(|known| shared.dial_target(id?, &known));
+        if let Some(target) = target {
             let addresses = target.ip_addrs().count();
             let dial = tokio::time::timeout(STEP, shared.endpoint.connect(target, ALPN));
             let dialed = tokio::select! {
@@ -620,6 +685,15 @@ async fn join(shared: &Shared, peer: &Peer, connection: &Connection) -> Result<(
     if answer != b"ok" {
         bail!("the invite was refused");
     }
+    Ok(())
+}
+
+async fn announce(connection: &Connection, addresses: &[SocketAddr]) -> Result<()> {
+    let (mut send, _receive) = connection.open_bi().await?;
+    send.write_all(&[ANNOUNCE]).await?;
+    send.write_all(&serde_json::to_vec(addresses)?).await?;
+    send.finish()?;
+    let _ = send.stopped().await;
     Ok(())
 }
 
@@ -814,6 +888,28 @@ async fn answer(
             send.finish()?;
             Ok(())
         }
+        ANNOUNCE => {
+            let body = tokio::time::timeout(STEP, receive.read_to_end(MAX_ANNOUNCE)).await??;
+            let addresses: Vec<SocketAddr> = serde_json::from_slice(&body)?;
+            if addresses.len() > MAX_ADDRESSES {
+                bail!("too many addresses");
+            }
+            // Each one may write to the disk, so a PC cannot send them at will.
+            let soon = {
+                let mut announced = shared.announced.lock().unwrap();
+                let soon = announced
+                    .get(name)
+                    .is_some_and(|last| last.elapsed() < ANNOUNCE_EVERY / 4);
+                if !soon {
+                    announced.insert(name.into(), Instant::now());
+                }
+                soon
+            };
+            if !soon {
+                shared.remember(name, connection.remote_id(), &addresses);
+            }
+            Ok(())
+        }
         MEASURE if shared.options.measure => {
             let (upload, download) = (receive.read_u32().await?, receive.read_u32().await?);
             if upload > MAX_MEASURE || download > MAX_MEASURE {
@@ -992,8 +1088,9 @@ fn learned(shared: &Shared, peer: &Peer, record: Record) {
         .get(&peer.name)
         .is_none_or(|known| known.written_ms < record.written_ms);
     if accepted && newer {
-        found.insert(peer.name.clone(), record);
+        found.insert(peer.name.clone(), record.clone());
         drop(found);
+        shared.remember(&peer.name, record.id, &record.addresses);
         shared.learned.notify_waiters();
     }
 }
@@ -1005,6 +1102,8 @@ async fn moved(shared: &Shared, seen: SocketAddrV4) {
         return;
     }
     // The router's choice for iroh's own port is unknown now; most keep it.
+    // The next start asks again.
+    shared.options.store.keep_public_address(None);
     let new = SocketAddrV4::new(*seen.ip(), shared.port);
     *shared.mapped.lock().unwrap() = Some(new);
     if let Some(old) = old {

@@ -263,6 +263,69 @@ async fn a_found_address_replaces_a_dead_one_at_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn saved_addresses_are_enough_after_both_restart() {
+    let (_network, lookup) = network();
+    let (host, guest) = (memory(), memory());
+    let secret = rand::random();
+    invite(&host, "laptop", secret, 300_000);
+    accept_invite(&guest, id(&host), secret, free_port().await, vec![]);
+    let (host_engine, _host_events) = start(&host, Some(echo().await), &lookup).await;
+    let (guest_engine, mut guest_events) = start(&guest, None, &lookup).await;
+    assert!(until(&mut guest_events, 60, connected).await);
+    // Each side names its addresses to the other on the open connection.
+    let knows = |store: &Store, engine: &Engine| {
+        let hints = store.load().unwrap().peers[0].hints.clone();
+        let own = engine.addresses();
+        !own.is_empty() && own.iter().all(|address| hints.contains(address))
+    };
+    for _ in 0..100 {
+        if knows(&host, &guest_engine) && knows(&guest, &host_engine) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(knows(&host, &guest_engine) && knows(&guest, &host_engine));
+    host_engine.stop().await;
+    guest_engine.stop().await;
+
+    let nobody = Lookup {
+        bootstrap: vec!["127.0.0.1:1".into()],
+    };
+    guest
+        .change(|state| {
+            state.peers[0].expires_ms = None;
+            Ok(())
+        })
+        .unwrap();
+    let (_host, _host_events) = start(&host, Some(echo().await), &nobody).await;
+    let (_guest, mut guest_events) = start(&guest, None, &nobody).await;
+    assert!(until(&mut guest_events, 30, connected).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_asks_nothing_when_the_last_addresses_are_known() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::Folder(folder.path().into());
+    let nobody = Lookup {
+        bootstrap: vec!["127.0.0.1:1".into()],
+    };
+    let host = State::new().secret_key().public();
+    let hint = "192.0.2.1:5000".parse().unwrap();
+    accept_invite(&store, host, rand::random(), free_port().await, vec![hint]);
+    let port = store.load().unwrap().port;
+    // `port_kept` is only known here from what was saved.
+    for (saved, expected) in [(port, Some(true)), (port + 1, None)] {
+        store.keep_public_address(Some(format!("203.0.113.9:{saved}").parse().unwrap()));
+        let (engine, mut events) = start(&store, None, &nobody).await;
+        let Some(Event::Ready { port_kept, .. }) = events.recv().await else {
+            panic!("the first event says it is ready");
+        };
+        assert_eq!(port_kept, expected);
+        engine.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_pc_starts_soon_without_a_lookup_network() {
     let lookup = Lookup {
         bootstrap: vec!["127.0.0.1:1".into()],

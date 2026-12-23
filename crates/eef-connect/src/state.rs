@@ -1,6 +1,9 @@
 //! What the helper remembers: its own key and the PCs it may talk to.
 
-use crate::{protect, record::Role};
+use crate::{
+    protect,
+    record::{MAX_ADDRESSES, Role},
+};
 use anyhow::{Context, Result, bail};
 use hkdf::Hkdf;
 use iroh::{EndpointId, SecretKey};
@@ -9,7 +12,7 @@ use sha2::Sha256;
 use std::{
     fs,
     io::Write,
-    net::SocketAddr,
+    net::{SocketAddr, SocketAddrV4},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -39,7 +42,8 @@ pub struct Peer {
     /// Set until eef confirms its own pairing. A PC that joined but was never
     /// confirmed is dropped at this time.
     pub expires_ms: Option<u64>,
-    /// Addresses from the invite, tried before any lookup has finished.
+    /// Where the PC was last reached, or said it could be, newest first. An
+    /// invite brings the first ones. Tried before any lookup has finished.
     #[serde(default)]
     pub hints: Vec<SocketAddr>,
     /// Loopback port a guest offers to eefn.
@@ -147,6 +151,27 @@ impl State {
         Some(peer.name.clone())
     }
 
+    /// Puts addresses a known PC was reached at, or named, before the older
+    /// ones. Returns whether anything changed.
+    pub fn remember(&mut self, name: &str, id: EndpointId, addresses: &[SocketAddr]) -> bool {
+        let Some(peer) = self
+            .peers
+            .iter_mut()
+            .find(|peer| peer.name == name && peer.id == Some(id))
+        else {
+            return false;
+        };
+        let mut kept: Vec<SocketAddr> = Vec::new();
+        for address in addresses.iter().chain(&peer.hints) {
+            if kept.len() < MAX_ADDRESSES && !kept.contains(address) {
+                kept.push(*address);
+            }
+        }
+        let changed = kept != peer.hints;
+        peer.hints = kept;
+        changed
+    }
+
     /// Keeps a PC for good once eef has accepted it. eef learns the PC's key
     /// inside its own pinned connection, so `id` outranks whoever came first,
     /// and an invite used in its last second still counts.
@@ -222,6 +247,37 @@ impl Store {
                 Err(error).context("could not see whether eef is running")
             }
             Ok(()) => Ok(None),
+        }
+    }
+
+    /// The public address this PC's port had when it was last asked for. In a
+    /// file of its own, so that an older helper can still read the state.
+    pub fn public_address(&self) -> Option<SocketAddrV4> {
+        let Self::Folder(folder) = self else {
+            return None;
+        };
+        let sealed = fs::read(folder.join("address.bin")).ok()?;
+        serde_json::from_slice(&protect::open(&sealed).ok()?).ok()
+    }
+
+    /// Losing this only costs the next start a few seconds.
+    pub fn keep_public_address(&self, address: Option<SocketAddrV4>) {
+        let Self::Folder(folder) = self else {
+            return;
+        };
+        if self.public_address() == address {
+            return;
+        }
+        let path = folder.join("address.bin");
+        let saved = address.is_some_and(|address| {
+            serde_json::to_vec(&address)
+                .map_err(Into::into)
+                .and_then(|plain| protect::seal(&plain))
+                .and_then(|sealed| Ok(private(path.clone())?.write_all(&sealed)?))
+                .is_ok()
+        });
+        if !saved {
+            let _ = fs::remove_file(path);
         }
     }
 
@@ -349,6 +405,39 @@ mod tests {
         let id = SecretKey::generate().public();
         state.confirm("b", Some(id), 101).unwrap();
         assert_eq!(state.peers[1].id, Some(id));
+    }
+
+    #[test]
+    fn the_newest_addresses_come_first_and_old_ones_age_out() {
+        let mut state = State::new();
+        let id = SecretKey::generate().public();
+        let at = |port: u16| SocketAddr::from(([192, 0, 2, 1], port));
+        state.add(waiting("a")).unwrap();
+        assert!(!state.remember("a", id, &[at(1)]), "it has not joined");
+        state.claim("a", id, 1).unwrap();
+        assert!(!state.remember("a", SecretKey::generate().public(), &[at(1)]));
+        assert!(state.remember("a", id, &[at(1), at(2)]));
+        assert!(!state.remember("a", id, &[at(1), at(2)]));
+        assert!(state.remember("a", id, &[at(2)]));
+        assert_eq!(state.peers[0].hints, [at(2), at(1)]);
+        let many: Vec<_> = (10..40).map(at).collect();
+        state.remember("a", id, &many);
+        assert_eq!(state.peers[0].hints, many[..MAX_ADDRESSES]);
+    }
+
+    #[test]
+    fn the_public_address_is_kept_and_damage_is_harmless() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::Folder(folder.path().into());
+        let address: SocketAddrV4 = "192.0.2.1:5000".parse().unwrap();
+        assert_eq!(store.public_address(), None);
+        store.keep_public_address(Some(address));
+        assert_eq!(store.public_address(), Some(address));
+        fs::write(folder.path().join("address.bin"), b"damaged").unwrap();
+        assert_eq!(store.public_address(), None);
+        store.keep_public_address(Some(address));
+        store.keep_public_address(None);
+        assert!(!folder.path().join("address.bin").exists());
     }
 
     #[test]

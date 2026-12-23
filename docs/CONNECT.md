@@ -47,7 +47,10 @@ try the ordinary addresses first and the helper last.
 2. Each publishes its current addresses on the BitTorrent DHT. The record is
    encrypted and stored under a key derived from the pair secret, so other
    people can neither read it nor tell whose it is. It is also signed.
-3. Each keeps dialing the other from one fixed UDP port. Its own packets open
+3. While connected, each names its addresses to the other again whenever they
+   change. Both keep the last ones, with the address that worked, and dial them
+   first next time, without waiting for any lookup.
+4. Each keeps dialing the other from one fixed UDP port. Its own packets open
    its router and firewall for the other's.
 
 | PC A | PC B | Direct path |
@@ -75,7 +78,8 @@ traffic, but it sees both IP addresses.
   no loopback, link-local or multicast, and no port below 1024.
 - At most 8 connections per PC. `tunnel_opened` events name the PC behind each
   local port, since eef sees every one as 127.0.0.1.
-- The key and pair secrets are kept in `state.bin`, protected with DPAPI on
+- The key, pair secrets and last addresses are kept in `state.bin`, and this
+  PC's own public address in `address.bin`, protected with DPAPI on
   Windows and file mode 0600 elsewhere.
 - Publishing and looking up run side by side, and the first valid record is dialed
   at once. Without internet, the helper starts after at most 8 seconds.
