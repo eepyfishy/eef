@@ -297,8 +297,8 @@ async fn load_feed(
         bail!("manifest must contain version, url, and a 64-character sha256");
     }
     validate_version(&manifest.version)?;
-    // A test key offers test builds only, so it can never stand in for a
-    // stable release and hide the later ones.
+    // A test feed offers test versions only, which the stable path always
+    // blocks, so a test build never reaches a PC through a stable feed.
     if matches!(trust, Trust::Test(_)) && !manifest.version.contains('-') {
         bail!("the test feed offers a version that is not a test build")
     }

@@ -42,8 +42,9 @@ message from release keys (`eef test 1` instead of `eef update 1`), so:
 
 - a test key never vouches for a stable feed, and a stable signature is never
   read as a test one;
-- a test feed offers only versions with a `-` (test versions), so it can never
-  pose as a stable release and hide later ones;
+- a test feed offers only versions with a `-` (test versions), which the
+  stable path always blocks, so a test build never reaches a PC through a
+  stable feed;
 - the stable feed, or any feed someone sets up, can't offer a test build;
 - pointing `update.manifest_url` at the test feed is refused: it is read only
   through dev mode;
@@ -61,6 +62,16 @@ Its public half goes into `update/test-keys.json` (in the next build), and the
 whole file goes into the secret `EEF_TEST_KEY` of the repository environment
 `test-feed`, with deployments allowed from `main` only, so no other branch's
 workflow can read it. Only the owner can set it.
+
+To switch it on, in this order (only the owner does these, and no one else
+holds the key):
+
+1. Create the repository environment `test-feed`, with `main` as its only
+   allowed deployment branch. GitHub would otherwise create it without limits
+   the first time a job names it.
+2. Add the whole key file there as the secret `EEF_TEST_KEY`.
+3. Only then set the repository variable `EEF_TEST_FEED` (and `EEF_NIGHTLY`
+   for nightlies) to `on`.
 
 Whoever has the test key can run any program they like on every PC in dev
 mode. If one of those PCs is the coordinator, they can also use whatever the
