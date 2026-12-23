@@ -47,6 +47,9 @@ use the local API: `GET /api/v1/settings/bypass`, and `PUT` with
 - **The coordinator's approval.** What another PC of the network asks for,
   a friend's included, still needs the network owner's approval or a standing
   grant before it reaches this PC.
+- **An AI's own limit.** A principal made with `--needs-bypass` can use this PC
+  only while the switch is on ([PRINCIPALS.md](PRINCIPALS.md)). The coordinator
+  sees whether it is on.
 - **Stop, the job journal and the change log.** Changes made because of the
   bypass are in the log as `bypass`, and so is turning it on and off (`here`).
 - **Settings that would outlast it.** Permission settings, consent to remote

@@ -1205,7 +1205,7 @@ impl crate::Runtime {
         command.validate()?;
         // Only the initial historical snapshot is bounded here. Later finite
         // execution admission and runner retirement retain their own lifecycle.
-        let (p, auto_grant_refusal) = self
+        let (p, auto_grant_refusal, needs_bypass) = self
             .engine
             .store
             .get_for_execution_before(
@@ -1231,6 +1231,10 @@ impl crate::Runtime {
         // the grant or turning auto-granting off stops runs not yet started.
         if let Some(reason) = auto_grant_refusal {
             bail!("{reason}; nothing was started. Submit the request again for approval")
+        }
+        // Approval does not replace the switch of the person at that PC.
+        if needs_bypass && let Some(reason) = self.bypass_refusal(&p) {
+            bail!("{reason}; nothing was started")
         }
         let approval = p.approval.as_ref().context("Owner approval required")?;
         if p.revision != command.expected_revision

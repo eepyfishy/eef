@@ -963,10 +963,19 @@ impl NodeClient {
                 if let Some(report) = backends.lock().expect("backend report").clone() {
                     message["backends"] = json!(report);
                 }
+                message["eefn_version"] = json!(env!("CARGO_PKG_VERSION"));
                 if let Some(path) = modules_config.clone() {
-                    let read = move || crate::modules::enabled_ids(&path);
-                    if let Ok(Some(ids)) = tokio::task::spawn_blocking(read).await {
-                        message["modules"] = json!(ids);
+                    let read = move || {
+                        (
+                            crate::modules::enabled_ids(&path),
+                            crate::bypass::enabled(&path),
+                        )
+                    };
+                    if let Ok((ids, bypass)) = tokio::task::spawn_blocking(read).await {
+                        if let Some(ids) = ids {
+                            message["modules"] = json!(ids);
+                        }
+                        message["bypass"] = json!(bypass);
                     }
                 }
                 if write_session_frame(

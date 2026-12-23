@@ -313,6 +313,17 @@ pub fn heartbeat_telemetry(heartbeat: &Value, received_ms: u64) -> Value {
     {
         telemetry.insert("modules".into(), json!(modules));
     }
+    // The eef node's own version, and whether its bypass switch is on.
+    if let Some(version) = heartbeat["eefn_version"].as_str().filter(|v| {
+        (1..=64).contains(&v.len())
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+    }) {
+        telemetry.insert("version".into(), json!(version));
+    }
+    if let Some(bypass) = heartbeat["bypass"].as_bool() {
+        telemetry.insert("bypass".into(), json!(bypass));
+    }
     // The person's own use against the eef node's busy limits, and any override.
     if let Some(usage) = heartbeat
         .get("local_usage")
@@ -358,6 +369,17 @@ mod tests {
         let none = super::heartbeat_telemetry(&json!({"modules":[]}), 6);
         assert_eq!(none, json!({"received_ms":6,"modules":[]}));
         let bad = super::heartbeat_telemetry(&json!({"modules":["Bad Id"]}), 6);
+        assert_eq!(bad, json!({"received_ms":6}));
+    }
+    #[test]
+    fn heartbeat_telemetry_keeps_the_version_and_the_bypass_switch() {
+        let shown =
+            super::heartbeat_telemetry(&json!({"eefn_version":"0.5.0-alpha.12","bypass":true}), 6);
+        assert_eq!(
+            shown,
+            json!({"received_ms":6,"version":"0.5.0-alpha.12","bypass":true})
+        );
+        let bad = super::heartbeat_telemetry(&json!({"eefn_version":"<b>","bypass":"yes"}), 6);
         assert_eq!(bad, json!({"received_ms":6}));
     }
     #[test]

@@ -57,6 +57,13 @@ in `/api/world` and `/api/status`. A module with no record (part of the
 bundle, as in 0.4) is not listed. An older eef node sends no list; its
 telemetry has no `modules` field rather than an empty one.
 
+## Version and bypass switch (0.5)
+
+Each heartbeat carries `eefn_version` and `bypass`, whether the PC's own
+[bypass switch](BYPASS.md) is on. The coordinator shows them as
+`telemetry.version` and `telemetry.bypass`. An older eef node sends neither,
+which means unknown, never off or on.
+
 ## Available host RAM and placement (development)
 
 The existing CPU/RAM sample now reports optional `memory_availability` with

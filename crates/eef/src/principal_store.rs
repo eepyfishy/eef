@@ -29,7 +29,11 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
             kind TEXT NOT NULL CHECK(length(kind) BETWEEN 1 AND 64),
             operation_id TEXT,
             nonce TEXT NOT NULL,
-            accepted_ms INTEGER NOT NULL CHECK(accepted_ms >= 0));",
+            accepted_ms INTEGER NOT NULL CHECK(accepted_ms >= 0));
+        CREATE TABLE IF NOT EXISTS principal_bypass_rules (
+            principal_id TEXT PRIMARY KEY CHECK(length(principal_id) = 36));
+        CREATE TABLE IF NOT EXISTS principal_bypass_plans (
+            plan_id TEXT PRIMARY KEY CHECK(length(plan_id) BETWEEN 1 AND 128));",
     )?;
     Ok(())
 }
@@ -45,6 +49,7 @@ fn read(
     i64,
     Option<i64>,
     Option<i64>,
+    bool,
 )> {
     Ok((
         row.get(0)?,
@@ -55,14 +60,16 @@ fn read(
         row.get(5)?,
         row.get(6)?,
         row.get(7)?,
+        row.get(8)?,
     ))
 }
 
 const COLUMNS: &str =
-    "principal_id,name,node_id,state,public_key,created_ms,enrolled_ms,revoked_ms";
+    "principal_id,name,node_id,state,public_key,created_ms,enrolled_ms,revoked_ms,
+     EXISTS(SELECT 1 FROM principal_bypass_rules r WHERE r.principal_id=principals.principal_id)";
 
 fn principal(
-    (principal_id, name, node_id, state, public_key, created, enrolled, revoked): (
+    (principal_id, name, node_id, state, public_key, created, enrolled, revoked, needs_bypass): (
         String,
         String,
         String,
@@ -71,6 +78,7 @@ fn principal(
         i64,
         Option<i64>,
         Option<i64>,
+        bool,
     ),
 ) -> Result<Principal> {
     Ok(Principal {
@@ -78,6 +86,7 @@ fn principal(
         name,
         node_id,
         state: State::parse(&state)?,
+        needs_bypass,
         public_key,
         created_ms: u64::try_from(created)?,
         enrolled_ms: enrolled.map(u64::try_from).transpose()?,
@@ -97,6 +106,16 @@ fn get(connection: &Connection, id: &str) -> Result<Option<Principal>> {
         .transpose()
 }
 
+/// Whether a principal limited to bypassed PCs asked for this plan. Runs on
+/// the caller's connection, inside the execution snapshot's bounded read.
+pub(super) fn plan_needs_bypass_in(connection: &Connection, plan_id: &str) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM principal_bypass_plans WHERE plan_id=?1)",
+        [plan_id],
+        |r| r.get(0),
+    )?)
+}
+
 impl JobStore {
     /// Record a new pending principal for one eef node.
     pub(crate) fn principal_create(
@@ -105,6 +124,7 @@ impl JobStore {
         name: &str,
         node_id: &str,
         code_sha256: &str,
+        needs_bypass: bool,
         now: u64,
     ) -> Result<Principal> {
         let connection = self.connection.lock().expect("job journal");
@@ -113,11 +133,19 @@ impl JobStore {
         if usize::try_from(count)? >= MAX_PRINCIPALS {
             bail!("Principal storage is full; revoke and remove unused principals first")
         }
-        connection.execute(
+        let tx = connection.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO principals(principal_id,name,node_id,state,code_sha256,public_key,created_ms)
              VALUES(?1,?2,?3,'pending',?4,NULL,?5)",
             params![id, name, node_id, code_sha256, i64::try_from(now)?],
         )?;
+        if needs_bypass {
+            tx.execute(
+                "INSERT INTO principal_bypass_rules(principal_id) VALUES(?1)",
+                [id],
+            )?;
+        }
+        tx.commit()?;
         get(&connection, id)?.context("Principal was not saved")
     }
 
@@ -172,6 +200,27 @@ impl JobStore {
             bail!("Principal was not revoked")
         }
         Ok(principal)
+    }
+
+    /// Remember that a principal limited to bypassed PCs asked for this plan.
+    /// Plans that no longer exist are forgotten.
+    pub(crate) fn principal_plan_needs_bypass(&self, plan_id: &str) -> Result<()> {
+        let connection = self.connection.lock().expect("job journal");
+        connection.execute(
+            "DELETE FROM principal_bypass_plans WHERE plan_id<>?1
+             AND plan_id NOT IN (SELECT job_id FROM durable_jobs)",
+            [plan_id],
+        )?;
+        connection.execute(
+            "INSERT OR IGNORE INTO principal_bypass_plans(plan_id) VALUES(?1)",
+            [plan_id],
+        )?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn plan_needs_bypass(&self, plan_id: &str) -> Result<bool> {
+        plan_needs_bypass_in(&self.connection.lock().expect("job journal"), plan_id)
     }
 
     pub(crate) fn principal_get(&self, id: &str) -> Result<Option<Principal>> {

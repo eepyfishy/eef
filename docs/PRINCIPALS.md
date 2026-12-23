@@ -44,6 +44,29 @@ of these hold:
 Accepted requests are journaled (principal, eef node, kind, operation ID, time;
 never the payload) and published as `principal.request`.
 
+## A principal that needs the bypass
+
+`eef principals create --node <id> --name <name> --needs-bypass` makes a
+principal that may use only PCs whose person turned on
+[Bypass everything](BYPASS.md) there. It is meant for an AI. The limit adds to
+approval and grants, and replaces neither:
+
+- A request for a PC whose bypass is off, or unknown because the PC is away or
+  runs an older eefn, is refused and its plan cancelled, also when a standing
+  grant covers it.
+- It is checked again when the request starts. Turning the bypass off stops an
+  approved request that has not started. Work already running goes on until it
+  ends or someone presses Stop.
+- It may send only `requests.concrete` and `requests.execute`. Everything else
+  is refused.
+
+The coordinator goes by each PC's latest heartbeat, so a change counts after a
+few seconds. The eef node's own permissions count again at once.
+
+The limit binds what is signed as that principal. A program that runs under the
+coordinator owner's Windows account can also use the owner's commands, and eef
+cannot tell the two apart.
+
 ## Owner commands
 
 - `eef principals show`: principals (never keys) and recent signed requests.

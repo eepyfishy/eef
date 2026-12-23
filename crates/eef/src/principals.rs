@@ -39,6 +39,8 @@ pub struct Principal {
     pub name: String,
     pub node_id: String,
     pub state: State,
+    /// Its requests run only on PCs whose own bypass switch is on.
+    pub needs_bypass: bool,
     #[serde(skip)]
     pub public_key: Option<String>,
     pub created_ms: u64,
@@ -67,6 +69,11 @@ pub enum PrincipalsCommand {
         node: String,
         #[arg(long)]
         name: String,
+        /// Its requests run only on PCs whose own bypass switch is on, also
+        /// after you approve them (docs/PRINCIPALS.md). For an AI, for example.
+        #[arg(long)]
+        #[serde(default)]
+        needs_bypass: bool,
     },
     /// Revoke a principal; its signed requests are refused from now on.
     Revoke {
@@ -79,7 +86,7 @@ impl PrincipalsCommand {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::Show {} => Ok(()),
-            Self::Create { node, name } => {
+            Self::Create { node, name, .. } => {
                 eefn::network::validate_remote_node_id(node)?;
                 eefn::principal::validate_name(name)
             }
@@ -115,10 +122,14 @@ pub fn command(
     command.validate()?;
     let mut result = match command {
         PrincipalsCommand::Show {} => report(store, runtime_id)?,
-        PrincipalsCommand::Create { node, name } => {
+        PrincipalsCommand::Create {
+            node,
+            name,
+            needs_bypass,
+        } => {
             let id = uuid::Uuid::new_v4().to_string();
             let (code, digest) = eefn::principal::enrollment_code();
-            let principal = store.principal_create(&id, name, node, &digest, now)?;
+            let principal = store.principal_create(&id, name, node, &digest, *needs_bypass, now)?;
             let mut result = report(store, runtime_id)?;
             result["created"] = json!(principal);
             result["enrollment_code"] = json!(code);
@@ -234,6 +245,7 @@ mod tests {
             &PrincipalsCommand::Create {
                 node: node.into(),
                 name: "eve".into(),
+                needs_bypass: false,
             },
             1,
         )
@@ -353,6 +365,44 @@ mod tests {
     }
 
     #[test]
+    fn needs_bypass_is_kept_with_the_principal_and_its_plans() {
+        let store = JobStore::in_memory().unwrap();
+        let create = |needs_bypass| {
+            let command_ = PrincipalsCommand::Create {
+                node: "pc-1".into(),
+                name: "assistant".into(),
+                needs_bypass,
+            };
+            let made = command(&store, "rt", &command_, 1).unwrap();
+            assert_eq!(made["created"]["needs_bypass"], needs_bypass);
+            made["created"]["principal_id"].as_str().unwrap().to_owned()
+        };
+        let (limited, ordinary) = (create(true), create(false));
+        assert!(store.principal_get(&limited).unwrap().unwrap().needs_bypass);
+        assert!(
+            !store
+                .principal_get(&ordinary)
+                .unwrap()
+                .unwrap()
+                .needs_bypass
+        );
+        store.principal_plan_needs_bypass("plan-1").unwrap();
+        store.principal_plan_needs_bypass("plan-1").unwrap();
+        assert!(store.plan_needs_bypass("plan-1").unwrap());
+        assert!(!store.plan_needs_bypass("plan-2").unwrap());
+        // Without the field, as an older client sends it, nothing is limited.
+        let old: PrincipalsCommand =
+            serde_json::from_value(json!({"operation":"create","node":"a","name":"b"})).unwrap();
+        assert!(matches!(
+            old,
+            PrincipalsCommand::Create {
+                needs_bypass: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn a_pending_principal_cannot_sign_and_commands_are_bounded() {
         let store = JobStore::in_memory().unwrap();
         let created = command(
@@ -361,6 +411,7 @@ mod tests {
             &PrincipalsCommand::Create {
                 node: "pc-1".into(),
                 name: "eve".into(),
+                needs_bypass: false,
             },
             1,
         )
@@ -384,7 +435,8 @@ mod tests {
         assert!(
             PrincipalsCommand::Create {
                 node: "pc-1".into(),
-                name: String::new()
+                name: String::new(),
+                needs_bypass: false,
             }
             .validate()
             .is_err()

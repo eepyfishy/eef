@@ -101,6 +101,8 @@ struct State {
     busy: BTreeMap<String, Vec<eefn::local_activity::Reason>>,
     /// The monitors each connected node last reported.
     displays: BTreeMap<String, Vec<eefn::displays::Display>>,
+    /// Whether each connected node last said that its bypass switch is on.
+    bypass: BTreeMap<String, bool>,
     /// The CUDA version each eef node's NVIDIA driver supports.
     cuda: BTreeMap<String, String>,
     /// Each rated eef node's placement rank by tier (crate::node_ratings).
@@ -138,6 +140,7 @@ impl NodeTrust {
                 credentialed: credentialed.into_iter().collect(),
                 busy: BTreeMap::new(),
                 displays: BTreeMap::new(),
+                bypass: BTreeMap::new(),
                 cuda: BTreeMap::new(),
                 tiers: BTreeMap::new(),
                 links: BTreeMap::new(),
@@ -181,6 +184,7 @@ impl NodeTrust {
     pub fn clear_activity(&self, node_id: &str) -> bool {
         let mut state = self.state.write().expect("node trust lock");
         state.displays.remove(node_id);
+        state.bypass.remove(node_id);
         state.cuda.remove(node_id);
         state.links.remove(node_id);
         state.busy.remove(node_id).is_some()
@@ -193,6 +197,20 @@ impl NodeTrust {
             Some(displays) => state.displays.insert(node_id.into(), displays),
             None => state.displays.remove(node_id),
         };
+    }
+    /// Record a heartbeat's bypass switch. A heartbeat without it (older eef
+    /// nodes) leaves it unknown.
+    pub fn set_bypass(&self, node_id: &str, on: Option<bool>) {
+        let mut state = self.state.write().expect("node trust lock");
+        match on {
+            Some(on) => state.bypass.insert(node_id.into(), on),
+            None => state.bypass.remove(node_id),
+        };
+    }
+    /// Whether a connected node says its bypass is on; None when unknown.
+    pub fn bypass(&self, node_id: &str) -> Option<bool> {
+        let state = self.state.read().expect("node trust lock");
+        state.bypass.get(node_id).copied()
     }
     /// Record the CUDA version from the latest heartbeat (none without an
     /// NVIDIA driver or from older eef nodes).
@@ -564,6 +582,21 @@ mod tests {
         assert_eq!(trust.displays("pc"), None);
         let shown = report("r", &trust, &BTreeSet::new(), &[], false);
         assert_eq!(shown["nodes"][0]["displays"], Value::Null);
+    }
+
+    #[test]
+    fn bypass_follows_the_latest_heartbeat_and_is_unknown_when_away() {
+        let trust = NodeTrust::default();
+        assert_eq!(trust.bypass("pc"), None);
+        trust.set_bypass("pc", Some(true));
+        assert_eq!(trust.bypass("pc"), Some(true));
+        trust.set_bypass("pc", Some(false));
+        assert_eq!(trust.bypass("pc"), Some(false));
+        trust.set_bypass("pc", None);
+        assert_eq!(trust.bypass("pc"), None);
+        trust.set_bypass("pc", Some(true));
+        trust.clear_activity("pc");
+        assert_eq!(trust.bypass("pc"), None);
     }
 
     #[test]

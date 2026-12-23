@@ -170,8 +170,12 @@ function Lead($devices) {
         if (-not $me.connected -or -not $them.connected) { throw 'one of them is not connected' }
     }
     Check 'Both PCs run the same version' {
-        if ($me.version -ne $them.version) { throw "$($me.version) here, $($them.version) there" }
-        $me.version
+        # An eef node older than 0.5.0-alpha.13 does not say its version.
+        $here = $me.telemetry.version
+        $there = $them.telemetry.version
+        if (-not $here -or -not $there) { throw 'one of them does not say its version; compare eefn --version on both' }
+        if ($here -ne $there) { throw "$here here, $there there" }
+        $here
     }
     Check 'Each PC has a credential of its own' {
         $known = (Get-Api "$coordinator/api/commands/credentials").applied_policy.identities

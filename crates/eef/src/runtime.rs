@@ -1147,6 +1147,60 @@ impl Runtime {
         Ok(report)
     }
 
+    /// Why a plan may not run for a principal limited to PCs whose own bypass
+    /// switch is on; None when every part's PC says it is on right now.
+    pub(crate) fn bypass_refusal(&self, plan: &crate::task::Plan) -> Option<String> {
+        let trust = self.registry.node_trust();
+        let Some(planning) = plan.planning.as_ref().filter(|p| !p.bindings.is_empty()) else {
+            return Some("This principal's plan names no PC".into());
+        };
+        let off = |node: &&str| trust.bypass(node) != Some(true);
+        let node = planning
+            .bindings
+            .iter()
+            .map(|binding| binding.node_id.as_str())
+            .find(off)?;
+        Some(format!(
+            "This principal may use only PCs whose bypass is on, and {node} does not say so"
+        ))
+    }
+
+    /// What a principal limited to bypassed PCs may send: requests for exact
+    /// PCs, and starting one. Anything else is refused before it is read.
+    async fn limited_principal_check(&self, kind: &str, payload: &Value) -> Result<()> {
+        match kind {
+            "requests.concrete" => Ok(()),
+            "requests.execute" => {
+                let id = payload["id"].as_str().context("Request ID missing")?;
+                match self.bypass_refusal(&self.engine.store.get(id)?) {
+                    Some(reason) => bail!("{reason}; nothing was started"),
+                    None => Ok(()),
+                }
+            }
+            _ => bail!("This principal may only send requests.concrete and requests.execute"),
+        }
+    }
+
+    /// After a limited principal's request saved a plan: remember the limit,
+    /// and cancel the plan at once when a PC's bypass is not on.
+    async fn limit_plan(&self, reply: &Value) -> Result<()> {
+        let id = reply["plan"]["id"]
+            .as_str()
+            .context("No saved plan in the reply")?;
+        let refusal = match self.engine.store.principal_plan_needs_bypass(id) {
+            Ok(()) => self.bypass_refusal(&self.engine.store.get(id)?),
+            Err(error) => Some(format!("The limit was not saved: {error}")),
+        };
+        let Some(reason) = refusal else {
+            return Ok(());
+        };
+        if self.engine.store.get(id)?.execution.is_none() {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            self.engine.cancel_before(id, None, deadline).await?;
+        }
+        bail!("{reason}; the request was cancelled")
+    }
+
     /// After a principal's request saved a plan: approve that one plan when a
     /// standing grant or the enabled safe list covers every part. Any doubt
     /// leaves the plan waiting for the owner. The journal entry is written
@@ -1849,6 +1903,9 @@ impl Runtime {
             node_id,
             message.get("displays").and_then(eefn::displays::from_value),
         );
+        self.registry
+            .node_trust()
+            .set_bypass(node_id, message["bypass"].as_bool());
         self.registry.node_trust().set_cuda(
             node_id,
             message
@@ -2007,28 +2064,58 @@ impl Runtime {
             credential_transport,
             eefn::protocol::now_ms(),
         );
+        let limited = match &principal {
+            Ok(Some(accepted)) => self
+                .engine
+                .store
+                .principal_get(&accepted.principal_id)
+                .map(|p| p.is_none_or(|p| p.needs_bypass)),
+            _ => Ok(false),
+        };
         let result = match (kind, principal) {
             (_, Err(error)) => Err(error),
             (eefn::principal::ENROLL_KIND, Ok(Some(_))) => Err(anyhow::anyhow!(
                 "Principal enrollment is never signed by a principal"
             )),
-            (crate::node_ratings::SUBMISSION_KIND, Ok(accepted)) => {
+            (crate::node_ratings::SUBMISSION_KIND, Ok(accepted))
+                if matches!(limited, Ok(false)) =>
+            {
                 self.client_rating(accepted, &message["payload"]).await
             }
             (_, Ok(accepted)) => {
                 if let Some(accepted) = &accepted {
                     self.bus.publish("principal.request", json!(accepted)).await;
                 }
+                let allowed = match &limited {
+                    Ok(true) => {
+                        self.limited_principal_check(kind, &message["payload"])
+                            .await
+                    }
+                    Ok(false) => Ok(()),
+                    Err(error) => Err(anyhow::anyhow!("Principal not read: {error}")),
+                };
                 // Boxed: these futures are large, and inlining them grows every
                 // caller's state machine.
-                let result = Box::pin(self.submission_result(
-                    kind,
-                    &message,
-                    &node_id,
-                    &context,
-                    credential_transport,
-                ))
-                .await;
+                let mut result = match allowed {
+                    Ok(()) => {
+                        Box::pin(self.submission_result(
+                            kind,
+                            &message,
+                            &node_id,
+                            &context,
+                            credential_transport,
+                        ))
+                        .await
+                    }
+                    Err(error) => Err(error),
+                };
+                if matches!(limited, Ok(true))
+                    && kind == "requests.concrete"
+                    && let Ok(value) = &result
+                    && let Err(error) = Box::pin(self.limit_plan(value)).await
+                {
+                    result = Err(error);
+                }
                 match (result, &accepted) {
                     (Ok(mut value), Some(accepted)) if kind == "requests.concrete" => {
                         value["auto_grant"] =

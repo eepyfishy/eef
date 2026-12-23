@@ -100,12 +100,13 @@ impl JobStore {
     }
 
     /// The execution snapshot and, under the same lock, whether an auto-grant
-    /// behind the plan still holds. One bounded read; no new authority.
+    /// behind the plan still holds and whether the plan runs only on PCs whose
+    /// bypass is on. One bounded read; no new authority.
     pub(crate) async fn get_for_execution_before(
         self: &Arc<Self>,
         id: &str,
         deadline: Instant,
-    ) -> Result<(Plan, Option<&'static str>)> {
+    ) -> Result<(Plan, Option<&'static str>, bool)> {
         let id = id.to_owned();
         self.read_before(deadline, move |store, current| {
             let connection = store.connection.lock().expect("job journal");
@@ -121,7 +122,8 @@ impl JobStore {
                 &id,
                 eefn::protocol::now_ms(),
             )?;
-            Ok((plan, refusal))
+            let needs_bypass = super::principal_store::plan_needs_bypass_in(&connection, &id)?;
+            Ok((plan, refusal, needs_bypass))
         })
         .await
     }

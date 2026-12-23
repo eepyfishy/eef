@@ -480,15 +480,17 @@ mod tests {
     }
 
     #[test]
-    fn the_bundled_default_dashboard_is_a_valid_module() {
+    fn the_bundled_dashboards_are_valid_modules() {
         let modules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules");
         let ids = installed(&modules)
             .into_iter()
             .map(|m| m.id)
             .collect::<Vec<_>>();
-        assert_eq!(ids, [DEFAULT]);
-        assert!(resolve(&modules, DEFAULT, "").is_some());
-        assert!(resolve(&modules, DEFAULT, "app.js").is_some());
+        assert_eq!(ids, [DEFAULT, "eef.workbench"]);
+        for id in ids {
+            assert!(resolve(&modules, &id, "").is_some());
+            assert!(resolve(&modules, &id, "app.js").is_some());
+        }
     }
 
     fn ship(source: &Path, version: &str, text: &str) {

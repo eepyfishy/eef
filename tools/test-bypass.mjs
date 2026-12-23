@@ -66,6 +66,19 @@ try{
  assert.equal((await call(web,switchPath)).status,404,'the coordinator has no such switch');
  assert.equal((await get(api,switchPath)).enabled,false);
 
+ step('a principal limited to bypassed PCs');
+ const says=async on=>(await owner(['status'])).world.devices.find(d=>d.node_id===id)?.telemetry?.bypass===on;
+ await until(()=>says(false),'the coordinator hears that it is off');
+ const enroll=async(...more)=>{const made=await owner(['principals','create','--node',id,'--name','assistant',...more]),principal=made.created.principal_id;
+  await here(['principals','enroll','--principal-id',principal,'--code',made.enrollment_code]);return {principal,limited:made.created.needs_bypass};};
+ const limited=await enroll('--needs-bypass'),ordinary=await enroll();assert.deepEqual([limited.limited,ordinary.limited],[true,false]);
+ const info=JSON.stringify({schema_version:1,original_text:'Read the system information.',title:'Limited request',input:{schema_version:1,template:'system_info',params:{},constraints:{node_id:id}}});
+ const signed=(who,kind,payload,success=true,operation=randomUUID())=>here(['principals','request','--principal-id',who.principal,'--kind',kind,'--payload',payload,'--operation-id',operation],success);
+ await owner(['standing-grants','add','--principal',limited.principal,'--class','status_read','--node',id,'--hours','1']);
+ assert.match(await signed(limited,'requests.concrete',info,false),/bypass is on/,'refused although a standing grant covers it');
+ assert.match(await signed(limited,'requests.capabilities','{}',false),/may only send/);
+ assert((await signed(ordinary,'requests.concrete',info)).plan.id,'other principals are not limited');
+
  step('on');
  const before=await readFile(file,'utf8');
  const on=await here(['bypass','on']);assert.equal(on.enabled,true);assert(on.since_ms>0);assert.equal(on.restart_needed,true);
@@ -82,8 +95,18 @@ try{
  await until(()=>{try{process.kill(pid,0);return false;}catch{return true;}},'the program ended',12000);
  assert(Date.now()-at<12000);assert.notEqual((await settled('long')).status,'succeeded');
 
+ step('the limited principal while it is on');
+ await until(()=>says(true),'the coordinator hears that it is on');
+ const start=(asked,success)=>{const operation=randomUUID();return signed(limited,'requests.execute',JSON.stringify({id:asked.plan.id,expected_revision:asked.auto_grant.revision,operation_id:operation,approval_sha256:asked.auto_grant.approval_sha256}),success,operation);};
+ const first=await signed(limited,'requests.concrete',info);assert.equal(first.auto_grant.granted,true,JSON.stringify(first.auto_grant));await start(first,true);
+ await until(async()=>(await owner(['requests','inspect',first.plan.id])).plan.status==='completed','the request ran');
+ const waiting=await signed(limited,'requests.concrete',info);assert.equal(waiting.auto_grant.granted,true);
+
  step('off again');
  assert.equal((await put(false)).body.enabled,false);
+ await until(()=>says(false),'the coordinator hears that it is off again');
+ assert.match(await start(waiting,false),/bypass is on/,'an approved request does not start once it is off');
+ assert.notEqual((await owner(['requests','inspect',waiting.plan.id])).plan.status,'completed');
  await until(async()=>!(await offered()),'the coordinator hears it is off');
  assert.equal(await ran('refused-again',write('late')),false);assert.equal(await readFile(marker,'utf8'),'yes');
  assert(!existsSync(join(scratch,'pc','bypass.json')));
