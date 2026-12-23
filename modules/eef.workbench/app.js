@@ -1,0 +1,515 @@
+// eef workbench: a dashboard module. It uses only the public API, like any
+// other client. PAGES and BLOCKS are the only lists of what it shows, and
+// other modules' pages and blocks join them (docs/MODULE-PAGES.md).
+import {$, ago, answerText, areaPath, chartRuns, chatList, forget, get, gib, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapSpots, matchItems, modulePlan,
+  moduleOn, moduleViews, morph, morphChildren, moveIn, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
+
+const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
+const state = {status: null, nodes: null, graphs: [], ui: null, groups: null, ratings: null, catalogue: null, feed: [], eventSeq: null, updates: null,
+  route: parseRoute(location.hash), failures: 0, lastOk: null, editing: false, jobFilter: 'all', settingsFor: 'network', rename: false,
+  models: new Map(), modules: new Map(), working: new Map(), note: null, chat: null, talk: 'everyone', messages: {}, invite: null};
+
+// ---- what the coordinator said
+const devices = () => state.status?.world?.devices ?? [];
+const online = () => devices().filter(d => d.connected);
+const device = id => devices().find(d => d.node_id === id);
+const nameOf = id => device(id)?.name || id || 'a node';
+const about = id => (state.nodes?.nodes ?? []).find(n => n.node_id === id) ?? {};
+const isHub = d => { const pc = state.status?.coordinator?.pc; return Boolean(pc) && (d.specs?.hostname === pc || d.node_name === pc || d.name === pc); };
+const colour = id => `var(--c${Math.max(0, [...devices()].sort((a, b) => isHub(b) - isHub(a) || a.node_id.localeCompare(b.node_id)).findIndex(d => d.node_id === id)) % 8})`;
+const views = () => moduleViews(state.ui);
+const jobs = () => state.graphs.filter(g => !isNotice(g)).sort((a, b) => b.created_ms - a.created_ms);
+const runningOn = id => jobs().filter(g => g.status === 'running').flatMap(g => (g.parts ?? []).filter(p => p.status === 'running' && placedOn(p) === id).map(p => ({job: g.graph_id, part: p.part_id})));
+const nodeState = d => [isHub(d) ? 'Coordinator' : null, !d.connected ? 'offline' : about(d.node_id).busy ? 'in use' : 'free', about(d.node_id).trust === 'borrowed' ? 'borrowed' : null].filter(Boolean).join(', ').replace(/^./, c => c.toUpperCase());
+const history = (id, at) => (about(id).history ?? []).filter(p => Array.isArray(p) && Number.isFinite(p[at])).map(p => [p[0], p[at]]);
+const asked = r => [r, r?.data, r?.result].some(x => x?.prompt_required);
+const told = (r, text) => toast(asked(r) ? 'Asked the person at that PC. It happens only if they accept within 15 minutes.' : text);
+const when = ms => new Date(ms).toLocaleString([], {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false});
+const clock = ms => new Date(ms).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false});
+
+// ---- shared pieces
+const ACT = {};
+const btn = (text, act, props = {}, kind = '') => h('button', {type: 'button', class: `btn ${kind}`.trim(), 'data-do': act, ...props}, text);
+const options = (list, now) => list.map(([v, text]) => h('option', {value: v, selected: String(v) === String(now ?? '')}, text));
+const section = (title, ...body) => h('section', {'data-key': `s-${title}`}, h('h2', null, title), body);
+const none = text => h('p', {class: 'soft'}, text);
+const table = (heads, rows, empty) => rows.length ? h('div', {class: 'scroll'}, h('table', null, h('thead', null, h('tr', null, heads.map(t => h('th', {scope: 'col'}, t)))), h('tbody', null, rows))) : none(empty);
+const rowLink = (href, text, under) => h('th', {scope: 'row'}, h('a', {href}, text), under ? h('small', null, under) : null);
+const facts = list => h('ul', {class: 'list'}, list.filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => h('li', {'data-key': k}, h('span', null, k), h('span', null, v))));
+function chart(id, at, label, tall = false) {
+  const w = 500, height = 120, runs = chartRuns(history(id, at), w, height, Date.now(), SPAN_MS);
+  const plot = svg('svg', {viewBox: `0 0 ${w} ${height}`, preserveAspectRatio: 'none', role: 'img', class: `chart${tall ? ' tall' : ''}`, 'aria-label': `${label} over the last 15 minutes${runs.length ? '' : ': no readings yet'}`},
+    svg('path', {class: 'rule', d: `M0 ${height - 1}H${w}M0 ${height / 2}H${w}`}), svg('path', {class: 'area', d: areaPath(runs, height)}), svg('path', {class: 'trace', d: linePath(runs)}));
+  plot.style.setProperty('--c', colour(id));
+  return plot;
+}
+const figure = (value, name) => value === '–' ? null : h('span', null, h('b', null, value), h('span', {class: 'soft'}, name));
+const mainFigures = d => { const u = useOf(d); return [figure(percent(u.cpu), 'CPU'), figure(percent(u.gpu), 'GPU'), figure(percent(u.memory), 'Memory')]; };
+const jobRows = list => list.map(g => {
+  const parts = g.parts ?? [];
+  return h('tr', {'data-key': g.graph_id}, rowLink(routeTo('jobs', g.graph_id), g.graph_id), h('td', {class: jobBad(g.status) ? 'warn' : null}, jobState(g.status)),
+    h('td', null, `${parts.filter(p => p.status === 'succeeded').length} of ${parts.length}`), h('td', {class: 'wrap'}, listed([...new Set(parts.map(p => nameOf(placedOn(p))))])), h('td', null, when(g.created_ms)), h('td', null, tookText(g, Date.now())),
+    h('td', null, g.status === 'running' ? btn('Stop', 'stop', {'data-id': g.graph_id}, 'slim') : null));
+});
+const JOB_HEADS = ['Job', 'State', 'Parts done', 'Nodes', 'Started', 'Took', ''];
+const frame = (v, node) => h('iframe', {class: 'frame', 'data-key': v.key, 'data-module': v.module, src: `${v.src}${node ? `#node=${encodeURIComponent(node)}` : ''}`, title: v.title, sandbox: 'allow-scripts', referrerpolicy: 'no-referrer'});
+
+// ---- blocks: what Home and each node's page can hold
+// {title, places, width of 6, build(node)}. The owner picks and orders them.
+const BLOCKS = {
+  nodes: {title: 'Nodes', places: ['home'], width: 6, build: () => devices().length ? h('div', {class: 'cards'}, devices().map(d => h('a', {class: `card${d.connected ? '' : ' away'}`, href: routeTo('nodes', d.node_id), 'data-key': d.node_id},
+    h('div', {class: 'between'}, h('h2', null, d.name || d.node_id), h('span', {class: 'soft'}, nodeState(d))), chart(d.node_id, 1, `CPU use of ${d.name}`),
+    h('div', {class: 'figures'}, d.connected ? mainFigures(d) : h('span', {class: 'soft'}, `Last heard ${ago(d.last_seen_ms, Date.now())}`))))) : none('No node has joined yet. Add one from the Network page.')},
+  jobs: {title: 'Jobs', places: ['home'], width: 4, build: () => table(['Job', 'State', 'Parts done', 'Started'], jobs().slice(0, 6).map(g => {
+    const parts = g.parts ?? [];
+    return h('tr', {'data-key': g.graph_id}, rowLink(routeTo('jobs', g.graph_id), g.graph_id), h('td', {class: jobBad(g.status) ? 'warn' : null}, jobState(g.status)), h('td', null, `${parts.filter(p => p.status === 'succeeded').length} of ${parts.length}`), h('td', null, when(g.created_ms)));
+  }), 'No jobs yet. Press New job to ask a model something.')},
+  waiting: {title: 'Waiting for you', places: ['home'], width: 2, build: () => { const list = waiting(); return list.length ? h('ul', {class: 'stack'}, list.map(w => h('li', {class: 'panel stack', 'data-key': w.key}, h('strong', null, w.title), h('span', {class: 'soft'}, w.text), w.act))) : none('Nothing needs you right now.'); }},
+  activity: {title: 'Activity', places: ['home'], width: 3, build: () => feed(state.feed.slice(-8).reverse())},
+  models: {title: 'Models', places: ['home'], width: 3, build: () => { const list = [...new Set((state.status?.models ?? []).map(m => m.model_id))]; return list.length ? facts(list.slice(0, 8).map(id => [id, listed((state.status.models).filter(m => m.model_id === id).map(m => `${nameOf(m.node_id)}${m.status === 'loaded' ? ', loaded' : ''}`))])) : none('No node offers a model yet.'); }},
+  links: {title: 'Links', places: ['home'], width: 3, build: () => { const others = devices().filter(d => !isHub(d)); return others.length ? facts(others.map(d => [d.name, linkText(d)])) : none('No other node has joined.'); }},
+  use: {title: 'Use now', places: ['node'], width: 6, build: d => { const u = useOf(d), key = {1: 'CPU', 2: 'Memory', 3: 'GPU'}[state.chartOf ?? 1]; return h('div', {class: 'panel stack'}, d.connected ? h('div', {class: 'figures big'}, figure(percent(u.cpu), 'CPU'), figure(percent(u.gpu), 'GPU'), figure(percent(u.memory), 'Memory'),
+    u.vram ? figure(`${u.vram[0].toFixed(1)} of ${u.vram[1].toFixed(0)} GB`, 'Video memory') : null, u.temp === null ? null : figure(`${Math.round(u.temp)} °C`, 'GPU temperature')) : none(`Offline. Last heard ${ago(d.last_seen_ms, Date.now())}.`),
+    h('div', {class: 'tabs', role: 'group', 'aria-label': 'Chart'}, [[1, 'CPU'], u.gpu === null ? null : [3, 'GPU'], [2, 'Memory']].filter(Boolean).map(([v, t]) => h('button', {type: 'button', 'data-do': 'chart', 'data-id': v, 'aria-pressed': String((state.chartOf ?? 1) === v)}, t))), chart(d.node_id, state.chartOf ?? 1, `${key} use`, true)); }},
+  working: {title: 'Working on', places: ['node'], width: 3, build: d => { const list = runningOn(d.node_id); return list.length ? h('ul', {class: 'list'}, list.map(r => h('li', null, h('a', {href: routeTo('jobs', r.job)}, r.job), h('span', null, r.part)))) : none('Nothing right now.'); }},
+  offers: {title: 'What it offers', places: ['node'], width: 3, build: d => { const list = (d.capabilities ?? []).filter(c => !/^(pipeline|node|system)\./.test(c)); return list.length ? facts(list.map(c => [CAN[c] ?? c, offeredBy(c)])) : none('It has not reported anything.'); }},
+  hardware: {title: 'This PC', places: ['node'], width: 3, build: d => { const t = d.telemetry ?? {}, s = d.specs ?? {}; return facts([['System', words(s.platform)], ['Processor', s.cpu_name?.trim() ? `${s.cpu_name.trim()}, ${s.cpu_cores} threads` : null], ['Graphics', (t.gpus?.gpus ?? []).map(g => g.name).join(', ') || s.gpu_model],
+    ['Memory', t.ram_total_bytes ? `${gib(t.ram_used_bytes)} of ${gib(t.ram_total_bytes)}` : null], ['Disk free', Number.isFinite(t.disk_free_gb) ? `${t.disk_free_gb} GB` : null], ['Displays', (t.displays ?? []).map(x => `${x.bounds?.width}×${x.bounds?.height}`).join(', ')], ['Link', linkText(d)], ['Strength', strength(d.node_id)], ['Online since', d.connected && d.connected_since_ms ? when(d.connected_since_ms) : null]]); }},
+  limits: {title: 'When it counts as in use', places: ['node'], width: 3, build: d => limits(d)},
+  nodeModels: {title: 'Models here', places: ['node'], width: 3, build: d => { const list = (state.status?.models ?? []).filter(m => m.node_id === d.node_id); return list.length ? facts(list.map(m => [m.model_id, m.status === 'loaded' ? 'loaded' : 'on disk'])) : none('None. Add one in the eef node app on that PC.'); }},
+};
+const USUAL = {home: ['nodes', 'jobs', 'waiting'], node: ['use', 'hardware', 'offers', 'working', 'nodeModels', 'limits']};
+const CAN = {'llm.infer': 'Run text models', 'vlm.analyze': 'Understand pictures', filesystem: 'Files', 'process.exec': 'Run programs', 'application.control': 'Control apps', launch_application: 'Open apps', 'http.request': 'Web requests', 'stt.transcribe': 'Speech to text',
+  'network.wol': 'Wake other PCs', 'audio.capture': 'Microphone', 'audio.play': 'Speakers', 'tts.speak': 'Speak', 'camera.capture': 'Camera', 'screen.capture': 'Screen', 'input.control': 'Mouse and keyboard', 'notify.show': 'Show notices', 'chat.message': 'Chat', 'system.info': 'PC information', 'pipeline.run': 'Run steps'};
+const offeredBy = c => (state.catalogue ?? []).find(m => (m.capabilities ?? []).includes(c))?.id ?? 'eefn';
+const strength = id => { const r = (state.ratings?.nodes ?? []).find(x => x.node_id === id); return r?.tier ? {high: 'Strong', mid: 'Medium', low: 'Light'}[r.tier] : null; };
+function linkText(d) {
+  if (isHub(d)) return 'this is the coordinator';
+  const l = about(d.node_id).link;
+  return [linkWord(l, d.connected), d.connected && Number.isFinite(l?.rtt_ms) ? `${Math.round(l.rtt_ms * 10) / 10} ms` : null, d.connected && l?.loss_percent > 0 ? `${l.loss_percent}% lost` : null].filter(Boolean).join(', ');
+}
+function limits(d) {
+  const u = d.telemetry?.local_usage, l = u?.limits;
+  if (!l) return none('It has not reported its limits.');
+  const row = (name, v, limit) => Number.isFinite(v) ? h('div', {class: 'meter'}, h('span', null, name), h('div', {class: 'bar'}, h('i', {class: limit > 0 && v >= limit ? 'over' : null, vars: {width: `${Math.min(100, v)}%`}}), limit > 0 ? h('b', {vars: {left: `${Math.min(100, limit)}%`}}) : null), h('span', {class: 'soft'}, percent(v))) : null;
+  return h('div', {class: 'stack'}, row('CPU', u.cpu_percent, l.cpu_percent), row('GPU', u.gpu_percent, l.gpu_percent), row('Memory', u.ram_percent, l.ram_percent), h('p', {class: 'soft small'}, 'The line marks where other programs’ use makes eef leave this PC alone.'));
+}
+function waiting() {
+  const out = jobs().filter(g => g.status === 'proposed').map(g => ({key: g.graph_id, title: g.graph_id, text: 'A job waits for your OK. Approve it in a terminal:', act: h('code', null, `eef graphs approve --graph ${g.graph_id}`)}));
+  const u = state.status?.update;
+  if (u?.update_available) out.push({key: 'update', title: `eef ${u.latest_version} is ready`, text: `You have ${u.current_version}. Install it in a terminal:`, act: h('code', null, 'eef update')});
+  if (u?.restart_required) out.push({key: 'restart', title: 'Restart eef', text: 'An update is installed and starts with the next restart.'});
+  for (const d of devices().filter(x => about(x.node_id).trust === undefined && x.connected && state.nodes)) out.push({key: d.node_id, title: d.name, text: 'A new node. Say on its page whether it is yours or borrowed.', act: h('a', {class: 'btn', href: routeTo('nodes', d.node_id)}, 'Open it')});
+  return out;
+}
+const feed = list => list.length ? h('ol', {class: 'feed'}, list.map(([ms, text]) => h('li', null, h('time', null, clock(ms)), h('span', null, text)))) : none('Nothing yet.');
+
+// A place (Home, or every node's page) and the blocks its owner chose.
+const layoutKey = place => `eef.workbench.${place}`;
+const layout = place => readLayout(stored(layoutKey(place), null), USUAL[place]);
+function blockOf(key) {
+  if (BLOCKS[key]) return BLOCKS[key];
+  const v = views().blocks.find(b => b.key === key);
+  return v ? {title: v.title, places: ['home', 'node'], width: 3, from: v.module, build: d => frame(v, d?.node_id)} : null;
+}
+function blocks(place, d) {
+  const shown = layout(place), edit = state.editing;
+  const all = [...Object.entries(BLOCKS).filter(([, b]) => b.places.includes(place)).map(([k, b]) => [k, b.title]), ...views().blocks.map(b => [b.key, `${b.title} (${b.module})`])], left = all.filter(([k]) => !shown.includes(k));
+  const items = shown.map((key, i) => {
+    const b = blockOf(key);
+    if (!b) return edit ? h('section', {class: 'edit', 'data-key': key}, h('div', {class: 'tools'}, h('b', null, `${key.split(':')[1] ?? key} is not installed now`), btn('Remove', 'block-off', {'data-place': place, 'data-id': key}, 'slim'))) : null;
+    return h('section', {class: `w${b.width}${edit ? ' edit' : ''}`, 'data-key': key, 'aria-label': b.title}, edit ? h('div', {class: 'tools'}, h('b', null, b.title), btn('Earlier', 'block-move', {'data-place': place, 'data-id': key, 'data-by': -1, disabled: i === 0}, 'slim'),
+      btn('Later', 'block-move', {'data-place': place, 'data-id': key, 'data-by': 1, disabled: i === shown.length - 1}, 'slim'), btn('Remove', 'block-off', {'data-place': place, 'data-id': key}, 'slim')) : key === 'nodes' ? null : h('h2', null, b.title), b.build(d));
+  });
+  return h('div', {class: 'page'}, edit ? h('div', {class: 'panel row', 'data-key': 'edit'}, h('strong', null, place === 'home' ? 'Arrange Home' : 'Arrange every node’s page'),
+    left.length ? h('select', {'data-on': 'block-add', 'data-place': place, 'aria-label': 'Add a block'}, options([['', 'Add a block…'], ...left], '')) : none('Everything is on the page.'), btn('Put it back as it was', 'block-reset', {'data-place': place}), btn('Done', 'edit', {}, 'main')) : null,
+  h('div', {class: 'blocks', 'data-key': 'blocks'}, items.some(Boolean) ? items : none('Nothing is on this page. Press Arrange to add blocks.')));
+}
+const setLayout = (place, list) => { store(layoutKey(place), list); render(); };
+ACT.edit = () => { state.editing = !state.editing; render(); };
+ACT['block-off'] = el => setLayout(el.dataset.place, layout(el.dataset.place).filter(k => k !== el.dataset.id));
+ACT['block-move'] = el => setLayout(el.dataset.place, moveIn(layout(el.dataset.place), el.dataset.id, Number(el.dataset.by)));
+ACT['block-reset'] = el => setLayout(el.dataset.place, null);
+ACT['block-add'] = el => { const id = el.value; el.value = ''; el.blur(); if (id) setLayout(el.dataset.place, [...layout(el.dataset.place), id]); };
+ACT.chart = el => { state.chartOf = Number(el.dataset.id); render(); };
+
+// ---- nodes
+function nodesPage() {
+  return h('div', {class: 'page'}, table(['Node', 'State', 'CPU', 'GPU', 'Memory', 'Disk free', 'Strength', 'Working on'], devices().map(d => {
+    const u = useOf(d), on = d.connected, free = d.telemetry?.disk_free_gb;
+    return h('tr', {'data-key': d.node_id, class: on ? null : 'away'}, rowLink(routeTo('nodes', d.node_id), d.name || d.node_id, d.telemetry?.gpus?.gpus?.[0]?.name ?? d.specs?.gpu_model), h('td', null, nodeState(d)), h('td', null, on ? percent(u.cpu) : '–'), h('td', null, on ? percent(u.gpu) : '–'),
+      h('td', null, on ? percent(u.memory) : '–'), h('td', null, Number.isFinite(free) ? `${free} GB` : '–'), h('td', null, strength(d.node_id) ?? '–'), h('td', null, listed([...new Set(runningOn(d.node_id).map(r => r.job))]) || 'nothing'));
+  }), 'No node has joined yet. Press Add a node.'));
+}
+function nodePage(id) {
+  const d = device(id);
+  if (!d) return none(state.status ? 'This node is no longer listed.' : 'Reading…');
+  const n = about(id), groups = state.groups?.groups?.groups ?? [], tier = (state.ratings?.nodes ?? []).find(r => r.node_id === id);
+  const page = blocks('node', d);
+  page.append(h('details', {'data-key': 'settings'}, h('summary', null, h('strong', null, 'Settings for this node')), h('div', {class: 'form'},
+    h('label', {class: 'option'}, h('span', null, 'Whose is it?', h('small', null, 'A borrowed node gets work only when a job names it.')), h('select', {'data-on': 'trust', 'data-id': id}, options([...(n.trust ? [] : [['', 'not said yet']]), ['mine', 'mine'], ['borrowed', 'borrowed']], n.trust ? n.trust === 'borrowed' ? 'borrowed' : 'mine' : ''))),
+    h('label', {class: 'option'}, h('span', null, 'Strength', h('small', null, 'eef rates it from its hardware, or you say.')), h('select', {'data-on': 'tier', 'data-id': id}, options([['', `eef decides${tier?.auto_tier ? `: ${{high: 'strong', mid: 'medium', low: 'light'}[tier.auto_tier]}` : ''}`], ['high', 'strong'], ['mid', 'medium'], ['low', 'light']], tier?.source === 'owner' ? tier.tier : ''))),
+    groups.map(g => h('label', {class: 'tick', 'data-key': g.id}, h('input', {type: 'checkbox', 'data-on': 'member', 'data-id': g.id, 'data-node': id, checked: (g.members ?? []).includes(id)}), `In the group ${g.name}`)),
+    h('p', {class: 'soft small'}, `Its own permissions, and Bypass everything, are set only at that PC, in its eef node app. Its id is ${id}.`))));
+  return page;
+}
+function nodeActions(id) {
+  const d = device(id);
+  if (!d) return [];
+  const held = d.telemetry?.local_usage?.override?.mode === 'busy';
+  return [btn('Arrange', 'edit'), btn('Rename', 'rename', {'data-id': id}), d.connected ? btn(held ? 'Give it back to eef' : 'I need this PC now', 'busy', {'data-id': id, 'data-held': held ? 'yes' : 'no'}, 'main') : null];
+}
+ACT.rename = el => dialog('Rename this node', h('form', {class: 'form', 'data-form': 'rename', 'data-id': el.dataset.id}, h('label', {class: 'field'}, 'Name', h('input', {name: 'name', maxlength: 64, required: true, value: nameOf(el.dataset.id)})), h('div', {class: 'row'}, h('button', {class: 'btn main'}, 'Rename'), btn('Cancel', 'close'))));
+ACT.busy = async el => {
+  const held = el.dataset.held === 'yes';
+  told(await post('/api/commands/node/busy', {schema_version: 1, node_id: el.dataset.id, command: held ? {clear: {}} : {set: {mode: 'busy', reason: 'asked from the dashboard'}}}), held ? 'eef may use it again.' : 'Its work moves to a free node, until you give it back.');
+};
+ACT.trust = async el => {
+  if (!el.value) return;
+  const owned = el.value === 'mine', {runtime_id} = await get('/api/commands/nodes');
+  state.nodes = await post('/api/commands/nodes', {schema_version: 1, expected_runtime_id: runtime_id, command: {operation: 'trust', node: el.dataset.id, owned, borrowed: !owned}});
+  toast(owned ? 'Marked as yours.' : 'Marked as borrowed.');
+};
+ACT.tier = async el => { await post('/api/commands/node-ratings', el.value ? {set: {node_id: el.dataset.id, tier: el.value}} : {clear: {node_id: el.dataset.id}}); toast('Saved.'); };
+const changeGroups = async change => { const r = await post('/api/commands/node-groups', change); state.groups = {...state.groups, groups: r.groups}; };
+ACT.member = async el => { await changeGroups({[el.checked ? 'add' : 'remove']: {id: el.dataset.id, node: el.dataset.node}}); toast('Saved.'); };
+
+// ---- network
+function networkPage() {
+  const spots = mapSpots(devices(), isHub), hub = spots.find(s => s.hub), others = devices().filter(d => !isHub(d));
+  const kind = d => !d.connected ? 'gone' : about(d.node_id).link?.grade === 'bad' ? 'poor' : '';
+  const lines = svg('svg', {viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true'}, ...spots.filter(s => !s.hub).map(s => svg('path', {class: kind(s.device) || null, d: `M${hub.x} ${hub.y}L${s.x} ${s.y}`})));
+  return h('div', {class: 'page'}, spots.length ? h('div', {class: 'scroll', 'data-key': 'map'}, h('div', {class: 'map'}, lines, spots.map(({device: d, x, y, hub: middle}) => h('a', {'data-key': d?.node_id ?? 'hub', href: d ? routeTo('nodes', d.node_id) : '#network', class: middle ? 'hub' : kind(d) || null, vars: {left: `${x}%`, top: `${y}%`}},
+    h('strong', null, d?.name ?? state.status?.coordinator?.pc ?? 'Coordinator'), h('span', null, middle ? 'coordinator' : linkText(d)))))) : none('No node has joined yet. Press Add a node.'),
+  section('Links', table(['Node', 'Quality', 'Ping', 'Slowest 5%', 'Varies by', 'Lost', 'Address'], others.map(d => {
+    const l = about(d.node_id).link, ms = v => d.connected && Number.isFinite(v) ? `${v} ms` : '–', q = linkWord(l, d.connected);
+    return h('tr', {'data-key': d.node_id, class: d.connected ? null : 'away'}, rowLink(routeTo('nodes', d.node_id), d.name), h('td', {class: q === 'Poor' ? 'warn' : null}, q), h('td', null, ms(l?.rtt_ms)), h('td', null, ms(l?.rtt_p95_ms)), h('td', null, ms(l?.jitter_ms)), h('td', null, l && d.connected ? `${l.loss_percent}%` : '–'), h('td', null, d.network?.advertised_address ?? 'not reported'));
+  }), 'No other node has joined, so there is no link to measure yet.')),
+  h('div', {class: 'columns'}, section('Joining and leaving', feed(state.feed.filter(e => e[2] === 'link').slice(-8).reverse())), section('This coordinator', coordinatorFacts())));
+}
+const coordinatorFacts = () => { const c = state.status?.coordinator ?? {}, up = state.status?.world?.uptime; return facts([['PC', c.pc], ['State', words(c.state)], ['Version', state.status?.version], ['Nodes connected', c.connected_nodes], ['Running since', Number.isFinite(up) ? when(Date.now() - up * 1000) : null]]); };
+ACT['add-node'] = async () => {
+  const list = await get('/api/commands/invites').catch(e => ({error: e.message}));
+  dialog('Add a node', h('ol', {class: 'stack'}, h('li', null, '1. Install eefn on the other PC and open it.'), h('li', null, '2. Make an invite here, and paste it on that PC’s Network page.'), h('li', null, '3. It shows up here once it connects. New nodes start as borrowed.')),
+    list.error ? h('p', {class: 'warn'}, `Invites are not available: ${list.error}`) : h('form', {class: 'form', 'data-form': 'invite'}, h('label', {class: 'field'}, 'Who is it for? (a note for you)', h('input', {name: 'label', maxlength: 64})),
+      h('label', {class: 'field'}, 'It works for', h('select', {name: 'minutes'}, options([['60', '1 hour'], ['1440', '1 day'], ['10080', '7 days']], '60'))), h('div', {class: 'row'}, h('button', {class: 'btn main'}, 'Make an invite'), btn('Close', 'close'))));
+};
+ACT.copy = async el => { await navigator.clipboard.writeText($('code').value); toast('Copied.'); };
+
+// ---- jobs
+const FILTERS = {all: ['All', () => true], running: ['Running', g => ['running', 'approved'].includes(g.status)], waiting: ['Waiting for you', g => g.status === 'proposed'], bad: ['Did not finish', g => jobBad(g.status)], done: ['Finished', g => g.status === 'succeeded']};
+const jobsPage = () => h('div', {class: 'page'}, h('div', {class: 'tabs', role: 'group', 'aria-label': 'Show'}, Object.entries(FILTERS).map(([k, [t, f]]) => h('button', {type: 'button', 'data-do': 'jobs', 'data-id': k, 'aria-pressed': String(k === state.jobFilter)}, `${t} (${jobs().filter(f).length})`))),
+  table(JOB_HEADS, jobRows(jobs().filter(FILTERS[state.jobFilter][1]).slice(0, 200)), jobs().length ? 'Nothing here.' : 'No jobs yet. Press New job to ask a model something.'));
+ACT.jobs = el => { state.jobFilter = el.dataset.id; render(); };
+function jobPage(id) {
+  const g = state.graphs.find(x => x.graph_id === id);
+  if (!g) return none(state.status ? 'This job is no longer listed.' : 'Reading…');
+  const moves = (g.parts ?? []).flatMap(p => (p.timeline?.moves ?? []).map(m => [m.at_ms, `${p.part_id} moved from ${nameOf(m.from_node)} to ${nameOf(m.to_node)}: ${words(m.reason)}`]));
+  return h('div', {class: 'page'}, h('div', {class: 'figures big panel'}, figure(jobState(g.status), 'State'), figure(`${(g.parts ?? []).filter(p => p.status === 'succeeded').length} of ${(g.parts ?? []).length}`, 'Parts done'), figure(tookText(g, Date.now()), 'Took')),
+    g.status === 'proposed' ? h('p', null, 'It waits for your OK, given in a terminal: ', h('code', null, `eef graphs approve --graph ${id}`)) : null,
+    section('Parts', table(['Part', 'Does', 'Node', 'State', 'After', ''], (g.parts ?? []).map(p => h('tr', {'data-key': p.part_id}, h('th', {scope: 'row'}, p.part_id), h('td', null, CAN[p.capability] ?? p.capability), h('td', null, h('a', {href: routeTo('nodes', placedOn(p))}, nameOf(placedOn(p)))),
+      h('td', {class: `wrap${jobBad(p.status) ? ' warn' : ''}`}, jobState(p.status), p.refusal || p.pause_reason ? h('small', null, ` ${words(p.refusal || p.pause_reason)}`) : null), h('td', null, listed(p.depends_on ?? []) || '–'), h('td', null, p.attempts ? btn('Show result', 'output', {'data-id': id, 'data-part': p.part_id}, 'slim') : null))), 'It has no parts.')),
+    state.output?.graph === id ? section(`Result of ${state.output.part}`, h('pre', {class: 'answer'}, state.output.text)) : null, moves.length ? section('Moved', feed(moves)) : null,
+    section('Times', facts([['Created', when(g.created_ms)], ['Approved', g.approved_ms ? when(g.approved_ms) : 'not yet'], ['Last change', when(g.updated_ms)]])));
+}
+async function graph(command) {
+  const {runtime_id} = await get('/api/commands/graphs');
+  return post('/api/commands/graphs', {schema_version: 1, expected_runtime_id: runtime_id, command});
+}
+ACT.stop = async el => { await graph({operation: 'stop', graph: el.dataset.id}); toast('Asked it to stop.'); };
+ACT.output = async el => { const {output} = await graph({operation: 'output', graph: el.dataset.id, part: el.dataset.part}); state.output = {graph: el.dataset.id, part: el.dataset.part, text: answerText(output) || (output?.data ? JSON.stringify(output.data, null, 2) : output?.error_code ? `It failed: ${output.error_code}` : output?.success == null ? 'No result yet.' : 'It finished without a result to show.')}; };
+async function runGraph(name, parts) { await graph({operation: 'propose', graph: name, spec: {parts}}); await graph({operation: 'approve', graph: name}); }
+const part = (part_id, node_id, capability, action, params, more = {}) => ({part_id, node_id, capability, action, params, resource_id: null, model_id: null, backend: null, model_role: null, max_execution_ms: 10000, max_result_bytes: 4096, depends_on: [], repeat_safe: false, max_attempts: 1, continuous: null, yield_to_user: true, alternates: [], ...more});
+const askable = () => (state.status?.models ?? []).filter(m => device(m.node_id)?.connected && (m.model_metadata?.capabilities ?? []).includes('llm.infer'));
+ACT['new-job'] = () => {
+  const list = askable();
+  dialog('Ask a model', list.length ? h('form', {class: 'form', 'data-form': 'ask'}, h('label', {class: 'field'}, 'Model', h('select', {name: 'model'}, list.map((m, i) => h('option', {value: i}, `${m.model_id} on ${nameOf(m.node_id)}${m.status === 'loaded' ? ' (loaded)' : ''}`)))),
+    h('label', {class: 'field'}, 'What do you want to ask?', h('textarea', {name: 'prompt', rows: 4, required: true, maxlength: 20000})), h('div', {class: 'row'}, h('button', {class: 'btn main'}, 'Ask'), btn('Close', 'close')), h('p', {class: 'soft small'}, 'It runs as a job, so it shows on the Jobs page. A model that is not loaded takes longer the first time.')) : none('No connected node offers a text model yet. Add one in the eef node app on that PC, under Models.'), list.length ? null : btn('Close', 'close'));
+};
+async function askModel(form) {
+  const m = askable()[Number(form.elements.model.value)], prompt = form.elements.prompt.value.trim(), name = `model-run-${Date.now()}`, seconds = 300, out = h('pre', {class: 'answer', 'aria-live': 'polite'}, 'Starting…');
+  if (!m) throw new Error('That model is not available any more.');
+  form.parentNode.querySelector('.answer')?.remove();
+  form.after(out);
+  try { await runGraph(name, [part('infer', m.node_id, 'llm.infer', 'run', {model_id: m.model_id, model: m.model_id, backend: m.backend, messages: [{role: 'user', content: prompt}], max_tokens: 1024, timeout: seconds, live_output: true}, {model_id: m.model_id, backend: m.backend, max_execution_ms: seconds * 1000, max_result_bytes: 65536, yield_to_user: false})]); } catch (e) { out.remove(); throw e; }
+  const began = Date.now(), end = began + seconds * 1000 + 15000;
+  while (Date.now() < end) {
+    await new Promise(r => setTimeout(r, 500));
+    const status = (await graph({operation: 'show', graph: name})).graphs[0].status, live = ['approved', 'proposed'].includes(status) ? null : (await graph({operation: 'output', graph: name, part: 'infer'}).catch(e => { if (status !== 'running') throw e; return null; }))?.output;
+    const text = answerText(live);
+    if (status === 'running' || ['approved', 'proposed'].includes(status)) { const waited = Math.round((Date.now() - began) / 1000); out.textContent = text || (waited < 10 ? 'Thinking…' : `Still working, ${waited} s. A model that has to load first can take a minute or two.`); continue; }
+    out.textContent = text || (status === 'succeeded' ? 'It answered with nothing.' : `${jobState(status)}. ${live?.data?.error ?? live?.error ?? ''}`);
+    return;
+  }
+  out.textContent = `Still running. Look at ${name} on the Jobs page.`;
+}
+
+// ---- models and modules: a grid by node; nothing changes until Apply
+function grid(kind, head, rows, cell) {
+  const q = state[kind];
+  return h('div', {class: 'scroll'}, h('table', null, h('thead', null, h('tr', null, h('th', {scope: 'col'}, head), devices().map(d => h('th', {scope: 'col'}, d.name || d.node_id)))), h('tbody', null, rows.map(r => h('tr', {'data-key': r.id}, h('th', {scope: 'row'}, r.name ?? r.id, r.about ? h('small', null, r.about) : null), devices().map(d => {
+    const key = `${d.node_id}|${r.id}`, c = cell(r, d), doing = state.working.get(key);
+    return h('td', null, doing ? h('span', {class: 'soft'}, doing) : c.to === undefined || !d.connected ? h('span', {class: 'soft'}, d.connected ? c.text : 'offline') : h('button', {type: 'button', class: `cell${q.has(key) ? ' changed' : c.on ? ' on' : ''}`, 'data-do': 'cell', 'data-kind': kind, 'data-node': d.node_id, 'data-id': r.id, 'data-to': c.to, 'aria-pressed': String(q.has(key))}, q.has(key) ? c.will : c.text));
+  }))))));
+}
+ACT.cell = el => { const {kind, node, id, to} = el.dataset, key = `${node}|${id}`; if (!state[kind].delete(key)) state[kind].set(key, {node, id, on: to === 'on'}); render(); };
+ACT.clear = el => { state[el.dataset.kind].clear(); render(); };
+const plan = (kind, body) => state[kind].size ? h('div', {class: 'plan', 'data-key': 'plan'}, h('div', null, body), btn('Clear', 'clear', {'data-kind': kind}), btn('Apply', `apply-${kind}`, {}, 'main')) : null;
+function modelsPage() {
+  const all = state.status?.models ?? [], ids = [...new Set(all.map(m => m.model_id))].sort();
+  return h('div', {class: 'page'}, ids.length ? grid('models', 'Model', ids.map(id => { const m = all.find(x => x.model_id === id); return {id, about: [m.size_bytes ? gib(m.size_bytes) : null, words(m.backend)].filter(Boolean).join(', ')}; }), (r, d) => {
+    const m = all.find(x => x.node_id === d.node_id && x.model_id === r.id);
+    if (!m) return {text: 'not here'};
+    const on = m.status === 'loaded';
+    return {on, text: on ? 'loaded' : 'on disk', will: on ? 'will unload' : 'will load', to: ['ollama', 'llamacpp'].includes(m.backend) ? on ? 'off' : 'on' : undefined};
+  }) : none('No node offers a model yet. Add one in the eef node app on that PC, under Models.'), plan('models', `${plural(state.models.size, 'change')} ready.`), h('p', {class: 'soft'}, 'Press a square to load or unload a model there. Models that are not loaded load by themselves on first use.'));
+}
+async function changeModel({node, id, on}) {
+  const key = `${node}|${id}`, m = (state.status?.models ?? []).find(x => x.node_id === node && x.model_id === id), llama = m?.backend === 'llamacpp', mark = t => { state.working.set(key, t); render(); };
+  const ask = async (runtime, command) => { const r = await post('/api/commands/node/model-lifecycle', {schema_version: 1, expected_node_id: node, expected_runtime_id: runtime, command}); return asked(r) ? null : r.result ?? r.data ?? r; };
+  mark('asking…');
+  try {
+    const now = await ask(null, {operation: 'show', operation_id: null}), slot = (now?.models ?? []).find(x => x.model_id === id), operation_id = crypto.randomUUID();
+    if (!now?.runtime_id || llama && !slot) throw new Error(`${nameOf(node)} cannot change ${id} from here.`);
+    if (!await ask(now.runtime_id, llama ? {operation: on ? 'load' : 'unload', model: id, generation: slot.generation, operation_id} : {operation: on ? 'prepare_ollama' : 'release_ollama', model: id, operation_id})) { toast(`Asked the person at ${nameOf(node)} first.`); return; }
+    for (let i = 0; i < 240; i += 1) {
+      await new Promise(r => setTimeout(r, 1000));
+      const phase = (await ask(null, {operation: 'show', operation_id}))?.receipt?.phase ?? 'running';
+      if (phase === 'completed') { toast(`${id} is ${on ? 'loaded on' : 'unloaded from'} ${nameOf(node)}.`); return; }
+      if (['failed', 'cancelled', 'interrupted'].includes(phase)) throw new Error(`${id} on ${nameOf(node)}: ${phase}.`);
+      mark(`${words(phase)}…`);
+    }
+    toast(`${id} is still being changed on ${nameOf(node)}.`);
+  } finally { state.working.delete(key); }
+}
+ACT['apply-models'] = async () => { const list = [...state.models.values()]; state.models.clear(); for (const r of await Promise.allSettled(list.map(changeModel))) if (r.status === 'rejected') toast(r.reason.message, true); };
+function moduleList() {
+  const known = state.catalogue ?? [], extra = new Set(devices().flatMap(d => d.telemetry?.modules ?? []));
+  for (const m of known) extra.delete(m.id);
+  return [...known, ...[...extra].sort().map(id => ({id, description: 'Added at a PC', requires: [], capabilities: [], permissions: []}))];
+}
+const modulesOnNode = (node, id) => { const d = device(node), m = moduleList().find(x => x.id === id); return Boolean(d && m && moduleOn(d, m)); };
+const modulesPlan = () => modulePlan([...state.modules.values()], moduleList(), modulesOnNode);
+function modulesPage() {
+  const steps = state.modules.size ? modulesPlan() : [], asks = [...new Set(steps.filter(s => s.on).flatMap(s => moduleList().find(m => m.id === s.id)?.permissions ?? []))], added = [...views().pages, ...views().blocks], from = [...new Set(added.map(v => v.module))];
+  return h('div', {class: 'page'}, state.note ? h('div', {class: 'panel', 'data-key': 'note'}, state.note.map(t => h('p', null, t))) : null,
+    state.catalogue ? grid('modules', 'Module', moduleList().map(m => ({id: m.id, about: m.description})), (r, d) => { const on = modulesOnNode(d.node_id, r.id); return {on, text: on ? 'on' : 'off', will: on ? 'will turn off' : 'will turn on', to: on ? 'off' : 'on'}; }) : none('Reading…'),
+    plan('modules', [h('ul', null, steps.map(s => h('li', null, `${nameOf(s.node)}: turn ${s.on ? 'on' : 'off'} ${s.id}${s.why ? `, because of ${s.why}` : ''}`))), asks.length ? h('p', null, `It asks for: ${asks.join(', ')}`) : null, h('p', {class: 'soft'}, 'It starts at that node’s next restart of eefn.')]),
+    from.length ? section('Pages and blocks from modules', h('p', {class: 'soft'}, 'They run in a frame of their own and see only what you allow.'), table(['Module', 'Adds', 'Wants to read', 'To allow it'], from.map(id => { const list = added.filter(v => v.module === id), v = list[0]; return h('tr', {'data-key': id}, h('th', {scope: 'row'}, id, h('small', null, v.about)), h('td', {class: 'wrap'}, listed(list.map(x => x.title))), h('td', {class: 'wrap'}, v.routes.map(r => r.path).join(', ') || 'nothing'), h('td', {class: 'wrap'}, v.routes.length ? h('code', null, `eef standing-grants add --principal ${v.principal} --class module_api`) : '–')); }), '')) : null,
+    dashboards());
+}
+ACT['apply-modules'] = async () => {
+  const steps = modulesPlan(), note = [];
+  for (const node of new Set(steps.map(s => s.node))) {
+    const ids = on => steps.filter(s => s.node === node && s.on === on).map(s => s.id);
+    try {
+      const r = await post('/api/commands/node/modules', {schema_version: 1, node_id: node, enable: ids(true), disable: ids(false), apply: true});
+      note.push(asked(r) ? `${nameOf(node)}: asked the person there first.` : `${nameOf(node)}: done. Restart eefn there to start it.`);
+      for (const [k, q] of state.modules) if (q.node === node) state.modules.delete(k);
+    } catch (e) { note.push(`${nameOf(node)}: ${e.message}`); }
+  }
+  state.note = note;
+};
+const dashboards = () => section('Dashboards', h('p', {class: 'soft'}, 'A dashboard is a module too, so you can swap this one for another at any time.'), h('ul', {class: 'list'}, (state.ui?.dashboards ?? []).map(d => h('li', {'data-key': d.id}, h('div', null, h('strong', null, d.id), h('small', null, ` ${d.version ?? ''} ${d.description ?? ''}`)), d.id === state.ui.active ? h('span', {class: 'fixed'}, 'in use') : btn('Use this one', 'dashboard', {'data-id': d.id}, 'slim')))));
+ACT.dashboard = async el => { if (!confirm(`Switch to ${el.dataset.id}? You can switch back there or with: eef ui use eef.workbench`)) return; await post('/api/commands/ui', {schema_version: 1, active: el.dataset.id}); location.replace('/app/'); };
+
+// ---- notices
+const canShow = () => online().filter(d => (d.capabilities ?? []).includes('notify.show'));
+function noticesPage() {
+  const groups = state.groups?.groups?.groups ?? [], sent = state.graphs.filter(isNotice).sort((a, b) => b.created_ms - a.created_ms).slice(0, 40);
+  return h('div', {class: 'page columns'}, section('Send one', h('form', {class: 'form', 'data-form': 'notice', 'data-key': 'notice'}, h('label', {class: 'field'}, 'To', h('select', {name: 'to'}, options([['', `Everyone (${plural(canShow().length, 'node')})`], ...groups.map(g => [`group:${g.id}`, g.name]), ...canShow().map(d => [d.node_id, d.name])], ''))),
+      h('label', {class: 'field'}, 'What should it say?', h('input', {name: 'title', maxlength: 120, required: true})), h('label', {class: 'field'}, 'More text, if you like', h('textarea', {name: 'body', rows: 3, maxlength: 1000})), h('div', {class: 'row'}, h('button', {class: 'btn main', disabled: !canShow().length}, 'Show it')),
+      h('p', {class: 'soft small'}, 'It shows on screen over whatever they are doing. Sound and position are under Settings.'))),
+    section('Sent', table(['When', 'To', 'Notice', 'State'], sent.map(g => h('tr', {'data-key': g.graph_id}, h('td', null, when(g.created_ms)), h('td', {class: 'wrap'}, listed((g.parts ?? []).map(p => nameOf(p.node_id)))), h('td', {class: 'wrap'}, g.parts?.[0]?.title ?? 'Notice'), h('td', {class: jobBad(g.status) ? 'warn' : null}, g.status === 'succeeded' ? 'Shown' : jobState(g.status)))), 'Nothing sent yet.')));
+}
+async function sendNotice(form) {
+  const to = form.elements.to.value, title = form.elements.title.value.trim(), body = form.elements.body.value.trim(), members = (state.groups?.groups?.groups ?? []).find(g => `group:${g.id}` === to)?.members ?? [];
+  const nodes = canShow().map(d => d.node_id).filter(id => !to || id === to || members.includes(id)).slice(0, 64);
+  if (!title) throw new Error('Write what it should say first.');
+  if (!nodes.length) throw new Error('Nobody there is online.');
+  await runGraph(`notice-${Date.now()}`, nodes.map((id, i) => part(nodes.length === 1 ? 'notice' : `notice-${i + 1}`, id, 'notify.show', 'show', {title, ...(body ? {body} : {})})));
+  form.reset();
+  for (const f of form.elements) forget(f);
+  toast('Sent.');
+}
+
+// ---- chat (the full set of chat tools is in the default dashboard)
+const say = (operation, fields = {}) => post('/api/commands/chat', {operation, ...fields});
+async function readChat() {
+  state.chat = await say('state').catch(e => ({error: e.message}));
+  if (state.route.page !== 'chat' || !state.chat.enabled) return;
+  const talk = chatList(state.chat).find(c => c.id === state.talk), held = state.messages[state.talk];
+  if (!talk?.revision || held?.revision === talk.revision) return;
+  const {messages} = await say('messages', {conversation: talk.id, limit: 100});
+  state.messages[talk.id] = {revision: talk.revision, messages};
+  if (talk.unread && messages.length && document.visibilityState === 'visible') await say('read', {conversation: talk.id, message: messages.at(-1).id}).catch(() => {});
+}
+function chatPage() {
+  const c = state.chat;
+  if (!c) return none('Reading…');
+  if (c.error) return none(`Chat is not available: ${c.error}`);
+  if (!c.enabled) return h('div', {class: 'stack'}, h('p', null, 'Chat is off on this PC.'), h('p', {class: 'soft'}, 'It is an optional module, and works between nodes that both have it on. Turn on eef.chat on the Modules page.'), h('div', null, h('a', {class: 'btn main', href: '#modules'}, 'Open Modules')));
+  const list = chatList(c), talk = list.find(x => x.id === state.talk) ?? list[0], messages = state.messages[talk.id]?.messages ?? [], person = (c.people ?? []).find(p => `pc:${p.node_id}` === talk.id);
+  const shut = person && person.chat !== 'ready' ? {off: 'Chat is off there.', needs_update: 'That node needs an update to chat.', pair_again: 'Pair that node again to chat.', key_changed: 'That node has a new key. Check it in the default dashboard before you write.'}[person.chat] ?? 'That node cannot chat now.' : null;
+  const from = m => m.from_node === c.node_id ? 'You' : (c.people ?? []).find(p => p.node_id === m.from_node)?.name ?? m.from_name ?? 'someone';
+  return h('div', {class: 'chat'}, h('nav', {class: 'talks', 'aria-label': 'Conversations'}, list.map(x => h('button', {type: 'button', 'data-do': 'talk', 'data-id': x.id, 'data-key': x.id, 'aria-pressed': String(x.id === talk.id)}, h('span', {class: 'between'}, h('strong', null, x.name), x.unread ? h('span', {class: 'warn'}, String(x.unread)) : null), h('small', null, x.last?.deleted ? 'message deleted' : x.last?.text || x.last?.file?.name || (x.kind === 'room' ? 'Room' : 'No messages yet'))))),
+    h('section', {class: 'talk', 'data-key': `talk-${talk.id}`}, h('ol', {class: 'log', 'data-key': 'log'}, messages.length ? messages.map(m => m.kind === 'room' ? h('li', {class: 'event', 'data-key': m.id}, m.text) : h('li', {class: m.from_node === c.node_id ? 'mine' : null, 'data-key': m.id}, h('small', null, `${from(m)}, ${clock(m.at_ms)}`), m.deleted ? h('span', {class: 'soft'}, 'message deleted') : m.text, m.file ? h('small', null, `File: ${m.file.name} (save it in the default dashboard)`) : null)) : h('li', {class: 'event'}, 'No messages yet.')),
+      shut ? h('p', {class: 'warn'}, shut) : h('form', {class: 'say', 'data-form': 'say', 'data-id': talk.id}, h('textarea', {name: 'text', rows: 1, maxlength: 4096, required: true, 'aria-label': `Message ${talk.name}`, placeholder: `Message ${talk.name}`}), h('button', {class: 'btn main'}, 'Send'))));
+}
+ACT.talk = async el => { state.talk = el.dataset.id; render(); await readChat(); };
+
+// ---- settings
+const YES = [['true', 'yes'], ['false', 'no']];
+const SETTINGS = [['Notices', 'notices', [['enabled', 'Show notices', YES], ['sound_volume', 'Sound volume', '0 to 200 percent', [0, 200]], ['anchor', 'Where they show', [['bottom-centre', 'bottom'], ['centre', 'middle'], ['top-centre', 'top']]]]],
+  ['When a node counts as in use', 'busy', [['enabled', 'Notice it by itself', YES], ['cpu', 'Other programs use this much CPU', 'percent, 0 is off', [0, 100]], ['gpu', 'Other programs use this much GPU', 'percent, 0 is off', [0, 100]], ['ram', 'Memory is this full', 'percent, 0 is off', [0, 100]], ['sustain_seconds', 'For at least this long', 'seconds', [1, 3600]], ['fullscreen', 'Full screen counts as in use', YES]]]];
+const presetOf = t => { const g = state.groups?.groups; return t === 'network' ? g?.network : t.startsWith('node:') ? g?.nodes?.[t.slice(5)] : g?.groups?.find(x => x.id === t)?.preset; };
+function settingsPage() {
+  const groups = state.groups?.groups, target = state.settingsFor, own = presetOf(target);
+  const row = (part_, [id, label, kind, range]) => { const props = {'data-on': 'setting', 'data-section': part_, 'data-id': id, 'data-key': `${target}/${part_}/${id}`}, v = own?.[part_]?.[id] ?? ''; return h('label', {class: 'option', 'data-key': `row-${target}/${part_}/${id}`}, h('span', null, label, range ? h('small', null, kind) : null), range ? h('input', {...props, type: 'number', min: range[0], max: range[1], placeholder: 'as usual', value: v}) : h('select', props, options([['', 'as usual'], ...kind], v))); };
+  return h('div', {class: 'page columns'}, h('div', {class: 'stack'}, h('label', {class: 'field'}, 'Settings for', h('select', {'data-on': 'settings-for'}, options([['network', 'every node'], ...(groups?.groups ?? []).map(g => [g.id, `the group ${g.name}`]), ...devices().map(d => [`node:${d.node_id}`, d.name])], target))),
+      SETTINGS.map(([title, key, list]) => section(title, h('div', null, list.map(s => row(key, s))))), h('div', {class: 'row'}, btn('Send to the connected nodes', 'send-settings', {}, 'main')), state.sent ? h('div', {class: 'panel'}, state.sent.map(t => h('p', null, t))) : null, h('p', {class: 'soft small'}, 'Each PC decides whether it takes settings from here.')),
+    h('div', {class: 'stack'}, section('This dashboard', h('label', {class: 'option'}, 'Colours', h('select', {'data-on': 'theme'}, options([['dark', 'dark'], ['light', 'light'], ['system', 'like Windows']], stored('eef.workbench.theme', 'dark')))), h('p', {class: 'soft small'}, 'Press Arrange on Home or on a node to choose what those pages show. That is kept in this browser.')),
+      dashboards(), section('This coordinator', coordinatorFacts()), h('p', {class: 'soft small'}, 'If a dashboard ever breaks, the ', h('a', {href: '/app/recovery'}, 'built-in page'), ' always works.')));
+}
+ACT['settings-for'] = el => { state.settingsFor = el.value; state.sent = null; el.blur(); render(); };
+ACT.setting = async el => {
+  const raw = el.value.trim(), v = raw === '' ? undefined : raw === 'true' ? true : raw === 'false' ? false : el.type === 'number' ? Number(raw) : raw;
+  if (el.type === 'number' && (!el.checkValidity() || typeof v === 'number' && !Number.isInteger(v))) throw new Error(`Use a whole number from ${el.min} to ${el.max}.`);
+  await changeGroups({preset: {target: state.settingsFor, preset: presetWith(presetOf(state.settingsFor), el.dataset.section, el.dataset.id, v)}});
+  forget(el);
+  toast('Saved. Send it to the nodes when you are ready.');
+};
+ACT['send-settings'] = async () => {
+  const r = await post('/api/commands/node-groups/apply', state.settingsFor.startsWith('node:') ? {node: state.settingsFor.slice(5)} : {});
+  state.sent = (r.nodes ?? []).map(n => `${nameOf(n.node_id)}: ${(n.requests ?? []).map(q => words(q.outcome)).join(', ') || 'nothing to send'}`);
+  if (!state.sent.length) state.sent = ['No node is connected.'];
+};
+const light = matchMedia('(prefers-color-scheme: light)');
+function theme() { const t = stored('eef.workbench.theme', 'dark'); document.documentElement.dataset.theme = t === 'light' || t === 'system' && light.matches ? 'light' : 'dark'; }
+ACT.theme = el => { store('eef.workbench.theme', el.value); theme(); };
+light.addEventListener('change', theme);
+
+// ---- pages: {id, title, build(rest), actions(rest), count, heading(rest)}
+const PAGES = [
+  {id: 'home', title: 'Home', build: () => blocks('home'), actions: () => [btn('Arrange', 'edit'), btn('New job', 'new-job', {}, 'main')]},
+  {id: 'nodes', title: 'Nodes', count: () => devices().length || '', build: ([id]) => id ? nodePage(id) : nodesPage(), actions: ([id]) => id ? nodeActions(id) : [btn('Add a node', 'add-node', {}, 'main')], heading: ([id]) => id && device(id) ? [nameOf(id), nodeState(device(id))] : null},
+  {id: 'network', title: 'Network', build: networkPage, actions: () => [btn('Add a node', 'add-node', {}, 'main')]},
+  {id: 'jobs', title: 'Jobs', count: () => jobs().filter(g => g.status === 'running').length || '', build: ([id]) => id ? jobPage(id) : jobsPage(), actions: ([id]) => id ? [state.graphs.find(g => g.graph_id === id)?.status === 'running' ? btn('Stop this job', 'stop', {'data-id': id}, 'main') : null] : [btn('New job', 'new-job', {}, 'main')], heading: ([id]) => id ? [id, 'Job'] : null},
+  {id: 'models', title: 'Models', build: modelsPage, actions: () => [btn('Ask a model', 'new-job', {}, 'main')]},
+  {id: 'chat', title: 'Chat', count: () => !state.chat?.enabled ? 'off' : chatList(state.chat).reduce((n, c) => n + (c.unread ?? 0), 0) || '', build: chatPage},
+  {id: 'notices', title: 'Notices', build: noticesPage},
+  {id: 'modules', title: 'Modules', build: modulesPage},
+  {id: 'settings', title: 'Settings', build: settingsPage},
+];
+const modulePages = () => views().pages.map(v => ({id: v.key, title: v.title, build: () => h('div', {class: 'page'}, frame(v)), heading: () => [v.title, `Added by ${v.module}`]}));
+
+// ---- the page itself
+let shown = '';
+function render() {
+  const {page, rest} = state.route, extra = modulePages(), all = [...PAGES, ...extra], def = all.find(p => p.id === page) ?? {title: state.ui ? 'Page not found' : '…', build: () => none(state.ui ? 'This page does not exist, or its module is off.' : 'Reading…')};
+  const [title, under] = def.heading?.(rest) ?? [def.title, ''], key = location.hash;
+  $('title').textContent = title;
+  $('under').textContent = under;
+  document.title = `${title} · eef`;
+  const link = p => h('a', {href: routeTo(p.id), 'data-key': p.id, 'aria-current': p.id === page ? 'page' : null}, h('span', null, p.title), h('span', null, String(p.count?.() ?? '')));
+  morphChildren($('nav'), h('nav', null, PAGES.map(link), extra.length ? h('i', {class: 'sep', 'data-key': 'sep'}) : null, extra.map(link)));
+  morphChildren($('actions'), h('div', null, def.actions?.(rest) ?? []));
+  const log = document.querySelector('.log'), atEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  const view = state.status || page === 'chat' ? def.build(rest) : none('Connecting to eef…'), now = $('view').firstChild;
+  if (shown !== key || !now) { $('view').replaceChildren(view); if (shown !== key) scrollTo(0, 0); shown = key; const tab = $('nav').querySelector('[aria-current]'); if (tab) $('nav').scrollLeft = tab.offsetLeft - 40; } else morph(now, view);
+  const fresh = document.querySelector('.log');
+  if (fresh && atEnd) fresh.scrollTop = fresh.scrollHeight;
+  $('about').textContent = state.status ? `eef ${state.status.version ?? ''}` : 'connecting…';
+  $('conn').hidden = !state.failures;
+  if (state.failures) $('conn').textContent = `The coordinator is not answering${state.lastOk ? `. Last answer ${ago(state.lastOk, Date.now())}` : ''}. This page reconnects by itself.`;
+}
+function dialog(title, ...body) { const d = $('dialog'); d.replaceChildren(h('div', {class: 'stack'}, h('h2', null, title), body)); if (!d.open) d.showModal(); }
+ACT.close = () => $('dialog').close();
+const FORMS = {
+  rename: async f => { await post('/api/commands/node-names', {node_id: f.dataset.id, name: f.elements.name.value.trim()}); ACT.close(); toast('Renamed.'); },
+  invite: async f => {
+    const {runtime_id} = await get('/api/commands/invites'), label = f.elements.label.value.trim();
+    const r = await post('/api/commands/invites', {schema_version: 1, expected_runtime_id: runtime_id, command: {operation: 'create', minutes: Number(f.elements.minutes.value), addresses: [], ...(label ? {label} : {})}});
+    dialog('Your invite', h('textarea', {id: 'code', readonly: true, rows: 6, 'aria-label': 'Invite', value: r.code}), h('p', {class: 'soft'}, 'It works once. Whoever uses it first joins, so send it privately. eef cannot show it again.'), h('div', {class: 'row'}, btn('Copy it', 'copy', {}, 'main'), btn('Close', 'close')));
+  },
+  ask: askModel, notice: sendNotice,
+  say: async f => { const field = f.elements.text, text = field.value; if (!text.trim()) return; await say('send', {conversation: f.dataset.id, text, client_id: crypto.randomUUID()}); field.value = ''; forget(field); await readChat(); },
+};
+async function act(work, control) {
+  if (control) control.disabled = true;
+  try { await work(); } catch (e) { toast(e.message, true); } finally { if (control) control.disabled = false; }
+  render();
+  refresh();
+}
+addEventListener('click', e => { const el = e.target.closest?.('[data-do]'); if (el && ACT[el.dataset.do]) act(() => ACT[el.dataset.do](el), null); });
+addEventListener('change', e => { const el = e.target.closest?.('[data-on]'); if (el && ACT[el.dataset.on]) act(() => ACT[el.dataset.on](el), null); });
+addEventListener('submit', e => { const f = e.target; if (!f.dataset.form) return; e.preventDefault(); const b = f.querySelector('button:not([type=button])'); if (!b.disabled) act(() => FORMS[f.dataset.form](f), b); });
+addEventListener('hashchange', () => { state.route = parseRoute(location.hash); state.editing = false; state.note = null; $('dialog').close(); render(); refresh(); });
+addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches?.('.say textarea')) { e.preventDefault(); e.target.form.requestSubmit(); }
+  if (e.key === '/' && !e.ctrlKey && !e.altKey && !e.target.closest?.('input,textarea,select,dialog')) { e.preventDefault(); $('search').focus(); }
+});
+
+// ---- find
+const findable = () => [...PAGES, ...modulePages()].map(p => ({label: p.title, kind: 'page', href: routeTo(p.id)})).concat(devices().map(d => ({label: d.name || d.node_id, kind: 'node', href: routeTo('nodes', d.node_id)})), [...new Set((state.status?.models ?? []).map(m => m.model_id))].map(m => ({label: m, kind: 'model', href: '#models'})), jobs().slice(0, 200).map(g => ({label: g.graph_id, kind: 'job', href: routeTo('jobs', g.graph_id)})));
+let at = 0;
+function results() { const list = matchItems(findable(), $('search').value); at = Math.min(at, Math.max(0, list.length - 1)); $('results').hidden = !list.length; $('results').replaceChildren(...list.map((r, i) => h('li', null, h('a', {href: r.href, class: i === at ? 'at' : null}, h('span', null, r.label), h('small', null, r.kind))))); return list; }
+const endFind = () => { $('search').value = ''; $('results').hidden = true; };
+$('search').addEventListener('input', () => { at = 0; results(); });
+$('search').addEventListener('keydown', e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); at = Math.max(0, at + (e.key === 'ArrowDown' ? 1 : -1)); results(); } if (e.key === 'Enter') { const r = results()[at]; if (r) { location.hash = r.href; endFind(); $('search').blur(); } } if (e.key === 'Escape') endFind(); });
+$('results').addEventListener('click', () => setTimeout(endFind));
+addEventListener('click', e => { if (!e.target.closest?.('#find')) $('results').hidden = true; });
+
+// ---- modules' own pages: reads only, with the module's own short-lived token
+const tokens = new Map();
+async function moduleRead(module, path) {
+  const url = new URL(String(path), location.origin);
+  if (url.origin !== location.origin || !url.pathname.startsWith('/api/')) return {status: 400, body: {error: 'ask for a path under /api/'}};
+  for (let again = false; ; again = true) {
+    if (!(tokens.get(module)?.expires_ms - Date.now() > 60000)) tokens.set(module, await post('/api/commands/ui/module-token', {module_id: module}));
+    const {token, header} = tokens.get(module), r = await fetch(url, {headers: {Accept: 'application/json', [header]: token}});
+    if (r.status === 401 && !again) { tokens.delete(module); continue; }
+    return {status: r.status, body: await r.json().catch(() => null)};
+  }
+}
+addEventListener('message', async e => {
+  const source = [...document.querySelectorAll('iframe[data-module]')].find(f => f.contentWindow === e.source);
+  if (!source || typeof e.data !== 'object' || e.data?.path === undefined) return;
+  // A sandboxed frame has no origin to name; the source is checked above.
+  e.source.postMessage({id: e.data.id, ...await moduleRead(source.dataset.module, e.data.path).catch(x => ({status: 502, body: {error: x.message}}))}, '*');
+});
+
+// ---- refresh
+const EVENTS = {'node.connected': (d, n) => [`${n} joined`, 'link'], 'node.disconnected': (d, n) => [`${n} left`, 'link'], 'node.local_activity': (d, n) => [d.busy ? `${n} is in use` : `${n} is free`], 'runtime.started': () => ['The coordinator started', 'link'], 'update.available': d => [`Update available: ${d.version ?? ''}`],
+  'update.installed': d => [`Update installed: ${d.version ?? ''}`], 'config.saved': () => ['Settings saved'], 'node.notice_answered': (d, n) => [`${n} answered “${d.title ?? 'a notice'}”${d.choice ? `: ${d.choice}` : ''}${d.text ? ` (${d.text})` : ''}`], 'node.remote_request': (d, n) => [`${n}: ${d.summary ?? words(d.action)}, ${words(d.state)}`]};
+async function readEvents() {
+  if (state.eventSeq === null) state.eventSeq = Math.max(0, ((await get('/api/events?limit=1')).latest_seq ?? 0) - 200);
+  const page = await get(`/api/events?after_seq=${state.eventSeq}&limit=200`);
+  for (const e of page.events ?? []) { const line = EVENTS[e.topic]?.(e.data ?? {}, nameOf(e.data?.node_id)); if (line) state.feed.push([e.timestamp_ms, ...line]); }
+  state.eventSeq = page.next_after ?? state.eventSeq;
+  state.feed.splice(0, state.feed.length - 200);
+}
+let tick = 0, busy = false, again = false;
+async function refresh() {
+  if (busy) { again = true; return; }
+  busy = true;
+  const slow = tick % 5 === 0, quiet = p => p.catch(() => null);
+  tick += 1;
+  try {
+    const [status, nodes, graphs, ui, groups, ratings, catalogue] = await Promise.all([get('/api/status'), get('/api/commands/nodes'), get('/api/commands/graphs'), slow || !state.ui ? quiet(get('/api/commands/ui')) : null, slow || state.route.page === 'settings' ? quiet(get('/api/commands/node-groups')) : null,
+      slow ? quiet(get('/api/commands/node-ratings')) : null, state.catalogue ? null : quiet(get('/api/commands/modules/catalogue'))]);
+    Object.assign(state, {status, nodes, graphs: graphs.graphs ?? [], ui: ui ?? state.ui, groups: groups ?? state.groups, ratings: ratings ?? state.ratings, catalogue: catalogue?.modules ?? state.catalogue, failures: 0, lastOk: Date.now()});
+    await Promise.all([quiet(readEvents()), slow || state.route.page === 'chat' ? quiet(readChat()) : null]);
+  } catch { state.failures += 1; }
+  busy = false;
+  render();
+  if (again) { again = false; refresh(); }
+}
+let timer = 0;
+async function loop() { clearTimeout(timer); if (document.visibilityState === 'visible') await refresh(); clearTimeout(timer); timer = setTimeout(loop, REFRESH_MS); }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') loop(); });
+
+theme();
+$('brand').append(svg('svg', {viewBox: '0 70 256 110', 'aria-hidden': 'true'}, (() => { const g = svg('g', {fill: 'none', stroke: 'currentColor', 'stroke-width': 15, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'}); g.append(svg('circle', {cx: 48.7, cy: 122.5, r: 34.7}), svg('circle', {cx: 207.3, cy: 122.5, r: 34.7}), svg('path', {d: 'M83.4 122.5H104l24 34.7 24-34.7h20.6'})); return g; })()));
+render();
+loop();

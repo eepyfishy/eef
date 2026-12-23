@@ -1,0 +1,78 @@
+// The workbench dashboard module (modules/eef.workbench): manifest, size,
+// nothing its Content-Security-Policy would stop, documented routes only,
+// and its pure functions.
+import assert from 'node:assert/strict';
+import {readFileSync, readdirSync} from 'node:fs';
+const dir = new URL('../modules/eef.workbench/', import.meta.url), read = name => readFileSync(new URL(name, dir), 'utf8');
+const files = readdirSync(dir), manifest = JSON.parse(read('module.json'));
+assert.equal(manifest.schema_version, 1);
+assert.equal(manifest.id, 'eef.workbench');
+assert.equal(manifest.kind, 'ui.dashboard');
+assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
+assert(!('capabilities' in manifest), 'a dashboard advertises no capabilities');
+assert.deepEqual(files.sort(), ['app.css', 'app.js', 'icon.svg', 'index.html', 'lib.js', 'module.json']);
+assert(files.reduce((n, f) => n + Buffer.byteLength(read(f)), 0) <= 120 * 1024, 'over its 120 KiB budget');
+const html = read('index.html'), app = read('app.js'), lib = read('lib.js'), css = read('app.css');
+for (const [name, body] of Object.entries({html, app, lib, css})) assert(!/https?:\/\//.test(body.replaceAll("'http://www.w3.org/2000/svg'", '')), `${name} must not reach another host`);
+assert(!/<script(?![^>]*\bsrc=)[^>]*>|\son[a-z]+=|\sstyle=/i.test(html), 'no inline scripts, handlers or styles');
+assert(!/innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function|setAttribute\('style'/.test(app + lib), 'text is set as text, never as markup');
+const routes = JSON.parse(readFileSync(new URL('../docs/api/v1/routes.json', import.meta.url), 'utf8')).routes;
+const called = [...app.matchAll(/\b(get|post)\([`']([^`'?$]+)/g)].map(([, method, path]) => [method.toUpperCase(), path]);
+assert(called.length > 15);
+for (const [method, path] of called) assert(routes.some(r => r.method === method && r.path === path), `${method} ${path} is not a documented route`);
+// Every button and field that names an action has one.
+const actions = new Set([...app.matchAll(/ACT(?:\.([\w]+)|\['([\w-]+)'\]) = /g)].map(m => m[1] ?? m[2]));
+for (const [, name] of app.matchAll(/btn\((?:'[^']*'|[^,()]+), '([\w-]+)'/g)) assert(actions.has(name), `no action ${name}`);
+for (const [, name] of app.matchAll(/'data-(?:do|on)': '([\w-]+)'/g)) assert(actions.has(name), `no action ${name}`);
+
+const block = lib.slice(lib.indexOf('// view:begin'), lib.indexOf('// view:end')).replace(/^export /gm, '');
+const names = [...block.matchAll(/^(?:const|function) (\w+)/gm)].map(m => m[1]);
+const v = new Function(`${block};return {${names.join(',')}};`)();
+assert.deepEqual(v.parseRoute(''), {page: 'home', rest: []});
+assert.deepEqual(v.parseRoute(v.routeTo('nodes', 'a/b:c d')), {page: 'nodes', rest: ['a/b:c d']});
+assert.equal(v.parseRoute('#nodes/%E0%A4%A').rest[0], '');
+// Figures a node does not report are null, never 0.
+assert.deepEqual(v.useOf({telemetry: {}}), {cpu: null, memory: null, gpu: null, temp: null, vram: null});
+assert.equal(v.useOf({telemetry: {cpu: 0.5}}).cpu, 50);
+assert.equal(v.percent(null), '–');
+assert.equal(v.percent(0), '0%');
+// A gap breaks the line; samples outside the span are left out.
+const runs = v.chartRuns([[0, 50], [900000, 10], [905000, 20], [960000, 200]], 100, 100, 1000000, 200000);
+assert.deepEqual(runs.map(r => r.length), [2, 1]);
+assert.equal(runs[1][0][1], 0);
+assert.equal(v.linePath([]), '');
+assert.match(v.areaPath(runs, 100), /^M50\.0 100L.*Z$/);
+// The map works for none, one, two and many nodes.
+const nodes = n => Array.from({length: n}, (_, i) => ({node_id: String(i)})), hub = d => d.node_id === '0';
+assert.deepEqual(v.mapSpots([], hub), []);
+assert.deepEqual(v.mapSpots(nodes(1), hub).map(s => [s.x, s.y]), [[50, 50]]);
+assert.deepEqual(v.mapSpots(nodes(2), hub).map(s => s.x), [30, 70]);
+const many = v.mapSpots(nodes(9), hub);
+assert.equal(new Set(many.map(s => `${s.x.toFixed(2)} ${s.y.toFixed(2)}`)).size, 9);
+assert(many.every(s => s.x >= 10 && s.x <= 90 && s.y >= 10 && s.y <= 90));
+assert.equal(v.mapSpots(nodes(2), () => false).filter(s => s.hub && !s.device).length, 1, 'a coordinator whose own node is away still has a place');
+// The owner's layout.
+assert.deepEqual(v.readLayout(null, ['a']), ['a']);
+assert.deepEqual(v.readLayout([], ['a']), [], 'an empty page stays empty');
+assert.deepEqual(v.readLayout(['b', 'b', 3, 'm:x:y'], ['a']), ['b', 'm:x:y']);
+assert.deepEqual(v.moveIn(['a', 'b', 'c'], 'c', -1), ['a', 'c', 'b']);
+assert.deepEqual(v.moveIn(['a', 'b'], 'a', -1), ['a', 'b']);
+// Modules' pages keep to their own folder.
+const ui = {pages: [{module_id: 'some.one', id: 'p', title: 'P', path: 'a/b.html'}, {module_id: 'some.one', id: 'q', path: '../x.html'}, {module_id: '../x', id: 'q', path: 'x.html'}, {module_id: 'some.one', id: 'r', path: '//x.html'}]};
+assert.deepEqual(v.moduleViews(ui).pages.map(p => p.src), ['/app/some.one/a/b.html']);
+assert.deepEqual(v.moduleViews(null), {pages: [], blocks: []});
+// Turning a module on brings what it needs; off takes what needs it.
+const list = [{id: 'py', requires: []}, {id: 'media', requires: ['py']}, {id: 'input', requires: ['py']}], on = new Set(['py', 'media']), isOn = (_, id) => on.has(id);
+assert.deepEqual(v.modulePlan([{node: 'n', id: 'py', on: false}], list, isOn).map(s => [s.id, s.on]), [['py', false], ['media', false]]);
+assert.deepEqual(v.modulePlan([{node: 'n', id: 'input', on: true}], list, () => false).map(s => [s.id, s.on, s.why]), [['py', true, 'input'], ['input', true, null]]);
+assert.equal(v.moduleOn({telemetry: {backends: {llamacpp: {installed: true}}}}, {id: 'eef.llamacpp'}), true);
+assert.equal(v.moduleOn({telemetry: {modules: ['eef.llamacpp-cuda'], backends: {llamacpp: {installed: true}}}}, {id: 'eef.llamacpp'}), false);
+assert.deepEqual(v.presetWith({busy: {cpu: 5}}, 'busy', 'cpu', undefined), {notices: {}, busy: {}});
+const talks = v.chatList({node_id: 'me', people: [{node_id: 'me', name: 'Me'}, {node_id: 'b', name: 'B'}], conversations: [{id: 'room:1', kind: 'room', name: 'Old', left: true}, {id: 'room:2', kind: 'room', name: 'New'}]});
+assert.deepEqual(talks.map(t => t.id), ['everyone', 'room:2', 'pc:b']);
+assert.equal(v.answerText({data: {message: {content: 'hi'}}}), 'hi');
+assert.equal(v.answerText({live_text: 'so far'}), 'so far');
+assert.equal(v.answerText(null), '');
+assert.equal(v.tookText({}, 0), '–');
+assert.deepEqual(v.matchItems([{label: 'Jobs'}, {label: 'My jobs'}], 'jobs').map(i => i.label), ['Jobs', 'My jobs']);
+process.stdout.write(`{"passed":true,"routes":${called.length},"actions":${actions.size}}\n`);

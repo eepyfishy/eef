@@ -94,6 +94,7 @@ jobs:
           node tools/test-backend-boundary.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-dashboard-module.mjs
+          node tools/test-workbench-module.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/test-dashboard-refresh.mjs
           exit $LASTEXITCODE

@@ -1,0 +1,214 @@
+// Building blocks for the workbench: elements, updating a page in place,
+// calls to the coordinator, and pure functions (tested by
+// tools/test-workbench-module.mjs). Nothing here knows about a page.
+
+// view:begin
+export const percent = v => Number.isFinite(v) ? `${Math.round(v)}%` : '–';
+export const gib = b => `${(b / 1024 ** 3).toFixed(1)} GB`;
+export const words = t => String(t ?? '').replaceAll('_', ' ');
+export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const listed = list => list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
+export function ago(ms, now) {
+  if (!Number.isFinite(ms)) return 'not known';
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 172800 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} days ago`;
+}
+// #page or #page/one/two: ids may hold anything, so each part is encoded.
+export function parseRoute(hash) {
+  const [page, ...rest] = String(hash ?? '').replace(/^#/, '').split('/').map(p => { try { return decodeURIComponent(p); } catch { return ''; } });
+  return {page: page || 'home', rest};
+}
+export const routeTo = (...parts) => `#${parts.map(encodeURIComponent).join('/')}`;
+// One node's use now. A figure it does not report is null and is not shown.
+export function useOf(d) {
+  const t = d?.telemetry ?? {}, card = t.gpus?.gpus?.[0], own = t.local_usage;
+  const n = v => Number.isFinite(v) ? v : null;
+  return {cpu: n(t.cpu) === null ? null : t.cpu * 100, memory: t.ram_total_bytes > 0 ? t.ram_used_bytes / t.ram_total_bytes * 100 : null,
+    gpu: n(card?.util_percent) ?? n(own?.gpu_percent), temp: n(card?.temp_c),
+    vram: card?.vram_total_mb > 0 ? [card.vram_used_mb / 1024, card.vram_total_mb / 1024] : null};
+}
+// Chart points: samples [[ms, 0..100]] into width x height, newest at the
+// right. A gap longer than `gap` breaks the line into separate runs.
+export function chartRuns(samples, width, height, now, span, gap = 30000) {
+  const runs = [];
+  let last = null;
+  for (const [ms, v] of samples ?? []) {
+    if (now - ms > span || ms > now || !Number.isFinite(v)) continue;
+    if (last === null || ms - last > gap) runs.push([]);
+    last = ms;
+    runs.at(-1).push([width - (now - ms) / span * width, height - Math.max(0, Math.min(100, v)) / 100 * height]);
+  }
+  return runs;
+}
+const at = ([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`;
+export const linePath = runs => runs.map(r => `M${r.map(at).join('L')}`).join('');
+export const areaPath = (runs, height) => runs.map(r => `M${r[0][0].toFixed(1)} ${height}L${r.map(at).join('L')}L${r.at(-1)[0].toFixed(1)} ${height}Z`).join('');
+// Where each node sits on the map, in percent: the coordinator's PC in the
+// middle and the others on an ellipse. One other node sits beside it.
+export function mapSpots(devices, isHub) {
+  const hub = devices.find(isHub) ?? null, others = devices.filter(d => d !== hub), out = [];
+  if (hub || others.length) out.push({device: hub, x: others.length === 1 ? 30 : 50, y: 50, hub: true});
+  others.forEach((device, i) => {
+    const a = 2 * Math.PI * i / others.length;
+    out.push(others.length === 1 ? {device, x: 70, y: 50} : {device, x: 50 + 38 * Math.cos(a), y: 50 + 36 * Math.sin(a)});
+  });
+  return out;
+}
+export const linkWord = (link, connected) => !connected ? 'Offline' : {good: 'Good', degraded: 'OK', bad: 'Poor'}[link?.grade] ?? 'Not measured';
+export const isNotice = g => String(g?.graph_id ?? '').startsWith('notice-');
+export const placedOn = p => p.placed_on || p.node_id;
+const STATES = {succeeded: 'Finished', running: 'Running', proposed: 'Waiting for your OK', approved: 'Starting', failed: 'Failed', stopped: 'Stopped', interrupted: 'Interrupted', withdrawn: 'Withdrawn', refused: 'Refused'};
+export const jobState = s => STATES[s] ?? (words(s).charAt(0).toUpperCase() + words(s).slice(1));
+export const jobBad = s => ['failed', 'interrupted', 'refused', 'stopped'].includes(s);
+export function tookText(g, now) {
+  if (!g.approved_ms) return '–';
+  const s = Math.max(0, Math.round(((g.status === 'running' ? now : g.updated_ms) - g.approved_ms) / 1000));
+  return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min`;
+}
+// A saved layout with unknown or doubled blocks dropped. `known` may still be
+// missing a module's block while it loads, so keep those apart.
+export function readLayout(saved, usual) {
+  if (!Array.isArray(saved)) return [...usual];
+  return [...new Set(saved.filter(id => typeof id === 'string' && id.length <= 200))].slice(0, 40);
+}
+export function moveIn(list, id, by) {
+  const from = list.indexOf(id), to = from + by, next = [...list];
+  if (from < 0 || to < 0 || to >= list.length) return next;
+  next.splice(to, 0, next.splice(from, 1)[0]);
+  return next;
+}
+// Pages and blocks other modules add (docs/MODULE-PAGES.md). Only plain
+// paths inside the module's own folder are used.
+export function moduleViews(ui) {
+  const out = {pages: [], blocks: []};
+  for (const kind of ['pages', 'blocks']) for (const v of ui?.[kind] ?? []) {
+    const parts = String(v?.path ?? '').split('/');
+    if (!/^[A-Za-z0-9][\w.-]*$/.test(v?.module_id ?? '') || !/^[\w-]+$/.test(v.id ?? '') || !parts.every(p => /^[\w-][\w.-]*$/.test(p))) continue;
+    out[kind].push({key: `${kind === 'pages' ? 'x' : 'm'}:${v.module_id}:${v.id}`, module: v.module_id, title: String(v.title || v.id).slice(0, 64),
+      src: `/app/${v.module_id}/${parts.join('/')}`, about: v.module_description ?? '', routes: v.api_routes ?? [], principal: v.principal_id ?? ''});
+  }
+  return out;
+}
+// Which nodes have a module on, from what each one reports.
+export function moduleOn(device, m) {
+  const own = device.telemetry?.modules;
+  if (own?.includes(m.id)) return true;
+  // llama.cpp comes with eefn: a node with no other build of it runs this one.
+  if (m.id === 'eef.llamacpp') return Boolean(device.telemetry?.backends?.llamacpp?.installed) && !own?.some(id => id.startsWith('eef.llamacpp-'));
+  return (m.capabilities ?? []).some(c => (device.capabilities ?? []).includes(c));
+}
+// The full set of changes for a queue of {node, id, on}: what a module needs
+// is turned on with it, and what needs it is turned off with it.
+export function modulePlan(queue, list, isOn) {
+  const byId = new Map(list.map(m => [m.id, m])), steps = new Map();
+  const add = (node, id, on, why) => {
+    const key = `${node}|${id}`;
+    if (steps.has(key) || !byId.has(id) || isOn(node, id) === on) return;
+    if (on) for (const r of byId.get(id).requires ?? []) add(node, r, true, id);
+    steps.set(key, {node, id, on, why});
+    if (!on) for (const m of list) if ((m.requires ?? []).includes(id)) add(node, m.id, false, id);
+  };
+  for (const q of queue) add(q.node, q.id, q.on, null);
+  return [...steps.values()];
+}
+export function presetWith(preset, section, key, value) {
+  const next = {notices: {...preset?.notices}, busy: {...preset?.busy}};
+  if (value === undefined) delete next[section][key]; else next[section][key] = value;
+  return next;
+}
+// Conversations: everyone, rooms, then one for each PC.
+export function chatList(chat) {
+  const list = (chat?.conversations ?? []).filter(c => !(c.kind === 'room' && c.left)), people = chat?.people ?? [];
+  if (!list.some(c => c.kind === 'everyone')) list.push({id: 'everyone', kind: 'everyone', name: 'Everyone', unread: 0});
+  for (const p of people) if (p.node_id !== chat.node_id && !list.some(c => c.id === `pc:${p.node_id}`)) list.push({id: `pc:${p.node_id}`, kind: 'pc', name: p.name, unread: 0});
+  const order = {everyone: 0, room: 1, pc: 2};
+  return list.map(c => ({...c, name: c.kind === 'everyone' ? 'Everyone' : c.name || c.id})).sort((a, b) => order[a.kind] - order[b.kind] || (b.last?.at_ms ?? 0) - (a.last?.at_ms ?? 0) || a.name.localeCompare(b.name));
+}
+export function matchItems(items, text, limit = 8) {
+  const q = String(text ?? '').trim().toLowerCase();
+  return !q ? [] : items.map((item, i) => ({item, i, at: item.label.toLowerCase().indexOf(q)})).filter(m => m.at >= 0)
+    .sort((a, b) => (a.at > 0) - (b.at > 0) || a.i - b.i).slice(0, limit).map(m => m.item);
+}
+// The text a model run answered with, whichever shape its backend uses.
+export function answerText(output) {
+  const d = output?.data ?? {};
+  return ['content', 'response', 'text', 'output'].map(k => d[k]).find(v => typeof v === 'string') ?? d.message?.content ?? output?.live_text ?? '';
+}
+// view:end
+
+export const $ = id => document.getElementById(id);
+// h('p', {class: 'x', 'data-key': 'a'}, 'text', child): text is always text.
+export function h(tag, props, ...children) {
+  const el = document.createElement(tag), late = [];
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'vars') for (const [name, x] of Object.entries(v)) el.style.setProperty(name, x);
+    else if (k === 'value' || k === 'checked') late.push([k, v]);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false));
+  for (const [k, v] of late) el[k] = v;
+  return el;
+}
+export function svg(tag, props = {}, ...children) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(props)) if (v !== null && v !== undefined) el.setAttribute(k, v);
+  el.append(...children);
+  return el;
+}
+
+// Update `from` to look like `to`, keeping what the person is using: focus,
+// typed text, open details, scroll positions and module frames.
+const typed = new WeakSet();
+for (const kind of ['input', 'change']) addEventListener(kind, e => typed.add(e.target), true);
+const FIELD = /^(INPUT|TEXTAREA|SELECT)$/, keyOf = n => n.nodeType === 1 ? n.dataset?.key ?? '' : '';
+export function morph(from, to) {
+  if (from.nodeType !== to.nodeType || from.nodeName !== to.nodeName || keyOf(from) !== keyOf(to)) { from.replaceWith(to); return to; }
+  if (from.nodeType !== 1) { if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue; return from; }
+  if (from.nodeName === 'IFRAME' && from.getAttribute('src') === to.getAttribute('src')) return from;
+  if (from === document.activeElement && from.nodeName === 'SELECT') return from;
+  for (const {name} of [...from.attributes]) if (!to.hasAttribute(name) && !(name === 'open' && from.nodeName === 'DETAILS')) from.removeAttribute(name);
+  for (const {name, value} of [...to.attributes]) {
+    if (name === 'style') { if (from.style.cssText !== to.style.cssText) from.style.cssText = to.style.cssText; }
+    else if (from.getAttribute(name) !== value) from.setAttribute(name, value);
+  }
+  if (from.nodeName !== 'TEXTAREA') morphChildren(from, to);
+  if (FIELD.test(from.nodeName) && !typed.has(from) && from !== document.activeElement) {
+    if (from.type === 'checkbox') from.checked = to.checked; else if (from.value !== to.value) from.value = to.value;
+  }
+  return from;
+}
+export function morphChildren(from, to) {
+  const old = [...from.childNodes], keyed = new Map(old.filter(keyOf).map(n => [keyOf(n), n])), used = new Set();
+  let i = 0;
+  const next = [...to.childNodes].map(fresh => {
+    const key = keyOf(fresh);
+    let match = key ? keyed.get(key) : null;
+    if (!key) { while (i < old.length && (used.has(old[i]) || keyOf(old[i]))) i += 1; match = old[i] ?? null; }
+    if (!match || used.has(match) || match.nodeName !== fresh.nodeName) return fresh;
+    used.add(match);
+    return morph(match, fresh);
+  });
+  for (const n of old) if (!next.includes(n)) n.remove();
+  next.forEach((n, at) => { if (from.childNodes[at] !== n) from.insertBefore(n, from.childNodes[at] ?? null); });
+}
+export const forget = el => typed.delete(el);
+
+export async function send(method, path, body) {
+  let response;
+  try {
+    response = await fetch(path, {method, headers: {Accept: 'application/json', ...(body === undefined ? {} : {'Content-Type': 'application/json'})}, body: body === undefined ? undefined : JSON.stringify(body)});
+  } catch { throw new Error('The coordinator is not answering. Try again in a moment.'); }
+  const value = await response.json().catch(() => ({}));
+  if (!response.ok || value.success === false && !value.prompt_required) throw new Error(value.error || value.message || `${path} answered ${response.status}`);
+  return value;
+}
+export const get = path => send('GET', path);
+export const post = (path, body) => send('POST', path, body);
+export function toast(text, bad = false) {
+  const box = h('div', {class: bad ? 'bad' : null}, text);
+  $('toasts').append(box);
+  setTimeout(() => box.remove(), bad ? 9000 : 5000);
+}
+export const stored = (key, usual) => { try { return JSON.parse(localStorage.getItem(key)) ?? usual; } catch { return usual; } };
+export const store = (key, v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* kept for this visit only */ } };
