@@ -102,10 +102,7 @@ async fn successful_remote_feed_apply_records_staged_version_and_restart_hints_o
             ..manifest.clone()
         };
         std::fs::write(&feed, serde_json::to_vec(&feed_manifest).unwrap()).unwrap();
-        let check = service
-            .observe_update_feed(feed.to_str().unwrap())
-            .await
-            .unwrap();
+        let check = service.observe_update_feed(feed.to_str()).await.unwrap();
         assert_eq!(check.latest_version, version);
         let live = service.live.lock().unwrap().clone();
         assert_eq!(live["pending_restart"], true);
@@ -116,12 +113,7 @@ async fn successful_remote_feed_apply_records_staged_version_and_restart_hints_o
     }
     // A failed check keeps them too.
     std::fs::write(&feed, b"not a feed").unwrap();
-    assert!(
-        service
-            .observe_update_feed(feed.to_str().unwrap())
-            .await
-            .is_err()
-    );
+    assert!(service.observe_update_feed(feed.to_str()).await.is_err());
     let live = service.live.lock().unwrap().clone();
     assert_eq!(live["update"]["check_unconfirmed"], true);
     assert_eq!(live["update"]["installed_version"], "99.0.0");

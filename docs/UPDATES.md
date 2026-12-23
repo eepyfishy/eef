@@ -32,7 +32,9 @@ artifact. For an update chosen from an earlier observation, use the explicit
 version-and-hash command to pin that selection.
 
 Prereleases require an explicitly chosen installer or owner-pinned explicit
-command, never an automatic feed subscription. A version-pinned test
+command, never an automatic feed subscription. The one exception is
+[dev mode](DEV-MODE.md), a switch turned on only at that PC, which also reads
+eef's own test feed, signed with a separate test key. A version-pinned test
 manifest may be used only for an owner-supervised migration from an older node
 without this guard, with automatic checks disabled throughout and its original
 stable feed restored before launching the new build. It is never a default feed.

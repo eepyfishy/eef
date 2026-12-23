@@ -37,6 +37,7 @@ pub mod credential_pairing;
 pub mod crypto;
 pub mod custom_models;
 pub mod dashboard;
+pub mod dev_mode;
 pub mod displays;
 pub mod disruptive;
 mod download_receipts;

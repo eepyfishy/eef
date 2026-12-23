@@ -190,6 +190,12 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::bypass::Action,
     },
+    /// Also take test builds and nightly builds of eef on this PC, until you
+    /// turn it off (docs/DEV-MODE.md). Turned on only at this PC.
+    DevMode {
+        #[command(subcommand)]
+        command: eefn::dev_mode::Action,
+    },
     /// Show notices on this PC's screen, answer them, and change how they show.
     Notify {
         #[command(subcommand)]
@@ -695,6 +701,55 @@ async fn execute_bypass(args: &Args, action: eefn::bypass::Action) -> Result<ser
             value["error"]
                 .as_str()
                 .unwrap_or("the bypass command failed")
+        )
+    }
+    Ok(value)
+}
+
+async fn execute_dev_mode(
+    args: &Args,
+    action: eefn::dev_mode::Action,
+) -> Result<serde_json::Value> {
+    use eefn::dev_mode::Action;
+    if let Some(_offline_lock) = eefn::setup::instance_lock(&args.config)? {
+        if action != Action::Show {
+            eefn::dev_mode::set(
+                &args.config,
+                action == Action::On,
+                eefn::notifications::now_ms(),
+            )?;
+        }
+        return Ok(eefn::dev_mode::report(&args.config));
+    }
+    let file = load_file(&args.config)?;
+    let local = file.dashboard.unwrap_or_default();
+    let address = eefn::local_commands::endpoint(
+        &args.config,
+        &file.node_id,
+        &local.host,
+        local.port,
+        local.enabled,
+    )?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let url = format!("http://{address}/api/v1/settings/dev-mode");
+    let request = match action {
+        Action::Show => client.get(url),
+        _ => client
+            .put(url)
+            .json(&serde_json::json!({"enabled":action == Action::On})),
+    };
+    let response = request.timeout(Duration::from_secs(30)).send().await?;
+    let ok = response.status().is_success();
+    let value = eefn::model_manager::bounded_json(response).await?;
+    if !ok {
+        bail!(
+            "{}",
+            value["error"]
+                .as_str()
+                .unwrap_or("the dev mode command failed")
         )
     }
     Ok(value)
@@ -3371,6 +3426,9 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     if let Some(Commands::Bypass { command }) = &args.command {
         return execute_bypass(args, *command).await;
     }
+    if let Some(Commands::DevMode { command }) = &args.command {
+        return execute_dev_mode(args, *command).await;
+    }
     if let Commands::Modules { command } = command {
         // Show (and record) an earlier bundled Python kept by an upgrade.
         if let Ok(layout) = eefn::runtime_layout::RuntimeLayout::current() {
@@ -5010,13 +5068,23 @@ async fn run_node(
         .as_ref()
         .and_then(|update| update.manifest_url.clone());
     if args.check_update {
-        let manifest = manifest.context("no update.manifest_url configured")?;
+        let dev_mode = eefn::dev_mode::enabled(&args.config);
+        if manifest.is_none() && !dev_mode {
+            bail!("no update.manifest_url configured")
+        }
         let current = std::fs::read_to_string(install_dir.join("current.txt"))
             .unwrap_or_else(|_| eefn::VERSION.into());
         println!(
             "{}",
             serde_json::to_string_pretty(
-                &eefn::updater::check(&manifest, current.trim(), Duration::from_secs(30)).await?
+                &eefn::updater::check_followed(
+                    manifest.as_deref(),
+                    "eefn",
+                    current.trim(),
+                    Duration::from_secs(30),
+                    dev_mode,
+                )
+                .await?
             )?
         );
         return Ok(());
@@ -5599,13 +5667,15 @@ fn start_update_monitor(
     let Some(config) = config else {
         return Ok(None);
     };
-    let Some(url) = config
+    let url = config
         .manifest_url
         .clone()
-        .filter(|value| !value.trim().is_empty())
-    else {
+        .filter(|value| !value.trim().is_empty());
+    // With no stable feed, dev mode alone can still be followed; it is read
+    // again before each check (eefn::dev_mode).
+    if url.is_none() && !dashboard.dev_mode() {
         return Ok(None);
-    };
+    }
     let policy = config.policy.trim().to_lowercase();
     if policy == "off" || policy == "disabled" {
         return Ok(None);
@@ -5619,16 +5689,20 @@ fn start_update_monitor(
     let interval = Duration::from_secs(config.check_interval_seconds.max(300));
     Ok(Some(tokio::spawn(async move {
         loop {
-            match dashboard.observe_update_feed(&url).await {
+            let dev_mode = dashboard.dev_mode();
+            match dashboard.observe_update_feed(url.as_deref()).await {
                 Ok(check) if check.update_available => {
-                    info!(current = %check.current_version, latest = %check.latest_version, %policy, "eef node update available");
+                    info!(current = %check.current_version, latest = %check.latest_version, test_build = check.test_build, %policy, "eef node update available");
                     if matches!(policy.as_str(), "auto" | "automatic") {
-                        match eefn::updater::apply_checked_for(
-                            &url,
+                        match eefn::updater::apply_followed(
+                            url.as_deref(),
                             &install_dir,
                             Duration::from_secs(180),
                             "eefn",
-                            &check,
+                            eefn::VERSION,
+                            Some(&check),
+                            || dashboard.dev_mode(),
+                            || Ok(()),
                         )
                         .await
                         {

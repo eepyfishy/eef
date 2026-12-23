@@ -37,6 +37,11 @@ pub struct UpdateState {
     pub update_available: bool,
     pub feed_paused: Option<bool>,
     pub prerelease_blocked: Option<bool>,
+    /// Whether this PC takes test builds too (eefn::dev_mode).
+    pub dev_mode: bool,
+    /// Whether the offer is a test build.
+    pub test_build: bool,
+    pub test_feed_error: Option<String>,
     pub installed_version: Option<String>,
     pub restart_required: bool,
     pub last_checked_ms: Option<u64>,
@@ -45,6 +50,8 @@ pub struct UpdateState {
 
 pub struct UpdateService {
     manifest_url: Option<String>,
+    /// eef's config file, beside which dev mode is kept (eefn::dev_mode).
+    config: Option<PathBuf>,
     policy: UpdatePolicy,
     interval: Duration,
     install_dir: PathBuf,
@@ -57,6 +64,7 @@ impl UpdateService {
         policy: UpdatePolicy,
         interval: Duration,
         install_dir: PathBuf,
+        config: Option<PathBuf>,
     ) -> Arc<Self> {
         let manifest_url = manifest_url.filter(|value| !value.trim().is_empty());
         Arc::new(Self {
@@ -67,14 +75,21 @@ impl UpdateService {
                 ..UpdateState::default()
             }),
             manifest_url,
+            config,
             policy,
             interval: interval.max(Duration::from_secs(300)),
             install_dir,
         })
     }
 
+    fn dev_mode(&self) -> bool {
+        self.config.as_deref().is_some_and(eefn::dev_mode::enabled)
+    }
+
     pub async fn state(&self) -> UpdateState {
         let mut state = self.state.read().await.clone();
+        state.dev_mode = self.dev_mode();
+        state.enabled |= state.dev_mode && self.policy != UpdatePolicy::Off;
         // Offline repair/rollback can select a bundle without this service.
         match eefn::updater::installed_version(&self.install_dir).and_then(|selected| {
             let restart =
@@ -93,13 +108,24 @@ impl UpdateService {
     }
 
     pub async fn check(&self) -> Result<eefn::updater::UpdateCheck> {
-        let url = self
-            .manifest_url
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("no update.manifest_url configured"))?;
-        match eefn::updater::check(url, crate::VERSION, Duration::from_secs(30)).await {
+        let dev_mode = self.dev_mode();
+        let url = self.manifest_url.as_deref();
+        if url.is_none() && !dev_mode {
+            bail!("no update.manifest_url configured")
+        }
+        match eefn::updater::check_followed(
+            url,
+            "eef",
+            crate::VERSION,
+            Duration::from_secs(30),
+            dev_mode,
+        )
+        .await
+        {
             Ok(check) => {
                 let mut state = self.state.write().await;
+                state.test_build = check.test_build;
+                state.test_feed_error = check.test_feed_error.clone();
                 state.latest_version = Some(check.latest_version.clone());
                 state.update_available = check.update_available;
                 state.feed_paused = Some(check.feed_paused);
@@ -114,6 +140,8 @@ impl UpdateService {
                 state.update_available = false;
                 state.feed_paused = None;
                 state.prerelease_blocked = None;
+                state.test_build = false;
+                state.test_feed_error = None;
                 state.last_error = Some(error.to_string());
                 Err(error)
             }
@@ -129,16 +157,15 @@ impl UpdateService {
         &self,
         check: &eefn::updater::UpdateCheck,
     ) -> Result<eefn::updater::UpdateApplied> {
-        let url = self
-            .manifest_url
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("no update.manifest_url configured"))?;
-        let applied = eefn::updater::apply_checked_for(
-            url,
+        let applied = eefn::updater::apply_followed(
+            self.manifest_url.as_deref(),
             &self.install_dir,
             Duration::from_secs(180),
             "eef",
-            check,
+            crate::VERSION,
+            Some(check),
+            || self.dev_mode(),
+            || Ok(()),
         )
         .await?;
         let mut state = self.state.write().await;
@@ -149,7 +176,7 @@ impl UpdateService {
     }
 
     pub fn start(self: &Arc<Self>, bus: EventBus) -> Option<JoinHandle<()>> {
-        if self.manifest_url.is_none() || self.policy == UpdatePolicy::Off {
+        if (self.manifest_url.is_none() && !self.dev_mode()) || self.policy == UpdatePolicy::Off {
             return None;
         }
         let service = self.clone();
@@ -194,6 +221,7 @@ mod tests {
             UpdatePolicy::Prompt,
             Duration::from_secs(300),
             root.path().into(),
+            None,
         );
         let save = |value: serde_json::Value| {
             std::fs::write(&feed, serde_json::to_vec(&value).unwrap()).unwrap()

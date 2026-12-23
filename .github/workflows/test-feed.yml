@@ -1,0 +1,124 @@
+name: Test feed
+
+# Publishes one test or nightly build for PCs in dev mode (docs/DEV-MODE.md):
+# a GitHub prerelease, never "latest", and eef's signed test feed on the
+# test-feed branch. Nothing runs until the repository variable EEF_TEST_FEED
+# is "on". The test key is the EEF_TEST_KEY secret of the "test-feed"
+# environment, which only main may deploy, so no other branch's workflow can
+# read it. PCs not in dev mode
+# never read the feed, and stable feeds never offer these builds.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'A passed "Windows application build" run that bundled the installers'
+        required: true
+      tag:
+        description: 'Release tag: v and the exact version in that build, e.g. v0.5.0-alpha.10'
+        required: true
+  workflow_call:
+    inputs:
+      run_id:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-feed
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish a test build
+    if: ${{ vars.EEF_TEST_FEED == 'on' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: test-feed
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run_id }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - name: Check the build run
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "run_id must be a number"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+$ ]] || { echo "the tag must be v and a test version"; exit 1; }
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          [ "$(jq -r .path <<<"$run")" = ".github/workflows/windows-applications.yml" ] || { echo "not a Windows application build"; exit 1; }
+          [ "$(jq -r .conclusion <<<"$run")" = "success" ] || { echo "that build did not pass"; exit 1; }
+          # Built here, from a branch of this repository: never a fork's pull request.
+          [ "$(jq -r .head_repository.full_name <<<"$run")" = "$GITHUB_REPOSITORY" ] || { echo "that build is from another repository"; exit 1; }
+          case "$(jq -r .event <<<"$run")" in push|workflow_dispatch) ;; *) echo "that build was not started by a push or by hand"; exit 1;; esac
+          sha=$(jq -r .head_sha <<<"$run")
+          # The exact version that build made.
+          version=$(gh api "repos/$GITHUB_REPOSITORY/contents/Cargo.toml?ref=$sha" --jq .content | base64 -d \
+            | awk '/^\[workspace.package\]/{p=1} p && /^version *=/{gsub(/[" ]/,"",$0); sub(/version=/,""); print; exit}')
+          [ "v$version" = "$TAG" ] || { echo "that build is $version, not ${TAG#v}"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Download its installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "windows-installers-${{ steps.build.outputs.sha }}" -D "$RUNNER_TEMP/installers"
+          ls -l "$RUNNER_TEMP/installers"
+      - name: Sign the feed
+        shell: bash
+        env:
+          EEF_TEST_KEY: ${{ secrets.EEF_TEST_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$EEF_TEST_KEY" ] || { echo "EEF_TEST_KEY is not set"; exit 1; }
+          node tools/test-feed.mjs --installers "$RUNNER_TEMP/installers" --tag "$TAG" --out "$RUNNER_TEMP/feed"
+      - name: Publish the prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/installers"
+          sha256sum eef-installer.exe eefn-installer.exe eef.*-module.zip > SHA256SUMS.txt
+          notes="Test build for PCs in dev mode. Not a stable release; the main download is the latest release.
+
+          Commit: ${{ steps.build.outputs.sha }}
+
+          SHA-256:
+          $(cat SHA256SUMS.txt)"
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "${{ steps.build.outputs.sha }}" \
+            --title "eef ${TAG#v} (test build)" --notes "$notes" --prerelease --latest=false \
+            eef-installer.exe eefn-installer.exe eef.*-module.zip SHA256SUMS.txt
+      - name: Update the test feed
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/$GITHUB_REPOSITORY.git"
+          work="$RUNNER_TEMP/test-feed"
+          if git ls-remote --exit-code --heads "$remote" test-feed >/dev/null; then
+            git clone --quiet --depth 1 --branch test-feed "$remote" "$work"
+          else
+            git init --quiet "$work"
+            git -C "$work" checkout --quiet --orphan test-feed
+          fi
+          mkdir -p "$work/update/test"
+          cp "$RUNNER_TEMP/feed/eef.json" "$RUNNER_TEMP/feed/eefn.json" "$work/update/test/"
+          git -C "$work" add update/test
+          git -C "$work" commit --quiet -m "Test feed: ${TAG#v}"
+          git -C "$work" push --quiet "$remote" HEAD:test-feed

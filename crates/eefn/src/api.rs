@@ -119,6 +119,10 @@ impl NodeService {
                 "/api/v1/settings/bypass",
                 get(bypass_settings).put(bypass_settings_set),
             )
+            .route(
+                "/api/v1/settings/dev-mode",
+                get(dev_mode_settings).put(dev_mode_settings_set),
+            )
             .route("/api/v1/discover", get(discover_coordinators))
             .route("/api/commands/modules", post(modules_command))
             .route(
@@ -661,6 +665,23 @@ async fn bypass_settings_set(
         by_the_person_here(peer, port, "bypass is turned on")?;
     }
     Ok(Json(state.set_bypass(body.enabled)?))
+}
+
+async fn dev_mode_settings(State(state): State<Arc<NodeService>>) -> Json<Value> {
+    Json(state.dev_mode_report())
+}
+/// Like the bypass: turned on only by the person at this PC, and turning it
+/// off is never refused.
+async fn dev_mode_settings_set(
+    State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
+    Json(body): Json<BypassBody>,
+) -> Result<Json<Value>, ApiError> {
+    if body.enabled {
+        by_the_person_here(peer, port, "dev mode is turned on")?;
+    }
+    Ok(Json(state.set_dev_mode(body.enabled)?))
 }
 
 async fn remote_command(
