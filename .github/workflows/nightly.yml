@@ -59,12 +59,13 @@ jobs:
           current=$(awk '/^\[workspace.package\]/{p=1} p && /^version *=/{gsub(/[" ]/,"",$0); sub(/version=/,""); print; exit}' Cargo.toml)
           stamp=$(date -u +%Y%m%d%H%M)
           # After the newest test version, and before the next one: 0.5.0-alpha.10
-          # -> 0.5.0-alpha.10.nightly.<stamp>. After a stable 0.5.0, 0.5.1-nightly.<stamp>.
+          # -> 0.5.0-alpha.10.nightly.<stamp>. After a stable 0.5.0,
+          # 0.5.1-0.nightly.<stamp>, which comes before 0.5.1-alpha.1.
           if [[ "$current" == *-* ]]; then
             version="$current.nightly.$stamp"
           else
             IFS=. read -r major minor patch <<<"$current"
-            version="$major.$minor.$((patch + 1))-nightly.$stamp"
+            version="$major.$minor.$((patch + 1))-0.nightly.$stamp"
           fi
           sed -i "0,/^version = \"$current\"/s//version = \"$version\"/" Cargo.toml
           cargo update --workspace --quiet
@@ -104,5 +105,3 @@ jobs:
     with:
       run_id: ${{ needs.cut.outputs.run_id }}
       tag: ${{ needs.cut.outputs.tag }}
-    secrets:
-      EEF_TEST_KEY: ${{ secrets.EEF_TEST_KEY }}

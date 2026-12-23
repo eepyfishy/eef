@@ -771,7 +771,7 @@ impl NodeService {
             "eefn",
             crate::VERSION,
             Some(&check),
-            self.dev_mode(),
+            || self.dev_mode(),
             || Ok(()),
         )
         .await?;

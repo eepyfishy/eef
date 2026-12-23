@@ -5701,7 +5701,7 @@ fn start_update_monitor(
                             "eefn",
                             eefn::VERSION,
                             Some(&check),
-                            dev_mode,
+                            || dashboard.dev_mode(),
                             || Ok(()),
                         )
                         .await

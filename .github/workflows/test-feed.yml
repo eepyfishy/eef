@@ -3,7 +3,9 @@ name: Test feed
 # Publishes one test or nightly build for PCs in dev mode (docs/DEV-MODE.md):
 # a GitHub prerelease, never "latest", and eef's signed test feed on the
 # test-feed branch. Nothing runs until the repository variable EEF_TEST_FEED
-# is "on" and the EEF_TEST_KEY secret holds the test key. PCs not in dev mode
+# is "on". The test key is the EEF_TEST_KEY secret of the "test-feed"
+# environment, which only main may deploy, so no other branch's workflow can
+# read it. PCs not in dev mode
 # never read the feed, and stable feeds never offer these builds.
 
 on:
@@ -23,9 +25,6 @@ on:
       tag:
         type: string
         required: true
-    secrets:
-      EEF_TEST_KEY:
-        required: false
 
 permissions:
   contents: read
@@ -40,6 +39,7 @@ jobs:
     if: ${{ vars.EEF_TEST_FEED == 'on' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    environment: test-feed
     permissions:
       contents: write
       actions: read
@@ -65,6 +65,9 @@ jobs:
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
           [ "$(jq -r .path <<<"$run")" = ".github/workflows/windows-applications.yml" ] || { echo "not a Windows application build"; exit 1; }
           [ "$(jq -r .conclusion <<<"$run")" = "success" ] || { echo "that build did not pass"; exit 1; }
+          # Built here, from a branch of this repository: never a fork's pull request.
+          [ "$(jq -r .head_repository.full_name <<<"$run")" = "$GITHUB_REPOSITORY" ] || { echo "that build is from another repository"; exit 1; }
+          case "$(jq -r .event <<<"$run")" in push|workflow_dispatch) ;; *) echo "that build was not started by a push or by hand"; exit 1;; esac
           sha=$(jq -r .head_sha <<<"$run")
           # The exact version that build made.
           version=$(gh api "repos/$GITHUB_REPOSITORY/contents/Cargo.toml?ref=$sha" --jq .content | base64 -d \

@@ -2528,7 +2528,7 @@ impl NodeEngine {
                     "eefn",
                     &self.current_version,
                     None,
-                    dev_mode,
+                    || service.dev_mode(),
                     || service.require_remote_update_permission(),
                 )
                 .await?;
@@ -2554,18 +2554,24 @@ fn plugin_module(path: &Path) -> String {
 fn is_personal_choice(path: &Path, config: &Path) -> bool {
     // Also `bypass.json::$DATA` and trailing dots, which Windows opens as
     // the same file.
-    let named = path.file_name().is_some_and(|name| {
-        let name = name.to_string_lossy().to_ascii_lowercase();
-        [
-            crate::bypass::FILE,
-            crate::module_access::FILE,
-            crate::dev_mode::FILE,
-        ]
-        .iter()
-        .any(|file| name.starts_with(file))
-    });
+    let named = |path: &Path| {
+        path.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy().to_ascii_lowercase();
+            [
+                crate::bypass::FILE,
+                crate::module_access::FILE,
+                crate::dev_mode::FILE,
+            ]
+            .iter()
+            .any(|file| name.starts_with(file))
+        })
+    };
     let folder = |path: &Path| path.parent().and_then(|parent| parent.canonicalize().ok());
-    named && folder(path).is_some_and(|parent| folder(config) == Some(parent))
+    let here = folder(config);
+    let is = |path: &Path| named(path) && here.is_some() && folder(path) == here;
+    // An existing file also by its real name and place: a Windows short name
+    // (MODULE~1.JSO) or a link to one of them is the same file.
+    is(path) || path.canonicalize().is_ok_and(|real| is(&real))
 }
 
 fn grant_policy_scope(policy: &NodePolicy, capability: &str, action: &str, section: &str) -> Value {
@@ -2944,6 +2950,40 @@ mod camera_ownership_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn personal_choices_are_found_by_their_real_name_and_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("node.json");
+        std::fs::write(&config, b"{}").unwrap();
+        let mode = crate::dev_mode::path(&config);
+        assert!(super::is_personal_choice(&mode, &config));
+        assert!(super::is_personal_choice(
+            &dir.path().join("BYPASS.JSON"),
+            &config
+        ));
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert!(!super::is_personal_choice(
+            &elsewhere.path().join(crate::dev_mode::FILE),
+            &config
+        ));
+        let other = dir.path().join("other.json");
+        assert!(!super::is_personal_choice(&other, &config));
+        // Another name for an existing one is the same file.
+        std::fs::write(&mode, b"{}").unwrap();
+        #[cfg(unix)]
+        {
+            let link = elsewhere.path().join("link.json");
+            std::os::unix::fs::symlink(&mode, &link).unwrap();
+            assert!(super::is_personal_choice(&link, &config));
+            let parent = elsewhere.path().join("here");
+            std::os::unix::fs::symlink(dir.path(), &parent).unwrap();
+            assert!(super::is_personal_choice(
+                &parent.join(crate::dev_mode::FILE),
+                &config
+            ));
+        }
+    }
+
     use super::*;
 
     #[tokio::test]

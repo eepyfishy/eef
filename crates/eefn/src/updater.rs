@@ -222,12 +222,19 @@ pub fn test_feed(program: &str) -> String {
     format!("{TEST_FEED}{program}.json")
 }
 
-/// Compared the way it is fetched, so another spelling is the same place.
+/// The usual spellings of the test feed, for a clear refusal when it is set
+/// as a stable feed. Not every spelling is caught (an escaped letter, say):
+/// what keeps test builds off the stable path is that only a test key signs
+/// them, with its own message, and that a test version always has a "-".
 fn is_test_feed(url: &str) -> bool {
     reqwest::Url::parse(url).is_ok_and(|url| {
         let url = url.as_str().to_ascii_lowercase();
         url.starts_with(TEST_FEED)
+            || url.starts_with(
+                "https://raw.githubusercontent.com/eepyfishy/eef/refs/heads/test-feed/",
+            )
             || url.starts_with("https://github.com/eepyfishy/eef/raw/test-feed/")
+            || url.starts_with("https://github.com/eepyfishy/eef/raw/refs/heads/test-feed/")
             || url.starts_with("https://github.com/eepyfishy/eef/blob/test-feed/")
     })
 }
@@ -290,6 +297,11 @@ async fn load_feed(
         bail!("manifest must contain version, url, and a 64-character sha256");
     }
     validate_version(&manifest.version)?;
+    // A test key offers test builds only, so it can never stand in for a
+    // stable release and hide the later ones.
+    if matches!(trust, Trust::Test(_)) && !manifest.version.contains('-') {
+        bail!("the test feed offers a version that is not a test build")
+    }
     if manifest
         .size_bytes
         .is_some_and(|size| size == 0 || size > MAX_UPDATE_BYTES as u64)
@@ -397,7 +409,8 @@ async fn check_followed_with(
 
 /// Install what check_followed offered, or what it offers now. A test build
 /// installs only while dev mode is on, from eef's test feed, and only if the
-/// offer is the same when it is read again.
+/// offer is the same when it is read again. `dev_mode` is asked again at each
+/// authorization, up to the switch to the new version.
 #[allow(clippy::too_many_arguments)]
 pub async fn apply_followed<G>(
     stable: Option<&str>,
@@ -406,7 +419,7 @@ pub async fn apply_followed<G>(
     program: &str,
     current_version: &str,
     observed: Option<&UpdateCheck>,
-    dev_mode: bool,
+    dev_mode: impl Fn() -> bool,
     authorize: impl Fn() -> Result<G>,
 ) -> Result<UpdateApplied> {
     let keys = crate::release_signing::Keys::built_in_test()?;
@@ -435,10 +448,11 @@ async fn apply_followed_with<G>(
     program: &str,
     current_version: &str,
     observed: Option<&UpdateCheck>,
-    dev_mode: bool,
+    still_dev_mode: impl Fn() -> bool,
     authorize: impl Fn() -> Result<G>,
 ) -> Result<UpdateApplied> {
     drop(authorize()?);
+    let dev_mode = still_dev_mode();
     let checked;
     let offer = match observed {
         Some(offer) => offer,
@@ -457,9 +471,12 @@ async fn apply_followed_with<G>(
     };
     offer.require_available()?;
     if offer.test_build {
-        if !dev_mode {
-            bail!("test builds install only while dev mode is on at this PC")
-        }
+        let authorize = || {
+            if !still_dev_mode() {
+                bail!("test builds install only while dev mode is on at this PC")
+            }
+            authorize()
+        };
         install_feed(
             test_url,
             install_dir,
@@ -2027,6 +2044,11 @@ mod tests {
         assert!(!newer.test_build && newer.update_available);
         assert_eq!(newer.latest_version, "0.5.0");
         offer(&stable, "0.4.0", false);
+        // A test key can't offer a stable version, which would hide later ones.
+        offer(&test, "99.0.0", true);
+        let posing = followed(true).await.unwrap();
+        assert!(!posing.test_build);
+        assert!(posing.test_feed_error.unwrap().contains("not a test build"));
         // Unsigned, changed after signing, or signed with no test key known:
         // the stable offer stands and the reason is kept.
         offer(&test, "0.5.0-alpha.10", false);
@@ -2076,7 +2098,7 @@ mod tests {
             "eefn",
             "0.5.0-alpha.9",
             Some(&on),
-            false,
+            || false,
             || Ok(()),
         )
         .await
@@ -2097,7 +2119,7 @@ mod tests {
             "eefn",
             "0.5.0-alpha.9",
             Some(&on),
-            true,
+            || true,
             || Ok(()),
         )
         .await
@@ -2105,6 +2127,31 @@ mod tests {
         assert!(error.to_string().contains("changed"), "{error:#}");
         assert!(!dir.path().join("versions").exists());
         assert!(!dir.path().join("current.txt").exists());
+    }
+
+    /// Nightly builds (nightly.yml) sit after the test build they follow and
+    /// before the next one, and after a stable release before its next test.
+    #[test]
+    fn nightly_versions_sit_between_test_builds() {
+        let order = [
+            "0.5.0-alpha.10",
+            "0.5.0-alpha.10.nightly.202612231900",
+            "0.5.0-alpha.10.nightly.202612241900",
+            "0.5.0-alpha.11",
+            "0.5.0",
+            "0.5.1-0.nightly.202701011900",
+            "0.5.1-alpha.1",
+            "0.5.1",
+        ];
+        for pair in order.windows(2) {
+            assert!(is_newer(pair[1], pair[0]), "{} after {}", pair[1], pair[0]);
+            assert!(
+                !is_newer(pair[0], pair[1]),
+                "{} before {}",
+                pair[0],
+                pair[1]
+            );
+        }
     }
 
     #[test]
