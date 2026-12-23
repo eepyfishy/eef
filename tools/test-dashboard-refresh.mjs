@@ -112,6 +112,8 @@ const replies = {
   '/api/commands/ui/module-token': () => ({token: 'page-token', expires_ms: Date.now() + 600e3, principal_id: 'p', header: 'x-eef-module-token'}),
   '/api/commands/chat': chatReply,
   '/api/commands/modules': moduleReply,
+  '/api/v1/settings/dev-mode': ({enabled}) => dev = {...dev, enabled, takes: 'stable, test and nightly builds', note: 'No key yet.'},
+  '/api/update/check': () => ({update_available: true, latest_version: '0.5.1', test_build: true, test_feed_error: null}),
   '/api/v1/settings/bypass': ({enabled}) => bypass = {...bypass, enabled, restart_needed: enabled},
   '/api/commands/chat/file': text => ({file: `upload-${text}`}),
   '/api/commands/invites': inviteReply,
@@ -126,6 +128,7 @@ let onBackup = false;
 let nodeCalls = 0, nodePaused = false;
 const nodeConfig = {node_id: 'n1', name: 'Laptop', psk: 'x'.repeat(16), endpoints: [{address: '10.0.0.2:51335', priority: 100}],
   metadata: {area: ['Home'], resources: []}, permissions: {filesystem: {read: true}, full_access: []}, models: {provider: 'auto'}, update: {policy: 'prompt'}};
+let dev = {schema_version: 1, enabled: false, takes: 'stable releases only', test_feed_ready: true, note: null, keeps: ['Your update setting stays']};
 let bypass = {enabled: false, since_ms: null, skips: ['Asking before a module uses this PC'], keeps: ['Stop']};
 // Modules of this PC; one asks for full access (docs/MODULE-SANDBOX.md).
 const warning = 'This module can do anything you can do on this PC.';
@@ -142,6 +145,7 @@ function moduleReply(body) {
 }
 const nodeApi = {
   '/api/v1/settings/bypass': () => bypass,
+  '/api/v1/settings/dev-mode': () => dev,
   '/api/ui': () => ({role: 'device'}),
   '/api/status': () => { nodeCalls += 1; return {name: 'Laptop', version: '0.5.0-test', connection: {state: nodePaused ? 'paused' : 'connected', ...(onBackup ? {backup: true} : {})},
     hardware: {cpu_name: `CPU ${nodeCalls}`, ram_mb: 8192}, models: [], permissions: {filesystem: {read: true}}}; },
@@ -475,6 +479,13 @@ try {
   // Bypass: last on this PC's own settings page, asked once when turned on.
   await run(`location.hash = '#settings'`);
   await until(() => run(`document.querySelector('#view .page')?.lastElementChild.textContent.includes('Bypass everything') === true`), 'the bypass switch, last');
+  // Dev mode sits just above it, says what stays, and marks a test build.
+  assert(await run(`(t => t.includes('Take test versions') && t.includes('Your update setting stays'))(document.querySelector('#view .page').lastElementChild.previousElementSibling.textContent)`), 'dev mode is just above the bypass');
+  await run(`document.querySelector('#view .page').lastElementChild.previousElementSibling.querySelector('input').click()`);
+  await until(() => dev.enabled, 'dev mode to be on');
+  await until(() => run(`document.querySelector('#view').textContent.includes('No key yet.')`), 'the note about the key');
+  await run(`[...document.querySelectorAll('#view button')].find(b => b.textContent.toLowerCase() === 'check for updates').click()`);
+  await until(() => run(`document.querySelector('#view').textContent.includes('0.5.1 (test build) is available.')`), 'the offer to be marked');
   await run(`window.confirm = () => false`);
   posts.length = 0;
   await run(`document.querySelector('#view .page').lastElementChild.querySelector('input').click()`);

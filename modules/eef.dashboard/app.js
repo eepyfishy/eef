@@ -1,7 +1,5 @@
 // The default eef dashboard module. It uses only the public API, with the
-// same sign-in and grants as any other client. It refreshes every 2 s while
-// the tab is visible and not at all while it is hidden. Layout (presets and
-// Home blocks) and colours (themes) are the person's choice, kept in this
+// same sign-in and grants as any other client. The look is kept in this
 // browser; modules can add pages and blocks, or replace all of this.
 
 // view:begin (pure functions, tested by tools/test-dashboard-module.mjs)
@@ -84,10 +82,8 @@ function remember(history, status, now) {
   return history;
 }
 
-// An SVG path for samples [[ms, 0..100]] drawn into width × height,
-// the newest at the right edge and `span` ms across.
-// A time gap longer than `gap` (the page was closed, the PC was offline)
-// breaks the line rather than drawing across it.
+// An SVG path for samples [[ms, 0..100]] drawn into width × height, the newest
+// at the right edge, `span` ms across. A gap longer than `gap` breaks the line.
 function linePath(samples, width, height, now, span, gap = 15000) {
   const points = (samples ?? []).filter(([ms]) => now - ms <= span);
   if (points.length === 0) return '';
@@ -114,8 +110,7 @@ function trimHistory(history, now, span = HISTORY_SPAN_MS) {
   return out;
 }
 
-// The coordinator's history first; this browser's samples fill the times
-// the coordinator has nothing for.
+// The coordinator's history first; this browser's samples fill its gaps.
 function mergeSeries(server, local, step = 5000) {
   const kept = [...(server ?? [])];
   const near = ms => kept.some(([at]) => Math.abs(at - ms) < step);
@@ -308,13 +303,12 @@ function modulePlan(queue, on, catalogue) {
   return {steps: list, permissions, notes};
 }
 // The sample nearest to time `t` (samples are [[ms, value]] in time order),
-// or null when none lies within `within` ms.
+// or null when none is near.
 function nearestSample(samples, t, within = 20000) {
   let best = null;
   for (const p of samples ?? []) if (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
   return best && Math.abs(best[0] - t) <= within ? best : null;
 }
-// The time window a chart shows: its zoom, or the last `span` ms.
 function chartRange(view, now, span) {
   return view?.from && view?.to && view.to > view.from ? [view.from, view.to] : [now - span, now];
 }
@@ -423,11 +417,9 @@ function busySpans(events, trust) {
   return spans;
 }
 const PART_STATE = {succeeded: 'done', running: 'run', failed: 'bad', interrupted: 'bad', stopped: 'stop'};
-// Every part of every job as blocks on a time axis, one row per PC. Times
-// come from the part's timeline, or for jobs from before eef kept one, from
-// the job itself (`about`). Parts that have not started
-// follow `now` in the order they depend on each other. Blocks that overlap
-// get their own lane.
+// Every part of every job as blocks on a time axis, one row per PC. Jobs from
+// before eef kept part times use the job's own (`about`). Parts not started
+// follow `now` in order; blocks that overlap get their own lane.
 function timelineBlocks(graphs, now, step = 30000) {
   const rows = {};
   const put = (node, block) => (rows[node] ??= []).push(block);
@@ -799,8 +791,7 @@ function line(label, value) {
   return row;
 }
 
-// Charts: hover for values, click to pin, drag to zoom; a legend entry
-// highlights its series, then shows only it, then undoes that.
+// Charts: hover for values, click to pin, drag to zoom.
 // A chart's zoom, pin and highlight survive the page's refreshes.
 const chartViews = new Map();
 const SERIES = {cpu: ['cpu', 'a', '%'], ram: ['ram', 'b', '%'], gpu: ['gpu', 'c', '%'], temp: ['gpu temp', 'd', '°C']};
@@ -901,9 +892,8 @@ function interactiveChart(key, lines, {height = 110, span = HISTORY_SPAN_MS} = {
 
 // ---- building elements
 // h('div', {class, vars: {'--x': 1}, 'data-do': 'act'}, ...children).
-// Text is always set as text. Clicks and changes are handled in one place by
-// the name in data-do and data-on (ACT), so an element updated in place acts
-// on what it shows now.
+// Text is always set as text. Clicks and changes go by the name in data-do and
+// data-on (ACT), so an element updated in place acts on what it shows now.
 function h(tag, props, ...children) {
   const node = document.createElement(tag);
   const late = [];
@@ -2440,7 +2430,7 @@ function schedule() {
 // from other PCs, jobs and settings. It talks only to that eef node's local
 // API. Settings are edited in a working copy and saved together.
 const NODE = {on: false, status: null, config: null, saved: null, models: null, modules: null, offers: null,
-  llama: null, remote: null, chat: null, jobs: null, job: null, jobId: null, startup: null, bypass: null, reply: '',
+  llama: null, remote: null, chat: null, jobs: null, job: null, jobId: null, startup: null, bypass: null, dev: null, reply: '',
   asking: null, update: '', found: null, modelSearch: '', pending: false};
 async function local(path, method, body) {
   const response = await reach(path, method, body);
@@ -2574,25 +2564,31 @@ async function setBypass(enabled) {
   toast(NODE.bypass.enabled ? 'eef no longer asks on this PC.' : 'eef asks on this PC again.');
   rebuild();
 }
-function bypassBox() {
-  const {enabled, skips = [], keeps = []} = NODE.bypass, tick = element('input'), row = element('label', 'switch'), words = element('span');
-  const list = (title, items) => {
-    if (!items.length) return [];
-    const all = element('ul', 'skips');
-    all.append(...items.map(text => element('li', '', text)));
-    return [element('b', '', title), all];
-  };
-  tick.type = 'checkbox';
-  tick.checked = enabled;
+async function setDev(enabled) {
+  NODE.dev = await local('/api/v1/settings/dev-mode', 'PUT', {enabled});
+  toast(`This PC takes ${NODE.dev.takes}.`);
+  rebuild();
+}
+// A switch with its own file on this PC, and what it does and leaves alone.
+function ownSwitch(title, name, about, now, set, question) {
+  const tick = entry({type: 'checkbox', checked: now.enabled});
+  const list = (title, items) => items?.length ? [element('b', '', title), h('ul', {class: 'skips'}, items.map(text => h('li', null, text)))] : [];
   tick.addEventListener('change', attempt(async () => {
     const on = tick.checked;
     tick.checked = !on;
-    if (on && !confirm(`Skip every eef check on this PC? ${BYPASS}`)) return;
-    await setBypass(on);
+    if (on && question && !confirm(question)) return;
+    await set(on);
   }));
-  words.append(element('b', '', 'Bypass everything'), element('small', 'risk', BYPASS));
-  row.append(tick, words);
-  return box('bypass', '', [row, ...list('It skips', skips), ...list('It does not change', keeps)], {className: 'wide'});
+  return box(title, '', [h('label', {class: 'switch'}, tick, h('span', null, h('b', null, name), about)),
+    ...(now.note ? [h('p', {class: 'warn'}, now.note)] : []), ...list('It skips', now.skips), ...list('It does not change', now.keeps)], {className: 'wide'});
+}
+const offered = u => `${u.latest_version}${u.test_build ? ' (test build)' : ''}`;
+async function findUpdate() {
+  NODE.update = 'checking…'; render();
+  const u = await local('/api/update/check', 'POST', {}).catch(error => { NODE.update = ''; render(); throw error; });
+  NODE.update = (u.update_available ? `${offered(u)} is available.` : 'Up to date.') + (u.test_feed_error ? ` Test builds could not be checked: ${u.test_feed_error}` : '');
+  render();
+  return u;
 }
 function banners() {
   const out = [];
@@ -2986,7 +2982,7 @@ function requestsPage() {
     waiting.append(row);
   }
   page.append(box('waiting for your answer', '', [r.waiting?.length ? waiting : empty('Nothing waiting.')]));
-  const HOW_ANSWERED = {accepted: 'accepted by you', declined: 'declined by you', bypass: 'applied (bypass)'};
+  const HOW_ANSWERED = {accepted: 'accepted by you', declined: 'declined by you', bypass: 'applied (bypass)', here: 'done here'};
   const log = element('div', 'table');
   for (const c of r.recent_changes ?? []) {
     const row = element('div', 'trow');
@@ -2994,7 +2990,7 @@ function requestsPage() {
       element('span', `status${c.how === 'declined' ? '' : c.applied ? ' ok' : ' failed'}`, `${HOW_ANSWERED[c.how] || 'applied (always)'}${c.error ? ` · ${c.error}` : ''}`));
     log.append(row);
   }
-  page.append(box('recent changes from other PCs', '', [r.recent_changes?.length ? log : empty('None yet.')], {className: 'wide'}));
+  page.append(box('recent changes', '', [r.recent_changes?.length ? log : empty('None yet.')], {className: 'wide'}));
   return page;
 }
 
@@ -3077,17 +3073,11 @@ function nodeSettingsPage() {
   start.prepend(startup);
   page.append(box('startup and updates', `eefn ${NODE.status?.version ?? ''}`, [start,
     cfgSelect('updates', 'update.policy', [['prompt', 'ask me before updating'], ['auto', 'install updates automatically'], ['off', 'do not check automatically']]),
-    button('check for updates', async () => {
-      NODE.update = 'checking…'; render();
-      const u = await local('/api/update/check', 'POST', {});
-      NODE.update = u.update_available ? `${u.latest_version} is available.` : 'Up to date.';
-      render();
-    }),
+    button('check for updates', findUpdate),
     button('install update', async () => {
       if (nodeDirty()) throw new Error('Save or discard your changes first.');
-      const u = await local('/api/update/check', 'POST', {});
-      if (!u.update_available) { NODE.update = 'Up to date.'; render(); return; }
-      if (!confirm(`Download and install ${u.latest_version}?`)) return;
+      const u = await findUpdate();
+      if (!u.update_available || !confirm(`Download and install ${offered(u)}?`)) return;
       NODE.update = 'downloading and checking…'; render();
       await local('/api/update/apply', 'POST', {});
       NODE.pending = true;
@@ -3095,7 +3085,8 @@ function nodeSettingsPage() {
       render();
     }),
     element('p', 'dim', NODE.update)]));
-  if (NODE.bypass) page.append(bypassBox());
+  if (NODE.dev) page.append(ownSwitch('dev mode', 'Take test versions', h('small', null, 'Also offers test and nightly builds of eef. They are newer and less tested.'), NODE.dev, setDev));
+  if (NODE.bypass) page.append(ownSwitch('bypass', 'Bypass everything', h('small', {class: 'risk'}, BYPASS), NODE.bypass, setBypass, `Skip every eef check on this PC? ${BYPASS}`));
   return page;
 }
 
@@ -3166,6 +3157,9 @@ async function nodeRefresh() {
     if (slow) loads.push(local('/api/v1/settings/bypass').then(v => {
       if (NODE.bypass?.enabled !== v.enabled || NODE.bypass.restart_needed !== v.restart_needed) builtPage = null;
       NODE.bypass = v;
+    }), local('/api/v1/settings/dev-mode').then(v => {
+      if (NODE.dev?.enabled !== v.enabled) builtPage = null;
+      NODE.dev = v;
     }));
     if (page === 'jobs' && slow) loads.push(nodeLoadJobs());
     if (page === 'models' && (slow || !NODE.models)) loads.push(local('/api/models').then(m => { NODE.models = m; }));
