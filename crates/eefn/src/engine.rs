@@ -2489,31 +2489,46 @@ impl NodeEngine {
                 "applied":applied,"automatic_policy_changed":false}),
             );
         }
-        let manifest = self
-            .update_manifest
-            .as_deref()
-            .context("no owner-selected update feed configured")?;
+        // Dev mode is this PC's own choice (crate::dev_mode); a request can't
+        // turn it on, only find it on.
+        let dev_mode = self
+            .service
+            .as_ref()
+            .is_some_and(|service| service.dev_mode());
+        let manifest = self.update_manifest.as_deref();
+        if manifest.is_none() && !dev_mode {
+            bail!("no owner-selected update feed configured")
+        }
         if params
             .get("manifest_url")
-            .is_some_and(|value| value.as_str() != Some(manifest))
+            .is_some_and(|value| value.as_str() != manifest)
         {
             bail!("a remote request cannot replace the owner-selected update feed")
         }
         match action {
             "check" => Ok(serde_json::to_value(
-                updater::check(manifest, &self.current_version, Duration::from_secs(30)).await?,
+                updater::check_followed(
+                    manifest,
+                    "eefn",
+                    &self.current_version,
+                    Duration::from_secs(30),
+                    dev_mode,
+                )
+                .await?,
             )?),
             "apply" => {
                 let service = self
                     .service
                     .as_ref()
                     .context("remote update service unavailable")?;
-                let applied = updater::apply_for_running_authorized(
+                let applied = updater::apply_followed(
                     manifest,
                     &self.install_dir,
                     Duration::from_secs(120),
                     "eefn",
                     &self.current_version,
+                    None,
+                    dev_mode,
                     || service.require_remote_update_permission(),
                 )
                 .await?;
@@ -2534,15 +2549,20 @@ fn plugin_module(path: &Path) -> String {
 }
 
 /// The files that hold what only the person at this PC decides: the bypass
-/// (crate::bypass) and which modules have full access (crate::module_access).
+/// (crate::bypass), which modules have full access (crate::module_access)
+/// and dev mode (crate::dev_mode).
 fn is_personal_choice(path: &Path, config: &Path) -> bool {
     // Also `bypass.json::$DATA` and trailing dots, which Windows opens as
     // the same file.
     let named = path.file_name().is_some_and(|name| {
         let name = name.to_string_lossy().to_ascii_lowercase();
-        [crate::bypass::FILE, crate::module_access::FILE]
-            .iter()
-            .any(|file| name.starts_with(file))
+        [
+            crate::bypass::FILE,
+            crate::module_access::FILE,
+            crate::dev_mode::FILE,
+        ]
+        .iter()
+        .any(|file| name.starts_with(file))
     });
     let folder = |path: &Path| path.parent().and_then(|parent| parent.canonicalize().ok());
     named && folder(path).is_some_and(|parent| folder(config) == Some(parent))

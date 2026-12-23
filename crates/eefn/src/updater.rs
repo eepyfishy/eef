@@ -49,10 +49,23 @@ pub struct UpdateCheck {
     pub feed_paused: bool,
     pub sha256: String,
     pub dist_url: String,
+    /// Offered by eef's test feed, which only PCs in dev mode read
+    /// (crate::dev_mode).
+    #[serde(default)]
+    pub test_build: bool,
+    /// Why the test feed could not be read, while the stable one could.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_feed_error: Option<String>,
 }
 
 impl UpdateCheck {
     pub fn require_available(&self) -> Result<()> {
+        if self.test_build {
+            if !self.update_available {
+                bail!("No newer test build is available")
+            }
+            return Ok(());
+        }
         if self.feed_paused {
             bail!("The stable update feed is paused")
         }
@@ -200,13 +213,48 @@ pub async fn apply_explicit_for<G>(
     .await
 }
 
+/// eef's own feed of test and nightly builds. Only PCs in dev mode read it
+/// (crate::dev_mode), and only signed with a test key.
+pub const TEST_FEED: &str =
+    "https://raw.githubusercontent.com/eepyfishy/eef/test-feed/update/test/";
+
+pub fn test_feed(program: &str) -> String {
+    format!("{TEST_FEED}{program}.json")
+}
+
+/// Compared the way it is fetched, so another spelling is the same place.
+fn is_test_feed(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        let url = url.as_str().to_ascii_lowercase();
+        url.starts_with(TEST_FEED)
+            || url.starts_with("https://github.com/eepyfishy/eef/raw/test-feed/")
+            || url.starts_with("https://github.com/eepyfishy/eef/blob/test-feed/")
+    })
+}
+
+/// Which builds a feed may offer and who has to have signed it.
+#[derive(Clone, Copy)]
+enum Trust<'a> {
+    /// Stable releases only, signed with a release key once eef has one.
+    Stable,
+    /// Test builds too, always signed with one of these test keys.
+    Test(&'a crate::release_signing::Keys),
+}
+
 pub async fn load_manifest(url: &str, timeout: Duration) -> Result<UpdateManifest> {
-    load_feed(url, timeout)
+    load_feed(url, timeout, Trust::Stable)
         .await?
         .context("stable update feed is paused; no artifact is available")
 }
 
-async fn load_feed(url: &str, timeout: Duration) -> Result<Option<UpdateManifest>> {
+async fn load_feed(
+    url: &str,
+    timeout: Duration,
+    trust: Trust<'_>,
+) -> Result<Option<UpdateManifest>> {
+    if matches!(trust, Trust::Stable) && is_test_feed(url) {
+        bail!("eef's test feed is read only by a PC in dev mode; turn on dev mode instead")
+    }
     let bytes = fetch(url, timeout, MAX_MANIFEST_BYTES).await?;
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).context("manifest is not valid JSON")?;
@@ -224,7 +272,14 @@ async fn load_feed(url: &str, timeout: Duration) -> Result<Option<UpdateManifest
         }
         return Ok(None);
     }
-    crate::release_signing::check(url, &value, &crate::release_signing::Keys::built_in()?)?;
+    match trust {
+        Trust::Stable => {
+            crate::release_signing::check(url, &value, &crate::release_signing::Keys::built_in()?)?;
+        }
+        Trust::Test(keys) => {
+            crate::release_signing::check_test(&value, keys)?;
+        }
+    }
     let manifest: UpdateManifest =
         serde_json::from_value(value).context("manifest is not valid JSON")?;
     if manifest.version.trim().is_empty()
@@ -245,7 +300,17 @@ async fn load_feed(url: &str, timeout: Duration) -> Result<Option<UpdateManifest
 }
 
 pub async fn check(url: &str, current_version: &str, timeout: Duration) -> Result<UpdateCheck> {
-    let Some(manifest) = load_feed(url, timeout).await? else {
+    check_as(url, current_version, timeout, Trust::Stable).await
+}
+
+async fn check_as(
+    url: &str,
+    current_version: &str,
+    timeout: Duration,
+    trust: Trust<'_>,
+) -> Result<UpdateCheck> {
+    let test_build = matches!(trust, Trust::Test(_));
+    let Some(manifest) = load_feed(url, timeout, trust).await? else {
         return Ok(UpdateCheck {
             current_version: current_version.into(),
             latest_version: current_version.into(),
@@ -254,9 +319,11 @@ pub async fn check(url: &str, current_version: &str, timeout: Duration) -> Resul
             feed_paused: true,
             sha256: String::new(),
             dist_url: String::new(),
+            test_build,
+            test_feed_error: None,
         });
     };
-    let prerelease_blocked = manifest.version.contains('-');
+    let prerelease_blocked = !test_build && manifest.version.contains('-');
     Ok(UpdateCheck {
         current_version: current_version.into(),
         latest_version: manifest.version.clone(),
@@ -265,7 +332,158 @@ pub async fn check(url: &str, current_version: &str, timeout: Duration) -> Resul
         feed_paused: false,
         sha256: manifest.sha256,
         dist_url: manifest.url,
+        test_build,
+        test_feed_error: None,
     })
+}
+
+/// Check the feeds this PC follows: its stable feed, and with dev mode on
+/// eef's test feed too. The newer offer wins; a stable release newer than
+/// every test build is offered as usual.
+pub async fn check_followed(
+    stable: Option<&str>,
+    program: &str,
+    current_version: &str,
+    timeout: Duration,
+    dev_mode: bool,
+) -> Result<UpdateCheck> {
+    let keys = crate::release_signing::Keys::built_in_test()?;
+    check_followed_with(
+        stable,
+        &test_feed(program),
+        &keys,
+        current_version,
+        timeout,
+        dev_mode,
+    )
+    .await
+}
+
+async fn check_followed_with(
+    stable: Option<&str>,
+    test_url: &str,
+    keys: &crate::release_signing::Keys,
+    current_version: &str,
+    timeout: Duration,
+    dev_mode: bool,
+) -> Result<UpdateCheck> {
+    let stable = match stable {
+        Some(url) => Some(check(url, current_version, timeout).await),
+        None => None,
+    };
+    if !dev_mode {
+        return stable.unwrap_or_else(|| bail!("no update feed is configured"));
+    }
+    let test = check_as(test_url, current_version, timeout, Trust::Test(keys)).await;
+    match (stable, test) {
+        (Some(Ok(stable)), Ok(test)) => Ok(
+            if test.update_available
+                && (!stable.update_available
+                    || is_newer(&test.latest_version, &stable.latest_version))
+            {
+                test
+            } else {
+                stable
+            },
+        ),
+        (Some(Ok(mut stable)), Err(error)) => {
+            stable.test_feed_error = Some(format!("{error:#}"));
+            Ok(stable)
+        }
+        (Some(Err(_)) | None, Ok(test)) => Ok(test),
+        (Some(Err(error)), Err(_)) | (None, Err(error)) => Err(error),
+    }
+}
+
+/// Install what check_followed offered, or what it offers now. A test build
+/// installs only while dev mode is on, from eef's test feed, and only if the
+/// offer is the same when it is read again.
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_followed<G>(
+    stable: Option<&str>,
+    install_dir: impl AsRef<Path>,
+    timeout: Duration,
+    program: &str,
+    current_version: &str,
+    observed: Option<&UpdateCheck>,
+    dev_mode: bool,
+    authorize: impl Fn() -> Result<G>,
+) -> Result<UpdateApplied> {
+    let keys = crate::release_signing::Keys::built_in_test()?;
+    apply_followed_with(
+        stable,
+        &test_feed(program),
+        &keys,
+        install_dir.as_ref(),
+        timeout,
+        program,
+        current_version,
+        observed,
+        dev_mode,
+        authorize,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_followed_with<G>(
+    stable: Option<&str>,
+    test_url: &str,
+    keys: &crate::release_signing::Keys,
+    install_dir: &Path,
+    timeout: Duration,
+    program: &str,
+    current_version: &str,
+    observed: Option<&UpdateCheck>,
+    dev_mode: bool,
+    authorize: impl Fn() -> Result<G>,
+) -> Result<UpdateApplied> {
+    drop(authorize()?);
+    let checked;
+    let offer = match observed {
+        Some(offer) => offer,
+        None => {
+            checked = check_followed_with(
+                stable,
+                test_url,
+                keys,
+                current_version,
+                timeout.min(Duration::from_secs(30)),
+                dev_mode,
+            )
+            .await?;
+            &checked
+        }
+    };
+    offer.require_available()?;
+    if offer.test_build {
+        if !dev_mode {
+            bail!("test builds install only while dev mode is on at this PC")
+        }
+        install_feed(
+            test_url,
+            install_dir,
+            timeout,
+            program,
+            &offer.current_version,
+            Some(offer),
+            Trust::Test(keys),
+            authorize,
+        )
+        .await
+    } else {
+        install_feed(
+            stable.context("no update feed is configured")?,
+            install_dir,
+            timeout,
+            program,
+            &offer.current_version,
+            Some(offer),
+            Trust::Stable,
+            authorize,
+        )
+        .await
+    }
 }
 
 pub async fn apply(
@@ -317,6 +535,7 @@ pub(crate) async fn apply_for_running_authorized<G>(
         program,
         current_version,
         None,
+        Trust::Stable,
         authorize,
     )
     .await
@@ -331,6 +550,9 @@ pub async fn apply_checked_for(
     observed: &UpdateCheck,
 ) -> Result<UpdateApplied> {
     observed.require_available()?;
+    if observed.test_build {
+        bail!("a test build installs only through dev mode")
+    }
     install_feed(
         url,
         install_dir.as_ref(),
@@ -338,11 +560,13 @@ pub async fn apply_checked_for(
         program,
         &observed.current_version,
         Some(observed),
+        Trust::Stable,
         || Ok(()),
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn install_feed<G>(
     url: &str,
     install_dir: &Path,
@@ -350,14 +574,20 @@ async fn install_feed<G>(
     program: &str,
     current_version: &str,
     observed: Option<&UpdateCheck>,
+    trust: Trust<'_>,
     authorize: impl Fn() -> Result<G>,
 ) -> Result<UpdateApplied> {
     drop(authorize()?);
-    let manifest = load_manifest(url, timeout.min(Duration::from_secs(30))).await?;
+    let manifest = load_feed(url, timeout.min(Duration::from_secs(30)), trust)
+        .await?
+        .with_context(|| match trust {
+            Trust::Stable => "stable update feed is paused; no artifact is available",
+            Trust::Test(_) => "the test feed is paused; no artifact is available",
+        })?;
     validate_version(&manifest.version)?;
     // Recheck the actual manifest being installed, not a previous check result.
-    // Automatic and legacy feed callers can never opt into prereleases.
-    if manifest.version.contains('-') {
+    // Only eef's signed test feed, read in dev mode, may offer a prerelease.
+    if matches!(trust, Trust::Stable) && manifest.version.contains('-') {
         bail!(
             "prerelease updates are blocked on feeds; use an explicit update command or installer"
         )
@@ -1737,6 +1967,144 @@ mod tests {
                 assert!(!dir.path().join("current.txt").exists());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn test_builds_come_only_from_a_signed_test_feed_in_dev_mode() {
+        use crate::release_signing::{Action, Keys, execute};
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("test.key");
+        let keys = Keys::from_new_key(
+            &execute(&Action::New {
+                file: key.clone(),
+                test: true,
+            })
+            .unwrap(),
+        );
+        let stable = dir.path().join("stable.json");
+        let test = dir.path().join("test.json");
+        let offer = |path: &Path, version: &str, signed: bool| {
+            fs::write(
+                path,
+                serde_json::to_vec(&serde_json::json!({
+                "version":version,"url":"http://127.0.0.1:1/must-not-download",
+                "sha256":"0".repeat(64),"size_bytes":10}))
+                .unwrap(),
+            )
+            .unwrap();
+            if signed {
+                execute(&Action::Sign {
+                    key: key.clone(),
+                    feeds: vec![path.to_owned()],
+                })
+                .unwrap();
+            }
+        };
+        let (stable_url, test_url) = (stable.to_str().unwrap(), test.to_str().unwrap());
+        let followed = |dev_mode: bool| {
+            check_followed_with(
+                Some(stable_url),
+                test_url,
+                &keys,
+                "0.5.0-alpha.9",
+                Duration::from_secs(1),
+                dev_mode,
+            )
+        };
+        offer(&stable, "0.4.0", false);
+        offer(&test, "0.5.0-alpha.10", true);
+        // Dev mode off: the test feed is not read at all.
+        let off = followed(false).await.unwrap();
+        assert!(!off.test_build && !off.update_available);
+        // On: the signed test build is offered.
+        let on = followed(true).await.unwrap();
+        assert!(on.test_build && on.update_available);
+        assert_eq!(on.latest_version, "0.5.0-alpha.10");
+        on.require_available().unwrap();
+        // A newer stable release wins over an older test build.
+        offer(&stable, "0.5.0", false);
+        let newer = followed(true).await.unwrap();
+        assert!(!newer.test_build && newer.update_available);
+        assert_eq!(newer.latest_version, "0.5.0");
+        offer(&stable, "0.4.0", false);
+        // Unsigned, changed after signing, or signed with no test key known:
+        // the stable offer stands and the reason is kept.
+        offer(&test, "0.5.0-alpha.10", false);
+        let unsigned = followed(true).await.unwrap();
+        assert!(!unsigned.test_build && unsigned.test_feed_error.is_some());
+        offer(&test, "0.5.0-alpha.10", true);
+        let mut changed: serde_json::Value =
+            serde_json::from_slice(&fs::read(&test).unwrap()).unwrap();
+        changed["version"] = serde_json::json!("0.5.0-alpha.11");
+        fs::write(&test, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert!(!followed(true).await.unwrap().test_build);
+        offer(&test, "0.5.0-alpha.10", true);
+        let none = check_followed_with(
+            Some(stable_url),
+            test_url,
+            &Keys::default(),
+            "0.5.0-alpha.9",
+            Duration::from_secs(1),
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(!none.test_build && none.test_feed_error.is_some());
+        // A stable feed never offers it, even signed with a test key.
+        assert!(
+            check(test_url, "0.5.0-alpha.9", Duration::from_secs(1))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("does not know")
+        );
+        assert!(
+            check(&test_feed("eefn"), "0.4.0", Duration::from_secs(1))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("dev mode")
+        );
+        // A test offer installs only with dev mode on, and never through the
+        // stable install path.
+        let error = apply_followed_with(
+            Some(stable_url),
+            test_url,
+            &keys,
+            dir.path(),
+            Duration::from_secs(1),
+            "eefn",
+            "0.5.0-alpha.9",
+            Some(&on),
+            false,
+            || Ok(()),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("dev mode"), "{error:#}");
+        let error = apply_checked_for(stable_url, dir.path(), Duration::from_secs(1), "eefn", &on)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("dev mode"), "{error:#}");
+        // With dev mode on, a changed offer is refused before any download.
+        offer(&test, "0.5.0-alpha.11", true);
+        let error = apply_followed_with(
+            Some(stable_url),
+            test_url,
+            &keys,
+            dir.path(),
+            Duration::from_secs(1),
+            "eefn",
+            "0.5.0-alpha.9",
+            Some(&on),
+            true,
+            || Ok(()),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("changed"), "{error:#}");
+        assert!(!dir.path().join("versions").exists());
+        assert!(!dir.path().join("current.txt").exists());
     }
 
     #[test]

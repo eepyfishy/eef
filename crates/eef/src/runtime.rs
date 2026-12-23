@@ -610,6 +610,7 @@ impl Runtime {
             UpdatePolicy::parse(&config.string("update.policy", "prompt"))?,
             Duration::from_secs(config.u64("update.check_interval_seconds", 21_600)),
             eefn::updater::installation_root(std::env::current_exe()?)?,
+            config.source().map(Path::to_path_buf),
         );
 
         let runtime = Arc::new(Self {

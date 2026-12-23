@@ -676,18 +676,54 @@ impl NodeService {
         )
     }
 
-    pub async fn check_update(&self) -> Result<Value> {
+    /// The stable feed the owner chose here, or none. With dev mode on, eef's
+    /// test feed is read as well (crate::dev_mode).
+    fn update_feed(&self) -> Result<Option<String>> {
         let config = self.read_config()?;
         let url = config
             .pointer("/update/manifest_url")
             .and_then(Value::as_str)
-            .ok_or_else(|| anyhow::anyhow!("Configure an update manifest URL first"))?;
-        Ok(json!(self.observe_update_feed(url).await?))
+            .filter(|url| !url.trim().is_empty())
+            .map(str::to_owned);
+        if url.is_none() && !self.dev_mode() {
+            bail!("Configure an update manifest URL first")
+        }
+        Ok(url)
     }
 
-    pub async fn observe_update_feed(&self, url: &str) -> Result<crate::updater::UpdateCheck> {
-        let result =
-            crate::updater::check(url, crate::VERSION, std::time::Duration::from_secs(30)).await;
+    pub fn dev_mode(&self) -> bool {
+        crate::dev_mode::enabled(&self.config_path)
+    }
+
+    pub fn dev_mode_report(&self) -> Value {
+        crate::dev_mode::report(&self.config_path)
+    }
+
+    /// The local switch for test and nightly updates (crate::dev_mode).
+    /// Nothing another PC sends reaches this.
+    pub fn set_dev_mode(&self, on: bool) -> Result<Value> {
+        let _guard = self.config_lock.lock().expect("config lock");
+        crate::dev_mode::set(&self.config_path, on, crate::notifications::now_ms())?;
+        Ok(self.dev_mode_report())
+    }
+
+    pub async fn check_update(&self) -> Result<Value> {
+        let url = self.update_feed()?;
+        Ok(json!(self.observe_update_feed(url.as_deref()).await?))
+    }
+
+    pub async fn observe_update_feed(
+        &self,
+        url: Option<&str>,
+    ) -> Result<crate::updater::UpdateCheck> {
+        let result = crate::updater::check_followed(
+            url,
+            "eefn",
+            crate::VERSION,
+            std::time::Duration::from_secs(30),
+            self.dev_mode(),
+        )
+        .await;
         let mut live = self.live.lock().unwrap();
         // A staged update stays visible until the restart: a later feed check
         // replaces the check fields, never the staged version and restart hint.
@@ -725,19 +761,18 @@ impl NodeService {
     }
 
     pub async fn apply_update(&self) -> Result<Value> {
-        let config = self.read_config()?;
-        let url = config
-            .pointer("/update/manifest_url")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow::anyhow!("Configure an update manifest URL first"))?;
+        let url = self.update_feed()?;
         let root = crate::updater::installation_root(std::env::current_exe()?)?;
-        let check = self.observe_update_feed(url).await?;
-        let result = crate::updater::apply_checked_for(
-            url,
+        let check = self.observe_update_feed(url.as_deref()).await?;
+        let result = crate::updater::apply_followed(
+            url.as_deref(),
             root,
             std::time::Duration::from_secs(600),
             "eefn",
-            &check,
+            crate::VERSION,
+            Some(&check),
+            self.dev_mode(),
+            || Ok(()),
         )
         .await?;
         self.record_staged_update(&result);
@@ -2140,10 +2175,7 @@ mod tests {
             br#"{"schema_version":1,"enabled":false,"reason":"Fixture feed"}"#,
         )
         .unwrap();
-        let observed = core
-            .observe_update_feed(feed.to_str().unwrap())
-            .await
-            .unwrap();
+        let observed = core.observe_update_feed(feed.to_str()).await.unwrap();
         assert!(observed.feed_paused);
         let paused = core.status();
         assert_eq!(paused["update"]["feed_paused"], true);

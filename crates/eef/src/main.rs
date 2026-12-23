@@ -193,6 +193,12 @@ enum Command {
         #[command(subcommand)]
         command: eefn::release_signing::Action,
     },
+    /// Also take test builds and nightly builds of eef on this PC, until you
+    /// turn it off (docs/DEV-MODE.md). Only at this PC; read at each check.
+    DevMode {
+        #[command(subcommand)]
+        command: eefn::dev_mode::Action,
+    },
     /// Groups of eef nodes and their presets (notice settings and busy
     /// limits only; docs/NODE-GROUPS.md).
     Groups {
@@ -3159,6 +3165,21 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
     if let Command::ReleaseKey { command } = command {
         return eefn::release_signing::execute(command);
     }
+    if let Command::DevMode { command } = command {
+        use eefn::dev_mode::Action;
+        let config = args
+            .config
+            .canonicalize()
+            .unwrap_or_else(|_| args.config.clone());
+        if *command != Action::Show {
+            eefn::dev_mode::set(
+                &config,
+                *command == Action::On,
+                eefn::notifications::now_ms(),
+            )?;
+        }
+        return Ok(eefn::dev_mode::report(&config));
+    }
     if let Command::Doctor { options } = command {
         return eefn::package_health::execute(
             &eefn::package_health::Context::current("eef")?,
@@ -3194,6 +3215,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
     let response = match command {
         Command::Initialize
         | Command::ReleaseKey { .. }
+        | Command::DevMode { .. }
         | Command::Repair { .. }
         | Command::RepairSetup { .. }
         | Command::Doctor { .. } => {
@@ -4956,6 +4978,7 @@ async fn run_application(
             Some(
                 Command::Initialize
                     | Command::ReleaseKey { .. }
+                    | Command::DevMode { .. }
                     | Command::Repair { .. }
                     | Command::RepairSetup { .. }
                     | Command::Doctor { .. }
