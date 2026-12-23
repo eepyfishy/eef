@@ -57,7 +57,8 @@ export function mapSpots(devices, isHub) {
 // Tall enough that the circles at the sides do not touch.
 export const mapHeight = others => others < 2 ? 390 : Math.max(540, 68 * others);
 // One link is drawn with the beak of the o-v-o in its middle.
-export const mapLine = (a, b, pair) => pair ? `M${a.x} ${a.y}L45.5 ${a.y}M54.5 ${b.y}L${b.x} ${b.y}M47 36L50 57L53 36` : `M${a.x} ${a.y}L${b.x} ${b.y}`;
+export const mapLine = (a, b, pair) => pair ? `M${a.x} ${a.y}L43 ${a.y}M57 ${b.y}L${b.x} ${b.y}` : `M${a.x} ${a.y}L${b.x} ${b.y}`;
+export const BEAK = 'M44.5 35L50 59L55.5 35';
 export const linkWord = (link, connected) => !connected ? 'Offline' : {good: 'Good', degraded: 'OK', bad: 'Poor'}[link?.grade] ?? 'Not measured';
 export const isNotice = g => String(g?.graph_id ?? '').startsWith('notice-');
 export const placedOn = p => p.placed_on || p.node_id;

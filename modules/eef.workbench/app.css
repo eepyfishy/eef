@@ -113,6 +113,8 @@ code{font-family:'Cascadia Mono',Consolas,monospace;font-size:14px;background:va
 .map path{fill:none;stroke:var(--c1);stroke-width:5;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
 .map path.poor{stroke:var(--main);stroke-dasharray:10 12}
 .map path.gone{stroke:var(--edge);stroke-dasharray:1 12}
+.map path.beak{stroke-dasharray:none}
+.map .ping{position:absolute;left:50%;top:37%;transform:translate(-50%,-50%);font-size:16px;font-weight:600;white-space:nowrap}
 .map a{position:absolute;transform:translate(-50%,-50%);width:92px;height:92px;border:8px solid var(--c1);border-radius:50%;background:var(--panel);color:var(--text);text-decoration:none;text-align:center}
 .map a:hover{background:var(--raised,var(--bg))}
 .map a b{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;font-size:20px;font-weight:600;line-height:1.1}
