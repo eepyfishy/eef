@@ -98,7 +98,7 @@ pub fn report(config: &Path) -> Value {
     let test_keys = crate::release_signing::Keys::built_in_test()
         .map(|keys| keys.len())
         .unwrap_or(0);
-    json!({"schema_version":1,"enabled":since.is_some(),"since_ms":since,
+    json!({"schema_version":1,"report_type":"dev_mode","enabled":since.is_some(),"since_ms":since,
         "takes":if since.is_some() {"stable, test and nightly builds"} else {"stable releases only"},
         "test_feed_ready":test_keys > 0,
         "note":(since.is_some() && test_keys == 0)
