@@ -386,7 +386,14 @@ async fn check_followed_with(
     if !dev_mode {
         return stable.unwrap_or_else(|| bail!("no update feed is configured"));
     }
-    let test = check_as(test_url, current_version, timeout, Trust::Test(keys)).await;
+    // No test key built in: nothing to ask the test feed for.
+    let test = if keys.is_empty() {
+        Err(anyhow::anyhow!(
+            "This eef has no key for test builds yet, so it can't take any until a build that has one is installed."
+        ))
+    } else {
+        check_as(test_url, current_version, timeout, Trust::Test(keys)).await
+    };
     match (stable, test) {
         (Some(Ok(stable)), Ok(test)) => Ok(
             if test.update_available
@@ -2071,7 +2078,27 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(!none.test_build && none.test_feed_error.is_some());
+        assert!(!none.test_build);
+        assert!(
+            none.test_feed_error
+                .unwrap()
+                .contains("no key for test builds")
+        );
+        // Not even read: a feed that can't be reached gives the same answer.
+        let unread = check_followed_with(
+            None,
+            "https://127.0.0.1:1/unreachable.json",
+            &Keys::default(),
+            "0.5.0-alpha.9",
+            Duration::from_secs(1),
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            unread.to_string().contains("no key for test builds"),
+            "{unread:#}"
+        );
         // A stable feed never offers it, even signed with a test key.
         assert!(
             check(test_url, "0.5.0-alpha.9", Duration::from_secs(1))
