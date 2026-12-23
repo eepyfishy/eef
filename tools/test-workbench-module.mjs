@@ -51,7 +51,7 @@ const many = v.mapSpots(nodes(9), hub);
 assert.equal(new Set(many.map(s => `${s.x.toFixed(2)} ${s.y.toFixed(2)}`)).size, 9);
 assert(many.every(s => s.x >= 10 && s.x <= 90 && s.y >= 10 && s.y <= 90));
 assert.equal(v.mapSpots(nodes(2), () => false).filter(s => s.hub && !s.device).length, 1, 'a coordinator whose own node is away still has a place');
-assert.equal(v.mapLine({x: 22, y: 45}, {x: 78, y: 45}, true), 'M44.75 45L22 45M55.25 45L78 45', 'the link meets the beak');
+assert.equal(v.mapLine({x: 22, y: 45}, {x: 78, y: 45}, true), 'M45.86 45L22 45M54.14 45L78 45', 'the link meets the beak');
 assert.equal(v.mapLine({x: 50, y: 45}, {x: 88, y: 45}, false), 'M50 45L88 45');
 for (const n of [2, 8, 30]) assert(v.mapHeight(n) * 0.32 * 2 * Math.PI / n >= 130, `${n} circles do not touch`);
 // The owner's layout.
