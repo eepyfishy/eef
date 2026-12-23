@@ -429,14 +429,27 @@ async fn chat_file(
     headers: axum::http::HeaderMap,
     body: axum::body::Body,
 ) -> Result<Json<Value>, ApiError> {
+    let mut body = body.into_data_stream();
+    let taken = take_chat_file(&state, peer, port, &headers, &mut body).await;
+    if taken.is_err() {
+        crate::chat::read_rest(&mut body).await;
+    }
+    Ok(Json(taken?))
+}
+async fn take_chat_file(
+    state: &NodeService,
+    peer: SocketAddr,
+    port: u16,
+    headers: &axum::http::HeaderMap,
+    body: &mut axum::body::BodyDataStream,
+) -> anyhow::Result<Value> {
     use futures_util::StreamExt;
     crate::chat::check_caller(peer, port)?;
     let bytes = headers
         .get(axum::http::header::CONTENT_LENGTH)
         .and_then(|length| length.to_str().ok()?.parse().ok())
         .ok_or_else(|| anyhow::anyhow!("the size of the file is missing"))?;
-    let mut incoming = state.chat.upload(&state, bytes)?;
-    let mut body = body.into_data_stream();
+    let mut incoming = state.chat.upload(state, bytes)?;
     let idle = std::time::Duration::from_secs(60);
     while let Some(chunk) = tokio::time::timeout(idle, body.next())
         .await
@@ -445,7 +458,7 @@ async fn chat_file(
         let chunk = chunk.map_err(|_| anyhow::anyhow!("the file did not arrive completely"))?;
         incoming.write(&chunk)?;
     }
-    Ok(Json(state.chat.uploaded(&state, incoming)?))
+    state.chat.uploaded(state, incoming)
 }
 /// Node chat on this PC (crate::chat), for this Windows account only.
 async fn chat_command(

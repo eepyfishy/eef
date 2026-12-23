@@ -13,7 +13,7 @@ mod state;
 mod store;
 mod v1;
 
-pub use driver::{Driver, ask, check_caller, check_own, send_upload, upload_first};
+pub use driver::{Driver, ask, check_caller, check_own, read_rest, send_upload, upload_first};
 pub use keys::{Card, Delivery, Envelope};
 pub use state::{Command, Refused, SettingsChange, Shown};
 

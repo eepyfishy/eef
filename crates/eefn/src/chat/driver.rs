@@ -599,6 +599,22 @@ pub async fn ask(address: std::net::SocketAddr, command: &Command) -> Result<Val
     Ok(value)
 }
 
+/// Read what is left of a refused upload. If the connection closed with unread
+/// bytes, Windows would drop the answer, and with it the reason.
+pub async fn read_rest(body: &mut axum::body::BodyDataStream) {
+    use futures_util::StreamExt;
+    let mut left = 2 * super::files::MAX_FILE_BYTES;
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(Ok(chunk)) = body.next().await {
+            left = left.saturating_sub(chunk.len() as u64);
+            if left == 0 {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
 /// Hand a file's bytes to `url`, which serves `FILE_PATH`. Returns the status
 /// and the answer.
 pub async fn send_upload(

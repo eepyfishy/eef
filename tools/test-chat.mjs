@@ -58,13 +58,20 @@ async function port() {
   await new Promise(done => server.close(done));
   return port;
 }
+// A failed fetch does not say which one it was.
+async function request(url, options) {
+  try { return await fetch(url, options); } catch (error) {
+    const body = typeof options.body === 'string' ? options.body.slice(0, 200) : `${options.body?.length ?? 0} bytes`;
+    throw Error(`${options.method ?? 'GET'} ${url} (${body}): ${error.cause?.code ?? error}`, {cause: error});
+  }
+}
 async function post(url, body, status = 200, headers = {}) {
-  const response = await fetch(url, {method: 'POST', body: JSON.stringify(body),
+  const response = await request(url, {method: 'POST', body: JSON.stringify(body),
     headers: {'Content-Type': 'application/json', ...headers}, signal: AbortSignal.timeout(20000)});
   assert.equal(response.status, status, `${url} ${JSON.stringify(body)}`);
   return status === 403 ? null : response.json();
 }
-const get = async url => (await fetch(url, {signal: AbortSignal.timeout(5000)})).json();
+const get = async url => (await request(url, {signal: AbortSignal.timeout(5000)})).json();
 async function files(directory) {
   const found = [];
   for (const entry of await readdir(directory, {withFileTypes: true, recursive: true}))
@@ -167,13 +174,15 @@ try {
     || /ZoneId=3/.test(await readFile(path + ':Zone.Identifier', 'utf8'));
   assert(await fromElsewhere(saved.path), 'a received file is marked as from another computer');
   const upload = async (url, body, status = 200, headers = {}) => {
-    const response = await fetch(url + '/api/commands/chat/file', {method: 'POST', body, signal: AbortSignal.timeout(60000),
+    const response = await request(url + '/api/commands/chat/file', {method: 'POST', body, signal: AbortSignal.timeout(60000),
       headers: {'Content-Type': 'application/octet-stream', ...headers}});
     assert.equal(response.status, status, `upload to ${url}`);
     return status === 403 ? null : response.json();
   };
-  await upload(mika.api, plain, 403, {Origin: 'https://untrusted.example'});
-  await upload(base, plain, 403, {Origin: 'https://untrusted.example'});
+  // Small ones: another page's request is refused without reading the rest.
+  const few = plain.subarray(0, 1000);
+  await upload(mika.api, few, 403, {Origin: 'https://untrusted.example'});
+  await upload(base, few, 403, {Origin: 'https://untrusted.example'});
   assert((await upload(base, Buffer.alloc(0), 400)).error);
   assert((await upload(base, Buffer.alloc(100 * 1024 * 1024 + 1), 400)).error);
   // A large file. Its sender goes away in the middle and comes back.

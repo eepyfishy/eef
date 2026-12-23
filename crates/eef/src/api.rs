@@ -2091,16 +2091,24 @@ async fn chat_file(
     headers: axum::http::HeaderMap,
     body: axum::body::Body,
 ) -> std::result::Result<Response, ApiError> {
-    let port = port.context("chat could not check which program is asking")?;
-    eefn::chat::check_caller(connection.0, port.0.0)?;
-    let bytes = headers
-        .get(axum::http::header::CONTENT_LENGTH)
-        .and_then(|length| length.to_str().ok()?.parse().ok())
-        .context("the size of the file is missing")?;
-    let address = eefn::local_commands::advertised_node()
-        .context("no eef node runs on this PC; chat is between eef nodes")?;
-    eefn::chat::check_own(address)?;
-    let body = reqwest::Body::wrap_stream(body.into_data_stream());
+    let mut body = body.into_data_stream();
+    let checked = || -> Result<_> {
+        let port = port.context("chat could not check which program is asking")?;
+        eefn::chat::check_caller(connection.0, port.0.0)?;
+        let bytes = headers
+            .get(axum::http::header::CONTENT_LENGTH)
+            .and_then(|length| length.to_str().ok()?.parse().ok())
+            .context("the size of the file is missing")?;
+        let address = eefn::local_commands::advertised_node()
+            .context("no eef node runs on this PC; chat is between eef nodes")?;
+        eefn::chat::check_own(address)?;
+        Ok((bytes, address))
+    }();
+    if checked.is_err() {
+        eefn::chat::read_rest(&mut body).await;
+    }
+    let (bytes, address) = checked?;
+    let body = reqwest::Body::wrap_stream(body);
     let url = format!("http://{address}{}", eefn::chat::FILE_PATH);
     let (status, value) = eefn::chat::send_upload(url, bytes, body).await?;
     Ok((status, Json(value)).into_response())
