@@ -425,7 +425,8 @@ const PAGES = [
   {id: 'modules', title: 'Modules', build: modulesPage},
   {id: 'settings', title: 'Settings', build: settingsPage},
 ];
-const modulePages = () => views().pages.map(v => ({id: v.key, title: v.title, build: () => h('div', {class: 'page'}, frame(v)), heading: () => [v.title, `Added by ${v.module}`]}));
+const pageLink = p => routeTo(...p.id.split('/'));
+const modulePages = () => views().pages.map(v => ({id: `modules/${v.module}/${v.id}`, title: v.title, build: () => h('div', {class: 'page'}, frame(v)), heading: () => [v.title, `Added by ${v.module}`]}));
 
 // ---- the page itself
 // The address stays short: this page is what / opens while it is the chosen
@@ -433,6 +434,8 @@ const modulePages = () => views().pages.map(v => ({id: v.key, title: v.title, bu
 let nodeAt = {};
 function route() {
   let {page, rest} = state.route;
+  // A page that a module adds is under that module: #modules/its.id/page.
+  if (page === 'modules' && rest.length > 1) [page, rest] = [[page, ...rest.slice(0, 2)].join('/'), rest.slice(2)];
   if (page === 'nodes' && rest[0]) {
     const [key] = rest, named = devices().filter(d => d.name === key);
     const id = device(key)?.node_id ?? (nodeAt.key === key && device(nodeAt.id) ? nodeAt.id : named.length === 1 ? named[0].node_id : null);
@@ -454,7 +457,7 @@ function render() {
   $('title').textContent = title;
   $('under').textContent = under;
   document.title = `${title} · eef`;
-  const link = p => h('a', {href: routeTo(p.id), 'data-key': p.id, 'aria-current': p.id === page ? 'page' : null}, h('span', null, p.title), h('span', null, String(p.count?.() ?? '')));
+  const link = p => h('a', {href: pageLink(p), 'data-key': p.id, 'aria-current': p.id === page ? 'page' : null}, h('span', null, p.title), h('span', null, String(p.count?.() ?? '')));
   morphChildren($('nav'), h('nav', null, PAGES.map(link), extra.length ? h('i', {class: 'sep', 'data-key': 'sep'}) : null, extra.map(link)));
   morphChildren($('actions'), h('div', null, def.actions?.(rest) ?? []));
   const log = document.querySelector('.log'), atEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
@@ -494,7 +497,7 @@ addEventListener('keydown', e => {
 });
 
 // ---- find
-const findable = () => [...PAGES, ...modulePages()].map(p => ({label: p.title, kind: 'page', href: routeTo(p.id)})).concat(devices().map(d => ({label: d.name || d.node_id, kind: 'node', href: nodeLink(d.node_id)})), [...new Set((state.status?.models ?? []).map(m => m.model_id))].map(m => ({label: m, kind: 'model', href: '#models'})), jobs().slice(0, 200).map(g => ({label: g.graph_id, kind: 'job', href: routeTo('jobs', g.graph_id)})));
+const findable = () => [...PAGES, ...modulePages()].map(p => ({label: p.title, kind: 'page', href: pageLink(p)})).concat(devices().map(d => ({label: d.name || d.node_id, kind: 'node', href: nodeLink(d.node_id)})), [...new Set((state.status?.models ?? []).map(m => m.model_id))].map(m => ({label: m, kind: 'model', href: '#models'})), jobs().slice(0, 200).map(g => ({label: g.graph_id, kind: 'job', href: routeTo('jobs', g.graph_id)})));
 let at = 0;
 function results() { const list = matchItems(findable(), $('search').value); at = Math.min(at, Math.max(0, list.length - 1)); $('results').hidden = !list.length; $('results').replaceChildren(...list.map((r, i) => h('li', null, h('a', {href: r.href, class: i === at ? 'at' : null}, h('span', null, r.label), h('small', null, r.kind))))); return list; }
 const endFind = () => { $('search').value = ''; $('results').hidden = true; };

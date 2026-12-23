@@ -94,7 +94,7 @@ export function moduleViews(ui) {
   for (const kind of ['pages', 'blocks']) for (const v of ui?.[kind] ?? []) {
     const parts = String(v?.path ?? '').split('/');
     if (!/^[A-Za-z0-9][\w.-]*$/.test(v?.module_id ?? '') || !/^[\w-]+$/.test(v.id ?? '') || !parts.every(p => /^[\w-][\w.-]*$/.test(p))) continue;
-    out[kind].push({key: `${kind === 'pages' ? 'x' : 'm'}:${v.module_id}:${v.id}`, module: v.module_id, title: String(v.title || v.id).slice(0, 64),
+    out[kind].push({key: `${kind === 'pages' ? 'x' : 'm'}:${v.module_id}:${v.id}`, module: v.module_id, id: v.id, title: String(v.title || v.id).slice(0, 64),
       src: `/app/${v.module_id}/${parts.join('/')}`, about: v.module_description ?? '', routes: v.api_routes ?? [], principal: v.principal_id ?? ''});
   }
   return out;
