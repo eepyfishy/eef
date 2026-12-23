@@ -2473,6 +2473,23 @@ impl NodeServer {
                             .expect("heartbeat object")
                             .remove("modules");
                     }
+                    // Plain values: a wrong type is dropped here, and the
+                    // coordinator checks the version's text.
+                    if message.get("bypass").is_some_and(|v| !v.is_boolean()) {
+                        message
+                            .as_object_mut()
+                            .expect("heartbeat object")
+                            .remove("bypass");
+                    }
+                    if message
+                        .get("eefn_version")
+                        .is_some_and(|v| v.as_str().is_none_or(|v| v.len() > 64))
+                    {
+                        message
+                            .as_object_mut()
+                            .expect("heartbeat object")
+                            .remove("eefn_version");
+                    }
                     if let Some(connection) = self
                         .inner
                         .connections
@@ -2499,6 +2516,8 @@ impl NodeServer {
                                     "gpus",
                                     "backends",
                                     "modules",
+                                    "bypass",
+                                    "eefn_version",
                                 ],
                                 received_at_ms,
                             ));
@@ -5007,7 +5026,7 @@ mod tests {
         for value in [
             json!({"type":"register","node_id":"owner","capabilities":["system.info"],"name":"First","psk":"PRIVATE-PSK","gateway_received_ms":1,
                 "metadata":{"resources":[{"id":"info","capability":"system.info","parameters":{"password":"PRIVATE-BINDING"}}]}}),
-            json!({"type":"heartbeat","node_id":"owner","load":{"cpu":0.2},"latency_ms":8,"command":"PRIVATE-COMMAND","gateway_received_ms":u64::MAX,"memory_availability":memory,"local_activity":activity,"displays":displays}),
+            json!({"type":"heartbeat","node_id":"owner","load":{"cpu":0.2},"latency_ms":8,"command":"PRIVATE-COMMAND","gateway_received_ms":u64::MAX,"memory_availability":memory,"local_activity":activity,"displays":displays,"bypass":true,"eefn_version":"0.5.0"}),
         ] {
             write_message(server.inner.crypto.as_ref().unwrap(), &mut wire, &value)
                 .await
@@ -5033,6 +5052,8 @@ mod tests {
             observed["displays"], displays,
             "the coordinator reads monitors from here"
         );
+        assert_eq!(observed["bypass"], true);
+        assert_eq!(observed["eefn_version"], "0.5.0");
         let registration_time = old.registration["gateway_received_ms"].as_u64().unwrap();
         let heartbeat_time = old.heartbeat.as_ref().unwrap()["gateway_received_ms"]
             .as_u64()
@@ -5045,7 +5066,7 @@ mod tests {
             json!({"type":"register","node_id":"owner","capabilities":[],"name":"Second"}),
             json!({"type":"heartbeat","node_id":"owner","load":{"cpu":0.8},"latency_ms":3,"memory_availability":{"schema_version":1,"total_bytes":8192,"available_bytes":8193},
                 "local_activity":{"schema_version":1,"busy":true,"reasons":[],"app":"game.exe"},
-                "displays":[{"bounds":{"x":0,"y":0,"width":0,"height":0}}]}),
+                "displays":[{"bounds":{"x":0,"y":0,"width":0,"height":0}}],"bypass":"yes","eefn_version":5}),
         ] {
             write_message(server.inner.crypto.as_ref().unwrap(), &mut wire, &value)
                 .await
@@ -5076,6 +5097,8 @@ mod tests {
             "an invalid activity report is dropped, never stored"
         );
         assert!(latest_heartbeat.get("displays").is_none());
+        assert!(latest_heartbeat.get("bypass").is_none());
+        assert!(latest_heartbeat.get("eefn_version").is_none());
         assert_eq!(
             old.registration["name"], "First",
             "previous snapshots never mutate"
