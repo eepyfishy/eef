@@ -2585,8 +2585,11 @@ function ownSwitch(title, name, about, now, set, question) {
 const offered = u => `${u.latest_version}${u.test_build ? ' (test build)' : ''}`;
 async function findUpdate() {
   NODE.update = 'checking…'; render();
-  const u = await local('/api/update/check', 'POST', {}).catch(error => { NODE.update = ''; render(); throw error; });
-  NODE.update = (u.update_available ? `${offered(u)} is available.` : 'Up to date.') + (u.test_feed_error ? ` Test builds could not be checked: ${u.test_feed_error}` : '');
+  let u = {};
+  try {
+    u = await local('/api/update/check', 'POST', {});
+    NODE.update = (u.update_available ? `${offered(u)} is available.` : 'Up to date.') + (u.test_feed_error ? ` Test builds could not be checked: ${u.test_feed_error}` : '');
+  } catch (error) { NODE.update = error.message; }
   render();
   return u;
 }

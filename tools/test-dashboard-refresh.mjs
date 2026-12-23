@@ -113,7 +113,7 @@ const replies = {
   '/api/commands/chat': chatReply,
   '/api/commands/modules': moduleReply,
   '/api/v1/settings/dev-mode': ({enabled}) => dev = {...dev, enabled, takes: 'stable, test and nightly builds', note: 'No key yet.'},
-  '/api/update/check': () => ({update_available: true, latest_version: '0.5.1', test_build: true, test_feed_error: null}),
+  '/api/update/check': () => feedError ? {success: false, error: feedError} : ({update_available: true, latest_version: '0.5.1', test_build: true, test_feed_error: null}),
   '/api/v1/settings/bypass': ({enabled}) => bypass = {...bypass, enabled, restart_needed: enabled},
   '/api/commands/chat/file': text => ({file: `upload-${text}`}),
   '/api/commands/invites': inviteReply,
@@ -128,6 +128,7 @@ let onBackup = false;
 let nodeCalls = 0, nodePaused = false;
 const nodeConfig = {node_id: 'n1', name: 'Laptop', psk: 'x'.repeat(16), endpoints: [{address: '10.0.0.2:51335', priority: 100}],
   metadata: {area: ['Home'], resources: []}, permissions: {filesystem: {read: true}, full_access: []}, models: {provider: 'auto'}, update: {policy: 'prompt'}};
+let feedError = '';
 let dev = {schema_version: 1, enabled: false, takes: 'stable releases only', test_feed_ready: true, note: null, keeps: ['Your update setting stays']};
 let bypass = {enabled: false, since_ms: null, skips: ['Asking before a module uses this PC'], keeps: ['Stop']};
 // Modules of this PC; one asks for full access (docs/MODULE-SANDBOX.md).
@@ -173,8 +174,9 @@ function serve(prefix, routes) {
       request.on('data', chunk => { text += chunk; }).on('end', () => {
         const body = request.headers['content-type'] === 'application/octet-stream' ? text : JSON.parse(text || '{}');
         if (url.pathname !== '/api/commands/chat') posts.push([url.pathname, body]);
-        response.writeHead(200, {'content-type': 'application/json'});
-        response.end(JSON.stringify(replies[url.pathname](body)));
+        const reply = replies[url.pathname](body);
+        response.writeHead(reply?.error ? 400 : 200, {'content-type': 'application/json'});
+        response.end(JSON.stringify(reply));
       });
       return;
     }
@@ -486,6 +488,10 @@ try {
   await until(() => run(`document.querySelector('#view').textContent.includes('No key yet.')`), 'the note about the key');
   await run(`[...document.querySelectorAll('#view button')].find(b => b.textContent.toLowerCase() === 'check for updates').click()`);
   await until(() => run(`document.querySelector('#view').textContent.includes('0.5.1 (test build) is available.')`), 'the offer to be marked');
+  feedError = 'This eef has no key for test builds yet.';
+  await run(`[...document.querySelectorAll('#view button')].find(b => b.textContent.toLowerCase() === 'check for updates').click()`);
+  await until(() => run(`document.querySelector('#view').textContent.includes('This eef has no key for test builds yet.')`), 'the reason a check failed, on the page');
+  feedError = '';
   await run(`window.confirm = () => false`);
   posts.length = 0;
   await run(`document.querySelector('#view .page').lastElementChild.querySelector('input').click()`);
