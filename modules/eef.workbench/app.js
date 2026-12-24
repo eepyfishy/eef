@@ -467,7 +467,7 @@ function route() {
   return {page, rest};
 }
 let shown = '';
-// ---- the PCs beside every page, each an eye of the owl: open when free, half
+// ---- the nodes beside every page, each an eye of the owl: open when free, half
 // shut when someone uses the PC, looking around while it works, shut when away
 const eye = d => {
   const k = kind(d), work = k !== 'gone' && runningOn(d.node_id).length > 0;
@@ -484,7 +484,7 @@ function flock() {
   const list = [...devices()].sort((a, b) => isHub(b) - isHub(a) || String(a.name).localeCompare(String(b.name)));
   const group = (title, of) => of.length ? h('div', {'data-key': title}, h('h3', null, `${title}, ${of.length}`), h('ul', null, of.map(d => h('li', {'data-key': d.node_id},
     h('button', {type: 'button', class: d.connected ? null : 'away', 'data-do': 'card', 'data-id': d.node_id, 'aria-expanded': String(state.card === d.node_id), 'aria-current': here && (here === d.node_id || here === d.name) ? 'true' : null}, eye(d), h('span', null, h('strong', null, d.name), h('small', null, doing(d)))))))) : null;
-  return h('div', null, h('h2', null, h('a', {href: '#nodes'}, 'PCs')), group('Online', list.filter(d => d.connected)), group('Offline', list.filter(d => !d.connected)));
+  return h('div', null, h('h2', null, h('a', {href: '#nodes'}, 'Nodes')), group('Online', list.filter(d => d.connected)), group('Offline', list.filter(d => !d.connected)));
 }
 function card(d) {
   const u = useOf(d), held = d.telemetry?.local_usage?.override?.mode === 'busy', talk = state.chat?.enabled && (state.chat.people ?? []).some(p => p.node_id === d.node_id);

@@ -200,7 +200,7 @@ dialog .answer{background:var(--bg)}
 #toasts div{background:var(--raised);border-left:4px solid var(--c1);border-radius:6px;padding:12px 16px;box-shadow:0 6px 20px rgb(0 0 0/.35)}
 #toasts .bad{border-color:var(--bad);color:var(--text)}
 
-/* The PCs beside every page, as the owl's eyes. */
+/* The nodes beside every page, as the owl's eyes. */
 #flock{display:none;background:var(--panel);padding:24px 10px;position:sticky;top:0;height:100vh;overflow-y:auto}
 #flock h2{font-size:16px;margin:0 8px}#flock h2 a{text-decoration:none}#flock h2 a:hover{text-decoration:underline}
 #flock h3{font-size:13px;font-weight:500;color:var(--soft);margin:16px 8px 4px}
