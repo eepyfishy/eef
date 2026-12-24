@@ -25,6 +25,10 @@ too; eef uses the helper that eef node runs.
 The helper sleeps until an invite is open or a PC joined with one: it opens no
 port and contacts nobody. A minute after the last one is gone it sleeps again.
 
+The first time it wakes, Windows Firewall asks whether it may receive
+connections. eefn runs the helper from one place, `module-programs/eef.connect`
+beside its config, so an update does not make Windows ask again.
+
 To do without it: `eefn modules disable eef.connect`. It stops within seconds
 and stays off through updates. PCs that joined only through it can't reach the
 coordinator then.

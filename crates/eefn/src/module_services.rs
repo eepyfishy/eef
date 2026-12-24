@@ -218,6 +218,24 @@ pub fn program(root: &Path, service: &Service) -> Option<PathBuf> {
     (file.starts_with(&root) && file.is_file()).then_some(file)
 }
 
+/// Where the connect helper runs from, whatever its version. Windows Firewall
+/// knows a program by its path and would ask again after every update.
+fn one_place(config: &Path, id: &str, program: &Path) -> Result<PathBuf> {
+    let name = program.file_name().context("the helper has no file name")?;
+    let folder = config.with_file_name("module-programs").join(id);
+    let place = folder.join(name);
+    let wanted = std::fs::read(program)?;
+    if std::fs::read(&place).is_ok_and(|current| current == wanted) {
+        return Ok(place);
+    }
+    std::fs::create_dir_all(&folder)?;
+    let draft = folder.join("next");
+    std::fs::copy(program, &draft)?;
+    // Refused while the version before it is still ending; then tried again.
+    std::fs::rename(&draft, &place).context("the helper's program could not be replaced")?;
+    Ok(place)
+}
+
 /// The fingerprint a running helper was started from: a change in any of
 /// these restarts it.
 fn fingerprint(wanted: &Wanted, settings: &Path) -> String {
@@ -460,6 +478,12 @@ fn start(
             files,
         )
     } else {
+        // The connect helper is one file, so it can run from another folder.
+        let program = if id == crate::connect_helper::MODULE {
+            one_place(config, id, &program)?
+        } else {
+            program
+        };
         let mut command = tokio::process::Command::new(&program);
         command.current_dir(&data);
         (command, data)
@@ -515,6 +539,28 @@ pub fn report(config: &Path) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_connect_helper_keeps_its_path_through_updates() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.json");
+        let program = |version: &str| {
+            let root = folder.path().join(version);
+            std::fs::create_dir_all(&root).unwrap();
+            let file = root.join("helper.exe");
+            std::fs::write(&file, version).unwrap();
+            one_place(&config, "eef.connect", &file).unwrap()
+        };
+        let first = program("0.2.0");
+        assert_eq!(std::fs::read(&first).unwrap(), b"0.2.0");
+        assert_eq!(program("0.3.0"), first);
+        assert_eq!(std::fs::read(&first).unwrap(), b"0.3.0");
+        assert_eq!(program("0.3.0"), first);
+        assert_eq!(
+            std::fs::read_dir(first.parent().unwrap()).unwrap().count(),
+            1
+        );
+    }
 
     fn service(command: &str) -> Service {
         Service {
