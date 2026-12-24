@@ -72,6 +72,13 @@ for (const n of [3, 5, 9, 13]) {
 assert.deepEqual(v.glance(0, 0), [0, 0]);
 assert.deepEqual(v.glance(1000, 0), [5, 0]);
 assert(v.glance(40, -30).every(n => Math.abs(n) < 5) && v.glance(40, -30)[1] < 0);
+// Nodes stand under their highest role; those away come last.
+const role = (id, ...members) => ({id, name: id, members}), pcs = [{node_id: 'a', connected: true}, {node_id: 'b', connected: true}, {node_id: 'c', connected: false}];
+assert.deepEqual(v.flockGroups(pcs, []).map(([t, of]) => [t, of.length]), [['Online', 2], ['Offline', 1]]);
+assert.deepEqual(v.flockGroups(pcs, [role('top', 'a', 'c'), role('low', 'a'), role('mid', 'b')]).map(([t, of]) => [t, of.map(d => d.node_id).join()]), [['top', 'a'], ['mid', 'b'], ['Offline', 'c']]);
+assert.equal(v.roleId('Game PCs!', [role('game-pcs')]), 'game-pcs-2');
+assert.equal(v.roleId('Everyone', []), 'everyone-2');
+assert.equal(v.roleId('ฝัน', []), 'role');
 // The logo is the tray's: the beak starts level with the bars and dips.
 const tray = readFileSync(new URL('../crates/tray/src/logo.rs', import.meta.url), 'utf8');
 for (const [name, value] of [['R', '34.7'], ['CY', '122.5'], ['DX', '79.3'], ['HALF', '22.0']]) assert(tray.includes(`const ${name}: f32 = ${value};`), `the tray's logo changed: ${name}`);

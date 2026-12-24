@@ -156,6 +156,19 @@ export function answerText(output) {
   const d = output?.data ?? {};
   return ['content', 'response', 'text', 'output'].map(k => d[k]).find(v => typeof v === 'string') ?? d.message?.content ?? output?.live_text ?? '';
 }
+// The list beside the pages: online nodes under their highest role, the rest
+// under Online, those away at the end.
+export function flockGroups(list, roles) {
+  const top = d => roles.findIndex(r => r.members.includes(d.node_id)), up = list.filter(d => d.connected);
+  return [...roles.map((r, i) => [r.name, up.filter(d => top(d) === i)]), ['Online', up.filter(d => top(d) < 0)], ['Offline', list.filter(d => !d.connected)]].filter(([, of]) => of.length);
+}
+// An id for a new role from its name, unlike the ones there are.
+export function roleId(name, roles) {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'role', used = new Set(['everyone', ...roles.map(r => r.id)]);
+  let id = base;
+  for (let n = 2; used.has(id); n += 1) id = `${base}-${n}`;
+  return id;
+}
 // Where a pupil sits when it looks at a point: towards it, never past the rim.
 export function glance(dx, dy, reach = 5) {
   const far = Math.hypot(dx, dy);

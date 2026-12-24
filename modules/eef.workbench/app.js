@@ -1,12 +1,12 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, areaPath, beakLine, chartRuns, chatList, forget, get, gib, glance, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
-  moduleOn, moduleViews, morph, morphChildren, moveIn, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
+import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, areaPath, beakLine, chartRuns, chatList, flockGroups, forget, get, gib, glance, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
+  moduleOn, moduleViews, morph, morphChildren, moveIn, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
 const state = {status: null, nodes: null, graphs: [], ui: null, groups: null, ratings: null, catalogue: null, feed: [], eventSeq: null, updates: null,
-  route: parseRoute(location.hash), failures: 0, lastOk: null, editing: false, jobFilter: 'all', settingsFor: 'network', naming: null, card: null,
+  route: parseRoute(location.hash), failures: 0, lastOk: null, editing: false, jobFilter: 'all', settingsFor: 'network', naming: null, card: null, roles: null, role: 'everyone',
   models: new Map(), modules: new Map(), working: new Map(), note: null, chat: null, talk: 'everyone', messages: {}, invite: null};
 
 // ---- what the coordinator said
@@ -424,6 +424,41 @@ ACT['send-settings'] = async () => {
   state.sent = (r.nodes ?? []).map(n => `${nameOf(n.node_id)}: ${(n.requests ?? []).map(q => words(q.outcome)).join(', ') || 'nothing to send'}`);
   if (!state.sent.length) state.sent = ['No node is connected.'];
 };
+
+// ---- roles: what each node may do to the network, highest first
+const MAY = {work: ['Run work on other nodes', 'Allow: the role is your yes, on nodes that are yours. Ask me: you approve each time.'], chat: ['Chat', 'Read and send messages.'], automations: ['Make automations', 'Save them; they still need your approval.'], nodes: ['Rate nodes', 'Through a signed request with a standing grant.']};
+const SAYS = {allow: 'Allow', ask: 'Ask me', no: 'No'};
+const roleColour = role => role?.color === undefined || role.color === null ? null : `var(--c${role.color})`;
+const rolesOf = id => (state.roles?.roles ?? []).filter(r => r.members.includes(id));
+const dot = role => h('i', {class: 'dot', vars: {background: roleColour(role) ?? 'var(--edge)'}});
+function rolesPage() {
+  const r = state.roles;
+  if (!r) return none('This coordinator does not know roles yet. They come with its next version.');
+  const role = r.roles.find(x => x.id === state.role) ?? null, id = role?.id ?? 'everyone', at = r.roles.indexOf(role), set = role ? role.permissions : r.everyone;
+  const pick = (x, name, count) => h('button', {type: 'button', 'data-do': 'role', 'data-id': x?.id ?? 'everyone', 'data-key': x?.id ?? 'everyone', 'aria-pressed': String((x?.id ?? 'everyone') === id)}, h('span', {class: 'between'}, h('span', {class: 'row'}, dot(x), h('strong', null, name)), h('small', {class: 'soft'}, String(count))));
+  return h('div', {class: 'page roles'}, h('div', {class: 'stack'}, h('nav', {class: 'talks', 'aria-label': 'Roles'}, r.roles.map(x => pick(x, x.name, x.members.length)), pick(null, 'Everyone', devices().length)), h('p', {class: 'soft small'}, 'The highest role that says something decides. Everyone comes last.')),
+    h('div', {class: 'stack', 'data-key': `role-${id}`}, h('div', {class: 'between'}, h('h2', null, role?.name ?? 'Everyone'), role ? h('div', {class: 'row'}, btn('Up', 'role-move', {'data-id': id, 'data-place': at - 1, disabled: at === 0}, 'slim'), btn('Down', 'role-move', {'data-id': id, 'data-place': at + 1, disabled: at === r.roles.length - 1}, 'slim'), btn('Edit', 'role-edit', {'data-id': id}, 'slim'), btn('Delete', 'role-delete', {'data-id': id}, 'slim')) : null),
+      h('div', null, r.permissions.filter(p => MAY[p.id]).map(p => h('label', {class: 'option', 'data-key': `${id}/${p.id}`}, h('span', null, MAY[p.id][0], h('small', null, MAY[p.id][1])),
+        h('select', {'data-on': 'role-set', 'data-id': id, 'data-permission': p.id}, options([['', role ? 'as the roles below' : `as usual: ${SAYS[p.default]}`], ...p.choices.map(c => [c, SAYS[c]])], set[p.id] ?? ''))))),
+      role ? section('Nodes with this role', h('div', null, devices().map(d => h('label', {class: 'tick', 'data-key': d.node_id}, h('input', {type: 'checkbox', 'data-on': 'role-node', 'data-id': id, 'data-node': d.node_id, checked: role.members.includes(d.node_id)}), d.name)))) : h('p', {class: 'soft small'}, 'This counts for every node without a role that says otherwise, the one on the coordinator too.'),
+      h('p', {class: 'soft small'}, 'Each node still decides what may happen on it. A role never opens its camera, files or settings.')));
+}
+const changeRoles = async change => { state.roles = await post('/api/commands/roles', change); const n = state.roles.withdrawn_plans?.length; toast(n ? `Saved. ${plural(n, 'approved request')} that had not started ${n === 1 ? 'was' : 'were'} cancelled.` : 'Saved.'); };
+ACT.role = el => { state.role = el.dataset.id; };
+ACT['role-new'] = () => roleForm('New role', null);
+ACT['role-edit'] = el => roleForm('Edit role', state.roles.roles.find(r => r.id === el.dataset.id));
+const roleForm = (title, role) => dialog(title, h('form', {class: 'form', 'data-form': 'role', 'data-id': role?.id ?? ''}, h('label', {class: 'field'}, 'Name', h('input', {name: 'name', maxlength: 64, required: true, value: role?.name ?? ''})),
+  h('fieldset', {class: 'colours'}, h('legend', null, 'Colour'), [...Array(8).keys()].map(c => h('input', {type: 'radio', name: 'color', value: String(c), 'aria-label': `Colour ${c + 1}`, vars: {background: `var(--c${c})`}, checked: c === (role?.color ?? 0)}))), h('div', {class: 'row'}, h('button', {class: 'btn main'}, role ? 'Save' : 'Make it'), btn('Cancel', 'close'))));
+ACT['role-move'] = el => changeRoles({move: {id: el.dataset.id, place: Number(el.dataset.place)}});
+ACT['role-delete'] = async el => { if (confirm('Delete this role? Its nodes go by their other roles.')) { await changeRoles({delete: {id: el.dataset.id}}); state.role = 'everyone'; } };
+ACT['role-set'] = async el => {
+  const {id, permission} = el.dataset, choice = el.value || null;
+  el.blur();
+  if (permission === 'work' && choice === 'allow' && !confirm(`${id === 'everyone' ? 'Every node' : 'Nodes with this role'} will run work on your nodes without asking you. Go on?`)) { forget(el); return; }
+  await changeRoles({set: {id, permission, choice}});
+  forget(el);
+};
+ACT['role-node'] = el => changeRoles({[el.checked ? 'give' : 'take']: {id: el.dataset.id, node: el.dataset.node}});
 const light = matchMedia('(prefers-color-scheme: light)');
 function theme() { const t = stored('eef.workbench.theme', 'dark'); document.documentElement.dataset.theme = t === 'light' || t === 'system' && light.matches ? 'light' : 'dark'; }
 ACT.theme = el => { store('eef.workbench.theme', el.value); theme(); };
@@ -434,6 +469,7 @@ const PAGES = [
   {id: 'home', title: 'Home', build: () => blocks('home'), actions: () => [btn('Arrange', 'edit')]},
   {id: 'nodes', title: 'Nodes', count: () => devices().length || '', build: ([id]) => id ? nodePage(id) : nodesPage(), actions: ([id]) => id ? nodeActions(id) : [btn('Add a node', 'add-node', {}, 'main')], heading: ([id]) => id && device(id) ? [nameOf(id), nodeState(device(id))] : null},
   {id: 'network', title: 'Network', build: networkPage, actions: () => [btn('Add a node', 'add-node', {}, 'main')]},
+  {id: 'roles', title: 'Roles', when: () => state.roles, build: rolesPage, actions: () => state.roles ? [btn('New role', 'role-new', {}, 'main')] : []},
   {id: 'jobs', title: 'Activity', count: () => jobs().filter(g => g.status === 'running').length || '', build: ([id]) => id ? jobPage(id) : jobsPage(), actions: ([id]) => id ? [state.graphs.find(g => g.graph_id === id)?.status === 'running' ? btn('Stop', 'stop', {'data-id': id}, 'main') : null] : [], heading: ([id]) => id ? [id, 'Job'] : null},
   {id: 'models', title: 'Models', build: modelsPage, actions: () => [btn('Ask a model', 'new-job', {}, 'main')]},
   {id: 'chat', title: 'Chat', count: () => !state.chat?.enabled ? 'off' : chatList(state.chat).reduce((n, c) => n + (c.unread ?? 0), 0) || '', build: chatPage},
@@ -483,13 +519,14 @@ function flock() {
   const here = route().page === 'nodes' ? route().rest[0] : null;
   const list = [...devices()].sort((a, b) => isHub(b) - isHub(a) || String(a.name).localeCompare(String(b.name)));
   const group = (title, of) => of.length ? h('div', {'data-key': title}, h('h3', null, `${title}, ${of.length}`), h('ul', null, of.map(d => h('li', {'data-key': d.node_id},
-    h('button', {type: 'button', class: d.connected ? null : 'away', 'data-do': 'card', 'data-id': d.node_id, 'aria-expanded': String(state.card === d.node_id), 'aria-current': here && (here === d.node_id || here === d.name) ? 'true' : null}, eye(d), h('span', null, h('strong', null, d.name), h('small', null, doing(d)))))))) : null;
-  return h('div', null, h('h2', null, h('a', {href: '#nodes'}, 'Nodes')), group('Online', list.filter(d => d.connected)), group('Offline', list.filter(d => !d.connected)));
+    h('button', {type: 'button', class: d.connected ? null : 'away', 'data-do': 'card', 'data-id': d.node_id, 'aria-expanded': String(state.card === d.node_id), 'aria-current': here && (here === d.node_id || here === d.name) ? 'true' : null}, eye(d), h('span', null, h('strong', {vars: {color: roleColour(rolesOf(d.node_id)[0]) ?? 'inherit'}}, d.name), h('small', null, doing(d)))))))) : null;
+  return h('div', null, h('h2', null, h('a', {href: '#nodes'}, 'Nodes')), flockGroups(list, state.roles?.roles ?? []).map(([title, of]) => group(title, of)));
 }
 function card(d) {
   const u = useOf(d), held = d.telemetry?.local_usage?.override?.mode === 'busy', talk = state.chat?.enabled && (state.chat.people ?? []).some(p => p.node_id === d.node_id);
   return h('div', {'data-key': d.node_id}, h('div', {class: 'who'}, eye(d), h('div', null, h('h2', null, d.name), h('span', {class: 'soft'}, doing(d)))),
     d.connected ? h('div', {class: 'stack bars'}, useBar('CPU', u.cpu), useBar('GPU', u.gpu), useBar('Memory', u.memory)) : null,
+    rolesOf(d.node_id).length ? h('div', {class: 'row'}, rolesOf(d.node_id).map(r => h('span', {class: 'chip', 'data-key': r.id}, dot(r), r.name))) : null,
     isHub(d) || !d.connected ? null : h('div', {class: 'between'}, h('span', {class: 'soft'}, 'Connection'), h('span', null, linkText(d))),
     h('div', {class: 'row'}, h('a', {class: 'btn main slim', href: nodeLink(d.node_id)}, 'Open'), talk ? btn('Message', 'write', {'data-id': d.node_id}, 'slim') : null,
       d.connected ? btn(held ? 'Give it back to eef' : 'I need this PC now', 'busy', {'data-id': d.node_id, 'data-held': held ? 'yes' : 'no'}, 'slim') : null));
@@ -525,7 +562,7 @@ function render() {
   $('under').textContent = under;
   document.title = `${title} · eef`;
   const link = p => h('a', {href: pageLink(p), 'data-key': p.id, 'aria-current': p.id === page ? 'page' : null}, h('span', null, p.title), h('span', null, String(p.count?.() ?? '')));
-  morphChildren($('nav'), h('nav', null, PAGES.map(link), extra.length ? h('i', {class: 'sep', 'data-key': 'sep'}) : null, extra.map(link)));
+  morphChildren($('nav'), h('nav', null, PAGES.filter(p => p.when?.() ?? true).map(link), extra.length ? h('i', {class: 'sep', 'data-key': 'sep'}) : null, extra.map(link)));
   morphChildren($('actions'), h('div', null, def.actions?.(rest) ?? []));
   const log = document.querySelector('.log'), atEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
   const view = state.status || page === 'chat' ? def.build(rest) : none('Connecting to eef…'), now = $('view').firstChild;
@@ -552,6 +589,12 @@ const FORMS = {
     const r = await post('/api/commands/invites', {schema_version: 1, expected_runtime_id: runtime_id, command: {operation: 'create', minutes: Number(f.elements.minutes.value), addresses: [], ...(label ? {label} : {})}});
     dialog('Your invite', h('textarea', {id: 'code', readonly: true, rows: 6, 'aria-label': 'Invite', value: r.code}), h('p', {class: 'soft'}, 'It works once. Whoever uses it first joins, so send it privately. eef cannot show it again.'), h('div', {class: 'row'}, btn('Copy it', 'copy', {}, 'main'), btn('Close', 'close')));
   },
+  role: async f => {
+    const old = f.dataset.id, name = f.elements.name.value.trim(), color = Number(f.elements.color.value), id = old || roleId(name, state.roles.roles);
+    await changeRoles({[old ? 'edit' : 'create']: {id, name, color}});
+    state.role = id;
+    ACT.close();
+  },
   ask: askModel, notice: sendNotice,
   say: async f => { const field = f.elements.text, text = field.value; if (!text.trim()) return; await say('send', {conversation: f.dataset.id, text, client_id: crypto.randomUUID()}); field.value = ''; forget(field); await readChat(); },
 };
@@ -574,7 +617,7 @@ addEventListener('keydown', e => {
 });
 
 // ---- find
-const findable = () => [...PAGES, ...modulePages()].map(p => ({label: p.title, kind: 'page', href: pageLink(p)})).concat(devices().map(d => ({label: d.name || d.node_id, kind: 'node', href: nodeLink(d.node_id)})), [...new Set((state.status?.models ?? []).map(m => m.model_id))].map(m => ({label: m, kind: 'model', href: '#models'})), jobs().slice(0, 200).map(g => ({label: g.graph_id, kind: 'job', href: routeTo('jobs', g.graph_id)})));
+const findable = () => [...PAGES.filter(p => p.when?.() ?? true), ...modulePages()].map(p => ({label: p.title, kind: 'page', href: pageLink(p)})).concat(devices().map(d => ({label: d.name || d.node_id, kind: 'node', href: nodeLink(d.node_id)})), [...new Set((state.status?.models ?? []).map(m => m.model_id))].map(m => ({label: m, kind: 'model', href: '#models'})), jobs().slice(0, 200).map(g => ({label: g.graph_id, kind: 'job', href: routeTo('jobs', g.graph_id)})));
 let at = 0;
 function results() { const list = matchItems(findable(), $('search').value); at = Math.min(at, Math.max(0, list.length - 1)); $('results').hidden = !list.length; $('results').replaceChildren(...list.map((r, i) => h('li', null, h('a', {href: r.href, class: i === at ? 'at' : null}, h('span', null, r.label), h('small', null, r.kind))))); return list; }
 const endFind = () => { $('search').value = ''; $('results').hidden = true; };
@@ -619,9 +662,9 @@ async function refresh() {
   const slow = tick % 5 === 0, quiet = p => p.catch(() => null);
   tick += 1;
   try {
-    const [status, nodes, graphs, ui, groups, ratings, catalogue] = await Promise.all([get('/api/status'), get('/api/commands/nodes'), get('/api/commands/graphs'), slow || !state.ui ? quiet(get('/api/commands/ui')) : null, slow || state.route.page === 'settings' ? quiet(get('/api/commands/node-groups')) : null,
-      slow ? quiet(get('/api/commands/node-ratings')) : null, state.catalogue ? null : quiet(get('/api/commands/modules/catalogue'))]);
-    Object.assign(state, {status, nodes, graphs: graphs.graphs ?? [], ui: ui ?? state.ui, groups: groups ?? state.groups, ratings: ratings ?? state.ratings, catalogue: catalogue?.modules ?? state.catalogue, failures: 0, lastOk: Date.now()});
+    const [status, nodes, graphs, ui, groups, ratings, catalogue, roles] = await Promise.all([get('/api/status'), get('/api/commands/nodes'), get('/api/commands/graphs'), slow || !state.ui ? quiet(get('/api/commands/ui')) : null, slow || state.route.page === 'settings' ? quiet(get('/api/commands/node-groups')) : null,
+      slow ? quiet(get('/api/commands/node-ratings')) : null, state.catalogue ? null : quiet(get('/api/commands/modules/catalogue')), state.roles === false || !slow && state.route.page !== 'roles' ? null : get('/api/commands/roles').catch(() => state.roles || false)]);
+    Object.assign(state, {status, nodes, graphs: graphs.graphs ?? [], ui: ui ?? state.ui, groups: groups ?? state.groups, ratings: ratings ?? state.ratings, catalogue: catalogue?.modules ?? state.catalogue, roles: roles ?? state.roles, failures: 0, lastOk: Date.now()});
     await Promise.all([quiet(readEvents()), slow || state.route.page === 'chat' ? quiet(readChat()) : null]);
   } catch { state.failures += 1; }
   busy = false;

@@ -227,6 +227,13 @@ dialog .answer{background:var(--bg)}
 @keyframes around{0%,100%{transform:translate(4px,0)}25%{transform:translate(0,4px)}50%{transform:translate(-4px,0)}75%{transform:translate(0,-4px)}}
 @keyframes doze{0%{opacity:0;transform:translate(-3px,4px)}40%{opacity:1}100%{opacity:0;transform:translate(3px,-5px)}}
 @keyframes open{from{opacity:0;transform:translateX(8px)}}
+/* Roles */
+.roles{display:grid;grid-template-columns:minmax(180px,240px) minmax(0,1fr);gap:32px}
+.dot{flex:none;width:12px;height:12px;border-radius:50%}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--edge);border-radius:6px;padding:2px 8px;font-size:14px}
+.colours{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:10px}.colours legend{margin-bottom:8px}
+.colours input{appearance:none;width:32px;height:32px;min-height:0;padding:0;margin:0;border-radius:50%;cursor:pointer}.colours input:checked{outline:3px solid var(--text);outline-offset:2px}
+@media(max-width:760px){.roles{grid-template-columns:1fr}}
 @media(max-width:1000px){.blocks>*{grid-column:span 6!important}}
 @media(max-width:760px){
 #shell{display:block}
