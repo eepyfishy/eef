@@ -6,7 +6,7 @@ import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, areaPath, beakLine, ch
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
 const state = {status: null, nodes: null, graphs: [], ui: null, groups: null, ratings: null, catalogue: null, feed: [], eventSeq: null, updates: null,
-  route: parseRoute(location.hash), failures: 0, lastOk: null, editing: false, jobFilter: 'all', settingsFor: 'network', rename: false,
+  route: parseRoute(location.hash), failures: 0, lastOk: null, editing: false, jobFilter: 'all', settingsFor: 'network', naming: null,
   models: new Map(), modules: new Map(), working: new Map(), note: null, chat: null, talk: 'everyone', messages: {}, invite: null};
 
 // ---- what the coordinator said
@@ -183,7 +183,14 @@ ACT.member = async el => { await changeGroups({[el.checked ? 'add' : 'remove']: 
 // ---- network
 // Rings show how the PC is, lines how its connection is.
 const kind = d => !d.connected ? 'gone' : about(d.node_id).busy ? 'used' : 'free';
-const kindWord = d => ({gone: 'Offline', used: 'In use', free: 'Free'})[kind(d)];
+const kindWord = d => ({gone: 'Offline', used: 'In use', free: null})[kind(d)];
+const circleLabel = d => `${d.name}, ${(kindWord(d) ?? 'Free').toLowerCase()}`;
+// A click on a name turns it into a field, right where it is.
+const nameTag = d => state.naming === d.node_id
+  ? h('form', {class: 'naming', 'data-form': 'name', 'data-id': d.node_id}, h('input', {name: 'name', maxlength: 64, 'aria-label': 'Name', autocomplete: 'off', value: d.name}))
+  : h('strong', null, h('button', {type: 'button', class: 'name', 'data-do': 'name', 'data-id': d.node_id, title: `${d.name}: click to rename`}, d.name));
+const stopNaming = () => { const id = state.naming; state.naming = null; render(); if (id) document.querySelector(`[data-do=name][data-id="${CSS.escape(id)}"]`)?.focus(); };
+ACT.name = el => { state.naming = el.dataset.id; render(); const field = document.querySelector('.naming input'); field?.focus(); field?.select(); };
 const wire = d => !d.connected ? 'gone' : {good: 'good', degraded: 'ok', bad: 'poor'}[about(d.node_id).link?.grade] ?? 'unknown';
 const pingText = ms => `${ms < 10 ? Math.round(ms * 10) / 10 : Math.round(ms)} ms`;
 const KEYS = [['free', 'free'], ['used', 'in use'], ['gone', 'offline']], WIRES = [['good', 'good'], ['ok', 'OK'], ['poor', 'poor'], ['gone', 'none']];
@@ -192,8 +199,8 @@ const mapKey = () => h('p', {class: 'key', 'data-key': 'key'}, h('span', null, '
 function owl(hub, other) {
   const link = other && about(other.node_id).link, on = other?.connected, ping = on && Number.isFinite(link?.rtt_ms) ? link.rtt_ms : null;
   const inside = d => { const u = useOf(d); return d.connected ? [h('b', null, percent(u.cpu)), h('span', null, 'CPU'), h('small', null, [u.gpu === null ? null : `GPU ${percent(u.gpu)}`, u.memory === null ? null : `Memory ${percent(u.memory)}`].filter(Boolean).join('  '))] : h('span', null, 'Offline'); };
-  const eye = (d, side) => d ? h('a', {'data-key': side, class: `eye ${side}`, href: nodeLink(d.node_id), 'aria-label': d.name}, inside(d)) : side === 'right' ? h('button', {type: 'button', 'data-key': side, class: `eye ${side}`, 'data-do': 'add-node'}, h('b', null, '+'), h('span', null, 'Add a node')) : null;
-  const under = d => h('div', null, h('strong', null, d.name), h('span', null, isHub(d) ? ['Coordinator', about(d.node_id).busy ? 'in use' : null].filter(Boolean).join(', ') : !d.connected ? 'Offline' : about(d.node_id).busy ? 'In use' : 'Free'));
+  const eye = (d, side) => d ? h('a', {'data-key': side, class: `eye ${side}`, href: nodeLink(d.node_id), 'aria-label': circleLabel(d)}, inside(d)) : side === 'right' ? h('button', {type: 'button', 'data-key': side, class: `eye ${side}`, 'data-do': 'add-node'}, h('b', null, '+'), h('span', null, 'Add a node')) : null;
+  const under = d => h('div', null, nameTag(d), h('span', null, isHub(d) ? ['Coordinator', about(d.node_id).busy ? 'in use' : null].filter(Boolean).join(', ') : kindWord(d)));
   const tone = other ? wire(other) : 'none', ring = d => d ? kind(d) : 'none';
   return h('div', {class: 'owl', 'data-key': 'owl'},
     h('div', {class: 'face'}, svg('svg', {viewBox: '8 82 240 81', 'aria-hidden': 'true'}, svg('path', {class: tone, d: LOGO_MIDDLE}), svg('path', {class: `ring ${ring(hub)}`, d: LOGO.eyes[0]}), svg('path', {class: `ring ${ring(other)}`, d: LOGO.eyes[1]})), eye(hub, 'left'), eye(other, 'right')),
@@ -206,9 +213,9 @@ function star() {
   return h('div', {class: 'scroll', 'data-key': 'map'}, h('div', {class: 'map', vars: {'aspect-ratio': `${MAP_WIDTH} / ${height}`}},
     svg('svg', {viewBox: `0 0 ${MAP_WIDTH} ${height}`, 'aria-hidden': 'true'}, ...lines.map(l => svg('path', {class: wire(l.device), d: l.d}))),
     lines.map(l => { const ms = about(l.device.node_id).link?.rtt_ms; return l.device.connected && Number.isFinite(ms) ? h('span', {class: 'ms', 'data-key': `ms-${l.device.node_id}`, vars: {left: `${l.x}%`, top: `${l.y}%`}}, pingText(ms)) : null; }),
-    spots.map(({device: d, x, y, hub: middle}) => h('a', {'data-key': d?.node_id ?? 'hub', href: d ? nodeLink(d.node_id) : '#network', class: [middle ? 'hub' : y < 49 ? 'up' : null, d ? kind(d) : 'gone'].filter(Boolean).join(' '), vars: {left: `${x}%`, top: `${y}%`}},
-      middle ? h('b', null, h('strong', null, d?.name ?? state.status?.coordinator?.pc ?? 'Coordinator'), d?.connected ? percent(useOf(d).cpu) : '–', h('small', null, 'CPU'), h('small', null, 'Coordinator'))
-        : [h('b', null, d.connected ? percent(useOf(d).cpu) : '–', h('small', null, 'CPU')), h('span', null, h('strong', null, d.name), kindWord(d))]))));
+    spots.map(({device: d, x, y, hub: middle}) => h('div', {'data-key': d?.node_id ?? 'hub', class: ['spot', middle ? 'hub' : y < 49 ? 'up' : null, d ? kind(d) : 'gone'].filter(Boolean).join(' '), vars: {left: `${x}%`, top: `${y}%`}},
+      h('a', {href: d ? nodeLink(d.node_id) : '#network', 'aria-label': d ? circleLabel(d) : 'Coordinator'}, h('b', null, d?.connected ? percent(useOf(d).cpu) : '–', h('small', null, 'CPU'), middle ? h('small', null, 'Coordinator') : null)),
+      h('div', {class: 'label'}, d ? nameTag(d) : h('strong', null, state.status?.coordinator?.pc ?? 'Coordinator'), middle ? null : h('span', null, kindWord(d)))))));
 }
 function networkPage() {
   const all = devices(), hub = all.find(isHub), others = all.filter(d => d !== hub), placed = others.some(d => d.network?.advertised_address);
@@ -481,6 +488,12 @@ function render() {
 function dialog(title, ...body) { const d = $('dialog'); d.replaceChildren(h('div', {class: 'stack'}, h('h2', null, title), body)); if (!d.open) d.showModal(); }
 ACT.close = () => $('dialog').close();
 const FORMS = {
+  name: async f => {
+    const id = f.dataset.id, name = f.elements.name.value.trim();
+    if (state.naming !== id) return;
+    stopNaming();
+    if (name && name !== nameOf(id)) { await post('/api/commands/node-names', {node_id: id, name}); toast('Renamed.'); }
+  },
   rename: async f => { await post('/api/commands/node-names', {node_id: f.dataset.id, name: f.elements.name.value.trim()}); ACT.close(); toast('Renamed.'); },
   invite: async f => {
     const {runtime_id} = await get('/api/commands/invites'), label = f.elements.label.value.trim();
@@ -498,9 +511,12 @@ async function act(work, control) {
 }
 addEventListener('click', e => { const el = e.target.closest?.('[data-do]'); if (el && ACT[el.dataset.do]) act(() => ACT[el.dataset.do](el), null); });
 addEventListener('change', e => { const el = e.target.closest?.('[data-on]'); if (el && ACT[el.dataset.on]) act(() => ACT[el.dataset.on](el), null); });
-addEventListener('submit', e => { const f = e.target; if (!f.dataset.form) return; e.preventDefault(); const b = f.querySelector('button:not([type=button])'); if (!b.disabled) act(() => FORMS[f.dataset.form](f), b); });
-addEventListener('hashchange', () => { state.route = parseRoute(location.hash); state.editing = false; state.note = null; $('dialog').close(); render(); refresh(); });
+addEventListener('submit', e => { const f = e.target; if (!f.dataset.form) return; e.preventDefault(); const b = f.querySelector('button:not([type=button])'); if (!b?.disabled) act(() => FORMS[f.dataset.form](f), b); });
+addEventListener('hashchange', () => { state.route = parseRoute(location.hash); state.editing = false; state.naming = null; state.note = null; $('dialog').close(); render(); refresh(); });
+// Clicking elsewhere saves the name; switching to another window does not.
+addEventListener('focusout', e => { if (state.naming && e.target.matches?.('.naming input') && document.hasFocus()) e.target.form?.requestSubmit(); });
 addEventListener('keydown', e => {
+  if (e.key === 'Escape' && e.target.matches?.('.naming input')) { e.preventDefault(); stopNaming(); }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches?.('.say textarea')) { e.preventDefault(); e.target.form.requestSubmit(); }
   if (e.key === '/' && !e.ctrlKey && !e.altKey && !e.target.closest?.('input,textarea,select,dialog')) { e.preventDefault(); $('search').focus(); }
 });
