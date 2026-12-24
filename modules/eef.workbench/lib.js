@@ -156,6 +156,11 @@ export function answerText(output) {
   const d = output?.data ?? {};
   return ['content', 'response', 'text', 'output'].map(k => d[k]).find(v => typeof v === 'string') ?? d.message?.content ?? output?.live_text ?? '';
 }
+// Where a pupil sits when it looks at a point: towards it, never past the rim.
+export function glance(dx, dy, reach = 5) {
+  const far = Math.hypot(dx, dy);
+  return far < 1 ? [0, 0] : [dx / far * reach * Math.min(1, far / 160), dy / far * reach * Math.min(1, far / 160)];
+}
 // view:end
 
 export const $ = id => document.getElementById(id);

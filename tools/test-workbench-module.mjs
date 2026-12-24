@@ -2,7 +2,10 @@
 // nothing its Content-Security-Policy would stop, documented routes only,
 // and its pure functions.
 import assert from 'node:assert/strict';
-import {readFileSync, readdirSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 const dir = new URL('../modules/eef.workbench/', import.meta.url), read = name => readFileSync(new URL(name, dir), 'utf8');
 const files = readdirSync(dir), manifest = JSON.parse(read('module.json'));
 assert.equal(manifest.schema_version, 1);
@@ -13,6 +16,9 @@ assert(!('capabilities' in manifest), 'a dashboard advertises no capabilities');
 assert.deepEqual(files.sort(), ['app.css', 'app.js', 'icon.svg', 'index.html', 'lib.js', 'module.json']);
 assert(files.reduce((n, f) => n + Buffer.byteLength(read(f)), 0) <= 120 * 1024, 'over its 120 KiB budget');
 const html = read('index.html'), app = read('app.js'), lib = read('lib.js'), css = read('app.css');
+// It parses: a stray bracket would leave the page empty.
+const scratch = mkdtempSync(join(tmpdir(), 'workbench-'));
+try { writeFileSync(join(scratch, 'app.mjs'), app); execFileSync(process.execPath, ['--check', join(scratch, 'app.mjs')], {stdio: 'pipe'}); } finally { rmSync(scratch, {recursive: true}); }
 for (const [name, body] of Object.entries({html, app, lib, css})) assert(!/https?:\/\//.test(body.replaceAll("'http://www.w3.org/2000/svg'", '')), `${name} must not reach another host`);
 assert(!/<script(?![^>]*\bsrc=)[^>]*>|\son[a-z]+=|\sstyle=/i.test(html), 'no inline scripts, handlers or styles');
 assert(!/innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function|setAttribute\('style'/.test(app + lib), 'text is set as text, never as markup');
@@ -62,6 +68,10 @@ for (const n of [3, 5, 9, 13]) {
     assert(points[2][1] > (points[1][1] + points[3][1]) / 2 && line.y / 100 * height > points[2][1], 'the beak and the ping are below the line');
   }
 }
+// A pupil looks at the pointer and stays inside its eye.
+assert.deepEqual(v.glance(0, 0), [0, 0]);
+assert.deepEqual(v.glance(1000, 0), [5, 0]);
+assert(v.glance(40, -30).every(n => Math.abs(n) < 5) && v.glance(40, -30)[1] < 0);
 // The logo is the tray's: the beak starts level with the bars and dips.
 const tray = readFileSync(new URL('../crates/tray/src/logo.rs', import.meta.url), 'utf8');
 for (const [name, value] of [['R', '34.7'], ['CY', '122.5'], ['DX', '79.3'], ['HALF', '22.0']]) assert(tray.includes(`const ${name}: f32 = ${value};`), `the tray's logo changed: ${name}`);

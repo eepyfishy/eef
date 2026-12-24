@@ -200,6 +200,35 @@ dialog .answer{background:var(--bg)}
 #toasts div{background:var(--raised);border-left:4px solid var(--c1);border-radius:6px;padding:12px 16px;box-shadow:0 6px 20px rgb(0 0 0/.35)}
 #toasts .bad{border-color:var(--bad);color:var(--text)}
 
+/* The PCs beside every page, as the owl's eyes. */
+#flock{display:none;background:var(--panel);padding:24px 10px;position:sticky;top:0;height:100vh;overflow-y:auto}
+#flock h2{font-size:16px;margin:0 8px}#flock h2 a{text-decoration:none}#flock h2 a:hover{text-decoration:underline}
+#flock h3{font-size:13px;font-weight:500;color:var(--soft);margin:16px 8px 4px}
+#flock button{width:100%;min-height:48px;display:flex;align-items:center;gap:10px;padding:5px 8px;border:0;border-radius:6px;background:none;text-align:left;cursor:pointer}
+#flock button:hover{background:var(--bg)}#flock button:is([aria-expanded=true],[aria-current]){background:var(--raised)}
+#flock button span{min-width:0;line-height:1.25}
+#flock :is(strong,small){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#flock strong{font-weight:600}
+.peeper{flex:none;width:34px;height:34px;overflow:visible}
+.peeper .rim{fill:none;stroke:var(--c2);stroke-width:5;stroke-linecap:round}
+.peeper.used .rim{stroke:var(--main)}.peeper.used .lid{fill:var(--main)}.peeper.gone .rim{stroke:var(--edge)}
+.peeper .pupil{fill:var(--text)}.peeper .look{transform:translate(var(--x,0),var(--y,0))}.peeper.used .look{transform:translate(var(--x,0),0)}
+.peeper .ball{transform-origin:20px 20px}.peeper .zzz{fill:var(--soft);font-size:11px;font-weight:600}
+#card{position:fixed;z-index:6;right:264px;width:316px;background:var(--panel);border:1px solid var(--edge);border-radius:10px;padding:18px;box-shadow:0 12px 32px rgb(0 0 0/.4)}
+#card>div{display:flex;flex-direction:column;gap:16px}
+#card .who{display:flex;align-items:center;gap:14px}#card .who>div{min-width:0;overflow-wrap:anywhere}#card .who .peeper{width:62px;height:62px}
+@media(min-width:1200px){#shell{grid-template-columns:216px minmax(0,1fr) 248px}#flock{display:block}#nav a[href="#nodes"]{display:none}}
+@media(max-width:1199px){#card{display:none}}
+@media(prefers-reduced-motion:no-preference){
+.peeper .look{transition:transform .12s ease-out}
+.peeper .ball{animation:blink 6.5s infinite}li:nth-child(2n) .ball{animation-delay:-2.3s}li:nth-child(3n) .ball{animation-delay:-4.1s}
+.peeper.work .pupil{animation:around 2.4s linear infinite}
+.peeper .zzz{animation:doze 3.5s ease-in-out infinite}
+#card{animation:open .14s ease-out}
+}
+@keyframes blink{0%,96%,100%{transform:scaleY(1)}98%{transform:scaleY(.08)}}
+@keyframes around{0%,100%{transform:translate(4px,0)}25%{transform:translate(0,4px)}50%{transform:translate(-4px,0)}75%{transform:translate(0,-4px)}}
+@keyframes doze{0%{opacity:0;transform:translate(-3px,4px)}40%{opacity:1}100%{opacity:0;transform:translate(3px,-5px)}}
+@keyframes open{from{opacity:0;transform:translateX(8px)}}
 @media(max-width:1000px){.blocks>*{grid-column:span 6!important}}
 @media(max-width:760px){
 #shell{display:block}
