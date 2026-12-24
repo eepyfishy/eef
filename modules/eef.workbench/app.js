@@ -1,12 +1,12 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, areaPath, beakLine, chartRuns, chatList, flockGroups, forget, get, gib, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
-  moduleOn, moduleViews, morph, morphChildren, moveIn, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
+import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, flockGroups, forget, get, gib, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
+  moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
 const state = {status: null, nodes: null, graphs: [], ui: null, groups: null, ratings: null, catalogue: null, feed: [], eventSeq: null, updates: null,
-  route: parseRoute(location.hash), failures: 0, lastOk: null, editing: false, jobFilter: 'all', settingsFor: 'network', naming: null, card: null, roles: null, role: 'everyone',
+  route: parseRoute(location.hash), failures: 0, lastOk: null, editing: false, jobFilter: 'all', settingsFor: 'network', naming: null, card: null, pings: new Map(), set: {}, restart: false, roles: null, role: 'everyone',
   models: new Map(), modules: new Map(), working: new Map(), note: null, chat: null, talk: 'everyone', messages: {}, invite: null};
 
 // ---- what the coordinator said
@@ -38,15 +38,46 @@ const none = text => h('p', {class: 'soft'}, text);
 const table = (heads, rows, empty) => rows.length ? h('div', {class: 'scroll'}, h('table', null, h('thead', null, h('tr', null, heads.map(t => h('th', {scope: 'col'}, t)))), h('tbody', null, rows))) : none(empty);
 const rowLink = (href, text, under) => h('th', {scope: 'row'}, h('a', {href}, text), under ? h('small', null, under) : null);
 const facts = list => h('ul', {class: 'list'}, list.filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => h('li', {'data-key': k}, h('span', null, k), h('span', null, v))));
-function chart(id, at, label, tall = false) {
-  const w = 500, height = 120, runs = chartRuns(history(id, at), w, height, Date.now(), SPAN_MS);
-  const plot = svg('svg', {viewBox: `0 0 ${w} ${height}`, preserveAspectRatio: 'none', role: 'img', class: `chart${tall ? ' tall' : ''}`, 'aria-label': `${label} over the last 15 minutes${runs.length ? '' : ': no readings yet'}`},
-    svg('path', {class: 'rule', d: `M0 ${height - 1}H${w}M0 ${height / 2}H${w}`}), svg('path', {class: 'area', d: areaPath(runs, height)}), svg('path', {class: 'trace', d: linePath(runs)}));
-  plot.style.setProperty('--c', colour(id));
-  return plot;
+// One plot: lines over the last 15 minutes on one scale. The pointer shows
+// every line's value at that moment.
+const STATS = [['CPU', 1, 'cpu'], ['GPU', 3, 'gpu'], ['Memory', 2, 'memory']];
+const plots = new Map();
+function plot(key, label, lines, {tall = false, top = 100, unit = '%'} = {}) {
+  const w = 500, height = 120, now = Date.now();
+  lines = lines.filter(l => l.points.length);
+  plots.set(key, {lines, unit});
+  return h('div', {class: `plot${tall ? ' tall' : ''}`, 'data-plot': key}, svg('svg', {viewBox: `0 0 ${w} ${height}`, preserveAspectRatio: 'none', role: 'img', class: 'chart', 'aria-label': `${label} over the last 15 minutes${lines.length ? '' : ': no readings yet'}`},
+    svg('path', {class: 'rule', d: `M0 ${height}H${w}M0 ${height / 2}H${w}M0 0H${w}`}), ...lines.map(l => svg('path', {class: `trace ${l.is}`, d: linePath(chartRuns(l.points.map(([ms, v]) => [ms, v === null ? null : v / top * 100]), w, height, now, SPAN_MS))}))),
+    tall ? [h('small', {class: 'top'}, `${top}${unit}`), h('small', {class: 'half'}, `${top / 2}${unit}`), h('small', {class: 'between'}, h('span', null, '15 min ago'), h('span', null, 'now'))] : null);
 }
-const figure = (value, name) => value === '–' ? null : h('span', null, h('b', null, value), h('span', {class: 'soft'}, name));
-const mainFigures = d => { const u = useOf(d); return [figure(percent(u.cpu), 'CPU'), figure(percent(u.gpu), 'GPU'), figure(percent(u.memory), 'Memory')]; };
+const useChart = (d, tall) => plot(`use-${d.node_id}`, `CPU, GPU and memory use of ${d.name}`, STATS.map(([name, at, is]) => ({name, is, points: history(d.node_id, at)})), {tall});
+// The coordinator keeps the pings; an older one tells only the latest, so
+// this page remembers those while it is open.
+const pings = id => about(id).link_history ?? state.pings.get(id) ?? [];
+function notePings() {
+  for (const d of online()) {
+    const n = about(d.node_id), kept = state.pings.get(d.node_id) ?? [];
+    if (n.link_history || !n.link || Date.now() - (kept.at(-1)?.[0] ?? 0) < 9500) continue;
+    state.pings.set(d.node_id, [...kept, [Date.now(), n.link.last_rtt_ms]].slice(-90));
+  }
+}
+const pingChart = d => h('div', {class: 'panel stack', 'data-key': d.node_id}, h('div', {class: 'between'}, h('strong', null, d.name), h('span', {class: 'soft'}, linkText(d))), plot(`ping-${d.node_id}`, `Ping to ${d.name}`, [{name: 'Ping', is: 'cpu', points: pings(d.node_id)}], {tall: true, top: niceTop(pings(d.node_id).map(p => p[1])), unit: ' ms'}));
+const tip = h('div', {id: 'tip', hidden: true});
+document.body.append(tip);
+addEventListener('pointermove', e => {
+  const el = e.target.closest?.('[data-plot]'), of = el && plots.get(el.dataset.plot);
+  tip.hidden = !of?.lines.length;
+  if (tip.hidden) return;
+  const box = el.firstChild.getBoundingClientRect(), want = Date.now() - (1 - Math.max(0, Math.min(1, (e.clientX - box.left) / box.width))) * SPAN_MS;
+  const near = of.lines.map(l => [l, l.points.reduce((a, b) => Math.abs(b[0] - want) < Math.abs(a[0] - want) ? b : a)]).filter(([, p]) => Math.abs(p[0] - want) < 30000);
+  tip.hidden = !near.length;
+  if (tip.hidden) return;
+  tip.replaceChildren(h('small', null, clock(near[0][1][0])), ...near.map(([l, [, v]]) => h('span', {class: 'row'}, h('i', {class: `swatch ${l.is}`}), h('b', null, v === null ? 'lost' : `${Math.round(v * 10) / 10}${of.unit}`), h('span', {class: 'soft'}, l.name))));
+  tip.style.left = `${Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8)}px`;
+  tip.style.top = `${Math.max(8, box.top - tip.offsetHeight + 24)}px`;
+}, {passive: true});
+const figure = (value, name, is) => value === '–' ? null : h('span', null, h('b', null, value), h('span', {class: 'soft'}, is ? h('i', {class: `swatch ${is}`}) : null, name));
+const mainFigures = d => { const u = useOf(d); return STATS.map(([name, , is]) => figure(percent(u[is]), name, is)); };
 const jobRows = list => list.map(g => {
   const parts = g.parts ?? [];
   return h('tr', {'data-key': g.graph_id}, rowLink(routeTo('jobs', g.graph_id), g.graph_id), h('td', {class: jobBad(g.status) ? 'warn' : null}, jobState(g.status)),
@@ -60,7 +91,7 @@ const frame = (v, node) => h('iframe', {class: 'frame', 'data-key': v.key, 'data
 // {title, places, width of 6, build(node)}. The owner picks and orders them.
 const BLOCKS = {
   nodes: {title: 'Nodes', places: ['home'], width: 6, build: () => devices().length ? h('div', {class: 'cards'}, devices().map(d => h('a', {class: `card${d.connected ? '' : ' away'}`, href: nodeLink(d.node_id), 'data-key': d.node_id},
-    h('div', {class: 'between'}, h('h2', null, d.name || d.node_id), h('span', {class: 'soft'}, nodeState(d))), chart(d.node_id, 1, `CPU use of ${d.name}`),
+    h('div', {class: 'between'}, h('h2', null, d.name || d.node_id), h('span', {class: 'soft'}, nodeState(d))), useChart(d),
     h('div', {class: 'figures'}, d.connected ? mainFigures(d) : h('span', {class: 'soft'}, `Last heard ${ago(d.last_seen_ms, Date.now())}`))))) : none('No node has joined yet. Add one from the Network page.')},
   jobs: {title: 'Activity', places: ['home'], width: 4, build: () => table(['What', 'State', 'Parts done', 'Started'], jobs().slice(0, 6).map(g => {
     const parts = g.parts ?? [];
@@ -70,9 +101,8 @@ const BLOCKS = {
   activity: {title: 'Activity', places: ['home'], width: 3, build: () => feed(state.feed.slice(-8).reverse())},
   models: {title: 'Models', places: ['home'], width: 3, build: () => { const list = [...new Set((state.status?.models ?? []).map(m => m.model_id))]; return list.length ? facts(list.slice(0, 8).map(id => [id, listed((state.status.models).filter(m => m.model_id === id).map(m => `${nameOf(m.node_id)}${m.status === 'loaded' ? ', loaded' : ''}`))])) : none('No node offers a model yet.'); }},
   links: {title: 'Links', places: ['home'], width: 3, build: () => { const others = devices().filter(d => !isHub(d)); return others.length ? facts(others.map(d => [d.name, linkText(d)])) : none('No other node has joined.'); }},
-  use: {title: 'Use now', places: ['node'], width: 6, build: d => { const u = useOf(d), key = {1: 'CPU', 2: 'Memory', 3: 'GPU'}[state.chartOf ?? 1]; return h('div', {class: 'panel stack'}, d.connected ? h('div', {class: 'figures big'}, figure(percent(u.cpu), 'CPU'), figure(percent(u.gpu), 'GPU'), figure(percent(u.memory), 'Memory'),
-    u.vram ? figure(`${u.vram[0].toFixed(1)} of ${u.vram[1].toFixed(0)} GB`, 'Video memory') : null, u.temp === null ? null : figure(`${Math.round(u.temp)} °C`, 'GPU temperature')) : none(`Offline. Last heard ${ago(d.last_seen_ms, Date.now())}.`),
-    h('div', {class: 'tabs', role: 'group', 'aria-label': 'Chart'}, [[1, 'CPU'], u.gpu === null ? null : [3, 'GPU'], [2, 'Memory']].filter(Boolean).map(([v, t]) => h('button', {type: 'button', 'data-do': 'chart', 'data-id': v, 'aria-pressed': String((state.chartOf ?? 1) === v)}, t))), chart(d.node_id, state.chartOf ?? 1, `${key} use`, true)); }},
+  use: {title: 'Use now', places: ['node'], width: 6, build: d => { const u = useOf(d); return h('div', {class: 'panel stack'}, d.connected ? h('div', {class: 'figures big'}, mainFigures(d),
+    u.vram ? figure(`${u.vram[0].toFixed(1)} of ${u.vram[1].toFixed(0)} GB`, 'Video memory') : null, u.temp === null ? null : figure(`${Math.round(u.temp)} °C`, 'GPU temperature')) : none(`Offline. Last heard ${ago(d.last_seen_ms, Date.now())}.`), useChart(d, true)); }},
   working: {title: 'Working on', places: ['node'], width: 3, build: d => { const list = runningOn(d.node_id); return list.length ? h('ul', {class: 'list'}, list.map(r => h('li', null, h('a', {href: routeTo('jobs', r.job)}, r.job), h('span', null, r.part)))) : none('Nothing right now.'); }},
   offers: {title: 'What it offers', places: ['node'], width: 3, build: d => { const list = (d.capabilities ?? []).filter(c => !/^(pipeline|node|system)\./.test(c)); return list.length ? facts(list.map(c => [CAN[c] ?? c, offeredBy(c)])) : none('It has not reported anything.'); }},
   hardware: {title: 'This PC', places: ['node'], width: 3, build: d => { const t = d.telemetry ?? {}, s = d.specs ?? {}; return facts([['System', words(s.platform)], ['Processor', s.cpu_name?.trim() ? `${s.cpu_name.trim()}, ${s.cpu_cores} threads` : null], ['Graphics', (t.gpus?.gpus ?? []).map(g => g.name).join(', ') || s.gpu_model],
@@ -99,8 +129,8 @@ function limits(d) {
 function waiting() {
   const out = jobs().filter(g => g.status === 'proposed').map(g => ({key: g.graph_id, title: g.graph_id, text: 'A job waits for your OK. Approve it in a terminal:', act: h('code', null, `eef graphs approve --graph ${g.graph_id}`)}));
   const u = state.status?.update;
-  if (u?.update_available) out.push({key: 'update', title: `eef ${u.latest_version} is ready`, text: `You have ${u.current_version}. Install it in a terminal:`, act: h('code', null, 'eef update')});
-  if (u?.restart_required) out.push({key: 'restart', title: 'Restart eef', text: 'An update is installed and starts with the next restart.'});
+  if (u?.update_available) out.push({key: 'update', title: `eef ${u.latest_version} is ready`, text: `You have ${u.current_version}.`, act: h('a', {class: 'btn', href: '#settings/general'}, 'See it')});
+  if (u?.restart_required) out.push({key: 'restart', title: 'Restart eef', text: 'An update is installed and starts with the next restart.', act: btn('Restart', 'restart')});
   for (const d of devices().filter(x => about(x.node_id).trust === undefined && x.connected && state.nodes)) out.push({key: d.node_id, title: d.name, text: 'A new node. Say on its page whether it is yours or borrowed.', act: h('a', {class: 'btn', href: nodeLink(d.node_id)}, 'Open it')});
   return out;
 }
@@ -133,7 +163,6 @@ ACT['block-off'] = el => setLayout(el.dataset.place, layout(el.dataset.place).fi
 ACT['block-move'] = el => setLayout(el.dataset.place, moveIn(layout(el.dataset.place), el.dataset.id, Number(el.dataset.by)));
 ACT['block-reset'] = el => setLayout(el.dataset.place, null);
 ACT['block-add'] = el => { const id = el.value; el.value = ''; el.blur(); if (id) setLayout(el.dataset.place, [...layout(el.dataset.place), id]); };
-ACT.chart = el => { state.chartOf = Number(el.dataset.id); render(); };
 
 // ---- nodes
 const useBar = (name, v) => v === null ? null : h('div', {class: 'meter'}, h('span', {class: 'soft'}, name), h('div', {class: 'bar'}, h('i', {vars: {width: `${Math.min(100, v)}%`}})), h('span', null, percent(v)));
@@ -194,8 +223,8 @@ ACT.name = el => { state.naming = el.dataset.id; render(); const field = documen
 const wire = d => !d.connected ? 'gone' : {good: 'good', degraded: 'ok', bad: 'poor'}[about(d.node_id).link?.grade] ?? 'unknown';
 const pingText = ms => `${ms < 10 ? Math.round(ms * 10) / 10 : Math.round(ms)} ms`;
 const KEYS = [['free', 'free'], ['used', 'in use'], ['gone', 'offline']], WIRES = [['good', 'good'], ['ok', 'OK'], ['poor', 'poor'], ['gone', 'none']];
-const mapKey = () => h('p', {class: 'key', 'data-key': 'key'}, h('span', null, 'Ring: the PC'), KEYS.map(([k, t]) => h('span', null, h('i', {class: `ring ${k}`}), t)), h('span', null, 'Line: the connection'), WIRES.map(([k, t]) => h('span', null, h('i', {class: `wire ${k}`}), t)));
-// One or two nodes: the page is the o-v-o, with a PC in each eye.
+const mapKey = () => h('p', {class: 'key', 'data-key': 'key'}, h('span', null, 'Ring: the node'), KEYS.map(([k, t]) => h('span', null, h('i', {class: `ring ${k}`}), t)), h('span', null, 'Line: the connection'), WIRES.map(([k, t]) => h('span', null, h('i', {class: `wire ${k}`}), t)));
+// One or two nodes: the page is the o-v-o, with a node in each eye.
 function owl(hub, other) {
   const link = other && about(other.node_id).link, on = other?.connected, ping = on && Number.isFinite(link?.rtt_ms) ? link.rtt_ms : null;
   const inside = d => { const u = useOf(d); return d.connected ? [h('b', null, percent(u.cpu)), h('span', null, 'CPU'), h('small', null, [u.gpu === null ? null : `GPU ${percent(u.gpu)}`, u.memory === null ? null : `Memory ${percent(u.memory)}`].filter(Boolean).join('  '))] : h('span', null, 'Offline'); };
@@ -206,7 +235,7 @@ function owl(hub, other) {
     h('div', {class: 'face'}, svg('svg', {viewBox: '8 82 240 81', 'aria-hidden': 'true'}, svg('path', {class: tone, d: LOGO_MIDDLE}), svg('path', {class: `ring ${ring(hub)}`, d: LOGO.eyes[0]}), svg('path', {class: `ring ${ring(other)}`, d: LOGO.eyes[1]})), eye(hub, 'left'), eye(other, 'right')),
     h('div', {class: 'names'}, hub ? under(hub) : h('div', null, h('strong', null, state.status?.coordinator?.pc ?? 'Coordinator'), h('span', null, 'Coordinator')),
       h('div', {class: 'ping'}, ping === null ? null : h('strong', null, pingText(ping)), other ? h('span', {class: tone === 'poor' ? 'warn' : null}, linkWord(link, on)) : null, ping !== null && link.loss_percent > 0 ? h('span', {class: 'warn'}, `${link.loss_percent}% lost`) : null),
-      other ? under(other) : h('div', null, h('span', null, 'Room for another PC'))));
+      other ? under(other) : h('div', null, h('span', null, 'Room for another node'))));
 }
 function star() {
   const spots = mapSpots(devices(), isHub), hub = spots[0], others = spots.slice(1), height = mapHeight(others.length), lines = others.map(s => ({...beakLine(hub, s, height), device: s.device}));
@@ -220,6 +249,7 @@ function star() {
 function networkPage() {
   const all = devices(), hub = all.find(isHub), others = all.filter(d => d !== hub), placed = others.some(d => d.network?.advertised_address);
   return h('div', {class: 'page'}, !all.length ? none('No node has joined yet. Press Add a node.') : others.length < 2 ? owl(hub, others[0]) : star(), all.length ? mapKey() : null,
+    others.some(d => pings(d.node_id).length) ? section('Ping', h('div', {class: 'cards'}, others.filter(d => pings(d.node_id).length).map(pingChart))) : null,
     others.length ? section('Links', table(['Node', 'Quality', 'Ping', 'Slowest 5%', 'Varies by', 'Lost', placed ? 'Address' : null].filter(Boolean), others.map(d => {
       const l = about(d.node_id).link, ms = v => d.connected && Number.isFinite(v) ? `${v} ms` : '–', q = linkWord(l, d.connected);
       return h('tr', {'data-key': d.node_id, class: d.connected ? null : 'away'}, rowLink(nodeLink(d.node_id), d.name), h('td', {class: q === 'Poor' ? 'warn' : null}, q), h('td', null, ms(l?.rtt_ms)), h('td', null, ms(l?.rtt_p95_ms)), h('td', null, ms(l?.jitter_ms)), h('td', null, l && d.connected ? `${l.loss_percent}%` : '–'), placed ? h('td', null, d.network?.advertised_address ?? 'not reported') : null);
@@ -402,14 +432,78 @@ ACT.talk = async el => { state.talk = el.dataset.id; render(); await readChat();
 const YES = [['true', 'yes'], ['false', 'no']];
 const SETTINGS = [['Notices', 'notices', [['enabled', 'Show notices', YES], ['sound_volume', 'Sound volume', '0 to 200 percent', [0, 200]], ['anchor', 'Where they show', [['bottom-centre', 'bottom'], ['centre', 'middle'], ['top-centre', 'top']]]]],
   ['When a node counts as in use', 'busy', [['enabled', 'Notice it by itself', YES], ['cpu', 'Other programs use this much CPU', 'percent, 0 is off', [0, 100]], ['gpu', 'Other programs use this much GPU', 'percent, 0 is off', [0, 100]], ['ram', 'Memory is this full', 'percent, 0 is off', [0, 100]], ['sustain_seconds', 'For at least this long', 'seconds', [1, 3600]], ['fullscreen', 'Full screen counts as in use', YES]]]];
+const kindOfWork = k => ({status_read: 'reading how a node is doing', text_inference: 'asking a model', capture: 'camera, microphone and screen', files: 'files', process_control: 'running programs', network: 'web requests', node_rating: 'rating nodes', module_api: 'what a module’s pages read'})[k] ?? words(k);
+const POLICIES = [['prompt', 'tell me'], ['auto', 'install by itself'], ['off', 'do not look']];
 const presetOf = t => { const g = state.groups?.groups; return t === 'network' ? g?.network : t.startsWith('node:') ? g?.nodes?.[t.slice(5)] : g?.groups?.find(x => x.id === t)?.preset; };
-function settingsPage() {
+// Sections on the left, settings on the right. READS are what a section asks
+// the coordinator for when it opens; #settings/<section> leads straight to it.
+const line = (title, note, control) => h('div', {class: 'option', 'data-key': `o-${title}`}, h('span', null, title, note ? h('small', null, note) : null), control);
+const pick = (act_, now, list, props = {}) => h('select', {'data-on': act_, 'data-key': `${act_}-${props['data-id'] ?? ''}`, ...props}, options(list, now));
+const YESNO = [['true', 'yes'], ['false', 'no']];
+const number = (act_, id, now, min, max, label) => h('input', {type: 'number', 'data-on': act_, 'data-id': id, 'data-key': `${act_}-${id}`, 'aria-label': label, min, max, value: now});
+const READS = {general: {startup: '/api/startup', update: '/api/update/status', config: '/api/config'}, work: {scheduling: '/api/commands/scheduling', config: '/api/config'}, joining: {invites: '/api/commands/invites', credentials: '/api/commands/credentials'}, approvals: {standing: '/api/commands/standing-grants', principals: '/api/commands/principals'}};
+const SECTIONS = {
+  general: ['This coordinator', s => [
+    section('Starting', s.startup?.supported ? line('Start with Windows', 'When you sign in to this PC.', pick('startup', String(s.startup.enabled), YESNO)) : null, line('Restart it', 'Nodes connect again by themselves within a minute.', btn('Restart', 'restart'))),
+    section('Updates', s.update ? line(s.update.restart_required ? 'Restart to finish the update' : s.update.update_available ? `eef ${s.update.latest_version} is ready` : 'eef is up to date', `You have ${s.update.current_version}.${s.update.last_checked_ms ? ` Last looked ${ago(s.update.last_checked_ms, Date.now())}.` : ''}${s.update.last_error ? ` It could not look: ${s.update.last_error}` : ''}`, s.update.restart_required ? btn('Restart', 'restart') : s.update.update_available ? btn('Install it', 'update-apply', {}, 'main') : btn('Look now', 'update-check')) : null,
+      s.config ? line('New versions', null, pick('config', s.config.update?.policy, POLICIES, {'data-id': 'update.policy'})) : null),
+    section('About', coordinatorFacts())]],
+  looks: ['Appearance', () => [section('Colours', line('Colours', 'Kept in this browser.', pick('theme', stored('eef.workbench.theme', 'dark'), [['dark', 'dark'], ['light', 'light'], ['system', 'like Windows']])), h('p', {class: 'soft small'}, 'Press Arrange on Home or on a node to choose what those pages show.')), dashboards(), h('p', {class: 'soft small'}, 'If a dashboard ever breaks, the ', h('a', {href: '/app/recovery'}, 'built-in page'), ' always works.')]],
+  nodes: ['Nodes', () => nodeSettings()],
+  work: ['Work', s => [section('How much runs at once', s.scheduling ? [line('Jobs on one node', '0 is no limit from here. Each node keeps its own limits.', number('limit', 'max_in_flight', s.scheduling.saved_policy.max_in_flight, 0, 4096, 'Jobs on one node')), line('Of one kind on one node', '0 is no limit from here.', number('limit', 'per_provider_concurrency', s.scheduling.saved_policy.per_provider_concurrency, 0, 4096, 'Of one kind on one node'))] : null),
+    section('What is kept', s.config ? line('Jobs to remember', 'Older finished jobs are removed.', number('config', 'jobs.max_count', s.config.jobs?.max_count, 1, 10000, 'Jobs to remember')) : null)]],
+  joining: ['Joining', s => { const open = (s.invites?.invites ?? []).filter(x => x.state === 'open' || x.state === 'pending'), policy = s.credentials?.saved_policy; return [
+    section('Open invites', open.length ? h('ul', {class: 'list'}, open.map(x => h('li', {'data-key': x.invite_id}, h('span', null, x.label || 'An invite', h('small', null, ` until ${when(x.expires_ms)}`)), btn('Cancel it', 'invite-cancel', {'data-id': x.invite_id}, 'slim')))) : none('No invite is open.'), h('div', {class: 'row'}, btn('Add a node', 'add-node', {}, 'main'))),
+    section('Nodes that may sign in', policy?.identities?.length ? h('ul', {class: 'list'}, policy.identities.map(x => h('li', {'data-key': x.node_id}, h('span', null, nameOf(x.node_id), x.state === 'provisioned' ? null : h('small', null, ` ${words(x.state)}`)), x.state === 'provisioned' && !(device(x.node_id) && isHub(device(x.node_id))) ? btn('Remove', 'sign-in-remove', {'data-id': x.node_id}, 'slim') : null))) : none('None yet.')),
+    policy ? section('The old shared key', line('Let nodes in with it', 'Older nodes used one key for all. Say no when every node above has its own sign-in.', pick('legacy', String(policy.allow_legacy), YESNO))) : null]; }],
+  approvals: ['Approvals', s => { const g = s.standing, people = (s.principals?.principals ?? []).filter(p => p.state !== 'revoked'), given = (g?.standing_grants ?? []).filter(x => x.active); return [
+    section('Without asking you', g ? line('Approve the safe kinds', `Only for signed automations, on nodes that are yours: ${listed(g.auto_grant.safe.map(kindOfWork))}.`, pick('auto-grant', String(g.auto_grant.enabled), YESNO)) : null, state.roles ? h('p', {class: 'soft small'}, 'What each node may do is on the ', h('a', {href: '#roles'}, 'Roles page'), '.') : null),
+    section('Approved ahead of time', given.length ? h('ul', {class: 'list'}, given.map(x => h('li', {'data-key': x.grant_id}, h('span', null, `${people.find(p => p.principal_id === x.principal_id)?.name ?? 'An automation'}: ${kindOfWork(x.class)}`, h('small', null, ` ${x.node_id ? `on ${nameOf(x.node_id)}, ` : ''}until ${when(x.expires_ms)}`)), btn('Take it back', 'grant-revoke', {'data-id': x.grant_id}, 'slim')))) : none('Nothing.')),
+    section('Automations with their own identity', people.length ? h('ul', {class: 'list'}, people.map(p => h('li', {'data-key': p.principal_id}, h('span', null, p.name, h('small', null, ` on ${nameOf(p.node_id)}${p.state === 'pending' ? ', not signed in yet' : ''}`)), btn('Remove', 'principal-revoke', {'data-id': p.principal_id}, 'slim')))) : none('None yet. eve and other automations will show here.'))]; }],
+};
+function settingsPage([at = 'general'] = []) {
+  const here = SECTIONS[at] ? at : 'general';
+  return h('div', {class: 'page roles'}, h('nav', {class: 'talks', 'aria-label': 'Settings'}, Object.entries(SECTIONS).map(([id, [title]]) => h('a', {href: routeTo('settings', id), 'data-key': id, 'aria-current': id === here ? 'page' : null}, title))),
+    h('div', {class: 'stack settings', 'data-key': `set-${here}`}, state.restart ? h('div', {class: 'panel between'}, h('span', null, 'Saved. It counts after a restart.'), btn('Restart now', 'restart', {}, 'main slim')) : null, SECTIONS[here][1](state.set)));
+}
+async function readSettings() {
+  const at = state.route.rest[0] ?? 'general', reads = Object.entries(READS[at] ?? (SECTIONS[at] ? {} : READS.general));
+  const got = await Promise.all(reads.map(([, path]) => get(path).catch(() => null)));
+  reads.forEach(([k], i) => { if (got[i]) state.set[k] = k === 'config' ? got[i].config : got[i]; });
+}
+const command = async (path, body) => { const {runtime_id} = await get(path); return post(path, {schema_version: 1, expected_runtime_id: runtime_id, command: body}); };
+const whole = el => { if (!el.checkValidity() || !/^\d+$/.test(el.value)) throw new Error(`Use a whole number from ${el.min} to ${el.max}.`); return Number(el.value); };
+const after = async (el, restart) => { forget(el); if (restart) state.restart = true; await readSettings(); toast('Saved.'); };
+ACT.startup = async el => { await send('PUT', '/api/startup', {enabled: el.value === 'true'}); await after(el); };
+ACT.restart = async () => { if (!confirm('Restart the coordinator? Work that runs now may be interrupted. Nodes connect again by themselves.')) return; await post('/api/restart', {}); state.restart = false; toast('Restarting. This page comes back by itself.'); };
+ACT['update-check'] = async () => { state.set.update = await post('/api/update/check', {}); toast(state.set.update.last_error ? 'It could not look for updates.' : state.set.update.update_available ? 'There is a new version.' : 'You have the newest version.'); };
+ACT['update-apply'] = async () => { if (confirm('Install the new version? eef restarts to finish.')) { await post('/api/update/apply', {}); await readSettings(); } };
+// The whole file goes back with one value changed. Keys stay out of it: the
+// coordinator puts its own back in.
+ACT.config = async el => {
+  const v = el.type === 'number' ? whole(el) : el.value, {config} = await get('/api/config'), path = el.dataset.id.split('.'), last = path.pop();
+  path.reduce((o, k) => o[k] ??= {}, config)[last] = v;
+  await send('PUT', '/api/config', {config});
+  await after(el, true);
+};
+ACT.limit = async el => { await command('/api/commands/scheduling', {operation: 'limits', [el.dataset.id]: whole(el)}); await after(el, true); };
+ACT['invite-cancel'] = async el => { await command('/api/commands/invites', {operation: 'cancel', id: el.dataset.id}); await after(el); };
+ACT['sign-in-remove'] = async el => { if (confirm(`Remove ${nameOf(el.dataset.id)}? It leaves the network now and needs a new invite to come back.`)) { await command('/api/commands/credentials', {operation: 'revoke', node: el.dataset.id}); await after(el); } };
+ACT.legacy = async el => {
+  const allow = el.value === 'true';
+  el.blur();
+  if (!confirm(allow ? 'Let any node in that has the old shared key?' : 'Nodes that only have the old shared key leave the network now. Go on?')) { forget(el); return; }
+  await command('/api/commands/credentials', {operation: 'legacy', allow});
+  await after(el, allow);
+};
+ACT['auto-grant'] = async el => { const on = el.value === 'true'; await command('/api/commands/standing-grants', {operation: 'auto', enable: on, disable: !on}); await after(el); };
+ACT['grant-revoke'] = async el => { await command('/api/commands/standing-grants', {operation: 'revoke', id: el.dataset.id}); await after(el); };
+ACT['principal-revoke'] = async el => { if (confirm('Remove this identity? Its requests are refused from now on.')) { await command('/api/commands/principals', {operation: 'revoke', id: el.dataset.id}); await after(el); } };
+function nodeSettings() {
   const groups = state.groups?.groups, target = state.settingsFor, own = presetOf(target);
   const row = (part_, [id, label, kind, range]) => { const props = {'data-on': 'setting', 'data-section': part_, 'data-id': id, 'data-key': `${target}/${part_}/${id}`}, v = own?.[part_]?.[id] ?? ''; return h('label', {class: 'option', 'data-key': `row-${target}/${part_}/${id}`}, h('span', null, label, range ? h('small', null, kind) : null), range ? h('input', {...props, type: 'number', min: range[0], max: range[1], placeholder: 'as usual', value: v}) : h('select', props, options([['', 'as usual'], ...kind], v))); };
-  return h('div', {class: 'page columns'}, h('div', {class: 'stack'}, h('label', {class: 'field'}, 'Settings for', h('select', {'data-on': 'settings-for'}, options([['network', 'every node'], ...(groups?.groups ?? []).map(g => [g.id, `the group ${g.name}`]), ...devices().map(d => [`node:${d.node_id}`, d.name])], target))),
-      SETTINGS.map(([title, key, list]) => section(title, h('div', null, list.map(s => row(key, s))))), h('div', {class: 'row'}, btn('Send to the connected nodes', 'send-settings', {}, 'main')), state.sent ? h('div', {class: 'panel'}, state.sent.map(t => h('p', null, t))) : null, h('p', {class: 'soft small'}, 'Each PC decides whether it takes settings from here.')),
-    h('div', {class: 'stack'}, section('This dashboard', h('label', {class: 'option'}, 'Colours', h('select', {'data-on': 'theme'}, options([['dark', 'dark'], ['light', 'light'], ['system', 'like Windows']], stored('eef.workbench.theme', 'dark')))), h('p', {class: 'soft small'}, 'Press Arrange on Home or on a node to choose what those pages show. That is kept in this browser.')),
-      dashboards(), section('This coordinator', coordinatorFacts()), h('p', {class: 'soft small'}, 'If a dashboard ever breaks, the ', h('a', {href: '/app/recovery'}, 'built-in page'), ' always works.')));
+  return [h('label', {class: 'field'}, 'Settings for', h('select', {'data-on': 'settings-for'}, options([['network', 'every node'], ...(groups?.groups ?? []).map(g => [g.id, `the group ${g.name}`]), ...devices().map(d => [`node:${d.node_id}`, d.name])], target))),
+    SETTINGS.map(([title, key, list]) => section(title, h('div', null, list.map(s => row(key, s))))), h('div', {class: 'row'}, btn('Send to the connected nodes', 'send-settings', {}, 'main')), state.sent ? h('div', {class: 'panel'}, state.sent.map(t => h('p', null, t))) : null, h('p', {class: 'soft small'}, 'Each node decides whether it takes settings from here. Its permissions are set only at that PC, in its eef node app.')];
 }
 ACT['settings-for'] = el => { state.settingsFor = el.value; state.sent = null; el.blur(); render(); };
 ACT.setting = async el => {
@@ -586,9 +680,9 @@ async function act(work, control) {
   refresh();
 }
 addEventListener('click', e => { const el = e.target.closest?.('[data-do]'); if (el && ACT[el.dataset.do]) act(() => ACT[el.dataset.do](el), null); });
-addEventListener('change', e => { const el = e.target.closest?.('[data-on]'); if (el && ACT[el.dataset.on]) act(() => ACT[el.dataset.on](el), null); });
+addEventListener('change', e => { const el = e.target.closest?.('[data-on]'); if (el && ACT[el.dataset.on]) act(async () => { try { await ACT[el.dataset.on](el); } catch (x) { if (el.type !== 'number') { el.blur(); forget(el); } throw x; } }, null); });
 addEventListener('submit', e => { const f = e.target; if (!f.dataset.form) return; e.preventDefault(); const b = f.querySelector('button:not([type=button])'); if (!b?.disabled) act(() => FORMS[f.dataset.form](f), b); });
-addEventListener('hashchange', () => { state.route = parseRoute(location.hash); state.editing = false; state.naming = null; state.card = null; state.note = null; $('dialog').close(); render(); refresh(); });
+addEventListener('hashchange', () => { state.route = parseRoute(location.hash); state.editing = false; state.naming = null; state.card = null; state.note = null; tip.hidden = true; $('dialog').close(); render(); refresh(); });
 // Clicking elsewhere saves the name; switching to another window does not.
 addEventListener('focusout', e => { if (state.naming && e.target.matches?.('.naming input') && document.hasFocus()) e.target.form?.requestSubmit(); });
 addEventListener('keydown', e => {
@@ -646,6 +740,8 @@ async function refresh() {
     const [status, nodes, graphs, ui, groups, ratings, catalogue, roles] = await Promise.all([get('/api/status'), get('/api/commands/nodes'), get('/api/commands/graphs'), slow || !state.ui ? quiet(get('/api/commands/ui')) : null, slow || state.route.page === 'settings' ? quiet(get('/api/commands/node-groups')) : null,
       slow ? quiet(get('/api/commands/node-ratings')) : null, state.catalogue ? null : quiet(get('/api/commands/modules/catalogue')), state.roles === false || !slow && state.route.page !== 'roles' ? null : get('/api/commands/roles').catch(() => state.roles || false)]);
     Object.assign(state, {status, nodes, graphs: graphs.graphs ?? [], ui: ui ?? state.ui, groups: groups ?? state.groups, ratings: ratings ?? state.ratings, catalogue: catalogue?.modules ?? state.catalogue, roles: roles ?? state.roles, failures: 0, lastOk: Date.now()});
+    notePings();
+    if (state.route.page === 'settings') await quiet(readSettings());
     await Promise.all([quiet(readEvents()), slow || state.route.page === 'chat' ? quiet(readChat()) : null]);
   } catch { state.failures += 1; }
   busy = false;

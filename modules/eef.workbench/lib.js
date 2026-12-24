@@ -28,12 +28,13 @@ export function useOf(d) {
     vram: card?.vram_total_mb > 0 ? [card.vram_used_mb / 1024, card.vram_total_mb / 1024] : null};
 }
 // Chart points: samples [[ms, 0..100]] into width x height, newest at the
-// right. A gap longer than `gap` breaks the line into separate runs.
+// right. A gap longer than `gap`, or a missing value, breaks the line.
 export function chartRuns(samples, width, height, now, span, gap = 30000) {
   const runs = [];
   let last = null;
   for (const [ms, v] of samples ?? []) {
-    if (now - ms > span || ms > now || !Number.isFinite(v)) continue;
+    if (now - ms > span || ms > now) continue;
+    if (!Number.isFinite(v)) { last = null; continue; }
     if (last === null || ms - last > gap) runs.push([]);
     last = ms;
     runs.at(-1).push([width - (now - ms) / span * width, height - Math.max(0, Math.min(100, v)) / 100 * height]);
@@ -41,8 +42,13 @@ export function chartRuns(samples, width, height, now, span, gap = 30000) {
   return runs;
 }
 const at = ([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`;
-export const linePath = runs => runs.map(r => `M${r.map(at).join('L')}`).join('');
-export const areaPath = (runs, height) => runs.map(r => `M${r[0][0].toFixed(1)} ${height}L${r.map(at).join('L')}L${r.at(-1)[0].toFixed(1)} ${height}Z`).join('');
+// A lone point becomes a dot through the line's round ends.
+export const linePath = runs => runs.map(r => `M${(r.length < 2 ? [r[0], r[0]] : r).map(at).join('L')}`).join('');
+// A round top for a scale that holds every value: 10, 20, 50, 100, …
+export function niceTop(values) {
+  const most = Math.max(10, ...values.filter(Number.isFinite)), ten = 10 ** Math.floor(Math.log10(most));
+  return [1, 2, 5, 10].map(n => n * ten).find(n => n >= most);
+}
 // The map in its own pixels; it scales as a whole.
 export const MAP_WIDTH = 1168, HUB_R = 84, NODE_R = 58, BEAK = 11;
 // Where each node sits on the map, in percent: the coordinator's PC in the

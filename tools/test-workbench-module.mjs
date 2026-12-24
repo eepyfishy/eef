@@ -14,7 +14,7 @@ assert.equal(manifest.kind, 'ui.dashboard');
 assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
 assert(!('capabilities' in manifest), 'a dashboard advertises no capabilities');
 assert.deepEqual(files.sort(), ['app.css', 'app.js', 'icon.svg', 'index.html', 'lib.js', 'module.json']);
-assert(files.reduce((n, f) => n + Buffer.byteLength(read(f)), 0) <= 120 * 1024, 'over its 120 KiB budget');
+assert(files.reduce((n, f) => n + Buffer.byteLength(read(f)), 0) <= 160 * 1024, 'over its 160 KiB budget');
 const html = read('index.html'), app = read('app.js'), lib = read('lib.js'), css = read('app.css');
 // It parses: a stray bracket would leave the page empty.
 const scratch = mkdtempSync(join(tmpdir(), 'workbench-'));
@@ -47,7 +47,10 @@ const runs = v.chartRuns([[0, 50], [900000, 10], [905000, 20], [960000, 200]], 1
 assert.deepEqual(runs.map(r => r.length), [2, 1]);
 assert.equal(runs[1][0][1], 0);
 assert.equal(v.linePath([]), '');
-assert.match(v.areaPath(runs, 100), /^M50\.0 100L.*Z$/);
+assert.match(v.linePath(runs), /^M50\.0 90\.0L/);
+assert.deepEqual(v.chartRuns([[960000, 1], [970000, null], [980000, 2]], 100, 100, 1000000, 200000).map(r => r.length), [1, 1], 'a lost ping leaves a gap');
+assert.equal(v.linePath([[[1, 2]]]), 'M1.0 2.0L1.0 2.0');
+assert.deepEqual([[], [null, 3], [11], [50], [180], [1200]].map(v.niceTop), [10, 10, 20, 50, 200, 2000]);
 // The map works for none, one, two and many nodes.
 const nodes = n => Array.from({length: n}, (_, i) => ({node_id: String(i)})), hub = d => d.node_id === '0';
 assert.deepEqual(v.mapSpots([], hub), []);

@@ -74,11 +74,17 @@ a.card:hover{outline:1px solid var(--edge)}
 .tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .tools b{margin-right:auto}
 
-.chart{display:block;width:100%;height:130px}
-.chart.tall{height:170px}
-.chart .rule{stroke:var(--line);fill:none}
-.chart .area{fill:var(--c);opacity:.32}
-.chart .trace{fill:none;stroke:var(--c);stroke-width:2;vector-effect:non-scaling-stroke}
+.chart{display:block;width:100%;height:130px;overflow:visible}
+.plot{position:relative}.plot.tall{padding-right:56px}.plot.tall .chart{height:170px}
+.plot:hover .chart{cursor:crosshair}
+.plot small{line-height:1}.plot .top,.plot .half{position:absolute;right:0;top:0;transform:translateY(-50%)}.plot .half{top:85px}.plot .between{padding-top:8px}
+.chart .rule{stroke:var(--line);fill:none;vector-effect:non-scaling-stroke}
+.chart .trace{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+/* Told apart by colour-blind people too; checked together, change all three. */
+:root{--cpu:#3d9bf0;--gpu:#d9538f;--memory:#a8921a}:root[data-theme=light]{--cpu:#0b6fa8;--gpu:#c2307a;--memory:#8a7400}
+.trace.cpu{stroke:var(--cpu)}.trace.gpu{stroke:var(--gpu)}.trace.memory{stroke:var(--memory)}
+.swatch{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}.swatch.cpu{background:var(--cpu)}.swatch.gpu{background:var(--gpu)}.swatch.memory{background:var(--memory)}
+#tip{position:fixed;z-index:7;pointer-events:none;display:flex;flex-direction:column;gap:2px;background:var(--raised);border-radius:6px;padding:8px 12px;box-shadow:0 4px 16px rgb(0 0 0/.35)}#tip .row{gap:4px}
 .spark{display:block;width:140px;height:28px}
 .mark{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c,var(--soft));margin-right:8px;flex:none}
 
@@ -180,6 +186,8 @@ code{font-family:'Cascadia Mono',Consolas,monospace;font-size:14px;background:va
 .chat{display:grid;grid-template-columns:260px minmax(0,1fr);gap:24px;height:calc(100vh - 160px);min-height:420px}
 .talks{overflow-y:auto;display:flex;flex-direction:column;gap:2px}
 .talks button{display:flex;flex-direction:column;gap:2px;align-items:stretch;text-align:left;padding:10px 12px;border:0;border-radius:6px;background:transparent;cursor:pointer}
+.talks a{padding:10px 12px;border-radius:6px;text-decoration:none;font-weight:600}.talks a:hover{background:var(--panel)}.talks a[aria-current]{background:var(--raised)}
+.settings{max-width:720px;gap:28px}.settings .option .btn{justify-self:end}
 .talks button:hover{background:var(--panel)}
 .talks button[aria-pressed=true]{background:var(--raised)}
 .talks small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
