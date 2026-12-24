@@ -15,6 +15,8 @@ pub mod atomic_file;
 #[path = "../../../shared/coordinator_config.rs"]
 #[allow(dead_code)] // Other consumers use startup helpers; setup uses the pure byte planner.
 mod coordinator_config;
+#[cfg(windows)]
+mod firewall;
 #[path = "../../../shared/installer_payload.rs"]
 mod installer_payload;
 #[path = "../../../shared/package_use.rs"]
@@ -47,6 +49,14 @@ struct Options {
     startup: Option<bool>,
     launch: Option<bool>,
     quiet: bool,
+    /// Also let other PCs through Windows Firewall after installing.
+    #[cfg(windows)]
+    firewall: bool,
+    /// Change only the firewall rules and install nothing.
+    #[cfg(windows)]
+    firewall_only: Option<firewall::Change>,
+    #[cfg(windows)]
+    elevated: bool,
 }
 
 struct Product {
@@ -179,10 +189,37 @@ fn expand_install_dir(
 fn run() -> Result<()> {
     let options = parse_options()?;
     #[cfg(windows)]
-    if !options.quiet {
-        return wizard::run(options);
+    {
+        if let Some(change) = options.firewall_only {
+            let (folder, product) = installed_place(options.install_dir)?;
+            return firewall::change(&folder, product, change, options.elevated);
+        }
+        if !options.quiet {
+            return wizard::run(options);
+        }
+        if options.firewall {
+            let (folder, product) = installed_place(options.install_dir.clone())?;
+            install(options, None)?;
+            return firewall::change(&folder, product, firewall::Change::Allow, false)
+                .context("eef is installed, but Windows Firewall was not changed");
+        }
     }
     install(options, None).map(|_| ())
+}
+
+/// The folder this installer installs to, and what it installs.
+#[cfg(windows)]
+fn installed_place(folder: Option<PathBuf>) -> Result<(PathBuf, &'static Product)> {
+    let manifest = read_manifest(&read_payload(&std::env::current_exe()?)?)?;
+    let product = product(&manifest.name)?;
+    let folder = match folder {
+        Some(folder) => absolute(folder)?,
+        None => {
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is unavailable")?)
+                .join(product.directory)
+        }
+    };
+    Ok((folder, product))
 }
 
 fn install(options: Options, progress: Progress) -> Result<Option<String>> {
@@ -278,9 +315,17 @@ fn parse_options() -> Result<Options> {
             "--launch" => options.launch = Some(true),
             "--no-launch" => options.launch = Some(false),
             "--quiet" => options.quiet = true,
+            #[cfg(windows)]
+            "--firewall" => options.firewall = true,
+            #[cfg(windows)]
+            "--allow-firewall" => options.firewall_only = Some(firewall::Change::Allow),
+            #[cfg(windows)]
+            "--remove-firewall" => options.firewall_only = Some(firewall::Change::Remove),
+            #[cfg(windows)]
+            "--elevated" => options.elevated = true,
             "--help" | "-h" => {
                 show_info(
-                    "Options:\n  --install-dir PATH\n  --startup | --no-startup\n  --launch | --no-launch\n  --quiet (does not launch; preserves startup unless explicitly changed)",
+                    "Options:\n  --install-dir PATH\n  --startup | --no-startup\n  --launch | --no-launch\n  --quiet (does not launch; preserves startup unless explicitly changed)\n  --firewall (also lets other PCs through Windows Firewall)\n  --allow-firewall | --remove-firewall (changes only the firewall rules)",
                 );
                 std::process::exit(0);
             }

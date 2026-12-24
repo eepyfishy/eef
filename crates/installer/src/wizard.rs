@@ -1,4 +1,5 @@
-//! Native, accessible Windows setup. No web runtime, elevation, or installer scripts.
+//! Native, accessible Windows setup. No web runtime or installer scripts;
+//! only the firewall option asks Windows for an administrator.
 use super::{Options, Result, wide};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -23,6 +24,7 @@ const STATUS: i32 = 107;
 const BACK: i32 = 108;
 const REVIEW: i32 = 109;
 const PROGRESS: i32 = 110;
+const FIREWALL: i32 = 111;
 const HEADING: i32 = 201;
 const INTRO: i32 = 202;
 const LOCATION_LABEL: i32 = 203;
@@ -109,6 +111,7 @@ unsafe fn show_page(window: HWND, state: &mut State, page: Page) {
             OPTIONS_HINT,
             STARTUP,
             LAUNCH,
+            FIREWALL,
         ] {
             ShowWindow(
                 GetDlgItem(window, id),
@@ -178,12 +181,17 @@ unsafe fn show_page(window: HWND, state: &mut State, page: Page) {
             } else {
                 "Off"
             };
+            let firewall = if checked(window, FIREWALL) {
+                "Yes, on private networks (Windows asks you to approve)"
+            } else {
+                "No change"
+            };
             let launch = if state.launch { "Yes" } else { "No" };
             text(
                 window,
                 REVIEW,
                 &format!(
-                    "{}\r\n\r\nFolder\r\n{}\r\n\r\nStart at sign-in  {startup}\r\nOpen after setup  {launch}",
+                    "{}\r\n\r\nFolder\r\n{}\r\n\r\nStart at sign-in  {startup}\r\nOpen after setup  {launch}\r\nLet other PCs connect  {firewall}",
                     state.product.display,
                     state.path.display()
                 ),
@@ -298,7 +306,7 @@ pub fn run(options: Options) -> Result<()> {
         control(
             window,
             "STATIC",
-            "Installs for your Windows account. No administrator access needed.\r\nExisting settings are kept. No AI model is included or downloaded.",
+            "Installs for your Windows account. Only the firewall option needs an administrator.\r\nExisting settings are kept. No AI model is included or downloaded.",
             0,
             OPTIONS_HINT,
             28,
@@ -328,6 +336,23 @@ pub fn run(options: Options) -> Result<()> {
             595,
             28,
         );
+        control(
+            window,
+            "BUTTON",
+            "Let my other PCs connect (allows eef in Windows Firewall)",
+            WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+            FIREWALL,
+            28,
+            342,
+            595,
+            28,
+        );
+        SendMessageW(
+            GetDlgItem(window, FIREWALL),
+            BM_SETCHECK,
+            BST_CHECKED as usize,
+            0,
+        );
         let startup = options
             .startup
             .unwrap_or_else(|| super::startup_enabled(product));
@@ -347,7 +372,7 @@ pub fn run(options: Options) -> Result<()> {
             },
             0,
         );
-        control(window, "STATIC", "", 0, STATUS, 28, 354, 605, 52);
+        control(window, "STATIC", "", 0, STATUS, 28, 376, 605, 44);
         control(window, "STATIC", "", 0, REVIEW, 28, 135, 595, 205);
         control(
             window,
@@ -501,6 +526,8 @@ unsafe extern "system" fn window_proc(
                         Page::Review => (),
                     }
                     let startup = checked(window, STARTUP);
+                    let firewall = checked(window, FIREWALL);
+                    let product = state.product;
                     show_page(window, state, Page::Installing);
                     *state.work.lock().unwrap() = Work::default();
                     let work = state.work.clone();
@@ -515,13 +542,33 @@ unsafe extern "system" fn window_proc(
                             });
                         let result = super::install(
                             Options {
-                                install_dir: Some(destination),
+                                install_dir: Some(destination.clone()),
                                 startup: Some(startup),
                                 launch: Some(false),
                                 quiet: true,
+                                ..Default::default()
                             },
                             Some(callback),
                         );
+                        // Refusing the firewall change never undoes the installation.
+                        let result = result.map(|warning| {
+                            if !firewall {
+                                return warning;
+                            }
+                            let change = super::firewall::Change::Allow;
+                            match super::firewall::change(&destination, product, change, false) {
+                                Ok(()) => warning,
+                                Err(error) => {
+                                    let note = format!(
+                                        "Installed. Windows Firewall was not changed: {error:#}"
+                                    );
+                                    Some(
+                                        warning
+                                            .map_or(note.clone(), |old| format!("{old}\n{note}")),
+                                    )
+                                }
+                            }
+                        });
                         work.lock().unwrap().result = Some(result.map_err(|e| format!("{e:#}")));
                     });
                     0

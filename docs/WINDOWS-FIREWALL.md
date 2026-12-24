@@ -37,6 +37,30 @@ version must not be presented as permission for that new listener. Coordinated
 installer/update rule lifecycle remains a release requirement, not a reason to
 add wildcard, folder-wide or unrestricted Public-network exceptions.
 
+## In setup (from 0.5)
+
+Setup offers "Let my other PCs connect (allows eef in Windows Firewall)". Windows
+then asks for an administrator once. Refusing it, or clearing the option,
+changes nothing else: eef is still installed. The rules are:
+
+| Installer | Program | Allows |
+| --- | --- | --- |
+| eef | `eef.exe` in the chosen folder | incoming TCP |
+| eefn | `module-programs/eef.connect/eef-connect.exe` in the chosen folder | incoming UDP |
+
+Both count only on networks Windows calls private. On a public one, such as
+most VPN adapters, Windows keeps its own rules and may still ask. The rules
+name the program, not a port, so changing eef's port needs no administrator.
+The dashboards, eefn itself and llama.cpp listen only inside the PC and get no
+rule. Setup run again does not ask again while the rules are there.
+
+    eef-installer.exe --allow-firewall      only add the rules
+    eef-installer.exe --remove-firewall     only remove them
+
+Add `--install-dir PATH` when eef is not in its usual folder. A quiet install
+(`--quiet`) leaves the firewall alone unless `--firewall` is given. An update
+that runs eef from `versions/<version>/` is not covered yet.
+
 ## Explicit one-time rule setup
 
 `tools/configure-windows-firewall.ps1` is a development/operator command, not

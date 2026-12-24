@@ -74,6 +74,9 @@ try {
         Click-WizardButton $window 105
         if ([EEFWizardTest]::Text($window,201) -ne 'Installation options' -or -not [EEFWizardTest]::Shown($window,101)) { throw 'Options page did not open' }
         if ([EEFWizardTest]::Text($window,101) -ne $destination) { throw 'Folder choice not reflected in setup' }
+        # Never change the real firewall from a test.
+        if (-not [EEFWizardTest]::Shown($window,111)) { throw 'Firewall option is missing' }
+        Click-WizardButton $window 111
         foreach ($id in @(103,104)) {
             if ([EEFWizardTest]::SendMessage([EEFWizardTest]::GetDlgItem($window,$id),0xF0,[IntPtr]::Zero,[IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Unexpected startup or launch opt-in' }
         }
@@ -89,6 +92,7 @@ try {
         Click-WizardButton $window 103
         Click-WizardButton $window 105
         if ([EEFWizardTest]::Text($window,109) -notlike '*Start at sign-in  Off*') { throw 'Revised startup choice did not reach review' }
+        if ([EEFWizardTest]::Text($window,109) -notlike '*Let other PCs connect  No change*') { throw 'Firewall choice did not reach review' }
         Save-WizardImage $window (Join-Path $scratch "$name-review.png")
         if ($LayoutOnly) {
             [void][EEFWizardTest]::SendMessage($window,0x10,[IntPtr]::Zero,[IntPtr]::Zero)

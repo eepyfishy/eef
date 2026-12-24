@@ -96,6 +96,8 @@ try {
             [void][EefWizardLaunchTest]::ShowWindow($window,0)
             Click-Wizard $window 105
             Wait-WizardText $window 201 'Installation options'
+            # Never change the real firewall from a test.
+            Click-Wizard $window 111
             if ($action -ceq 'close') {
                 $blocked = Join-Path $scratch "$name-owner-file"
                 [IO.File]::WriteAllText($blocked,'owner content')
