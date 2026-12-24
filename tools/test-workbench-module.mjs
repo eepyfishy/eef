@@ -68,10 +68,6 @@ for (const n of [3, 5, 9, 13]) {
     assert(points[2][1] > (points[1][1] + points[3][1]) / 2 && line.y / 100 * height > points[2][1], 'the beak and the ping are below the line');
   }
 }
-// A pupil looks at the pointer and stays inside its eye.
-assert.deepEqual(v.glance(0, 0), [0, 0]);
-assert.deepEqual(v.glance(1000, 0), [5, 0]);
-assert(v.glance(40, -30).every(n => Math.abs(n) < 5) && v.glance(40, -30)[1] < 0);
 // Nodes stand under their highest role; those away come last.
 const role = (id, ...members) => ({id, name: id, members}), pcs = [{node_id: 'a', connected: true}, {node_id: 'b', connected: true}, {node_id: 'c', connected: false}];
 assert.deepEqual(v.flockGroups(pcs, []).map(([t, of]) => [t, of.length]), [['Online', 2], ['Offline', 1]]);

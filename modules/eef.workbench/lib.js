@@ -169,11 +169,6 @@ export function roleId(name, roles) {
   for (let n = 2; used.has(id); n += 1) id = `${base}-${n}`;
   return id;
 }
-// Where a pupil sits when it looks at a point: towards it, never past the rim.
-export function glance(dx, dy, reach = 5) {
-  const far = Math.hypot(dx, dy);
-  return far < 1 ? [0, 0] : [dx / far * reach * Math.min(1, far / 160), dy / far * reach * Math.min(1, far / 160)];
-}
 // view:end
 
 export const $ = id => document.getElementById(id);

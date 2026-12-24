@@ -1,7 +1,7 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, areaPath, beakLine, chartRuns, chatList, flockGroups, forget, get, gib, glance, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
+import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, areaPath, beakLine, chartRuns, chatList, flockGroups, forget, get, gib, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
   moduleOn, moduleViews, morph, morphChildren, moveIn, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
@@ -503,14 +503,8 @@ function route() {
   return {page, rest};
 }
 let shown = '';
-// ---- the nodes beside every page, each an eye of the owl: open when free, half
-// shut when someone uses the PC, looking around while it works, shut when away
-const eye = d => {
-  const k = kind(d), work = k !== 'gone' && runningOn(d.node_id).length > 0;
-  return svg('svg', {class: `peeper ${k}${work ? ' work' : ''}`, viewBox: '0 0 40 40', 'aria-hidden': 'true'}, ...(k === 'gone'
-    ? [svg('path', {class: 'rim', d: 'M5 18a15 13 0 0 0 30 0'}), svg('text', {class: 'zzz', x: 29, y: 13}, 'z')]
-    : [svg('g', {class: 'ball'}, ...[svg('circle', {class: 'rim', cx: 20, cy: 20, r: 15}), svg('g', {class: 'look'}, svg('circle', {class: 'pupil', cx: 20, cy: k === 'used' ? 23 : 20, r: k === 'used' ? 5 : 6})), k === 'used' ? svg('path', {class: 'lid', d: 'M5.5 17a15 15 0 0 1 29 0z'}) : null].filter(Boolean))]));
-};
+// ---- the nodes beside every page: a dot for free, in use or offline
+const statusDot = d => h('i', {class: `state ${kind(d)}`});
 const doing = d => {
   const work = d.connected ? [...new Set(runningOn(d.node_id).map(r => r.job))] : [];
   return !d.connected ? `Last heard ${ago(d.last_seen_ms, Date.now())}` : work.length ? `Working on ${work.length === 1 ? work[0] : `${work.length} things`}` : [isHub(d) ? 'Coordinator' : null, kindWord(d)].filter(Boolean).join(', ');
@@ -519,12 +513,12 @@ function flock() {
   const here = route().page === 'nodes' ? route().rest[0] : null;
   const list = [...devices()].sort((a, b) => isHub(b) - isHub(a) || String(a.name).localeCompare(String(b.name)));
   const group = (title, of) => of.length ? h('div', {'data-key': title}, h('h3', null, `${title}, ${of.length}`), h('ul', null, of.map(d => h('li', {'data-key': d.node_id},
-    h('button', {type: 'button', class: d.connected ? null : 'away', 'data-do': 'card', 'data-id': d.node_id, 'aria-expanded': String(state.card === d.node_id), 'aria-current': here && (here === d.node_id || here === d.name) ? 'true' : null}, eye(d), h('span', null, h('strong', {vars: {color: roleColour(rolesOf(d.node_id)[0]) ?? 'inherit'}}, d.name), h('small', null, doing(d)))))))) : null;
+    h('button', {type: 'button', class: d.connected ? null : 'away', 'data-do': 'card', 'data-id': d.node_id, 'aria-expanded': String(state.card === d.node_id), 'aria-current': here && (here === d.node_id || here === d.name) ? 'true' : null}, statusDot(d), h('span', null, h('strong', {vars: {color: roleColour(rolesOf(d.node_id)[0]) ?? 'inherit'}}, d.name), h('small', null, doing(d)))))))) : null;
   return h('div', null, h('h2', null, h('a', {href: '#nodes'}, 'Nodes')), flockGroups(list, state.roles?.roles ?? []).map(([title, of]) => group(title, of)));
 }
 function card(d) {
   const u = useOf(d), held = d.telemetry?.local_usage?.override?.mode === 'busy', talk = state.chat?.enabled && (state.chat.people ?? []).some(p => p.node_id === d.node_id);
-  return h('div', {'data-key': d.node_id}, h('div', {class: 'who'}, eye(d), h('div', null, h('h2', null, d.name), h('span', {class: 'soft'}, doing(d)))),
+  return h('div', {'data-key': d.node_id}, h('div', {class: 'who'}, statusDot(d), h('div', null, h('h2', null, d.name), h('span', {class: 'soft'}, doing(d)))),
     d.connected ? h('div', {class: 'stack bars'}, useBar('CPU', u.cpu), useBar('GPU', u.gpu), useBar('Memory', u.memory)) : null,
     rolesOf(d.node_id).length ? h('div', {class: 'row'}, rolesOf(d.node_id).map(r => h('span', {class: 'chip', 'data-key': r.id}, dot(r), r.name))) : null,
     isHub(d) || !d.connected ? null : h('div', {class: 'between'}, h('span', {class: 'soft'}, 'Connection'), h('span', null, linkText(d))),
@@ -533,18 +527,6 @@ function card(d) {
 }
 ACT.card = el => { state.card = state.card === el.dataset.id ? null : el.dataset.id; state.cardAt = el.getBoundingClientRect().top; };
 ACT.write = el => { state.talk = `pc:${el.dataset.id}`; state.card = null; location.hash = '#chat'; };
-// The eyes follow the pointer; while a card is open they all look at that PC.
-let pointer = null;
-function look() {
-  const chosen = state.card && document.querySelector('#flock [aria-expanded=true] .peeper')?.getBoundingClientRect(), to = chosen ? [chosen.x + chosen.width / 2, chosen.y + chosen.height / 2] : pointer;
-  if (!to) return;
-  for (const e of document.querySelectorAll('.peeper')) {
-    const box = e.getBoundingClientRect(), [x, y] = glance(to[0] - box.x - box.width / 2, to[1] - box.y - box.height / 2);
-    e.style.setProperty('--x', `${x.toFixed(1)}px`); e.style.setProperty('--y', `${y.toFixed(1)}px`);
-  }
-}
-let looking = false;
-addEventListener('pointermove', e => { pointer = [e.clientX, e.clientY]; if (!looking) { looking = true; requestAnimationFrame(() => { looking = false; look(); }); } }, {passive: true});
 addEventListener('click', e => { if (state.card && !e.target.closest?.('#card,#flock')) { state.card = null; render(); } });
 addEventListener('keydown', e => { if (e.key === 'Escape' && state.card) { const id = state.card; state.card = null; render(); document.querySelector(`#flock [data-id="${CSS.escape(id)}"]`)?.focus(); } });
 function renderFlock() {
@@ -552,7 +534,6 @@ function renderFlock() {
   const d = state.card && device(state.card), box = $('card');
   box.hidden = !d;
   if (d) { morphChildren(box, h('div', null, card(d))); box.style.top = `${Math.max(16, Math.min(state.cardAt ?? 16, innerHeight - box.offsetHeight - 16))}px`; } else box.replaceChildren();
-  look();
 }
 
 function render() {
