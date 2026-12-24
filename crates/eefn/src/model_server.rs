@@ -1108,11 +1108,17 @@ mod advertisement_tests {
     }
 }
 
+/// The llama-server that models are loaded with.
+#[derive(Clone)]
+struct Program {
+    binary: PathBuf,
+    /// Folders searched for its libraries before PATH.
+    library_dirs: Vec<PathBuf>,
+}
+
 pub struct ModelServer {
     pub host: String,
-    pub binary: PathBuf,
-    /// Folders searched for llama-server's libraries before PATH.
-    library_dirs: Vec<PathBuf>,
+    program: SyncMutex<Program>,
     pub slots: Vec<ModelSlot>,
     processes: SyncMutex<HashMap<String, OwnedProcess>>,
     retired: SyncMutex<Vec<(String, OwnedProcess)>>,
@@ -1273,7 +1279,7 @@ impl ModelServer {
             .is_some_and(|r| r.demand_authorized())
     }
     fn demand_artifacts_present(&self, slot: &ModelSlot) -> bool {
-        self.binary.is_file()
+        self.program().binary.is_file()
             && slot.model_path.is_file()
             && slot.mmproj_path.as_ref().is_none_or(|path| path.is_file())
     }
@@ -1351,7 +1357,10 @@ impl ModelServer {
         slots: Vec<ModelSlot>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            library_dirs,
+            program: SyncMutex::new(Program {
+                binary,
+                library_dirs,
+            }),
             exit_observed: std::sync::atomic::AtomicBool::new(false),
             termination_wait_seconds: std::sync::atomic::AtomicU64::new(
                 crate::model_lifecycle_policy::ModelLifecyclePolicy::default()
@@ -1360,7 +1369,6 @@ impl ModelServer {
             retired: SyncMutex::new(Vec::new()),
             demand_runtime: SyncMutex::new(None),
             host: "127.0.0.1".into(),
-            binary,
             slots,
             processes: SyncMutex::new(HashMap::new()),
             residency: SyncMutex::new(Residency {
@@ -1371,6 +1379,20 @@ impl ModelServer {
             lifecycle: watch::channel(ModelLifecycle::Unloaded).0,
             client: reqwest::Client::new(),
         })
+    }
+
+    fn program(&self) -> Program {
+        self.program.lock().unwrap().clone()
+    }
+    /// Another llama-server for the models loaded from now on. Loaded models
+    /// keep the one they run in.
+    pub fn use_program(&self, binary: PathBuf, library_dirs: Vec<PathBuf>) {
+        *self.program.lock().unwrap() = Program {
+            binary,
+            library_dirs,
+        };
+        // Which models can be loaded may have changed.
+        self.lifecycle.send_modify(|_| {});
     }
 
     fn initialize_residency(&self) -> Result<()> {
@@ -1797,11 +1819,9 @@ impl ModelServer {
         if self.slots.is_empty() {
             return Ok(());
         }
-        if !self.binary.is_file() {
-            bail!(
-                "llama-server binary '{}' does not exist",
-                self.binary.display()
-            );
+        let binary = self.program().binary;
+        if !binary.is_file() {
+            bail!("llama-server binary '{}' does not exist", binary.display());
         }
         for slot in &self.slots {
             self.spawn_slot(slot, None)
@@ -2286,10 +2306,11 @@ impl ModelServer {
     }
     pub(crate) fn spawn_slot(&self, slot: &ModelSlot, control: Option<&str>) -> Result<()> {
         slot.selection_metadata()?;
-        if !self.binary.is_file() || !slot.model_path.is_file() {
+        let program = self.program();
+        if !program.binary.is_file() || !slot.model_path.is_file() {
             bail!("configured model runtime/artifact unavailable")
         }
-        let mut command = Command::new(&self.binary);
+        let mut command = Command::new(&program.binary);
         command
             .arg("--model")
             .arg(&slot.model_path)
@@ -2311,8 +2332,8 @@ impl ModelServer {
         }
         configure_cpu_threads(&mut command, slot.cpu_threads)?;
         command.arg("-ngl").arg(slot.gpu_layers.to_string());
-        if !self.library_dirs.is_empty() {
-            let mut dirs = self.library_dirs.clone();
+        if !program.library_dirs.is_empty() {
+            let mut dirs = program.library_dirs;
             if let Some(path) = std::env::var_os("PATH") {
                 dirs.extend(std::env::split_paths(&path));
             }

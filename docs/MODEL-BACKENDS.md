@@ -83,7 +83,7 @@ modules, never downloaded on their own:
 
 `eefn modules suggest-llama` reads this PC's graphics card and names the
 build that suits it; `eefn modules get <id>` downloads and installs one from
-an added module index, on that PC only. At the next start the eef node uses
+an added module index, on that PC only. For the models it loads next, the eef node uses
 the first installed and enabled build: CUDA, then Vulkan, then the bundled
 CPU build. A llama-server named in the config always wins. Disabling the
 module goes back to the CPU build.

@@ -879,7 +879,7 @@ impl NodeClient {
         if let Some(changes) = &mut model_changes {
             changes.mark_changed();
         }
-        // The bypass switch changes what this eef node offers.
+        // The bypass switch and the modules change what this eef node offers.
         let mut bypass_changes = self
             .engine
             .source_service()
@@ -908,9 +908,13 @@ impl NodeClient {
         );
         detector.probe_ollama = self.config.probe_ollama;
         let latest_backends = backends.clone();
+        let engine = self.engine.clone();
         let _backend_checks = AbortTask(tokio::spawn(async move {
             let http = reqwest::Client::new();
             loop {
+                if let Some(binary) = engine.llama_binary() {
+                    detector.llama_binary = Some(binary);
+                }
                 let report = detector.sample(&http, true).await;
                 *latest_backends.lock().expect("backend report") = Some(report);
                 crate::backends::until_next_check().await;

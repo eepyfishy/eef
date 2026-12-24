@@ -518,6 +518,7 @@ pub async fn run(config: PathBuf) {
     let mut supervisor = Supervisor::new(&config);
     loop {
         supervisor.check();
+        crate::modules::finish_removals(&config);
         if let Ok(bytes) = serde_json::to_vec_pretty(&supervisor.report()) {
             let _ = crate::atomic_file::write(&status_path(&config), &bytes);
         }

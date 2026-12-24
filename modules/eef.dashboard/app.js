@@ -2596,8 +2596,8 @@ async function findUpdate() {
 function banners() {
   const out = [];
   if (NODE.bypass?.enabled) {
-    out.push(box('bypass is on', `eef does not ask or check on this PC.${NODE.bypass.restart_needed ? ' Cameras, microphones, screens, speakers and input start after a restart.' : ''}`, [], {className: 'wide note-box', actions: [
-      ...(NODE.bypass.restart_needed ? [button('restart now', nodeRestart)] : []), button('turn it off', () => setBypass(false), 'chip on')]}));
+    out.push(box('bypass is on', 'eef does not ask or check on this PC.', [], {className: 'wide note-box', actions: [
+      button('turn it off', () => setBypass(false), 'chip on')]}));
   }
   if (NODE.pending || NODE.status?.pending_restart) {
     out.push(box('restart needed', 'Saved changes apply after a restart of this eef node.', [], {className: 'wide note-box',
@@ -2766,7 +2766,7 @@ function nodeModelsPage() {
   const suggestion = l ? `In use: ${l.in_use || 'the bundled CPU build'}. Suggested here: ${l.suggested?.length ? l.suggested.join(' + ') : 'the bundled CPU build'}${l.why ? ` (${l.why})` : ''}.` : 'checking this PC’s graphics card…';
   const offered = moduleOffers(), gets = (l?.suggested ?? []).filter(id => !(NODE.modules ?? []).some(x => x.id === id && x.installed))
     .map(id => offered.has(id) ? button(`get ${id} (${gb(offered.get(id).size_bytes)})`, () => getModule(id), 'chip on') : element('span', 'dim', `${id} is not in your module indexes`));
-  page.append(box('model runtime on this PC', 'Graphics-card builds are optional modules; nothing downloads until you choose Get. Used from the next restart.',
+  page.append(box('model runtime on this PC', 'Graphics-card builds are optional modules; nothing downloads until you choose Get. Models use a new one when they load next.',
     [element('p', '', suggestion), ...gets]));
   return page;
 }
@@ -2799,7 +2799,7 @@ async function moduleDo(action, fields, done) {
   await nodeLoadModules();
   return true;
 }
-const getModule = id => { toast(`Downloading ${id}…`); return moduleDo('get', {id}, 'Installed. It is used from the next restart.'); };
+const getModule = id => { toast(`Downloading ${id}…`); return moduleDo('get', {id}, 'Installed and in use.'); };
 function nodeModulesPage() {
   const page = nodePage('page cols');
   if (!NODE.modules) { page.append(box('modules', 'reading…')); return page; }
@@ -2809,11 +2809,12 @@ function nodeModulesPage() {
   const installed = NODE.modules.map(m => {
     const tick = entry({type: 'checkbox', checked: m.enabled, disabled: m.needs_full_access || !m.installed, ariaLabel: `use ${m.id}`});
     tick.addEventListener('change', attempt(async () => {
-      try { await moduleDo(tick.checked ? 'enable' : 'disable', {id: m.id}, 'Saved. Modules change from the next restart.'); } catch (error) { tick.checked = !tick.checked; throw error; }
+      try { await moduleDo(tick.checked ? 'enable' : 'disable', {id: m.id}, 'Saved. It changes within seconds.'); } catch (error) { tick.checked = !tick.checked; throw error; }
     }));
     return h('div', {class: 'trow', 'data-key': m.id}, tick, h('span', {class: 'title'}, m.id), h('span', {class: 'dim'}, m.description, m.installed ? '' : ' · not installed'), level(m),
       m.needs_full_access ? [h('span', {class: 'danger'}, 'waits for your answer'), button('answer', () => moduleDo('allow', {module: m.id}, 'It has full access now.'), 'chip on')]
         : m.installed && m.level === 'full_access' ? button('take it away', () => moduleDo('disallow', {module: m.id}, 'It no longer has full access.')) : null,
+      m.removable ? button('uninstall', () => { if (confirm(`Uninstall ${m.id}? Its files are deleted. Its settings stay.`)) return moduleDo('uninstall', {id: m.id}, 'Uninstalled.'); }) : null,
       !m.installed && offered.has(m.id) ? get(m.id) : null);
   });
   page.append(box('modules on this PC', 'A sandboxed module sees only its own folder and what eef hands it. One with full access can do anything you can.', [h('div', {class: 'table'}, installed)], {className: 'wide', actions: [button('check again', nodeLoadModules)]}));
@@ -2824,7 +2825,7 @@ function nodeModulesPage() {
   page.append(box('install from a file', 'The SHA-256 comes from whoever made the module. eef checks the file against it.', [field('file', archive), field('SHA-256', sha256),
     button('install', async () => {
       if (!archive.value.trim()) throw new Error('Give the path of the module’s .zip file.');
-      if (await moduleDo('install', {archive: archive.value.trim(), ...(sha256.value.trim() ? {sha256: sha256.value.trim().toLowerCase()} : {})}, 'Installed. It is used from the next restart.')) archive.value = sha256.value = '';
+      if (await moduleDo('install', {archive: archive.value.trim(), ...(sha256.value.trim() ? {sha256: sha256.value.trim().toLowerCase()} : {})}, 'Installed and in use.')) archive.value = sha256.value = '';
     })]));
   return page;
 }
@@ -3158,7 +3159,7 @@ async function nodeRefresh() {
     if (page === 'chat' || slow) loads.push(readChat());
     if (page === 'requests' || (page === 'pc' && slow)) loads.push(local('/api/v1/settings/remote').then(r => { NODE.remote = r; }));
     if (slow) loads.push(local('/api/v1/settings/bypass').then(v => {
-      if (NODE.bypass?.enabled !== v.enabled || NODE.bypass.restart_needed !== v.restart_needed) builtPage = null;
+      if (NODE.bypass?.enabled !== v.enabled) builtPage = null;
       NODE.bypass = v;
     }), local('/api/v1/settings/dev-mode').then(v => {
       if (NODE.dev?.enabled !== v.enabled) builtPage = null;

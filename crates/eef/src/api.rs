@@ -857,7 +857,7 @@ async fn node_modules(
     let mut report = serde_json::json!({"schema_version":1,"report_type":"node_module_change",
     "node_id":request.node_id,"steps":steps,"remote_allowed":remote_allowed,
     "applied":false,"note":if remote_allowed {
-        "Changes take effect at the eef node's next start."
+        "Changes take effect within seconds. An eef node older than 0.5.0-alpha.16 uses them from its next start."
     } else {
         "This PC does not allow changes from other PCs; run the local commands at that PC."
     }});

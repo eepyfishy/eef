@@ -71,15 +71,12 @@ async fn busy_camera_is_refused_by_actual_one_shot_dispatch_before_plugin_or_int
     engine.policy.media.camera = true;
     engine.policy.media.microphone = true;
     for capability in ["camera.capture", "audio.capture"] {
-        engine.plugins.insert(
-            capability.into(),
-            PythonPlugin {
-                capability: capability.into(),
-                actions: vec!["capture".into()],
-                path: dir.path().join("never-inspected.py"),
-                params: Value::Null,
-            },
-        );
+        engine.insert_plugin(PythonPlugin {
+            capability: capability.into(),
+            actions: vec!["capture".into()],
+            path: dir.path().join("never-inspected.py"),
+            params: Value::Null,
+        });
     }
     let camera = service.camera_pool.reserve().unwrap();
     let microphone = service.microphone_pool.reserve().unwrap();
@@ -131,15 +128,12 @@ def handle(action,params):
     let mut engine =
         make_engine(dir.path(), service.clone()).with_python_runtime(Arc::new(runtime));
     engine.policy.media.camera = true;
-    engine.plugins.insert(
-        "camera.capture".into(),
-        PythonPlugin {
-            capability: "camera.capture".into(),
-            actions: vec!["capture".into()],
-            path: plugin_path,
-            params: Value::Null,
-        },
-    );
+    engine.insert_plugin(PythonPlugin {
+        capability: "camera.capture".into(),
+        actions: vec!["capture".into()],
+        path: plugin_path,
+        params: Value::Null,
+    });
     // A node-wide conservative camera reservation also covers another engine.
     let observer = make_engine(dir.path(), service.clone());
     for iteration in 0..2 {

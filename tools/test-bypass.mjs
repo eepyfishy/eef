@@ -38,7 +38,9 @@ try{
  Object.assign(value,{node_id:id,name:'bypass',auto_local:false,local_pairing:false,psk:'',endpoints:[],connection_enabled:true,heartbeat_seconds:0.5,
   update:{policy:'off'},dashboard:{enabled:true,ui_enabled:false,host:'127.0.0.1',port:api},models:{provider:'llamacpp',llamacpp:{slots:[]}}});
  value.management={...value.management,allow_remote:false,disruptive_actions:'disabled'};
- await mkdir(join(scratch,'pc'),{recursive:true});await writeFile(file,JSON.stringify(value));launch('eefn',file,['--no-ui']);
+ await mkdir(join(scratch,'pc'),{recursive:true});
+ await writeFile(join(scratch,'pc','hello.py'),"CAPABILITY = 'fixture.hello'\nACTIONS = ['say']\ndef handle(action, params):\n    return {'said': 'hello'}\n");
+ value.python_plugins=['hello.py'];await writeFile(file,JSON.stringify(value));launch('eefn',file,['--no-ui']);
  await until(async()=>(await get(api,'/api/status')).node_id===id,'eef node');
  const here=(args,success=true)=>cli('eefn',file,args,success);
  const invite=await owner(['invites','create','--node',id,'--owned']);await here(['connection','join',invite.code]);
@@ -81,12 +83,22 @@ try{
 
  step('on');
  const before=await readFile(file,'utf8');
- const on=await here(['bypass','on']);assert.equal(on.enabled,true);assert(on.since_ms>0);assert.equal(on.restart_needed,true);
+ const on=await here(['bypass','on']);assert.equal(on.enabled,true);assert(on.since_ms>0);assert.equal(on.restart_needed,false,'nothing waits for a restart');
  assert.equal(await readFile(file,'utf8'),before,'the settings underneath are untouched');
  await until(offered,'the coordinator hears what this PC offers');
  assert.equal(await ran('allowed',write('yes')),true,JSON.stringify(last));assert.equal(await readFile(marker,'utf8'),'yes');
  await owner(['modules','apply','--node',id,'--enable','eef.chat','--yes']);
  const log=JSON.stringify(await here(['remote','show']));assert(log.includes('"how":"here"'));assert(log.includes('"how":"bypass"'));
+
+ step('modules change while eefn runs');
+ const live=async()=>get(api,'/api/status'),same=(await live()).runtime_id,hello=async()=>JSON.stringify((await owner(['status'])).world.devices.find(d=>d.node_id===id)).includes('fixture.hello');
+ await until(async()=>(await live()).capabilities.includes('fixture.hello')&&await hello(),'the plugin is offered');
+ await here(['modules','enable','eef.python']);await here(['modules','disable','eef.python']);
+ await until(async()=>!(await live()).capabilities.includes('fixture.hello')&&!(await hello()),'the plugin is gone without a restart');
+ await here(['modules','enable','eef.python']);
+ await until(hello,'the plugin is back without a restart');
+ assert.equal(await ran('hello',{capability:'fixture.hello',action:'say',params:{},max_execution_ms:10000}),true,JSON.stringify(last));
+ assert.equal((await live()).runtime_id,same,'eefn never restarted');assert.equal((await live()).connection.state,'connected');
 
  step('Stop still stops');
  await propose('long',wait);await until(()=>existsSync(join(scratch,'started')),'the program runs');

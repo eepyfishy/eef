@@ -525,9 +525,12 @@ pub enum Action {
     List {},
     /// Mark a module enabled. Turns on no permission; feature permissions stay as they are.
     Enable { id: String },
-    /// Mark a module disabled, keeping its files and settings. From the next
-    /// start of this eef node its plugins are not started.
+    /// Mark a module disabled, keeping its files and settings. A running eef
+    /// node stops using it within seconds.
     Disable { id: String },
+    /// Take an installed module out and delete its files. Its settings and
+    /// saved data stay, for when it is installed again. Only on this PC.
+    Uninstall { id: String },
     /// Install a module from a local archive: a .zip with `module.json` at its
     /// root. Nothing is downloaded. The archive's SHA-256 must match the one
     /// given; its files go under `modules/<id>/<version>/` beside the config.
@@ -961,6 +964,12 @@ fn install(
         )
     }
     let target = root.join(&manifest.id).join(&manifest.version);
+    if removal_mark(config, &manifest.id).exists() && remove_files(config, &manifest.id).is_err() {
+        bail!(
+            "the files of the {} that was uninstalled are still in use; try again in a moment",
+            manifest.id
+        )
+    }
     if target.exists() {
         bail!(
             "module {} {} is already installed",
@@ -1015,6 +1024,91 @@ enum Outcome {
     Installed(String, String),
     /// Nothing was installed; the person here has to allow it first.
     NeedsFullAccess(Manifest),
+}
+
+/// Marks a module whose files are to be deleted.
+fn removal_mark(config: &Path, id: &str) -> PathBuf {
+    files_dir(config).join(format!(".removed-{id}"))
+}
+
+/// Delete an uninstalled module's files. Fails while a program of it still
+/// runs; then the files are left whole and it is tried again.
+fn remove_files(config: &Path, id: &str) -> Result<()> {
+    let root = files_dir(config);
+    let folder = root.join(id);
+    // Moved first: a folder in use would otherwise lose half of its files.
+    let moved = root.join(format!(".removing-{id}"));
+    let programs = config.with_file_name("module-programs").join(id);
+    let gone = |folder: &Path| match std::fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    };
+    gone(&moved)?;
+    match std::fs::rename(&folder, &moved) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => gone(&moved)?,
+    }
+    gone(&programs)?;
+    std::fs::remove_file(removal_mark(config, id))?;
+    Ok(())
+}
+
+/// Delete the files of uninstalled modules that were still in use before.
+pub fn finish_removals(config: &Path) {
+    let Ok(entries) = std::fs::read_dir(files_dir(config)) else {
+        return;
+    };
+    let marked = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            Some(name.strip_prefix(".removed-")?.to_owned())
+        })
+        .filter(|id| valid_id(id))
+        .collect::<Vec<_>>();
+    if marked.is_empty() {
+        return;
+    }
+    let Ok(state) = State::load(&State::path_for(config)) else {
+        return;
+    };
+    for id in marked {
+        if !state.modules.contains_key(&id)
+            && let Err(error) = remove_files(config, &id)
+        {
+            tracing::debug!(module = %id, %error, "module files are still in use");
+        }
+    }
+}
+
+fn uninstall(
+    config: &Path,
+    state: &mut State,
+    manifests: &BTreeMap<String, Manifest>,
+    id: &str,
+) -> Result<()> {
+    let installed = state
+        .modules
+        .get(id)
+        .with_context(|| format!("module {id} is not installed"))?;
+    // What came with eefn has no files of its own here, and would count as on
+    // again without a record.
+    if installed.location.is_some() || !files_dir(config).join(id).is_dir() {
+        bail!("{id} is part of this eef node and cannot be uninstalled; disable it instead")
+    }
+    // Refused while an enabled module needs it.
+    state.set_enabled(id, false, manifests)?;
+    std::fs::write(removal_mark(config, id), b"")?;
+    state.modules.remove(id);
+    if let Err(error) = state.save(&State::path_for(config)) {
+        let _ = std::fs::remove_file(removal_mark(config, id));
+        return Err(error);
+    }
+    // Installed again, it asks again.
+    module_access::take(config, id)?;
+    // A running helper or model keeps the files until it has ended.
+    let _ = remove_files(config, id);
+    Ok(())
 }
 
 /// The manifest of an installed module's own files.
@@ -1072,7 +1166,7 @@ pub fn known_manifests(config: &Path, state: &State) -> BTreeMap<String, Manifes
 fn access_changed(module: &str, changed: bool) -> serde_json::Value {
     serde_json::json!({"schema_version":1,"report_type":"module_access","success":true,
         "module":module,"applied":changed,
-        "note":"A module's program follows within a few seconds, a Python plugin at the eef node's next start."})
+        "note":"A module's program follows within a few seconds, and so does a Python plugin."})
 }
 
 pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_json::Value> {
@@ -1228,6 +1322,13 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
         state.save(&path)?;
         changed = true;
     }
+    if let Action::Uninstall { id } = action {
+        if origin != Origin::Local {
+            bail!("modules are uninstalled only by the person at this PC")
+        }
+        uninstall(config, &mut state, &manifests, id)?;
+        changed = true;
+    }
     if let Action::Enable { id } | Action::Disable { id } = action {
         match origin {
             Origin::Local | Origin::Remote(RemoteMode::Always) => {}
@@ -1283,6 +1384,8 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
                 "id":manifest.id,"kind":manifest.kind,"description":manifest.description,
                 "requires":manifest.requires,"capabilities":manifest.capabilities,
                 "permissions":manifest.permissions,"installed":installed.is_some(),
+                "removable":installed.is_some_and(|m| m.location.is_none())
+                    && files_dir(config).join(&manifest.id).is_dir(),
                 "enabled":!waiting && installed.is_some_and(|m| m.enabled)})
         })
         .collect::<Vec<_>>();
@@ -2031,6 +2134,54 @@ mod tests {
         };
         add_shipped(&config, dir.path(), &pins).unwrap();
         assert!(crate::module_services::wanted(&config).contains_key(id));
+    }
+
+    #[test]
+    fn an_uninstalled_module_leaves_no_files_and_can_come_back() {
+        let pc = Weather::new();
+        pc.install("1.0.0", Some("sandboxed"), true, None).unwrap();
+        let folder = files_dir(&pc.config).join("someone.weather");
+        assert_eq!(pc.listed()["removable"], true);
+        let out = Action::Uninstall {
+            id: "someone.weather".into(),
+        };
+        let remote = Origin::Remote(RemoteMode::Always);
+        assert!(execute(&pc.config, &out, remote).is_err());
+        assert!(folder.is_dir());
+        execute(&pc.config, &out, Origin::Local).unwrap();
+        assert!(!folder.exists());
+        assert!(pc.listed().is_null());
+        assert_eq!(pc.sandboxed(), None);
+        assert!(execute(&pc.config, &out, Origin::Local).is_err());
+        assert!(!removal_mark(&pc.config, "someone.weather").exists());
+        pc.install("1.0.0", Some("sandboxed"), true, None).unwrap();
+        assert_eq!(pc.sandboxed(), Some(true));
+        // Never deletes the files of a module that is there.
+        std::fs::write(removal_mark(&pc.config, "someone.weather"), b"").unwrap();
+        finish_removals(&pc.config);
+        assert!(folder.is_dir());
+    }
+
+    #[test]
+    fn files_still_in_use_go_later_and_what_came_with_eefn_stays() {
+        let pc = Weather::new();
+        pc.install("1.0.0", Some("sandboxed"), true, None).unwrap();
+        let mut state = State::load(&State::path_for(&pc.config)).unwrap();
+        state.modules.remove("someone.weather");
+        state.save(&State::path_for(&pc.config)).unwrap();
+        // As left by an uninstall whose helper was still ending.
+        std::fs::write(removal_mark(&pc.config, "someone.weather"), b"").unwrap();
+        finish_removals(&pc.config);
+        assert!(!files_dir(&pc.config).join("someone.weather").exists());
+        let id = "eef.python".to_owned();
+        execute(
+            &pc.config,
+            &Action::Enable { id: id.clone() },
+            Origin::Local,
+        )
+        .unwrap();
+        let refused = execute(&pc.config, &Action::Uninstall { id }, Origin::Local).unwrap_err();
+        assert!(refused.to_string().contains("disable it instead"));
     }
 
     /// A PC and a way to install one version of someone.weather on it.

@@ -11,6 +11,8 @@ use eefn::{
 use serde::Deserialize;
 use tracing::{info, warn};
 
+mod live_modules;
+
 #[cfg(test)]
 mod network_interpreter_policy_cli_tests {
     use super::*;
@@ -670,7 +672,7 @@ async fn execute_bypass(args: &Args, action: eefn::bypass::Action) -> Result<ser
                 eefn::notifications::now_ms(),
             )?;
         }
-        return Ok(eefn::bypass::report(&args.config, false));
+        return Ok(eefn::bypass::report(&args.config));
     }
     let file = load_file(&args.config)?;
     let local = file.dashboard.unwrap_or_default();
@@ -5190,22 +5192,14 @@ async fn run_node(
                 &default_llama_binary(),
             )
         });
-    // A graphics-card llama.cpp module the person installed wins over the
-    // bundled CPU build; without a bundled one, the eef.llamacpp module's.
-    // A llama-server named in the config always wins.
     let named = file
         .models
         .as_ref()
         .and_then(|models| models.llamacpp.as_ref())
         .is_some_and(|config| config.binary != default_llama_binary());
-    let (llama_binary, llama_libraries) = match eefn::modules::installed_llama_server(&args.config)
-    {
-        Some(module) if !named && (module.is_gpu() || !llama_binary.is_file()) => {
-            info!(module = module.module, "llama-server from a module");
-            (module.binary, module.library_dirs)
-        }
-        _ => (llama_binary, Vec::new()),
-    };
+    let bundled_llama = llama_binary;
+    let llama = live_modules::llama(&args.config, &bundled_llama, named);
+    let (llama_binary, llama_libraries) = llama.clone();
     let gguf_models = file
         .models
         .as_ref()
@@ -5253,16 +5247,10 @@ async fn run_node(
     if file.allow_write {
         permissions.filesystem.write = true;
     }
-    // The bypass loads every add-on; what is allowed is still asked each time.
-    let media = if dashboard.start_bypass() {
-        eefn::bypass::open(&permissions).media
-    } else {
-        permissions.media.clone()
-    };
     let mut engine = NodeEngine::new(false, vec![], install_dir.clone())?
         .with_resources(file.node_id.clone(), file.metadata.clone())?
         .with_service(dashboard.clone())
-        .with_policy(permissions)?
+        .with_policy(permissions.clone())?
         .with_pipeline_runtime()
         .with_update_manifest(manifest)
         .with_model_request_preferences(&file.model_lifecycle)?
@@ -5276,26 +5264,6 @@ async fn run_node(
             list.iter()
                 .any(|device| matches!(device["PNPClass"].as_str(), Some("Camera" | "Image")))
         });
-    // modules.json can switch off the bundled Python runtime, media and input
-    // plugins (eefn modules disable ...). Without a record they run as in 0.4.
-    // An unreadable record switches them off rather than guessing.
-    let (python_module, media_module, input_module) = {
-        let manifests = eefn::modules::catalogue();
-        match eefn::modules::State::load(&eefn::modules::State::path_for(&args.config)) {
-            Ok(state) => {
-                let permits = |id: &str| state.permits(id, &manifests);
-                (
-                    permits("eef.python"),
-                    permits("eef.media"),
-                    permits("eef.input"),
-                )
-            }
-            Err(error) => {
-                warn!(%error, "module state unreadable; optional modules stay off");
-                (false, false, false)
-            }
-        }
-    };
     // An upgrade from an eef node that bundled Python keeps that runtime,
     // recorded as the eef.python module where it is.
     if let Ok(layout) = eefn::runtime_layout::RuntimeLayout::current() {
@@ -5320,140 +5288,28 @@ async fn run_node(
             );
         }
     }
-    // A core-only eef node has no Python: nothing configured, no EEF_PYTHON,
-    // no eef.python module and none bundled. Then Python features are simply
-    // not requested, instead of failing to start an interpreter.
-    let python_module = python_module && python_present(&args.config, &file.python, &args.python);
-    let media_module = media_module && python_module;
-    let input_module = input_module && python_module;
-    let builtin_plugins = [
-        (media_module && media.microphone, "microphone.py"),
-        (media_module && media.audio_output, "audio_output.py"),
-        (media_module && media.tts, "tts.py"),
-        (media_module && media.camera && camera_detected, "camera.py"),
-        (media_module && media.screen_capture, "screen_capture.py"),
-        (input_module && media.input_control, "input_control.py"),
-    ];
-    use eefn::python::{
-        InterpreterStartup, PluginStartupCounts, PluginStartupFailure, PythonStartup,
+    // modules.json can switch off the bundled Python runtime, media and input
+    // plugins (eefn modules disable ...). Without a record they run as in 0.4.
+    // An unreadable record switches them off rather than guessing.
+    let modules = live_modules::Settings {
+        config: args.config.clone(),
+        python: file.python.clone(),
+        command_line_python: args.python.clone(),
+        python_plugins: file.python_plugins.clone(),
+        limits: file.python_bridge.clone(),
+        permissions,
+        metadata: file.metadata.clone(),
+        camera_detected,
+        layout: component_layout.clone(),
+        development_root: development_root.clone(),
+        llama_binary: bundled_llama,
+        llama_named: named,
     };
-    let requested_builtins = builtin_plugins
-        .iter()
-        .filter(|(enabled, _)| *enabled)
-        .count();
-    let requested = python_module
-        && python_runtime_requested(
-            requested_builtins,
-            &file.python_plugins,
-            media_module && media.camera,
-            &file.metadata,
-        );
-    let mut python_startup = PythonStartup {
-        complete: !requested,
-        interpreter: if requested {
-            InterpreterStartup::Checking {}
-        } else {
-            InterpreterStartup::NotRequested {}
-        },
-        builtin_plugins: PluginStartupCounts {
-            requested: requested_builtins.min(u32::MAX as usize) as u32,
-            ..Default::default()
-        },
-        custom_plugins: PluginStartupCounts {
-            requested: file.python_plugins.len().min(u32::MAX as usize) as u32,
-            ..Default::default()
-        },
-    };
-    dashboard.record_python_startup(&python_startup);
-    dashboard.live.lock().unwrap()["python_bridge"] = serde_json::Value::Null;
-    // A configured interpreter wins, then EEF_PYTHON, then an installed
-    // eef.python module, then the Python bundled with this eef node.
-    let executable = python_for_startup(&args.config, file.python.clone(), args.python.is_some())
-        .or_else(|| {
-            std::env::var_os("EEF_PYTHON")
-                .is_none()
-                .then(|| eefn::modules::installed_python(&args.config))
-                .flatten()
-        });
-    let configured = PythonRuntime::discover(executable)
-        .map(|runtime| runtime.with_limits(file.python_bridge.clone()))
-        .transpose();
-    if let Ok(Some(selected)) = &configured {
-        engine = engine.with_python_check_runtime(Arc::new(selected.clone()));
-    }
-    if requested {
-        let runtime = match configured {
-            Ok(Some(runtime)) => match runtime.check_availability().await {
-                Ok(()) => {
-                    python_startup.interpreter = InterpreterStartup::Available {};
-                    Some(Arc::new(runtime))
-                }
-                Err(reason) => {
-                    python_startup.interpreter = InterpreterStartup::Failed { reason };
-                    None
-                }
-            },
-            Ok(None) => {
-                python_startup.interpreter = InterpreterStartup::NotConfigured {};
-                None
-            }
-            Err(_) => {
-                python_startup.interpreter = InterpreterStartup::InvalidLimits {};
-                None
-            }
-        };
-        dashboard.record_python_startup(&python_startup);
-        if let Some(runtime) = runtime {
-            engine = engine.with_python_runtime(runtime.clone());
-            dashboard.live.lock().unwrap()["python_bridge"] = serde_json::json!(runtime.limits());
-            info!(python = %runtime.executable().display(), "Python plugin runtime enabled");
-            for (_, filename) in builtin_plugins.iter().filter(|(enabled, _)| *enabled) {
-                let load =
-                    match component_layout.builtin_plugin(filename, development_root.as_deref()) {
-                        Ok(path) => engine
-                            .add_python_plugin(runtime.clone(), path)
-                            .await
-                            .map_err(|error| {
-                                let reason = PluginStartupFailure::from_error(&error);
-                                (error, reason)
-                            }),
-                        Err(error) => Err((error, PluginStartupFailure::Lookup {})),
-                    };
-                python_startup
-                    .builtin_plugins
-                    .record(load.as_ref().err().map(|(_, reason)| *reason));
-                dashboard.record_python_startup(&python_startup);
-                if let Err((error, _)) = load {
-                    warn!(plugin = %filename, %error, "built-in plugin unavailable; node core will remain connected");
-                    dashboard.record_startup_issue(
-                        eefn::service::StartupIssue::BuiltinPluginUnavailable,
-                    );
-                }
-            }
-            for plugin in &file.python_plugins {
-                let path = resolve_relative(&args.config, plugin);
-                let load = engine
-                    .add_custom_plugin(runtime.clone(), path.clone(), &args.config)
-                    .await;
-                python_startup
-                    .custom_plugins
-                    .record(load.as_ref().err().map(PluginStartupFailure::from_error));
-                dashboard.record_python_startup(&python_startup);
-                if let Err(error) = load {
-                    warn!(plugin = %path.display(), %error, "Python plugin not loaded; it runs in the sandbox, and if it needs more: eefn modules allow <plugin>");
-                    dashboard
-                        .record_startup_issue(eefn::service::StartupIssue::CustomPluginUnavailable);
-                }
-            }
-        } else {
-            warn!(
-                "Python runtime unavailable; node core will remain connected without Python capabilities"
-            );
-            dashboard.record_startup_issue(eefn::service::StartupIssue::PythonRuntimeUnavailable);
-        }
-        python_startup.complete = true;
-        dashboard.record_python_startup(&python_startup);
-    }
+    let wanted_modules = modules.wanted().unwrap_or_else(|error| {
+        warn!(%error, "module state unreadable; optional modules stay off");
+        modules.nothing()
+    });
+    engine.replace_python(modules.load(&wanted_modules, &dashboard).await);
     let peer_runtime = if file.permissions.peer_transfers.enabled {
         engine = engine
             .with_peer_admission()
@@ -5659,6 +5515,7 @@ async fn run_node(
         result = model_startup => result,
         result = run => result,
         result = model_runtime.run()=>result,
+        result = Box::pin(modules.follow(wanted_modules, llama, &engine, &dashboard))=>result,
         result = Box::pin(eefn::model_setup::run(dashboard.clone(),runtime_id.clone()))=>result,
     };
     eefn::model_setup::interrupt(&dashboard, &runtime_id);

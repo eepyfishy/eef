@@ -47,7 +47,6 @@ pub struct NodeService {
     pub(crate) installed_selection: Arc<tokio::sync::Mutex<()>>,
     pub(crate) download_receipts: Arc<std::sync::Mutex<crate::download_receipts::Journal>>,
     started: std::time::Instant,
-    started_bypassed: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) bypass_changed: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
@@ -126,6 +125,19 @@ impl NodeService {
         live["startup_issues"] = json!(issues);
     }
 
+    /// Forget issues before the parts they are about are loaded again.
+    pub fn clear_startup_issues(&self, over: &[StartupIssue]) {
+        let mut live = self.live.lock().unwrap();
+        let mut issues = startup_issues(&live);
+        issues.retain(|issue| !over.contains(issue));
+        live["startup_issues"] = json!(issues);
+    }
+
+    /// The coordinator learns what this PC offers now, without reconnecting.
+    pub fn offers_changed(&self) {
+        self.bypass_changed.send_modify(|count| *count += 1);
+    }
+
     pub fn record_python_startup(&self, observation: &crate::python::PythonStartup) {
         self.live.lock().unwrap()["python_startup"] = json!(observation);
     }
@@ -162,7 +174,6 @@ impl NodeService {
             installed_selection: Arc::new(tokio::sync::Mutex::new(())),
             download_receipts: Arc::new(std::sync::Mutex::new(download_receipts)),
             started: std::time::Instant::now(),
-            started_bypassed: Default::default(),
             bypass_changed: Arc::new(tokio::sync::watch::Sender::new(0)),
         })
     }
@@ -1420,38 +1431,7 @@ impl NodeService {
     }
 
     pub fn bypass_report(&self) -> Value {
-        crate::bypass::report(&self.config_path, self.bypass_needs_restart())
-    }
-
-    /// The camera, microphone, screen, sound and input add-ons are loaded
-    /// when this eef node starts, and only those allowed then.
-    fn bypass_needs_restart(&self) -> bool {
-        self.bypassed()
-            && !self
-                .started_bypassed
-                .load(std::sync::atomic::Ordering::Relaxed)
-            && self.read_config().is_ok_and(|config| {
-                [
-                    "microphone",
-                    "audio_output",
-                    "tts",
-                    "camera",
-                    "screen_capture",
-                    "input_control",
-                ]
-                .iter()
-                .any(|feature| {
-                    config.pointer(&format!("/permissions/media/{feature}")) != Some(&json!(true))
-                })
-            })
-    }
-
-    /// Whether the add-ons are being loaded with the bypass on.
-    pub fn start_bypass(&self) -> bool {
-        let on = self.bypassed();
-        self.started_bypassed
-            .store(on, std::sync::atomic::Ordering::Relaxed);
-        on
+        crate::bypass::report(&self.config_path)
     }
 
     /// The local switch for skipping every permission question and limit
@@ -1461,7 +1441,7 @@ impl NodeService {
         let changed = crate::bypass::set(&self.config_path, on, crate::notifications::now_ms())?;
         if changed {
             // The coordinator learns what this PC now offers.
-            self.bypass_changed.send_modify(|count| *count += 1);
+            self.offers_changed();
             if on {
                 let shown = crate::notifications::execute(
                     &self.config_path,
@@ -1711,8 +1691,13 @@ impl NodeService {
                     )
                     .await;
                 }
-                if !bypass && matches!(command, Action::Install { .. } | Action::Get { .. }) {
-                    bail!("modules are installed only by the person at this PC")
+                if !bypass
+                    && matches!(
+                        command,
+                        Action::Install { .. } | Action::Get { .. } | Action::Uninstall { .. }
+                    )
+                {
+                    bail!("modules are installed and uninstalled only by the person at this PC")
                 }
                 let mode = if allowed {
                     RemoteMode::Always

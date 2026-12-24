@@ -109,9 +109,9 @@ pub const KEEPS: &[&str] = &[
     "Things that need setting up first, such as always-on listening, speech to text and direct streams between PCs.",
 ];
 
-pub fn report(config: &Path, restart_needed: bool) -> Value {
+pub fn report(config: &Path) -> Value {
     let since = since(config);
-    json!({"report_type":"bypass","enabled":since.is_some(),"since_ms":since,"restart_needed":restart_needed,
+    json!({"report_type":"bypass","enabled":since.is_some(),"since_ms":since,"restart_needed":false,
         "skips":SKIPS,"keeps":KEEPS})
 }
 

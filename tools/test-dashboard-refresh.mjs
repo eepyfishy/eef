@@ -114,7 +114,7 @@ const replies = {
   '/api/commands/modules': moduleReply,
   '/api/v1/settings/dev-mode': ({enabled}) => dev = {...dev, enabled, takes: 'stable, test and nightly builds', note: 'No key yet.'},
   '/api/update/check': () => feedError ? {success: false, error: feedError} : ({update_available: true, latest_version: '0.5.1', test_build: true, test_feed_error: null}),
-  '/api/v1/settings/bypass': ({enabled}) => bypass = {...bypass, enabled, restart_needed: enabled},
+  '/api/v1/settings/bypass': ({enabled}) => bypass = {...bypass, enabled, restart_needed: false},
   '/api/commands/chat/file': text => ({file: `upload-${text}`}),
   '/api/commands/invites': inviteReply,
   // The coordinator answers for a PC that asks the person there first.
@@ -501,7 +501,7 @@ try {
   await run(`window.confirm = () => true`);
   await run(`document.querySelector('#view .page').lastElementChild.querySelector('input').click()`);
   await until(() => bypass.enabled, 'bypass to be on');
-  await until(() => run(`document.querySelector('#view .page').textContent.includes('start after a restart')`), 'the note');
+  await until(() => run(`document.querySelector('#view .page').textContent.includes('does not ask or check on this PC')`), 'the note');
   if (process.env.EEF_TEST_SHOTS) {
     await run(`document.querySelector('#view .page').lastElementChild.scrollIntoView()`);
     const shot = await cdp('Page.captureScreenshot', {format: 'png'});

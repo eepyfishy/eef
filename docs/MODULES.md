@@ -8,14 +8,21 @@ installed and enabled in `modules.json` beside its config; it never changes
 `config.json` or any permission.
 
 - `eefn modules list` shows each module and whether it is installed and enabled.
-- `eefn modules enable|disable <id>` takes effect at the next start of the eef
-  node. A module whose requirement is disabled stays off (no `eef.python` means
+- `eefn modules enable|disable <id>` takes effect within seconds, without a
+  restart: eefn loads or drops the module's parts while it runs and tells the
+  coordinator what it offers now. Work that already runs finishes with what it
+  started with, and a loaded model keeps its llama.cpp build until it loads
+  again. A module whose requirement is disabled stays off (no `eef.python` means
   no Python, so no media or input plugins either). Without `modules.json`
   everything bundled runs as in 0.4.
 - `eefn modules install <archive.zip> [--sha256 <hash>]` installs a module from
   a local file. Nothing is downloaded. Only the person at the PC can install;
   a request from another PC is refused. Files go to `modules/<id>/<version>/`
   beside the config.
+- `eefn modules uninstall <id>` takes an installed module out and deletes its
+  files, also only at that PC. It is refused while an enabled module needs it.
+  Files a program still uses go as soon as it has ended. The module's settings
+  and saved data stay. What came with eefn is disabled instead.
 
 ## Which archives install
 
@@ -86,8 +93,7 @@ The eef node app's Models page lists this PC's modules with a switch each,
 what the added module indexes offer with a Get button (the same as
 `eefn modules get`), and the llama.cpp build in use and the one suggested for
 this PC's graphics card. Only the person at this PC sees it (local API
-`POST /api/commands/modules`, loopback only); changes apply from the next
-restart.
+`POST /api/commands/modules`, loopback only); changes apply within seconds.
 
 ## The modules page in the dashboard
 
@@ -118,10 +124,12 @@ names its reason and the `eefn modules` command to run at that PC.
 `eef modules apply ... --yes` (and `POST /api/commands/node/modules` with
 `apply`) runs the steps over the eef node's session, one at a time, and logs
 each as a `node.modules_step` event. If a step fails, the steps already done
-are undone, newest first, and the report lists them. Changes take effect at
-the eef node's next start, as locally.
+are undone, newest first, and the report lists them. Changes take effect
+within seconds, as locally; an eef node older than 0.5.0-alpha.16 uses them
+from its next start.
 
 Each eef node decides through its own remote-settings switch
 (REMOTE-SETTINGS.md), Disabled by default: there nothing is sent, and apply
-returns the local commands instead. Installing a module is never done from
-another PC.
+returns the local commands instead. Installing or uninstalling a module is
+never done from another PC, unless that PC's owner turned on the bypass
+(BYPASS.md).

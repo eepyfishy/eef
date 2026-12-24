@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -283,15 +283,90 @@ impl Drop for ModelRequestPermit {
     }
 }
 
+/// What an eef node runs with Python: the interpreter and the plugins. Work
+/// keeps the one it started with, so modules can change while it runs.
+#[derive(Clone, Default)]
+pub struct PythonSide {
+    runtime: Option<Arc<PythonRuntime>>,
+    check_runtime: Option<Arc<PythonRuntime>>,
+    plugins: HashMap<String, PythonPlugin>,
+    /// How to run the plugins that stay in the sandbox, by capability.
+    sandboxed: HashMap<String, Arc<PythonRuntime>>,
+    /// Outside the sandbox only because the bypass was on.
+    only_in_bypass: std::collections::HashSet<String>,
+}
+
+impl PythonSide {
+    pub fn set_runtime(&mut self, runtime: Arc<PythonRuntime>) {
+        self.runtime = Some(runtime);
+    }
+    pub fn set_check_runtime(&mut self, runtime: Arc<PythonRuntime>) {
+        self.check_runtime = Some(runtime);
+    }
+
+    /// Load a plugin the person listed in the settings. It runs in the
+    /// sandbox unless they gave it full access or the bypass is on.
+    pub async fn add_custom_plugin(
+        &mut self,
+        runtime: Arc<PythonRuntime>,
+        path: PathBuf,
+        config: &Path,
+        bypass: bool,
+    ) -> Result<()> {
+        let given = !crate::module_sandbox::available()
+            || crate::module_access::plugin_given(config, &path);
+        if given || bypass {
+            let capability = self.add_plugin(runtime, path).await?;
+            if !given {
+                self.only_in_bypass.insert(capability);
+            }
+            return Ok(());
+        }
+        let module = plugin_module(&path);
+        let folder = crate::module_services::files_dir(config, &module);
+        let sandboxed = Arc::new(runtime.in_sandbox(&module, &path, &folder)?);
+        let plugin = self.new_plugin(&sandboxed, path).await?;
+        self.sandboxed.insert(plugin.capability.clone(), sandboxed);
+        self.plugins.insert(plugin.capability.clone(), plugin);
+        self.runtime = Some(runtime);
+        Ok(())
+    }
+
+    /// Returns the capability it adds.
+    pub async fn add_plugin(
+        &mut self,
+        runtime: Arc<PythonRuntime>,
+        path: PathBuf,
+    ) -> Result<String> {
+        let plugin = self.new_plugin(&runtime, path).await?;
+        let capability = plugin.capability.clone();
+        self.plugins.insert(capability.clone(), plugin);
+        self.runtime = Some(runtime);
+        Ok(capability)
+    }
+
+    async fn new_plugin(&self, runtime: &PythonRuntime, path: PathBuf) -> Result<PythonPlugin> {
+        let plugin = runtime.inspect(path).await?;
+        if self.plugins.contains_key(&plugin.capability)
+            || plugin.capability == "node.configure"
+            || CAPABILITIES.contains(&plugin.capability.as_str())
+            || MODEL_CAPABILITIES.contains(&plugin.capability.as_str())
+            || POLICY_CAPABILITIES.contains(&plugin.capability.as_str())
+        {
+            bail!("duplicate capability '{}'", plugin.capability);
+        }
+        Ok(plugin)
+    }
+}
+
 pub struct NodeEngine {
     policy: NodePolicy,
     open_policy: NodePolicy,
     pub model_server: Option<Arc<ModelServer>>,
-    python: Option<Arc<PythonRuntime>>,
-    python_check_runtime: Option<Arc<PythonRuntime>>,
-    plugins: HashMap<String, PythonPlugin>,
-    /// How to run the plugins that stay in the sandbox, by capability.
-    sandboxed: HashMap<String, Arc<PythonRuntime>>,
+    /// Replaced as a whole when modules change (`replace_python`).
+    python: RwLock<Arc<PythonSide>>,
+    /// The llama-server in use, when a module changed it after the start.
+    llama_binary: RwLock<Option<PathBuf>>,
     install_dir: PathBuf,
     update_manifest: Option<String>,
     current_version: String,
@@ -372,10 +447,8 @@ impl NodeEngine {
             open_policy: crate::bypass::open(&policy),
             policy: normalize_policy(policy)?,
             model_server: None,
-            python: None,
-            python_check_runtime: None,
-            plugins: HashMap::new(),
-            sandboxed: HashMap::new(),
+            python: Default::default(),
+            llama_binary: Default::default(),
             install_dir,
             update_manifest: None,
             current_version,
@@ -480,19 +553,23 @@ impl NodeEngine {
     pub(crate) fn applied_resources(&self) -> &[crate::context::Resource] {
         &self.resources
     }
-    pub(crate) fn python_configured(&self) -> bool {
-        self.python.is_some()
+    pub fn python_configured(&self) -> bool {
+        self.python_side().runtime.is_some()
     }
     /// Retain the configured interpreter independently of optional plugin loads.
     /// This grants no feature permission and imports or starts no source.
-    pub fn with_python_runtime(mut self, runtime: Arc<PythonRuntime>) -> Self {
-        self.python = Some(runtime);
+    pub fn with_python_runtime(self, runtime: Arc<PythonRuntime>) -> Self {
+        let mut side = (*self.python_side()).clone();
+        side.set_runtime(runtime);
+        self.replace_python(side);
         self
     }
     /// Retain the applied selection for explicit health checks before permission
     /// is enabled. This does not launch Python or register a media capability.
-    pub fn with_python_check_runtime(mut self, runtime: Arc<PythonRuntime>) -> Self {
-        self.python_check_runtime = Some(runtime);
+    pub fn with_python_check_runtime(self, runtime: Arc<PythonRuntime>) -> Self {
+        let mut side = (*self.python_side()).clone();
+        side.set_check_runtime(runtime);
+        self.replace_python(side);
         self
     }
     pub(crate) fn camera_check_runtime(
@@ -503,9 +580,10 @@ impl NodeEngine {
         if self.resource_owner != node || !self.camera_pool.same(pool) {
             bail!("Camera check does not share this node's source ownership")
         }
-        self.python_check_runtime
+        let side = self.python_side();
+        side.check_runtime
             .clone()
-            .or_else(|| self.python.clone())
+            .or_else(|| side.runtime.clone())
             .context("Python check selection is unavailable")
     }
     pub(crate) fn microphone_runtime(
@@ -516,7 +594,10 @@ impl NodeEngine {
         if self.resource_owner != node || !self.microphone_pool.same(pool) {
             bail!("Microphone runtime does not share this node's source ownership")
         }
-        self.python.clone().context("Python runtime is unavailable")
+        self.python_side()
+            .runtime
+            .clone()
+            .context("Python runtime is unavailable")
     }
     /// Camera preparation must share the same owner and pool as one-shot capture.
     /// This supplies no permission, workload admission or device readiness claim.
@@ -529,7 +610,10 @@ impl NodeEngine {
         if self.resource_owner != node || !self.camera_pool.same(pool) {
             bail!("Camera runtime does not share this node's source ownership")
         }
-        self.python.clone().context("Python runtime is unavailable")
+        self.python_side()
+            .runtime
+            .clone()
+            .context("Python runtime is unavailable")
     }
     /// Mouse and keyboard control from other PCs follows this PC's mode for
     /// disruptive actions: Prompt (the default) needs a session the person
@@ -721,52 +805,39 @@ impl NodeEngine {
         Ok(self)
     }
 
-    /// Load a plugin the person listed in the settings. It runs in the
-    /// sandbox unless they gave it full access or the bypass is on.
-    pub async fn add_custom_plugin(
-        &mut self,
-        runtime: Arc<PythonRuntime>,
-        path: PathBuf,
-        config: &Path,
-    ) -> Result<()> {
-        if !crate::module_sandbox::available()
-            || self.bypassed()
-            || crate::module_access::plugin_given(config, &path)
-        {
-            return self.add_python_plugin(runtime, path).await;
-        }
-        let module = plugin_module(&path);
-        let folder = crate::module_services::files_dir(config, &module);
-        let sandboxed = Arc::new(runtime.in_sandbox(&module, &path, &folder)?);
-        let plugin = self.new_plugin(&sandboxed, path).await?;
-        self.sandboxed.insert(plugin.capability.clone(), sandboxed);
-        self.plugins.insert(plugin.capability.clone(), plugin);
-        self.python = Some(runtime);
-        Ok(())
-    }
-
     pub async fn add_python_plugin(
         &mut self,
         runtime: Arc<PythonRuntime>,
         path: PathBuf,
     ) -> Result<()> {
-        let plugin = self.new_plugin(&runtime, path).await?;
-        self.plugins.insert(plugin.capability.clone(), plugin);
-        self.python = Some(runtime);
+        let mut side = (*self.python_side()).clone();
+        side.add_plugin(runtime, path).await?;
+        self.replace_python(side);
         Ok(())
     }
 
-    async fn new_plugin(&self, runtime: &PythonRuntime, path: PathBuf) -> Result<PythonPlugin> {
-        let plugin = runtime.inspect(path).await?;
-        if self.plugins.contains_key(&plugin.capability)
-            || plugin.capability == "node.configure"
-            || CAPABILITIES.contains(&plugin.capability.as_str())
-            || MODEL_CAPABILITIES.contains(&plugin.capability.as_str())
-            || POLICY_CAPABILITIES.contains(&plugin.capability.as_str())
-        {
-            bail!("duplicate capability '{}'", plugin.capability);
+    fn python_side(&self) -> Arc<PythonSide> {
+        self.python.read().expect("Python side").clone()
+    }
+    /// Use another interpreter and other plugins from the next request on.
+    pub fn replace_python(&self, side: PythonSide) {
+        *self.python.write().expect("Python side") = Arc::new(side);
+    }
+    /// Use another llama-server for the models loaded from now on.
+    pub fn use_llama(&self, binary: PathBuf, library_dirs: Vec<PathBuf>) {
+        if let Some(server) = &self.model_server {
+            server.use_program(binary.clone(), library_dirs);
         }
-        Ok(plugin)
+        *self.llama_binary.write().expect("llama-server") = Some(binary);
+    }
+    pub(crate) fn llama_binary(&self) -> Option<PathBuf> {
+        self.llama_binary.read().expect("llama-server").clone()
+    }
+    #[cfg(test)]
+    pub(crate) fn insert_plugin(&self, plugin: PythonPlugin) {
+        let mut side = (*self.python_side()).clone();
+        side.plugins.insert(plugin.capability.clone(), plugin);
+        self.replace_python(side);
     }
 
     pub fn capabilities(&self) -> Vec<String> {
@@ -801,7 +872,8 @@ impl NodeEngine {
             values.push("network.wol".into());
         }
         values.extend(
-            self.plugins
+            self.python_side()
+                .plugins
                 .keys()
                 .filter(|cap| self.media_allowed(cap))
                 .cloned(),
@@ -840,8 +912,8 @@ impl NodeEngine {
         values
     }
 
-    pub fn python_plugins(&self) -> Vec<&PythonPlugin> {
-        self.plugins.values().collect()
+    pub fn python_plugins(&self) -> Vec<PythonPlugin> {
+        self.python_side().plugins.values().cloned().collect()
     }
 
     /// Grants never widen applied node policy. Changed relevant saved scopes fail
@@ -1230,15 +1302,19 @@ impl NodeEngine {
             "llm.infer" | "vlm.analyze" => self.infer(capability, params).await,
             "node.update" => self.node_update(action, params).await,
             other => {
-                let plugin = self
+                let side = self.python_side();
+                let plugin = side
                     .plugins
                     .get(other)
                     .with_context(|| format!("unknown capability '{other}'"))?;
-                let runtime = self
+                if side.only_in_bypass.contains(other) && !self.bypassed() {
+                    bail!("'{other}' is being moved back to the sandbox; try again in a moment")
+                }
+                let runtime = side
                     .sandboxed
                     .get(other)
                     .filter(|_| !self.bypassed())
-                    .or(self.python.as_ref())
+                    .or(side.runtime.as_ref())
                     .context("Python runtime is unavailable")?;
                 #[cfg(windows)]
                 let reservation = match other {
@@ -3843,15 +3919,12 @@ mod tests {
             ("tts.speak", "speak"),
             ("input.control", "click"),
         ] {
-            engine.plugins.insert(
-                cap.into(),
-                PythonPlugin {
-                    path: dir.path().join("never-started.py"),
-                    capability: cap.into(),
-                    actions: vec![action.into()],
-                    params: json!({}),
-                },
-            );
+            engine.insert_plugin(PythonPlugin {
+                path: dir.path().join("never-started.py"),
+                capability: cap.into(),
+                actions: vec![action.into()],
+                params: json!({}),
+            });
             assert!(!engine.capabilities().contains(&cap.to_owned()));
             let error = engine.execute(cap, action, json!({})).await.unwrap_err();
             assert!(error.to_string().contains("Local media permission"));

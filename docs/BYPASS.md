@@ -17,7 +17,7 @@ use the local API: `GET /api/v1/settings/bypass`, and `PUT` with
 |---|---|
 | `enabled` | whether it is on |
 | `since_ms` | since when, or null |
-| `restart_needed` | true when camera, microphone, screen, sound or input add-ons start only after the eef node restarts |
+| `restart_needed` | always false since 0.5.0-alpha.16: the add-ons load within seconds |
 | `skips` | what it skips today, as sentences to show |
 | `keeps` | what stays as it is, as sentences to show |
 
