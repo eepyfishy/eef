@@ -1265,6 +1265,28 @@ impl Client {
         .await
     }
 
+    /// GET /api/commands/roles
+    pub async fn roles_list(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/roles".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/commands/roles
+    pub async fn roles_change(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/roles".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
     /// GET /api/commands/node-names
     pub async fn node_names_list(&self) -> Result<Value, Error> {
         self.call(

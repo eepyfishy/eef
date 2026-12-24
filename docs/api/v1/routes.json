@@ -1211,6 +1211,26 @@
       "contract": "shape_only"
     },
     {
+      "operation": "roles_list",
+      "method": "GET",
+      "path": "/api/commands/roles",
+      "about": "The roles and what each PC may do",
+      "needs": "see",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "roles_change",
+      "method": "POST",
+      "path": "/api/commands/roles",
+      "about": "Make, change, give and take roles",
+      "needs": "owner",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "node_names_list",
       "method": "GET",
       "path": "/api/commands/node-names",

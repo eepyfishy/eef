@@ -208,6 +208,11 @@ enum Command {
         #[command(subcommand)]
         command: GroupsCommand,
     },
+    /// Roles: what each eef node may do to the network (docs/ROLES.md).
+    Roles {
+        #[command(subcommand)]
+        command: RolesCommand,
+    },
     /// Adding this PC's own eef node during first-run setup.
     Enrollment {
         #[command(subcommand)]
@@ -363,6 +368,59 @@ enum EnrollmentCommand {
     Prepare { file: PathBuf },
     /// Restart the coordinator to finish enrollment, from a JSON request file.
     Restart { file: PathBuf },
+}
+
+#[derive(Debug, Subcommand)]
+enum RolesCommand {
+    /// The roles, highest first, and what each eef node may do.
+    List,
+    /// Add a role under the others.
+    Create {
+        id: String,
+        #[arg(long)]
+        name: String,
+        /// 0 to 7, one of the dashboard's colours.
+        #[arg(long)]
+        color: Option<u8>,
+    },
+    /// Give a role another name and colour.
+    Edit {
+        id: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        color: Option<u8>,
+    },
+    Delete {
+        id: String,
+    },
+    /// Move a role; place 0 is the highest.
+    Move {
+        id: String,
+        #[arg(long)]
+        place: usize,
+    },
+    /// Set a permission of a role, or of `everyone`.
+    Set {
+        id: String,
+        #[arg(value_parser = ["work", "chat", "automations", "nodes"])]
+        permission: String,
+        /// `unset` leaves it to the roles below.
+        #[arg(value_parser = ["allow", "ask", "no", "unset"])]
+        choice: String,
+    },
+    /// Give an eef node a role.
+    Give {
+        id: String,
+        #[arg(long)]
+        node: String,
+    },
+    /// Take a role from an eef node.
+    Take {
+        id: String,
+        #[arg(long)]
+        node: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -4634,6 +4692,34 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 client.post(path).json(&request).send().await?
             }
         },
+        Command::Roles { command } => {
+            let change = match command {
+                RolesCommand::List => None,
+                RolesCommand::Create { id, name, color } => {
+                    Some(json!({"create":{"id":id,"name":name,"color":color}}))
+                }
+                RolesCommand::Edit { id, name, color } => {
+                    Some(json!({"edit":{"id":id,"name":name,"color":color}}))
+                }
+                RolesCommand::Delete { id } => Some(json!({"delete":{"id":id}})),
+                RolesCommand::Move { id, place } => Some(json!({"move":{"id":id,"place":place}})),
+                RolesCommand::Set {
+                    id,
+                    permission,
+                    choice,
+                } => {
+                    let choice = (choice != "unset").then_some(choice);
+                    Some(json!({"set":{"id":id,"permission":permission,"choice":choice}}))
+                }
+                RolesCommand::Give { id, node } => Some(json!({"give":{"id":id,"node":node}})),
+                RolesCommand::Take { id, node } => Some(json!({"take":{"id":id,"node":node}})),
+            };
+            let url = format!("{base}/api/commands/roles");
+            match change {
+                Some(change) => client.post(url).json(&change).send().await?,
+                None => client.get(url).send().await?,
+            }
+        }
         Command::Groups { command } => {
             let change = match command {
                 GroupsCommand::List => None,

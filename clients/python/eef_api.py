@@ -493,6 +493,14 @@ class EefClient:
         """POST /api/commands/node-groups/apply (shape only)."""
         return self._call("POST", "/api/commands/node-groups/apply", query=None, body=body)
 
+    def roles_list(self):
+        """GET /api/commands/roles (shape only)."""
+        return self._call("GET", "/api/commands/roles", query=None)
+
+    def roles_change(self, body):
+        """POST /api/commands/roles (shape only)."""
+        return self._call("POST", "/api/commands/roles", query=None, body=body)
+
     def node_names_list(self):
         """GET /api/commands/node-names (shape only)."""
         return self._call("GET", "/api/commands/node-names", query=None)

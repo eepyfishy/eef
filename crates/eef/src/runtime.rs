@@ -88,6 +88,8 @@ pub struct Runtime {
     pub node_groups: Arc<crate::node_groups::Store>,
     /// The owner's display names for eef nodes (crate::node_names).
     pub node_names: Arc<crate::node_names::Store>,
+    /// What each eef node may do to the network (crate::roles).
+    pub roles: Arc<crate::roles::Store>,
     /// Hardware ratings and tiers (crate::node_ratings).
     pub node_ratings: Arc<crate::node_ratings::Store>,
     /// What each PC's modules offer, as that PC last told it.
@@ -556,6 +558,11 @@ impl Runtime {
                 Path::new("data/node-names.json"),
             ),
         ));
+        let roles = Arc::new(crate::roles::Store::new(layout.default_data_directory(
+            config.source().unwrap_or_else(|| Path::new("")),
+            Path::new("config/default_identity.yaml"),
+            Path::new("data/roles.json"),
+        )));
         let node_ratings = Arc::new(crate::node_ratings::Store::new(
             layout.default_data_directory(
                 config.source().unwrap_or_else(|| Path::new("")),
@@ -647,6 +654,7 @@ impl Runtime {
             network_sound,
             node_groups,
             node_names,
+            roles,
             node_ratings,
             module_offers: Default::default(),
             module_tokens: Default::default(),
@@ -2077,6 +2085,11 @@ impl Runtime {
             credential_transport,
             eefn::protocol::now_ms(),
         );
+        // A signature cannot do more than the roles of the PC it comes from.
+        let principal = self
+            .roles
+            .check(&node_id, kind, &message["payload"])
+            .and(principal);
         let limited = match &principal {
             Ok(Some(accepted)) => self
                 .engine

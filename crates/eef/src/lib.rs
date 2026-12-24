@@ -70,6 +70,7 @@ pub mod request_recovery;
 pub mod request_review;
 pub mod request_stored_result;
 pub mod request_submission;
+pub mod roles;
 pub mod runtime;
 pub mod scheduling;
 pub mod setup_model_check;

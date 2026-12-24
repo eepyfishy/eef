@@ -385,6 +385,7 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             get(node_groups_list).post(node_groups_change),
         )
         .route("/api/commands/node-groups/apply", post(node_groups_apply))
+        .route("/api/commands/roles", get(roles_list).post(roles_change))
         .route(
             "/api/commands/node-names",
             get(node_names_list).post(node_names_change),
@@ -2022,6 +2023,26 @@ async fn node_names_change(
     Ok(Json(
         json!({"schema_version":1,"node_id":rename.node_id,"name":name,"names":names.names}),
     ))
+}
+
+/// Roles (crate::roles, docs/ROLES.md).
+async fn roles_list(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let roles = runtime.roles.load()?;
+    let world = runtime.world.summary().await;
+    let nodes = world["devices"].as_array().into_iter().flatten();
+    Ok(Json(crate::roles::report(
+        &roles,
+        nodes.filter_map(|node| node["node_id"].as_str()),
+    )))
+}
+
+async fn roles_change(
+    State(runtime): State<Arc<Runtime>>,
+    Json(change): Json<crate::roles::Change>,
+) -> ApiResult<Value> {
+    runtime.roles.change(&change)?;
+    runtime.bus.publish("roles.changed", json!(change)).await;
+    roles_list(State(runtime)).await
 }
 
 /// Hardware ratings and tiers (crate::node_ratings, docs/RESOURCE-GROUPS.md).
