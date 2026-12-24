@@ -97,7 +97,7 @@ try{
  await until(async()=>!(await live()).capabilities.includes('fixture.hello')&&!(await hello()),'the plugin is gone without a restart');
  await here(['modules','enable','eef.python']);
  await until(hello,'the plugin is back without a restart');
- assert.equal(await ran('hello',{capability:'fixture.hello',action:'say',params:{},max_execution_ms:10000}),true,JSON.stringify(last));
+ assert.equal(await ran('after-the-change',write('yes')),true,JSON.stringify(last));
  assert.equal((await live()).runtime_id,same,'eefn never restarted');assert.equal((await live()).connection.state,'connected');
 
  step('Stop still stops');

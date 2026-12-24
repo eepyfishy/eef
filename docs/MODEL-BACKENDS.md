@@ -22,8 +22,7 @@ Every heartbeat carries a `backends` report. It is rechecked every 3 minutes,
 or at once on request (`eef node recheck-backends --node <id>`, the
 `recheck_backends` management action, or "check backends again" on the
 dashboard's Nodes page), and only reads: nothing is installed, started or
-downloaded. A llama.cpp build chosen at start (a GPU module installed later)
-still takes a restart of the eef node.
+downloaded. A graphics-card module installed later is seen within seconds.
 
 ```json
 {"schema_version": 1, "active": "llamacpp",
