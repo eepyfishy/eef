@@ -5,7 +5,7 @@
 //! its restart policy says, with a limit, and its output kept in a log in
 //! the module's data folder. Settings the owner gives it are written to a
 //! file it is told about; nothing else is passed.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
