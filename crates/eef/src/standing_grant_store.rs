@@ -242,7 +242,43 @@ pub(crate) fn execution_refusal_in(
         .find_map(|record| execution_refusal(record, &grants, &settings, now)))
 }
 
+/// The eef node whose role approved this plan, if one did.
+pub(crate) fn role_node_in(connection: &Connection, plan_id: &str) -> Result<Option<String>> {
+    let mut statement =
+        connection.prepare("SELECT basis_json FROM auto_grants WHERE plan_id=?1")?;
+    let bases = statement
+        .query_map([plan_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for basis in bases {
+        if let Basis::Role { node_id, .. } = serde_json::from_str(&basis)? {
+            return Ok(Some(node_id));
+        }
+    }
+    Ok(None)
+}
+
 impl JobStore {
+    /// Plans a role approved whose approval has not expired, with the eef
+    /// node that asked.
+    pub(crate) fn role_granted_plans(&self, now: u64) -> Result<Vec<(String, String)>> {
+        let connection = self.connection.lock().expect("job journal");
+        let mut statement = connection.prepare(
+            "SELECT plan_id,basis_json FROM auto_grants WHERE expires_ms>?1 AND revoked_ms IS NULL",
+        )?;
+        let rows = statement
+            .query_map([ms(now)?], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut plans = Vec::new();
+        for (plan, basis) in rows {
+            if let Basis::Role { node_id, .. } = serde_json::from_str(&basis)? {
+                plans.push((plan, node_id));
+            }
+        }
+        Ok(plans)
+    }
+
     /// Plans whose unexpired auto-grant no longer holds. Their approval is
     /// withdrawn in the plan itself, so a coordinator that does not read
     /// this table (such as 0.4.0 after a downgrade) cannot run them either.
@@ -495,6 +531,28 @@ mod tests {
             })
             .unwrap();
         assert_eq!(changes, 1);
+    }
+
+    #[test]
+    fn a_plan_a_role_approved_is_found_with_its_node() {
+        let store = JobStore::in_memory().unwrap();
+        let basis = Basis::Role {
+            node_id: "pc-1".into(),
+            role: "Trusted".into(),
+        };
+        let approved = AutoGrant {
+            principal_id: String::new(),
+            ..record(basis)
+        };
+        store.auto_grant_record(&approved).unwrap();
+        let plans = vec![("plan".to_owned(), "pc-1".to_owned())];
+        assert_eq!(store.role_granted_plans(20).unwrap(), plans);
+        assert!(store.role_granted_plans(500).unwrap().is_empty());
+        assert_eq!(store.auto_grants_recent(5).unwrap(), vec![approved]);
+        let connection = store.connection.lock().unwrap();
+        let node = role_node_in(&connection, "plan").unwrap();
+        assert_eq!(node.as_deref(), Some("pc-1"));
+        assert_eq!(role_node_in(&connection, "other").unwrap(), None);
     }
 
     #[test]

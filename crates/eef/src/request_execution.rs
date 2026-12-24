@@ -1205,7 +1205,7 @@ impl crate::Runtime {
         command.validate()?;
         // Only the initial historical snapshot is bounded here. Later finite
         // execution admission and runner retirement retain their own lifecycle.
-        let (p, auto_grant_refusal, needs_bypass) = self
+        let (p, auto_grant_refusal, needs_bypass, role_node) = self
             .engine
             .store
             .get_for_execution_before(
@@ -1231,6 +1231,12 @@ impl crate::Runtime {
         // the grant or turning auto-granting off stops runs not yet started.
         if let Some(reason) = auto_grant_refusal {
             bail!("{reason}; nothing was started. Submit the request again for approval")
+        }
+        // A role's yes holds only while the PC that asked still has it.
+        if role_node.is_some_and(|node| self.roles.allows_work(&node).is_none()) {
+            bail!(
+                "The role that approved this no longer allows it; nothing was started. Submit the request again for approval"
+            )
         }
         // Approval does not replace the switch of the person at that PC.
         if needs_bypass && let Some(reason) = self.bypass_refusal(&p) {

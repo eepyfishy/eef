@@ -11,7 +11,7 @@ does, `everyone` decides, which starts as eef behaved before roles.
 
 | Permission | Covers | Starts as | Can be |
 |---|---|---|---|
-| `work` | asking for work on other PCs, starting and resuming it | `ask` | `ask`, `no` |
+| `work` | asking for work on other PCs, starting and resuming it | `ask` | `allow`, `ask`, `no` |
 | `chat` | reading and sending chat | `allow` | `allow`, `no` |
 | `automations` | saving automations | `allow` | `allow`, `no` |
 | `nodes` | rating PCs with a signed request | `ask` | `ask`, `no` |
@@ -19,11 +19,16 @@ does, `everyone` decides, which starts as eef behaved before roles.
 - `ask`: the owner approves, or a [standing grant](STANDING-GRANTS.md) does.
 - `no`: the coordinator refuses before it acts on the request, also when it is
   signed by a principal with a standing grant.
-- `allow` for `work`, so that a role alone approves it, is not built yet.
+- `allow` for `work`: the role is the owner's yes. The coordinator approves
+  each request from that PC by itself, for whatever it asks, as long as every
+  part runs on a PC marked as the owner's. Work on a borrowed or unmarked PC
+  still asks. Each approval has the limits and the journal entry of a standing
+  grant, with `role` as its basis, and is checked again before it starts.
 
 Whatever its roles say, a PC can always read, stop, pause and remove its own
-work and answer notices. Taking `work` away does not end work that already
-runs; stop it for that. A roles file that cannot be read refuses everything in
+work and answer notices. When a PC loses `allow`, what its role had approved
+and has not started is cancelled (`withdrawn_plans`). Work that already runs
+goes on; stop it for that. A roles file that cannot be read refuses everything in
 the table.
 
 The coordinator's own PC has an eef node too, and `everyone` counts for it.

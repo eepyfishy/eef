@@ -9,6 +9,9 @@ can approve that one plan without asking you each time:
 2. **The safe list**, but only after you turn auto-granting on. It starts off.
    A plan is auto-granted when every part's class is on the list.
 
+A [role](ROLES.md) that allows work approves requests from its PCs in the same
+way, signed or not.
+
 Work on a borrowed or unmarked eef node always asks you, whatever the grant.
 
 ## Classes

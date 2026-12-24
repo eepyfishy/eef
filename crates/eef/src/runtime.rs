@@ -1120,23 +1120,8 @@ impl Runtime {
         // and that has not started, by cancelling it like the owner's Stop.
         let mut withdrawn = Vec::new();
         if changed {
-            for plan_id in store.auto_grant_unheld_plans(now)? {
-                let Ok(plan) = store.get(&plan_id) else {
-                    continue;
-                };
-                if plan.execution.is_some() || plan.status != crate::task::PlanStatus::Approved {
-                    continue;
-                }
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-                match self.engine.cancel_before(&plan_id, None, deadline).await {
-                    Ok(_) => withdrawn.push(plan_id),
-                    Err(error) => tracing::warn!(
-                        plan_id,
-                        %error,
-                        "Could not withdraw an auto-granted plan; execution still refuses it"
-                    ),
-                }
-            }
+            let unheld = store.auto_grant_unheld_plans(now)?;
+            withdrawn = self.withdraw_unstarted(unheld).await;
         }
         if changed {
             self.bus
@@ -1157,6 +1142,46 @@ impl Runtime {
         report["changed"] = json!(changed);
         report["withdrawn_plans"] = json!(withdrawn);
         Ok(report)
+    }
+
+    /// Cancel these auto-granted plans unless they have started, like the
+    /// owner's Stop; returns the cancelled ones.
+    async fn withdraw_unstarted(&self, plans: Vec<String>) -> Vec<String> {
+        let mut withdrawn = Vec::new();
+        for plan_id in plans {
+            let Ok(plan) = self.engine.store.get(&plan_id) else {
+                continue;
+            };
+            if plan.execution.is_some() || plan.status != crate::task::PlanStatus::Approved {
+                continue;
+            }
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            match self.engine.cancel_before(&plan_id, None, deadline).await {
+                Ok(_) => withdrawn.push(plan_id),
+                Err(error) => tracing::warn!(
+                    plan_id,
+                    %error,
+                    "Could not withdraw an auto-granted plan; execution still refuses it"
+                ),
+            }
+        }
+        withdrawn
+    }
+
+    /// Change the roles (crate::roles). Work a role had approved and that has
+    /// not started is cancelled when the PC that asked lost that yes.
+    pub async fn change_roles(&self, change: &crate::roles::Change) -> Result<Vec<String>> {
+        self.roles.change(change)?;
+        self.bus.publish("roles.changed", json!(change)).await;
+        let unheld = self
+            .engine
+            .store
+            .role_granted_plans(eefn::protocol::now_ms())?
+            .into_iter()
+            .filter(|(_, node)| self.roles.allows_work(node).is_none())
+            .map(|(plan, _)| plan)
+            .collect();
+        Ok(self.withdraw_unstarted(unheld).await)
     }
 
     /// Why a plan may not run for a principal limited to PCs whose own bypass
@@ -1213,23 +1238,28 @@ impl Runtime {
         bail!("{reason}; the request was cancelled")
     }
 
-    /// After a principal's request saved a plan: approve that one plan when a
-    /// standing grant or the enabled safe list covers every part. Any doubt
+    /// After a request saved a plan: approve that one plan when a role of the
+    /// eef node allows work, or when a principal signed it and a standing
+    /// grant or the enabled safe list covers every part. Any doubt
     /// leaves the plan waiting for the owner. The journal entry is written
     /// before the approval, so an approval never stands without it.
     async fn consider_auto_grant(
         &self,
-        accepted: &crate::principals::Accepted,
+        accepted: Option<&crate::principals::Accepted>,
+        node_id: &str,
         reply: &Value,
     ) -> Value {
-        self.auto_grant(accepted, reply).await.unwrap_or_else(
-            |error| json!({"granted":false,"reason":format!("Not auto-granted: {error}")}),
-        )
+        self.auto_grant(accepted, node_id, reply)
+            .await
+            .unwrap_or_else(
+                |error| json!({"granted":false,"reason":format!("Not auto-granted: {error}")}),
+            )
     }
 
     async fn auto_grant(
         &self,
-        accepted: &crate::principals::Accepted,
+        accepted: Option<&crate::principals::Accepted>,
+        node_id: &str,
         reply: &Value,
     ) -> Result<Value> {
         use crate::standing_grants::{AutoGrant, Decision, Part};
@@ -1247,6 +1277,9 @@ impl Runtime {
                 .planning
                 .as_ref()
                 .context("The plan has no compiled source")?;
+            if plan.tasks.len() != planning.bindings.len() {
+                bail!("A part of the plan names no PC")
+            }
             let trust = self.registry.node_trust();
             let parts = plan
                 .tasks
@@ -1264,14 +1297,16 @@ impl Runtime {
                 })
                 .collect::<Vec<_>>();
             let now = eefn::protocol::now_ms();
-            let (settings, grants) = self.engine.store.standing_grants()?;
-            let (basis, classes, expires_ms) = match crate::standing_grants::decide(
-                &accepted.principal_id,
-                &parts,
-                &grants,
-                &settings,
-                now,
-            ) {
+            let principal = accepted.map_or("", |accepted| accepted.principal_id.as_str());
+            let decision = if let Some(role) = self.roles.allows_work(node_id) {
+                crate::standing_grants::decide_by_role(node_id, &role, &parts, now)
+            } else if accepted.is_some() {
+                let (settings, grants) = self.engine.store.standing_grants()?;
+                crate::standing_grants::decide(principal, &parts, &grants, &settings, now)
+            } else {
+                Decision::Ask("No role allows it".into())
+            };
+            let (basis, classes, expires_ms) = match decision {
                 Decision::Ask(reason) => return Ok(json!({"granted":false,"reason":reason})),
                 Decision::Grant {
                     basis,
@@ -1287,7 +1322,7 @@ impl Runtime {
             }
             let record = AutoGrant {
                 auto_grant_id: uuid::Uuid::new_v4().to_string(),
-                principal_id: accepted.principal_id.clone(),
+                principal_id: principal.into(),
                 plan_id: plan_id.into(),
                 basis,
                 classes,
@@ -2145,7 +2180,26 @@ impl Runtime {
                 match (result, &accepted) {
                     (Ok(mut value), Some(accepted)) if kind == "requests.concrete" => {
                         value["auto_grant"] =
-                            Box::pin(self.consider_auto_grant(accepted, &value)).await;
+                            Box::pin(self.consider_auto_grant(Some(accepted), &node_id, &value))
+                                .await;
+                        Ok(value)
+                    }
+                    // The reply keeps its exact shape; the plan shows the yes.
+                    (Ok(value), accepted)
+                        if matches!(
+                            kind,
+                            "requests.concrete"
+                                | "requests.camera"
+                                | "requests.microphone"
+                                | "requests.audio"
+                        ) && self.roles.allows_work(&node_id).is_some() =>
+                    {
+                        let outcome =
+                            Box::pin(self.consider_auto_grant(accepted.as_ref(), &node_id, &value))
+                                .await;
+                        if outcome["granted"] != true {
+                            tracing::debug!(%node_id, reason = %outcome["reason"], "a role did not approve a plan");
+                        }
                         Ok(value)
                     }
                     (result, _) => result,

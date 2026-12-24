@@ -2040,9 +2040,10 @@ async fn roles_change(
     State(runtime): State<Arc<Runtime>>,
     Json(change): Json<crate::roles::Change>,
 ) -> ApiResult<Value> {
-    runtime.roles.change(&change)?;
-    runtime.bus.publish("roles.changed", json!(change)).await;
-    roles_list(State(runtime)).await
+    let withdrawn = runtime.change_roles(&change).await?;
+    let Json(mut report) = roles_list(State(runtime)).await?;
+    report["withdrawn_plans"] = json!(withdrawn);
+    Ok(Json(report))
 }
 
 /// Hardware ratings and tiers (crate::node_ratings, docs/RESOURCE-GROUPS.md).

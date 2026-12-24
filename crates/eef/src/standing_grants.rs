@@ -180,8 +180,16 @@ impl Default for Settings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Basis {
-    StandingGrant { grant_ids: Vec<String> },
+    StandingGrant {
+        grant_ids: Vec<String>,
+    },
     SafeList,
+    /// The requesting eef node's role allows work (crate::roles). Its
+    /// `principal_id` is empty when no principal signed the request.
+    Role {
+        node_id: String,
+        role: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -267,6 +275,29 @@ pub fn decide(
     Decision::Grant {
         basis: Basis::SafeList,
         classes,
+        expires_ms: now.saturating_add(AUTO_APPROVAL_VALIDITY_MS),
+    }
+}
+
+/// The same for a request from an eef node whose role allows work: every part
+/// runs on a PC recorded as the owner's.
+pub fn decide_by_role(node: &str, role: &str, parts: &[Part], now: u64) -> Decision {
+    if parts.is_empty() {
+        return Decision::Ask("The plan has no parts".into());
+    }
+    if let Some(part) = parts.iter().find(|part| !part.owner_controlled) {
+        return Decision::Ask(format!(
+            "Part on {} runs on a borrowed or unmarked eef node; that always asks you",
+            part.node_id
+        ));
+    }
+    let classes: BTreeSet<_> = parts.iter().map(|p| classify(&p.capability)).collect();
+    Decision::Grant {
+        basis: Basis::Role {
+            node_id: node.into(),
+            role: role.into(),
+        },
+        classes: classes.into_iter().collect(),
         expires_ms: now.saturating_add(AUTO_APPROVAL_VALIDITY_MS),
     }
 }

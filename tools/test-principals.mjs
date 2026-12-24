@@ -109,6 +109,30 @@ try{
  assert.match((await ask()).auto_grant.reason,/safe list/);
  await sg(['safe-list','--classes','status_read,text_inference']);await sg(['auto','--disable']);
  const shownGrants=await sg(['show']);assert(shownGrants.recent_auto_grants.length>=3);assert.equal(shownGrants.auto_grant.enabled,false);
+ // Roles: No refuses even a signed request, Allow is the owner's yes, and
+ // taking the role away stops what had not started.
+ step('roles');
+ const role=args=>owner(['roles',...args]),status=async id=>(await owner(['requests','inspect',id])).plan.status;
+ await role(['set','everyone','work','no']);
+ await a(['principals','request','--principal-id',principal,'--kind','requests.concrete','--payload',input,'--operation-id',randomUUID()],false);
+ await role(['create','trusted','--name','Trusted']);await role(['set','trusted','work','allow']);
+ const given=await role(['give','trusted','--node',origin.id]);
+ assert.deepEqual(given.nodes.find(n=>n.node_id===origin.id).may.work,{choice:'allow',role:'Trusted'});
+ assert.equal(given.nodes.find(n=>n.node_id===executor.id).may.work.choice,'no');
+ const byRole=await ask();assert.equal(byRole.auto_grant.granted,true,JSON.stringify(byRole.auto_grant));assert.equal(byRole.auto_grant.auto_grant.basis.kind,'role');
+ await run(byRole);await until(async()=>['completed','failed','interrupted'].includes(await status(byRole.plan.id)),'role-approved run');
+ assert.equal(await status(byRole.plan.id),'completed','a role approves work that then runs');
+ await owner(['nodes','trust','--node',executor.id,'--borrowed']);assert.match((await ask()).auto_grant.reason,/borrowed/);
+ await owner(['nodes','trust','--node',executor.id,'--owned']);
+ const known=new Set((await sg(['show'])).recent_auto_grants.map(g=>g.plan_id));
+ await a(['requests','submit','--text','Read the selected executor system information.','--template','system_info','--node',executor.id,'--operation-id',randomUUID()]);
+ const plain=(await sg(['show'])).recent_auto_grants.find(g=>!known.has(g.plan_id));
+ assert(plain,'a request without a signature gets the yes of its PC\'s role');assert.equal(plain.principal_id,'');assert.equal(await status(plain.plan_id),'approved');
+ const waiting=await ask();assert.equal(waiting.auto_grant.granted,true);
+ const taken=await role(['take','trusted','--node',origin.id]);
+ assert.deepEqual([...taken.withdrawn_plans].sort(),[plain.plan_id,waiting.plan.id].sort(),'losing the role cancels what had not started');
+ await role(['delete','trusted']);await role(['set','everyone','work','unset']);
+ assert.equal((await ask()).auto_grant.granted,false,'without roles the owner is asked as before');
  const signedBefore=(await owner(['principals','show'])).recent_requests.length;
  step('wrong-node');
  await copyFile(join(scratch,'origin','principal-keys.json'),join(scratch,'executor','principal-keys.json'));
@@ -131,4 +155,4 @@ finally{
  if(inventory){inventory.closeAllConnections();await new Promise(r=>inventory.close(r));}
  passed=passed&&children.every(c=>c.exitCode!==null||c.signalCode!==null);await writeFile(join(scratch,'results.json'),JSON.stringify({passed,phase,models_started:false},null,2));
 }
-if(passed)console.log('Principals validation passed: owner-created, enrolled once from its own eef node, signed request still needs approval, copied key and revocation refused.');else{console.error('Principals validation failed at '+phase+'; private fixture evidence retained.');process.exitCode=1;}
+if(passed)console.log('Principals validation passed: owner-created, enrolled once from its own eef node, signed request still needs approval, copied key and revocation refused, roles allow, ask and refuse.');else{console.error('Principals validation failed at '+phase+'; private fixture evidence retained.');process.exitCode=1;}

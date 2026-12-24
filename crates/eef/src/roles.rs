@@ -57,10 +57,14 @@ impl Permission {
             Self::Chat | Self::Automations => Choice::Allow,
         }
     }
-    /// The choices that are carried out. Nothing asks the owner about a chat
-    /// message, and work cannot yet go ahead on a role alone.
-    pub fn choices(self) -> [Choice; 2] {
-        [self.default_choice(), Choice::No]
+    /// The choices that are carried out: nothing asks the owner about a chat
+    /// message, and a rating needs its own standing grant.
+    pub fn choices(self) -> &'static [Choice] {
+        match self {
+            Self::Work => &[Choice::Allow, Choice::Ask, Choice::No],
+            Self::Nodes => &[Choice::Ask, Choice::No],
+            Self::Chat | Self::Automations => &[Choice::Allow, Choice::No],
+        }
     }
 }
 
@@ -292,6 +296,16 @@ impl Store {
         Ok(())
     }
 
+    /// The role that lets this PC's work go ahead without asking the owner.
+    /// None when it asks or may not, and when the roles cannot be read.
+    pub fn allows_work(&self, node: &str) -> Option<String> {
+        let roles = self.load().ok()?;
+        match roles.decide(node, Permission::Work) {
+            (Choice::Allow, role) => Some(role.to_owned()),
+            _ => None,
+        }
+    }
+
     pub fn change(&self, change: &Change) -> Result<Roles> {
         let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut roles = self.read()?;
@@ -454,6 +468,24 @@ mod tests {
     }
 
     #[test]
+    fn only_a_role_that_says_allow_is_the_owners_yes() {
+        let (dir, store) = store();
+        assert_eq!(store.allows_work("pc-1"), None);
+        change(&store, json!({"create":{"id":"trusted","name":"Trusted"}})).unwrap();
+        change(
+            &store,
+            json!({"set":{"id":"trusted","permission":"work","choice":"allow"}}),
+        )
+        .unwrap();
+        assert_eq!(store.allows_work("pc-1"), None);
+        change(&store, json!({"give":{"id":"trusted","node":"pc-1"}})).unwrap();
+        assert_eq!(store.allows_work("pc-1").as_deref(), Some("Trusted"));
+        assert_eq!(store.allows_work("pc-2"), None);
+        std::fs::write(dir.path().join("roles.json"), "{").unwrap();
+        assert_eq!(store.allows_work("pc-1"), None);
+    }
+
+    #[test]
     fn stopping_and_reading_are_never_refused() {
         let (_dir, store) = store();
         for p in Permission::ALL {
@@ -498,7 +530,7 @@ mod tests {
             json!({"create":{"id":"everyone","name":"All"}}),
             json!({"create":{"id":"b","name":" "}}),
             json!({"create":{"id":"b","name":"B","color":8}}),
-            json!({"set":{"id":"a","permission":"work","choice":"allow"}}),
+            json!({"set":{"id":"a","permission":"nodes","choice":"allow"}}),
             json!({"set":{"id":"a","permission":"chat","choice":"ask"}}),
             json!({"give":{"id":"nobody","node":"pc-1"}}),
         ] {
