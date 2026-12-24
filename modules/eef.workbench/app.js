@@ -53,7 +53,7 @@ const jobRows = list => list.map(g => {
     h('td', null, `${parts.filter(p => p.status === 'succeeded').length} of ${parts.length}`), h('td', {class: 'wrap'}, listed([...new Set(parts.map(p => nameOf(placedOn(p))))])), h('td', null, when(g.created_ms)), h('td', null, tookText(g, Date.now())),
     h('td', null, g.status === 'running' ? btn('Stop', 'stop', {'data-id': g.graph_id}, 'slim') : null));
 });
-const JOB_HEADS = ['Job', 'State', 'Parts done', 'Nodes', 'Started', 'Took', ''];
+const JOB_HEADS = ['What', 'State', 'Parts done', 'Nodes', 'Started', 'Took', ''];
 const frame = (v, node) => h('iframe', {class: 'frame', 'data-key': v.key, 'data-module': v.module, src: `${v.src}${node ? `#node=${encodeURIComponent(node)}` : ''}`, title: v.title, sandbox: 'allow-scripts', referrerpolicy: 'no-referrer'});
 
 // ---- blocks: what Home and each node's page can hold
@@ -62,10 +62,10 @@ const BLOCKS = {
   nodes: {title: 'Nodes', places: ['home'], width: 6, build: () => devices().length ? h('div', {class: 'cards'}, devices().map(d => h('a', {class: `card${d.connected ? '' : ' away'}`, href: nodeLink(d.node_id), 'data-key': d.node_id},
     h('div', {class: 'between'}, h('h2', null, d.name || d.node_id), h('span', {class: 'soft'}, nodeState(d))), chart(d.node_id, 1, `CPU use of ${d.name}`),
     h('div', {class: 'figures'}, d.connected ? mainFigures(d) : h('span', {class: 'soft'}, `Last heard ${ago(d.last_seen_ms, Date.now())}`))))) : none('No node has joined yet. Add one from the Network page.')},
-  jobs: {title: 'Jobs', places: ['home'], width: 4, build: () => table(['Job', 'State', 'Parts done', 'Started'], jobs().slice(0, 6).map(g => {
+  jobs: {title: 'Activity', places: ['home'], width: 4, build: () => table(['What', 'State', 'Parts done', 'Started'], jobs().slice(0, 6).map(g => {
     const parts = g.parts ?? [];
     return h('tr', {'data-key': g.graph_id}, rowLink(routeTo('jobs', g.graph_id), g.graph_id), h('td', {class: jobBad(g.status) ? 'warn' : null}, jobState(g.status)), h('td', null, `${parts.filter(p => p.status === 'succeeded').length} of ${parts.length}`), h('td', null, when(g.created_ms)));
-  }), 'No jobs yet. Press New job to ask a model something.')},
+  }), 'Nothing yet. What eve and your apps do on your PCs shows here.')},
   waiting: {title: 'Waiting for you', places: ['home'], width: 2, build: () => { const list = waiting(); return list.length ? h('ul', {class: 'stack'}, list.map(w => h('li', {class: 'panel stack', 'data-key': w.key}, h('strong', null, w.title), h('span', {class: 'soft'}, w.text), w.act))) : none('Nothing needs you right now.'); }},
   activity: {title: 'Activity', places: ['home'], width: 3, build: () => feed(state.feed.slice(-8).reverse())},
   models: {title: 'Models', places: ['home'], width: 3, build: () => { const list = [...new Set((state.status?.models ?? []).map(m => m.model_id))]; return list.length ? facts(list.slice(0, 8).map(id => [id, listed((state.status.models).filter(m => m.model_id === id).map(m => `${nameOf(m.node_id)}${m.status === 'loaded' ? ', loaded' : ''}`))])) : none('No node offers a model yet.'); }},
@@ -223,7 +223,7 @@ ACT.copy = async el => { await navigator.clipboard.writeText($('code').value); t
 // ---- jobs
 const FILTERS = {all: ['All', () => true], running: ['Running', g => ['running', 'approved'].includes(g.status)], waiting: ['Waiting for you', g => g.status === 'proposed'], bad: ['Did not finish', g => jobBad(g.status)], done: ['Finished', g => g.status === 'succeeded']};
 const jobsPage = () => h('div', {class: 'page'}, h('div', {class: 'tabs', role: 'group', 'aria-label': 'Show'}, Object.entries(FILTERS).map(([k, [t, f]]) => h('button', {type: 'button', 'data-do': 'jobs', 'data-id': k, 'aria-pressed': String(k === state.jobFilter)}, `${t} (${jobs().filter(f).length})`))),
-  table(JOB_HEADS, jobRows(jobs().filter(FILTERS[state.jobFilter][1]).slice(0, 200)), jobs().length ? 'Nothing here.' : 'No jobs yet. Press New job to ask a model something.'));
+  table(JOB_HEADS, jobRows(jobs().filter(FILTERS[state.jobFilter][1]).slice(0, 200)), jobs().length ? 'Nothing here.' : 'Nothing yet. What eve and your apps do on your PCs shows here.'));
 ACT.jobs = el => { state.jobFilter = el.dataset.id; render(); };
 function jobPage(id) {
   const g = state.graphs.find(x => x.graph_id === id);
@@ -249,7 +249,7 @@ const askable = () => (state.status?.models ?? []).filter(m => device(m.node_id)
 ACT['new-job'] = () => {
   const list = askable();
   dialog('Ask a model', list.length ? h('form', {class: 'form', 'data-form': 'ask'}, h('label', {class: 'field'}, 'Model', h('select', {name: 'model'}, list.map((m, i) => h('option', {value: i}, `${m.model_id} on ${nameOf(m.node_id)}${m.status === 'loaded' ? ' (loaded)' : ''}`)))),
-    h('label', {class: 'field'}, 'What do you want to ask?', h('textarea', {name: 'prompt', rows: 4, required: true, maxlength: 20000})), h('div', {class: 'row'}, h('button', {class: 'btn main'}, 'Ask'), btn('Close', 'close')), h('p', {class: 'soft small'}, 'It runs as a job, so it shows on the Jobs page. A model that is not loaded takes longer the first time.')) : none('No connected node offers a text model yet. Add one in the eef node app on that PC, under Models.'), list.length ? null : btn('Close', 'close'));
+    h('label', {class: 'field'}, 'What do you want to ask?', h('textarea', {name: 'prompt', rows: 4, required: true, maxlength: 20000})), h('div', {class: 'row'}, h('button', {class: 'btn main'}, 'Ask'), btn('Close', 'close')), h('p', {class: 'soft small'}, 'It also shows on the Activity page. A model that is not loaded takes longer the first time.')) : none('No connected node offers a text model yet. Add one in the eef node app on that PC, under Models.'), list.length ? null : btn('Close', 'close'));
 };
 async function askModel(form) {
   const m = askable()[Number(form.elements.model.value)], prompt = form.elements.prompt.value.trim(), name = `model-run-${Date.now()}`, seconds = 300, out = h('pre', {class: 'answer', 'aria-live': 'polite'}, 'Starting…');
@@ -266,7 +266,7 @@ async function askModel(form) {
     out.textContent = text || (status === 'succeeded' ? 'It answered with nothing.' : `${jobState(status)}. ${live?.data?.error ?? live?.error ?? ''}`);
     return;
   }
-  out.textContent = `Still running. Look at ${name} on the Jobs page.`;
+  out.textContent = `Still running. Look at ${name} on the Activity page.`;
 }
 
 // ---- models and modules: a grid by node; nothing changes until Apply
@@ -416,10 +416,10 @@ light.addEventListener('change', theme);
 
 // ---- pages: {id, title, build(rest), actions(rest), count, heading(rest)}
 const PAGES = [
-  {id: 'home', title: 'Home', build: () => blocks('home'), actions: () => [btn('Arrange', 'edit'), btn('New job', 'new-job', {}, 'main')]},
+  {id: 'home', title: 'Home', build: () => blocks('home'), actions: () => [btn('Arrange', 'edit')]},
   {id: 'nodes', title: 'Nodes', count: () => devices().length || '', build: ([id]) => id ? nodePage(id) : nodesPage(), actions: ([id]) => id ? nodeActions(id) : [btn('Add a node', 'add-node', {}, 'main')], heading: ([id]) => id && device(id) ? [nameOf(id), nodeState(device(id))] : null},
   {id: 'network', title: 'Network', build: networkPage, actions: () => [btn('Add a node', 'add-node', {}, 'main')]},
-  {id: 'jobs', title: 'Jobs', count: () => jobs().filter(g => g.status === 'running').length || '', build: ([id]) => id ? jobPage(id) : jobsPage(), actions: ([id]) => id ? [state.graphs.find(g => g.graph_id === id)?.status === 'running' ? btn('Stop this job', 'stop', {'data-id': id}, 'main') : null] : [btn('New job', 'new-job', {}, 'main')], heading: ([id]) => id ? [id, 'Job'] : null},
+  {id: 'jobs', title: 'Activity', count: () => jobs().filter(g => g.status === 'running').length || '', build: ([id]) => id ? jobPage(id) : jobsPage(), actions: ([id]) => id ? [state.graphs.find(g => g.graph_id === id)?.status === 'running' ? btn('Stop', 'stop', {'data-id': id}, 'main') : null] : [], heading: ([id]) => id ? [id, 'Job'] : null},
   {id: 'models', title: 'Models', build: modelsPage, actions: () => [btn('Ask a model', 'new-job', {}, 'main')]},
   {id: 'chat', title: 'Chat', count: () => !state.chat?.enabled ? 'off' : chatList(state.chat).reduce((n, c) => n + (c.unread ?? 0), 0) || '', build: chatPage},
   {id: 'notices', title: 'Notices', build: noticesPage},
