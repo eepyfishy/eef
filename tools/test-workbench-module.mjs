@@ -45,12 +45,23 @@ assert.match(v.areaPath(runs, 100), /^M50\.0 100L.*Z$/);
 // The map works for none, one, two and many nodes.
 const nodes = n => Array.from({length: n}, (_, i) => ({node_id: String(i)})), hub = d => d.node_id === '0';
 assert.deepEqual(v.mapSpots([], hub), []);
-assert.deepEqual(v.mapSpots(nodes(1), hub).map(s => [s.x, s.y]), [[50, 45]]);
+assert.deepEqual(v.mapSpots(nodes(1), hub).map(s => [s.x, s.y]), [[50, 50]]);
 assert.deepEqual(v.mapSpots(nodes(3), hub).map(s => Math.round(s.x)), [50, 90, 10]);
 const many = v.mapSpots(nodes(9), hub);
 assert.equal(new Set(many.map(s => `${s.x.toFixed(2)} ${s.y.toFixed(2)}`)).size, 9);
 assert(many.every(s => s.x >= 10 && s.x <= 90 && s.y >= 10 && s.y <= 90));
 assert.equal(v.mapSpots(nodes(2), () => false).filter(s => s.hub && !s.device).length, 1, 'a coordinator whose own node is away still has a place');
+// Every line has a small beak that points down at the ping, and none runs
+// straight up through a name.
+for (const n of [3, 5, 9, 13]) {
+  const [middle, ...rest] = v.mapSpots(nodes(n), hub), height = v.mapHeight(n - 1);
+  for (const s of rest) {
+    assert(Math.abs(s.x - 50) > 1, `${n} nodes: a line runs straight up`);
+    const line = v.beakLine(middle, s, height), points = line.d.slice(1).split('L').map(p => p.split(' ').map(Number));
+    assert.equal(points.length, 5);
+    assert(points[2][1] > (points[1][1] + points[3][1]) / 2 && line.y / 100 * height > points[2][1], 'the beak and the ping are below the line');
+  }
+}
 // The logo is the tray's: the beak starts level with the bars and dips.
 const tray = readFileSync(new URL('../crates/tray/src/logo.rs', import.meta.url), 'utf8');
 for (const [name, value] of [['R', '34.7'], ['CY', '122.5'], ['DX', '79.3'], ['HALF', '22.0']]) assert(tray.includes(`const ${name}: f32 = ${value};`), `the tray's logo changed: ${name}`);

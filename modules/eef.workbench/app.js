@@ -1,7 +1,7 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {$, LOGO, LOGO_MIDDLE, ago, answerText, areaPath, chartRuns, chatList, forget, get, gib, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
+import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, areaPath, beakLine, chartRuns, chatList, forget, get, gib, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
   moduleOn, moduleViews, morph, morphChildren, moveIn, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
@@ -181,30 +181,38 @@ const changeGroups = async change => { const r = await post('/api/commands/node-
 ACT.member = async el => { await changeGroups({[el.checked ? 'add' : 'remove']: {id: el.dataset.id, node: el.dataset.node}}); toast('Saved.'); };
 
 // ---- network
-const kind = d => !d.connected ? 'gone' : about(d.node_id).link?.grade === 'bad' ? 'poor' : '';
+// Rings show how the PC is, lines how its connection is.
+const kind = d => !d.connected ? 'gone' : about(d.node_id).busy ? 'used' : 'free';
+const kindWord = d => ({gone: 'Offline', used: 'In use', free: 'Free'})[kind(d)];
+const wire = d => !d.connected ? 'gone' : {good: 'good', degraded: 'ok', bad: 'poor'}[about(d.node_id).link?.grade] ?? 'unknown';
+const pingText = ms => `${ms < 10 ? Math.round(ms * 10) / 10 : Math.round(ms)} ms`;
+const KEYS = [['free', 'free'], ['used', 'in use'], ['gone', 'offline']], WIRES = [['good', 'good'], ['ok', 'OK'], ['poor', 'poor'], ['gone', 'none']];
+const mapKey = () => h('p', {class: 'key', 'data-key': 'key'}, h('span', null, 'Ring: the PC'), KEYS.map(([k, t]) => h('span', null, h('i', {class: `ring ${k}`}), t)), h('span', null, 'Line: the connection'), WIRES.map(([k, t]) => h('span', null, h('i', {class: `wire ${k}`}), t)));
 // One or two nodes: the page is the o-v-o, with a PC in each eye.
 function owl(hub, other) {
   const link = other && about(other.node_id).link, on = other?.connected, ping = on && Number.isFinite(link?.rtt_ms) ? link.rtt_ms : null;
   const inside = d => { const u = useOf(d); return d.connected ? [h('b', null, percent(u.cpu)), h('span', null, 'CPU'), h('small', null, [u.gpu === null ? null : `GPU ${percent(u.gpu)}`, u.memory === null ? null : `Memory ${percent(u.memory)}`].filter(Boolean).join('  '))] : h('span', null, 'Offline'); };
   const eye = (d, side) => d ? h('a', {'data-key': side, class: `eye ${side}`, href: nodeLink(d.node_id), 'aria-label': d.name}, inside(d)) : side === 'right' ? h('button', {type: 'button', 'data-key': side, class: `eye ${side}`, 'data-do': 'add-node'}, h('b', null, '+'), h('span', null, 'Add a node')) : null;
   const under = d => h('div', null, h('strong', null, d.name), h('span', null, isHub(d) ? ['Coordinator', about(d.node_id).busy ? 'in use' : null].filter(Boolean).join(', ') : !d.connected ? 'Offline' : about(d.node_id).busy ? 'In use' : 'Free'));
-  const tone = other ? kind(other) || 'good' : 'none';
+  const tone = other ? wire(other) : 'none', ring = d => d ? kind(d) : 'none';
   return h('div', {class: 'owl', 'data-key': 'owl'},
-    h('div', {class: 'face'}, svg('svg', {viewBox: '8 82 240 81', 'aria-hidden': 'true'}, svg('path', {class: tone, d: LOGO_MIDDLE}), svg('path', {class: 'hub', d: LOGO.eyes[0]}), svg('path', {class: tone, d: LOGO.eyes[1]})), eye(hub, 'left'), eye(other, 'right')),
+    h('div', {class: 'face'}, svg('svg', {viewBox: '8 82 240 81', 'aria-hidden': 'true'}, svg('path', {class: tone, d: LOGO_MIDDLE}), svg('path', {class: `ring ${ring(hub)}`, d: LOGO.eyes[0]}), svg('path', {class: `ring ${ring(other)}`, d: LOGO.eyes[1]})), eye(hub, 'left'), eye(other, 'right')),
     h('div', {class: 'names'}, hub ? under(hub) : h('div', null, h('strong', null, state.status?.coordinator?.pc ?? 'Coordinator'), h('span', null, 'Coordinator')),
-      h('div', {class: 'ping'}, ping === null ? null : h('strong', null, `${ping < 10 ? ping : Math.round(ping)} ms`), other ? h('span', {class: tone === 'poor' ? 'warn' : null}, linkWord(link, on)) : null, ping !== null && link.loss_percent > 0 ? h('span', {class: 'warn'}, `${link.loss_percent}% lost`) : null),
+      h('div', {class: 'ping'}, ping === null ? null : h('strong', null, pingText(ping)), other ? h('span', {class: tone === 'poor' ? 'warn' : null}, linkWord(link, on)) : null, ping !== null && link.loss_percent > 0 ? h('span', {class: 'warn'}, `${link.loss_percent}% lost`) : null),
       other ? under(other) : h('div', null, h('span', null, 'Room for another PC'))));
 }
 function star() {
-  const spots = mapSpots(devices(), isHub), hub = spots[0], others = spots.slice(1);
-  return h('div', {class: 'scroll', 'data-key': 'map'}, h('div', {class: 'map', vars: {height: `${mapHeight(others.length)}px`}},
-    svg('svg', {viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true'}, ...others.map(s => svg('path', {class: kind(s.device) || null, d: `M${hub.x} ${hub.y}L${s.x} ${s.y}`}))),
-    spots.map(({device: d, x, y, hub: middle}) => h('a', {'data-key': d?.node_id ?? 'hub', href: d ? nodeLink(d.node_id) : '#network', class: middle ? 'hub' : kind(d) || null, vars: {left: `${x}%`, top: `${y}%`}},
-      h('b', null, d?.connected ? percent(useOf(d).cpu) : '–', h('small', null, 'CPU')), h('span', null, h('strong', null, d?.name ?? state.status?.coordinator?.pc ?? 'Coordinator'), middle ? 'Coordinator' : linkText(d))))));
+  const spots = mapSpots(devices(), isHub), hub = spots[0], others = spots.slice(1), height = mapHeight(others.length), lines = others.map(s => ({...beakLine(hub, s, height), device: s.device}));
+  return h('div', {class: 'scroll', 'data-key': 'map'}, h('div', {class: 'map', vars: {'aspect-ratio': `${MAP_WIDTH} / ${height}`}},
+    svg('svg', {viewBox: `0 0 ${MAP_WIDTH} ${height}`, 'aria-hidden': 'true'}, ...lines.map(l => svg('path', {class: wire(l.device), d: l.d}))),
+    lines.map(l => { const ms = about(l.device.node_id).link?.rtt_ms; return l.device.connected && Number.isFinite(ms) ? h('span', {class: 'ms', 'data-key': `ms-${l.device.node_id}`, vars: {left: `${l.x}%`, top: `${l.y}%`}}, pingText(ms)) : null; }),
+    spots.map(({device: d, x, y, hub: middle}) => h('a', {'data-key': d?.node_id ?? 'hub', href: d ? nodeLink(d.node_id) : '#network', class: [middle ? 'hub' : y < 49 ? 'up' : null, d ? kind(d) : 'gone'].filter(Boolean).join(' '), vars: {left: `${x}%`, top: `${y}%`}},
+      middle ? h('b', null, h('strong', null, d?.name ?? state.status?.coordinator?.pc ?? 'Coordinator'), d?.connected ? percent(useOf(d).cpu) : '–', h('small', null, 'CPU'), h('small', null, 'Coordinator'))
+        : [h('b', null, d.connected ? percent(useOf(d).cpu) : '–', h('small', null, 'CPU')), h('span', null, h('strong', null, d.name), kindWord(d))]))));
 }
 function networkPage() {
   const all = devices(), hub = all.find(isHub), others = all.filter(d => d !== hub), placed = others.some(d => d.network?.advertised_address);
-  return h('div', {class: 'page'}, !all.length ? none('No node has joined yet. Press Add a node.') : others.length < 2 ? owl(hub, others[0]) : star(),
+  return h('div', {class: 'page'}, !all.length ? none('No node has joined yet. Press Add a node.') : others.length < 2 ? owl(hub, others[0]) : star(), all.length ? mapKey() : null,
     others.length ? section('Links', table(['Node', 'Quality', 'Ping', 'Slowest 5%', 'Varies by', 'Lost', placed ? 'Address' : null].filter(Boolean), others.map(d => {
       const l = about(d.node_id).link, ms = v => d.connected && Number.isFinite(v) ? `${v} ms` : '–', q = linkWord(l, d.connected);
       return h('tr', {'data-key': d.node_id, class: d.connected ? null : 'away'}, rowLink(nodeLink(d.node_id), d.name), h('td', {class: q === 'Poor' ? 'warn' : null}, q), h('td', null, ms(l?.rtt_ms)), h('td', null, ms(l?.rtt_p95_ms)), h('td', null, ms(l?.jitter_ms)), h('td', null, l && d.connected ? `${l.loss_percent}%` : '–'), placed ? h('td', null, d.network?.advertised_address ?? 'not reported') : null);

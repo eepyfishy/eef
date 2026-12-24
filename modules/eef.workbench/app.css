@@ -118,7 +118,7 @@ code{font-family:'Cascadia Mono',Consolas,monospace;font-size:14px;background:va
 .face{position:relative}
 .face svg{display:block;width:100%}
 .face path{fill:none;stroke:var(--c1);stroke-width:7;stroke-linecap:round;stroke-linejoin:round}
-.face .hub{stroke:var(--text)}.face .poor{stroke:var(--main)}.face :is(.gone,.none){stroke:var(--edge)}
+.face .ring.free{stroke:var(--c2)}.face .ring.used{stroke:var(--main)}.face .ok{stroke:var(--c6)}.face .poor{stroke:var(--bad)}.face :is(.gone,.none,.unknown){stroke:var(--edge)}
 .eye{position:absolute;top:50%;width:25%;aspect-ratio:1;transform:translate(-50%,-50%);border:0;border-radius:50%;background:none;color:var(--text);display:flex;flex-direction:column;align-items:center;justify-content:center;text-decoration:none;font:inherit;cursor:pointer;line-height:1.15}
 .eye.left{left:16.96%}.eye.right{left:83.04%}
 .eye:hover{background:var(--panel)}
@@ -131,18 +131,25 @@ code{font-family:'Cascadia Mono',Consolas,monospace;font-size:14px;background:va
 .names .ping strong{font-size:clamp(20px,4.6cqw,42px);line-height:1.1}
 @container(max-width:560px){.eye small{display:none}}
 
-.map{position:relative;min-width:760px}
+.map{position:relative;min-width:600px;container-type:inline-size}
 .map svg{position:absolute;inset:0;width:100%;height:100%}
-.map path{fill:none;stroke:var(--c1);stroke-width:8;stroke-linecap:round;vector-effect:non-scaling-stroke}
-.map path.poor{stroke:var(--main)}
+.map path{fill:none;stroke:var(--c1);stroke-width:8;stroke-linecap:round;stroke-linejoin:round}
+.map path.ok{stroke:var(--c6)}.map path.poor{stroke:var(--bad)}.map path.unknown{stroke:var(--edge)}
 .map path.gone{stroke:var(--edge);stroke-dasharray:1 16}
-.map a{position:absolute;transform:translate(-50%,-50%);width:116px;height:116px;border:9px solid var(--c1);border-radius:50%;background:var(--bg);color:var(--text);text-decoration:none;text-align:center}
+.map a{position:absolute;transform:translate(-50%,-50%);width:9.93cqw;height:9.93cqw;border:.77cqw solid var(--edge);border-radius:50%;background:var(--bg);color:var(--text);text-decoration:none;text-align:center}
 .map a:hover{background:var(--panel)}
-.map a b{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;font-size:26px;font-weight:600;line-height:1.1}
-.map a small{font-size:13px;font-weight:400;color:var(--soft)}
-.map a>span{position:absolute;top:calc(100% + 13px);left:50%;transform:translateX(-50%);width:170px;padding:0 4px;background:var(--bg);font-size:14px;color:var(--soft)}
+.map a b{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;font-size:clamp(16px,2.2cqw,34px);font-weight:600;line-height:1.1}
+.map a small{font-size:clamp(11px,1.1cqw,17px);font-weight:400;color:var(--soft)}
+.map a>span{position:absolute;top:calc(100% + 1.4cqw);left:50%;transform:translateX(-50%);width:170px;padding:0 4px;background:var(--bg);font-size:14px;color:var(--soft)}
 .map a strong{display:block;font-size:16px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.map a.hub{width:140px;height:140px;border-color:var(--text)}.map a.poor{border-color:var(--main)}.map a.gone{border-color:var(--edge)}.map a.gone :is(b,strong){color:var(--soft)}
+.map a.up>span{top:auto;bottom:calc(100% + 1.4cqw)}
+.map a.hub{width:14.38cqw;height:14.38cqw}.map a.hub strong{max-width:11cqw}.map a.free{border-color:var(--c2)}.map a.used{border-color:var(--main)}
+.map .ms{position:absolute;transform:translate(-50%,-50%);font-size:clamp(12px,1.25cqw,19px);font-weight:600;white-space:nowrap}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--soft)}
+.key span{display:inline-flex;align-items:center;gap:7px}
+.key .ring{width:14px;height:14px;border:3px solid var(--edge);border-radius:50%}.key .ring.free{border-color:var(--c2)}.key .ring.used{border-color:var(--main)}
+.key .wire{width:20px;border-top:4px solid var(--c1)}.key .wire.ok{border-color:var(--c6)}.key .wire.poor{border-color:var(--bad)}.key .wire.gone{border-top:4px dotted var(--edge)}
+.map a.gone :is(b,strong){color:var(--soft)}
 
 #intro{position:fixed;inset:0;z-index:40;display:grid;place-items:center;pointer-events:none}
 #intro .logo{width:min(560px,50vw);transform-origin:0 0}

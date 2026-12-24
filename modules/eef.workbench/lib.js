@@ -43,19 +43,31 @@ export function chartRuns(samples, width, height, now, span, gap = 30000) {
 const at = ([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`;
 export const linePath = runs => runs.map(r => `M${r.map(at).join('L')}`).join('');
 export const areaPath = (runs, height) => runs.map(r => `M${r[0][0].toFixed(1)} ${height}L${r.map(at).join('L')}L${r.at(-1)[0].toFixed(1)} ${height}Z`).join('');
+// The map in its own pixels; it scales as a whole.
+export const MAP_WIDTH = 1168, HUB_R = 84, NODE_R = 58, BEAK = 11;
 // Where each node sits on the map, in percent: the coordinator's PC in the
 // middle and the others on an ellipse. One other node sits beside it.
 export function mapSpots(devices, isHub) {
-  const hub = devices.find(isHub) ?? null, others = devices.filter(d => d !== hub), out = [];
-  if (hub || others.length) out.push({device: hub, x: 50, y: 45, hub: true});
-  others.forEach((device, i) => {
-    const a = 2 * Math.PI * i / others.length;
-    out.push({device, x: 50 + 40 * Math.cos(a), y: 45 + 33 * Math.sin(a)});
-  });
-  return out;
+  if (!devices.length) return [];
+  const hub = devices.find(isHub) ?? null, others = devices.filter(d => d !== hub), n = others.length;
+  // Half a step round where a line would otherwise run straight up.
+  const turn = n % 4 === 0 ? 0.5 : 0;
+  return [{device: hub, x: 50, y: 50, hub: true}, ...others.map((device, i) => {
+    const angle = 2 * Math.PI * (i + turn) / n;
+    return {device, x: 50 + 40 * Math.cos(angle), y: 50 + 33 * Math.sin(angle), hub: false};
+  })];
 }
-// Tall enough that the circles at the sides do not touch.
-export const mapHeight = others => Math.max(620, 82 * others);
+export const mapHeight = others => others < 3 ? 360 : Math.max(640, 82 * others);
+// A line between two circles with the owl's beak in its middle, pointing down
+// at the ping. In the map's own pixels.
+export function beakLine(hub, spot, height) {
+  const at = s => [s.x / 100 * MAP_WIDTH, s.y / 100 * height], [ax, ay] = at(hub), [bx, by] = at(spot);
+  const length = Math.hypot(bx - ax, by - ay), u = [(bx - ax) / length, (by - ay) / length], mid = (HUB_R + length - NODE_R) / 2;
+  const down = u[0] > 0 || (Math.abs(u[0]) < 1e-9 && u[1] < 0) ? [-u[1], u[0]] : [u[1], -u[0]];
+  const point = (along, below) => [ax + u[0] * along + down[0] * below, ay + u[1] * along + down[1] * below];
+  const text = ([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`, [px, py] = point(mid, BEAK * 1.5 + 6 + 25 * Math.abs(down[0]) + 9 * Math.abs(down[1]));
+  return {d: `M${text([ax, ay])}L${text(point(mid - BEAK, 0))}L${text(point(mid, BEAK * 1.5))}L${text(point(mid + BEAK, 0))}L${text([bx, by])}`, x: px / MAP_WIDTH * 100, y: py / height * 100};
+}
 // The o-v-o, as the tray draws it (crates/tray/src/logo.rs): the beak from its
 // tip, the bars out of it, then each eye around from its bar.
 export const LOGO = {
