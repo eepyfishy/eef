@@ -32,6 +32,32 @@ fn programs(install_dir: &Path, product: &Product) -> Vec<Program> {
     }
 }
 
+/// Windows refuses a rule for a program that is not there yet. eefn puts the
+/// connect helper in place at its first start, replacing this empty file.
+fn prepare(install_dir: &Path, product: &Product) -> Result<()> {
+    if !install_dir.join(product.executable).is_file() {
+        bail!("{} is not installed in this folder", product.display)
+    }
+    for program in programs(install_dir, product) {
+        if !program.path.exists() {
+            std::fs::create_dir_all(program.path.parent().context("no folder")?)?;
+            std::fs::write(&program.path, [])?;
+        }
+    }
+    Ok(())
+}
+
+/// The folder's full name: Windows stores that in a rule, not a short `ABCDEF~1`.
+fn full_name(folder: &Path) -> PathBuf {
+    let Ok(full) = std::fs::canonicalize(folder) else {
+        return folder.into();
+    };
+    match full.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(plain) if !plain.starts_with("UNC") => plain.into(),
+        _ => folder.into(),
+    }
+}
+
 fn rule_name(program: &Program) -> String {
     format!(
         "eef network access ({})",
@@ -156,7 +182,11 @@ pub(super) fn change(
     change: Change,
     elevated: bool,
 ) -> Result<()> {
+    let install_dir = &full_name(install_dir);
     let programs = programs(install_dir, product);
+    if change == Change::Allow {
+        prepare(install_dir, product)?;
+    }
     if programs
         .iter()
         .all(|program| has_rule(program) == (change == Change::Allow))
@@ -253,10 +283,13 @@ mod tests {
             return;
         }
         let folder = tempfile::tempdir().unwrap();
-        let programs = programs(
-            &folder.path().join("with a space"),
-            super::super::product("eef").unwrap(),
-        );
+        let product = super::super::product("eefn").unwrap();
+        let folder = full_name(folder.path()).join("with a space");
+        assert!(prepare(&folder, product).is_err());
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("eefn.exe"), []).unwrap();
+        prepare(&folder, product).unwrap();
+        let programs = programs(&folder, product);
         assert!(!has_rule(&programs[0]));
         apply(&programs, Change::Allow).unwrap();
         apply(&programs, Change::Allow).unwrap();
