@@ -169,10 +169,12 @@ pub async fn wait_until_used(store: &Store) -> Result<()> {
 /// Returns once no PC has been allowed to connect for `quiet`.
 pub async fn wait_until_unused(store: &Store, quiet: Duration) {
     let mut since = Instant::now();
-    while since.elapsed() < quiet {
+    loop {
         // A state that can't be read now is no reason to drop anyone.
         if used(store).unwrap_or(true) {
             since = Instant::now();
+        } else if since.elapsed() >= quiet {
+            return;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
