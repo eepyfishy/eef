@@ -212,7 +212,7 @@ dialog .answer{background:var(--bg)}
 .peeper .rim{fill:none;stroke:var(--c2);stroke-width:5;stroke-linecap:round}
 .peeper.used .rim{stroke:var(--main)}.peeper.used .lid{fill:var(--main)}.peeper.gone .rim{stroke:var(--edge)}
 .peeper .pupil{fill:var(--text)}.peeper .look{transform:translate(var(--x,0),var(--y,0))}.peeper.used .look{transform:translate(var(--x,0),0)}
-.peeper .ball{transform-origin:20px 20px}.peeper .zzz{fill:var(--soft);font-size:11px;font-weight:600}
+.peeper .zzz{fill:var(--soft);font-size:11px;font-weight:600}
 #card{position:fixed;z-index:6;right:264px;width:316px;background:var(--panel);border:1px solid var(--edge);border-radius:10px;padding:18px;box-shadow:0 12px 32px rgb(0 0 0/.4)}
 #card>div{display:flex;flex-direction:column;gap:16px}
 #card .who{display:flex;align-items:center;gap:14px}#card .who>div{min-width:0;overflow-wrap:anywhere}#card .who .peeper{width:62px;height:62px}
@@ -220,12 +220,10 @@ dialog .answer{background:var(--bg)}
 @media(max-width:1199px){#card{display:none}}
 @media(prefers-reduced-motion:no-preference){
 .peeper .look{transition:transform .12s ease-out}
-.peeper .ball{animation:blink 6.5s infinite}li:nth-child(2n) .ball{animation-delay:-2.3s}li:nth-child(3n) .ball{animation-delay:-4.1s}
 .peeper.work .pupil{animation:around 2.4s linear infinite}
 .peeper .zzz{animation:doze 3.5s ease-in-out infinite}
 #card{animation:open .14s ease-out}
 }
-@keyframes blink{0%,96%,100%{transform:scaleY(1)}98%{transform:scaleY(.08)}}
 @keyframes around{0%,100%{transform:translate(4px,0)}25%{transform:translate(0,4px)}50%{transform:translate(-4px,0)}75%{transform:translate(0,-4px)}}
 @keyframes doze{0%{opacity:0;transform:translate(-3px,4px)}40%{opacity:1}100%{opacity:0;transform:translate(3px,-5px)}}
 @keyframes open{from{opacity:0;transform:translateX(8px)}}
