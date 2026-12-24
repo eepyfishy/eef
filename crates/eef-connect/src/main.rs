@@ -2,13 +2,16 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use eef_connect::{
     check,
-    engine::{Engine, Options},
+    engine::{self, Engine, Options},
     lookup::Lookup,
     record::Role,
     state::{Peer, Relay, Store},
 };
 use iroh::EndpointId;
 use std::{io::Read, net::SocketAddr, path::PathBuf, time::Duration};
+
+/// How long the helper stays up after the last invite or PC is gone.
+const UNUSED: Duration = Duration::from_secs(60);
 
 #[derive(Parser)]
 #[command(
@@ -182,23 +185,37 @@ async fn main() -> Result<()> {
                     Ok(())
                 })?;
             }
-            let (engine, mut events) = Engine::start(Options {
-                store: Store::Folder(data),
-                target,
-                lookup,
-                measure: false,
-            })
-            .await?;
+            let store = Store::Folder(data);
+            // Comes with every eef node, so it sleeps while nobody uses it.
             loop {
                 tokio::select! {
-                    event = events.recv() => match event {
-                        Some(event) => println!("{}", serde_json::to_string(&event)?),
-                        None => break,
-                    },
+                    ready = engine::wait_until_used(&store) => ready?,
                     _ = tokio::signal::ctrl_c() => break,
                 }
+                let (engine, mut events) = Engine::start(Options {
+                    store: store.clone(),
+                    target,
+                    lookup: lookup.clone(),
+                    measure: false,
+                })
+                .await?;
+                let unused = engine::wait_until_unused(&store, UNUSED);
+                tokio::pin!(unused);
+                let done = loop {
+                    tokio::select! {
+                        event = events.recv() => match event {
+                            Some(event) => println!("{}", serde_json::to_string(&event)?),
+                            None => break true,
+                        },
+                        () = &mut unused => break false,
+                        _ = tokio::signal::ctrl_c() => break true,
+                    }
+                };
+                engine.stop().await;
+                if done {
+                    break;
+                }
             }
-            engine.stop().await;
         }
         Command::Id { data } => {
             let id = Store::Folder(data).load()?.secret_key().public();

@@ -205,6 +205,18 @@ try {
         if ($name -eq 'eefn') {
             $node = Get-Content -Raw -LiteralPath $config | ConvertFrom-Json
             if ($node.models.ollama.selected.Count -or $node.models.llamacpp.slots.Count -or $node.endpoints.Count) { throw 'Fresh node unexpectedly configured a model or endpoint' }
+            # The connect helper comes along and is on; turned off, it stays off
+            # through another setup.
+            Invoke-InstalledRuntimeProbe -Executable $binary -Arguments 'modules list'
+            $connect = (Get-Content -Raw -LiteralPath (Join-Path $destination 'modules.json') | ConvertFrom-Json).modules.'eef.connect'
+            if (-not $connect -or $connect.enabled -ne $true) { throw 'A fresh eef node does not have eef.connect turned on' }
+            $connectProgram = Join-Path $destination ('modules/eef.connect/' + $connect.version + '/bin/eef-connect.exe')
+            Invoke-InstalledRuntimeProbe -Executable $connectProgram -Arguments '--version'
+            Invoke-InstalledRuntimeProbe -Executable $binary -Arguments 'modules disable eef.connect'
+            Invoke-Installer $installer $destination @('--no-startup')
+            Invoke-InstalledRuntimeProbe -Executable $binary -Arguments 'modules list'
+            $connect = (Get-Content -Raw -LiteralPath (Join-Path $destination 'modules.json') | ConvertFrom-Json).modules.'eef.connect'
+            if ($connect.enabled -ne $false) { throw 'Setup turned eef.connect back on' }
             # Fresh installs are core-only; Python is the eef.python module archive.
             if (Test-Path -LiteralPath (Join-Path $destination 'python/python.exe')) { throw 'A fresh eef node installed the Python runtime' }
             $moduleArchive = @(Get-ChildItem -LiteralPath $release -File -Filter 'eef.python-*-module.zip')

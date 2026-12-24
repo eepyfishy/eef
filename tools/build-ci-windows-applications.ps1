@@ -58,16 +58,22 @@ try {
     $env:RUSTFLAGS=(($savedRustFlags,'-A linker-messages -C target-feature=+crt-static') -join ' ').Trim()
     & $cargo build --release -p eef-installer-stub --locked
     if ($LASTEXITCODE -ne 0) { throw 'Static installer stub build failed' }
+    # The connect helper is a workspace of its own; it needs no runtime DLLs either.
+    & $cargo build --release --locked --manifest-path crates/eef-connect/Cargo.toml --target-dir (Join-Path $metadata.target_directory 'eef-connect')
+    if ($LASTEXITCODE -ne 0) { throw 'Connect helper build failed' }
 } finally { $env:RUSTFLAGS=$savedRustFlags }
 & (Join-Path $PSScriptRoot 'check-windows-app-metadata.ps1') -BinaryDir $release -Version $version
 New-Item -ItemType Directory -Path $destination | Out-Null
 foreach ($name in 'eef.exe','eefn.exe','eef-tray.exe','eef-installer-stub.exe') { Copy-Item -LiteralPath (Join-Path $release $name) -Destination $destination }
+Copy-Item -LiteralPath (Join-Path $metadata.target_directory 'eef-connect/release/eef-connect.exe') -Destination $destination
 foreach ($name in 'libunwind.dll','libc++.dll','libwinpthread-1.dll') {
     $path=Join-Path $llvm ('bin/'+$name)
     if (Test-Path -LiteralPath $path) { Copy-Item -LiteralPath $path -Destination $destination }
 }
-$imports=& (Join-Path $llvm 'bin/llvm-objdump.exe') -p (Join-Path $destination 'eef-installer-stub.exe') | Out-String
-if ($LASTEXITCODE -ne 0 -or $imports -match '(?i)DLL Name:\s*(libunwind|libc\+\+|libwinpthread)') { throw 'Installer stub requires compiler runtime DLLs' }
+foreach ($name in 'eef-installer-stub.exe','eef-connect.exe') {
+    $imports=& (Join-Path $llvm 'bin/llvm-objdump.exe') -p (Join-Path $destination $name) | Out-String
+    if ($LASTEXITCODE -ne 0 -or $imports -match '(?i)DLL Name:\s*(libunwind|libc\+\+|libwinpthread)') { throw "$name requires compiler runtime DLLs" }
+}
 
 foreach ($role in 'eef','eefn') {
     $info=[Diagnostics.ProcessStartInfo]::new()

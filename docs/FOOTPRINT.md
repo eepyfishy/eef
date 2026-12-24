@@ -42,6 +42,11 @@ run 49537861178 (validation/v0.5/slice3-python-module):
 
 The eef node budget was lowered to match (34 MB installer, 80 MB installed).
 
+The connect helper comes with the eef node since test.14, packed as a module of
+about 3.5 MB (7.8 MB once added on the first start). The installer budget went
+from 34 to 37.5 MB for it. eef and eefn themselves did not grow: the helper is a
+program of its own, and sleeps until an invite or a joined PC uses it.
+
 ### eef.exe over its budget in 0.5 test.7 (fixed by full LTO)
 
 `eef.exe` reached 28,109,824 bytes (26.8 MiB) in CI run 49862471676

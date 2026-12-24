@@ -799,6 +799,88 @@ pub fn keep_earlier_python(config: &Path, kept: &[PathBuf]) -> Result<Option<Pat
     Ok(Some(root.clone()))
 }
 
+const SHIPPED_FILE: &str = "shipped-modules.json";
+
+/// Which version of each shipped module this PC was given. It is what keeps a
+/// module the owner turned off, or an update that failed, from coming back.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shipped {
+    schema_version: u32,
+    modules: BTreeMap<String, String>,
+}
+
+/// Modules that are part of the eef node itself but stay programs of their
+/// own: the installer brings `<id>-module.zip` in `archives`, pinned like any
+/// released module. Each is installed and enabled once; a newer one replaces
+/// it on an update and stays off if the owner turned it off.
+/// Returns what was added.
+pub fn add_shipped(config: &Path, archives: &Path, pins: &Pins) -> Result<Vec<String>> {
+    let given = config.with_file_name(SHIPPED_FILE);
+    let mut shipped: Shipped = match std::fs::read(&given) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("shipped modules are unreadable")?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Shipped::default(),
+        Err(error) => return Err(error).context("shipped modules could not be read"),
+    };
+    let mut added = Vec::new();
+    for (id, pin) in &pins.modules {
+        let archive = archives.join(format!("{id}-module.zip"));
+        let before = shipped.modules.get(id).cloned();
+        if before.as_ref() == Some(&pin.version) || !archive.is_file() {
+            continue;
+        }
+        let path = State::path_for(config);
+        let mut state = State::load(&path)?;
+        let folder = |version: &str| files_dir(config).join(id).join(version);
+        let recorded = state.modules.get(id).cloned();
+        // A record without files comes from enabling it before it was shipped.
+        let newer = recorded.as_ref().is_none_or(|old| {
+            old.location.is_none()
+                && (!folder(&old.version).join("module.json").is_file()
+                    || version_numbers(&old.version) < version_numbers(&pin.version))
+        });
+        // Given before and gone now: the owner removed it.
+        if newer && (recorded.is_some() || before.is_none()) {
+            if folder(&pin.version).join("module.json").is_file() {
+                // Put in place by a start that ended before it was recorded.
+                state.modules.insert(
+                    id.clone(),
+                    Installed {
+                        version: pin.version.clone(),
+                        kind: Kind::Runtime,
+                        enabled: true,
+                        location: None,
+                    },
+                );
+            } else {
+                let manifests = known_manifests(config, &state);
+                install(
+                    config, &mut state, &manifests, &archive, None, pins, false, None,
+                )?;
+            }
+            if let (Some(old), Some(new)) = (&recorded, state.modules.get_mut(id)) {
+                new.enabled = old.enabled;
+            }
+            state.save(&path)?;
+            added.push(format!("{id} {}", pin.version));
+            // Its program may still be ending; then the old files stay.
+            if let Some(old) = recorded.filter(|old| before.as_ref() == Some(&old.version)) {
+                let _ = std::fs::remove_dir_all(folder(&old.version));
+            }
+        }
+        shipped.schema_version = 1;
+        shipped.modules.insert(id.clone(), pin.version.clone());
+        crate::setup::write_json(&given, &serde_json::to_value(&shipped)?)?;
+    }
+    Ok(added)
+}
+
+/// [`add_shipped`] for the package this program runs from.
+pub fn add_shipped_here(config: &Path) -> Result<Vec<String>> {
+    let layout = crate::runtime_layout::RuntimeLayout::current()?;
+    add_shipped(config, &layout.shipped_modules(), &Pins::current())
+}
+
 /// Install a verified module archive and record it in `modules.json`.
 fn install(
     config: &Path,
@@ -1846,6 +1928,109 @@ mod tests {
         assert_eq!(Pins::load(&path).unwrap(), pin("eef.python", "3.11.9"));
         std::fs::write(&path, r#"{"schema_version":2,"modules":{}}"#).unwrap();
         assert!(Pins::load(&path).is_err());
+    }
+
+    #[test]
+    fn a_shipped_module_is_on_from_the_start_and_stays_off_once_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("node").join("config.json");
+        let archives = dir.path().join("shipped-modules");
+        for folder in [config.parent().unwrap(), &archives] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let id = crate::connect_helper::MODULE;
+        // What an installer with this version of the helper brings.
+        let ship = |version: &str| {
+            let (bytes, sha256) = archive(
+                serde_json::json!({"schema_version":1,"id":id,"version":version,"kind":"runtime",
+                    "description":"Connects","min_engine":"0.5.0",
+                    "service":{"command":"bin/helper.exe","endpoint":true}}),
+                &[("bin/helper.exe", version)],
+            );
+            std::fs::write(archives.join(format!("{id}-module.zip")), bytes).unwrap();
+            let pin = Pin {
+                version: version.into(),
+                sha256,
+            };
+            Pins {
+                schema_version: PINS_SCHEMA,
+                modules: [(id.to_owned(), pin)].into(),
+            }
+        };
+        let recorded = || {
+            let state = State::load(&State::path_for(&config)).unwrap();
+            let module = state.modules.get(id)?;
+            Some((module.version.clone(), module.enabled))
+        };
+        let running = || crate::module_services::wanted(&config).contains_key(id);
+
+        let first = ship("0.2.0");
+        // A swapped archive is refused, and nothing is recorded.
+        let mut wrong = first.clone();
+        wrong.modules.get_mut(id).unwrap().sha256 = "0".repeat(64);
+        assert!(add_shipped(&config, &archives, &wrong).is_err());
+        assert_eq!(recorded(), None);
+        // On from the start, without a question.
+        assert_eq!(
+            add_shipped(&config, &archives, &first).unwrap(),
+            ["eef.connect 0.2.0"]
+        );
+        assert_eq!(recorded(), Some(("0.2.0".into(), true)));
+        assert!(running());
+        assert!(add_shipped(&config, &archives, &first).unwrap().is_empty());
+
+        // An update replaces it, and the version before it goes.
+        add_shipped(&config, &archives, &ship("0.3.0")).unwrap();
+        assert_eq!(recorded(), Some(("0.3.0".into(), true)));
+        assert!(!files_dir(&config).join(id).join("0.2.0").exists());
+
+        // Turned off, it stays off through a restart and an update.
+        let off = Action::Disable { id: id.into() };
+        execute(&config, &off, Origin::Local).unwrap();
+        add_shipped(&config, &archives, &ship("0.3.0")).unwrap();
+        assert_eq!(recorded(), Some(("0.3.0".into(), false)));
+        add_shipped(&config, &archives, &ship("0.4.0")).unwrap();
+        assert_eq!(recorded(), Some(("0.4.0".into(), false)));
+        assert!(!running());
+
+        // Going back to an older eef node changes nothing.
+        assert!(
+            add_shipped(&config, &archives, &ship("0.3.0"))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(recorded(), Some(("0.4.0".into(), false)));
+
+        // A module the owner took out stays out.
+        State::default().save(&State::path_for(&config)).unwrap();
+        add_shipped(&config, &archives, &ship("0.5.0")).unwrap();
+        assert_eq!(recorded(), None);
+    }
+
+    #[test]
+    fn a_shipped_module_gives_files_to_a_record_without_any() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let id = crate::connect_helper::MODULE;
+        let on = Action::Enable { id: id.into() };
+        execute(&config, &on, Origin::Local).unwrap();
+        assert!(!crate::module_services::wanted(&config).contains_key(id));
+        let (bytes, sha256) = archive(
+            serde_json::json!({"schema_version":1,"id":id,"version":"0.2.0","kind":"runtime",
+                "description":"Connects","min_engine":"0.5.0","service":{"command":"bin/helper.exe"}}),
+            &[("bin/helper.exe", "x")],
+        );
+        std::fs::write(dir.path().join(format!("{id}-module.zip")), bytes).unwrap();
+        let pin = Pin {
+            version: "0.2.0".into(),
+            sha256,
+        };
+        let pins = Pins {
+            schema_version: PINS_SCHEMA,
+            modules: [(id.to_owned(), pin)].into(),
+        };
+        add_shipped(&config, dir.path(), &pins).unwrap();
+        assert!(crate::module_services::wanted(&config).contains_key(id));
     }
 
     /// A PC and a way to install one version of someone.weather on it.

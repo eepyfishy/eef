@@ -227,6 +227,9 @@ try {
                 $env:RUSTFLAGS = (($savedRustFlags, "-A linker-messages -C target-feature=+crt-static") -join " ").Trim()
                 & $cargo build --release -p eef-installer-stub --locked
                 if ($LASTEXITCODE -ne 0) { throw "Static installer stub build failed" }
+                & $cargo build --release --locked --manifest-path crates/eef-connect/Cargo.toml --target-dir (Join-Path $releaseBuild '../eef-connect')
+                if ($LASTEXITCODE -ne 0) { throw "Connect helper build failed" }
+                Copy-Item -LiteralPath (Join-Path $releaseBuild '../eef-connect/release/eef-connect.exe') -Destination $releaseBuild
             } finally {
                 $env:RUSTFLAGS = $savedRustFlags
             }
@@ -238,10 +241,10 @@ try {
     & (Join-Path $PSScriptRoot 'check-windows-app-metadata.ps1') -BinaryDir $releaseBuild -Version $version
     if ($signing) {
         & $signScript -SignToolPath $SignToolPath -CertificateThumbprint $CertificateThumbprint -TimestampUrl $TimestampUrl -Path @(
-            (Join-Path $releaseBuild 'eef.exe'), (Join-Path $releaseBuild 'eefn.exe'), (Join-Path $releaseBuild 'eef-tray.exe')
+            (Join-Path $releaseBuild 'eef.exe'), (Join-Path $releaseBuild 'eefn.exe'), (Join-Path $releaseBuild 'eef-tray.exe'), (Join-Path $releaseBuild 'eef-connect.exe')
         )
     }
-    foreach ($binary in @('eef.exe', 'eefn.exe', 'eef-tray.exe', 'eef-installer-stub.exe')) {
+    foreach ($binary in @('eef.exe', 'eefn.exe', 'eef-tray.exe', 'eef-connect.exe', 'eef-installer-stub.exe')) {
         & $scanScript -Path (Join-Path $releaseBuild $binary) -ReportPath (Join-Path $validation "$binary.scan.json")
     }
 
@@ -391,7 +394,14 @@ try {
     if (Test-Path -LiteralPath $pythonModule) { Remove-Item -LiteralPath $pythonModule }
     Compress-Archive -Path (Join-Path $moduleStaging '*') -DestinationPath $pythonModule -CompressionLevel Optimal
     $pythonModuleSha256 = (Get-FileHash -LiteralPath $pythonModule -Algorithm SHA256).Hash.ToLowerInvariant()
-    Write-Utf8NoBom -Path (Join-Path $eefnPackage 'module-pins.json') -Content (([ordered]@{schema_version=1;modules=[ordered]@{'eef.python'=[ordered]@{version=$pythonVersion;sha256=$pythonModuleSha256}}}) | ConvertTo-Json -Depth 4)
+    # The connect helper comes inside the package: eefn adds the modules in
+    # shipped-modules on its first start, turned on (docs/MODULES.md).
+    $shipped = Join-Path $eefnPackage 'shipped-modules'
+    New-Item -ItemType Directory -Path $shipped | Out-Null
+    $connectText = & node (Join-Path $PSScriptRoot 'build-connect-module.mjs') (Join-Path $releaseBuild 'eef-connect.exe') (Join-Path $shipped 'eef.connect-module.zip')
+    if ($LASTEXITCODE -ne 0) { throw 'The eef.connect module archive was not built' }
+    $connectModule = $connectText | ConvertFrom-Json
+    Write-Utf8NoBom -Path (Join-Path $eefnPackage 'module-pins.json') -Content (([ordered]@{schema_version=1;modules=[ordered]@{'eef.python'=[ordered]@{version=$pythonVersion;sha256=$pythonModuleSha256};'eef.connect'=[ordered]@{version=$connectModule.version;sha256=$connectModule.sha256}}}) | ConvertTo-Json -Depth 4)
     & $scanScript -Path $pythonModule -ReportPath (Join-Path $validation "$pythonModuleName.scan.json")
     Write-Host "Python module archive $pythonModuleName sha256 $pythonModuleSha256"
     # A fresh eef node is core-only: the runtime ships only as that module.

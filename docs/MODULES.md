@@ -42,6 +42,15 @@ While the bypass is on ([BYPASS.md](BYPASS.md)), an archive installs without a
 hash, a pin or that answer. A module that needs the answer waits for it as
 soon as the bypass is off; its files stay.
 
+## Modules that come with the eef node
+
+The installer brings the connect helper (`eef.connect`,
+[CONNECT.md](CONNECT.md)) in `shipped-modules`, pinned like any released
+module. eefn installs it on its first start, or at `eefn modules list`, and
+turns it on. `shipped-modules.json` beside the config records which version a PC
+was given. A newer one replaces it on an update, a module that was turned off
+stays off, and one that was taken out stays out.
+
 ## Fresh installs and upgrades
 
 A fresh eef node is core-only: its installer carries no Python runtime, so an

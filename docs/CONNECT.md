@@ -1,6 +1,6 @@
 # Connect from anywhere (eef-connect)
 
-`eef-connect` is an optional helper program that lets a node reach its
+`eef-connect` is a helper program that comes with every eef node and lets a node reach its
 coordinator when the two PCs are on different networks. It needs no port
 forwarding, no account and no extra app. LAN, Radmin and Tailscale addresses
 keep working and are tried first.
@@ -9,17 +9,25 @@ It is built apart from the eef workspace, from `crates/eef-connect`, on
 [iroh](https://docs.iroh.computer) 1.6. eef and eefn never link it.
 
 Status: tested with real eef and eefn between two network namespaces behind
-simulated routers. Not yet tested between two real internet connections.
+simulated routers, and the helper alone between two PCs. Not yet tested between
+two real internet connections.
 
 ## Using it
 
-1. On both PCs, install and enable the module `eef.connect`:
-   `eefn modules install <archive> --sha256 <hash>`, then
-   `eefn modules enable eef.connect`. The coordinator's PC needs an eef node
-   too; eef uses the helper that eef node runs.
-2. On the coordinator: `eef invites create`, as always. The answer says
+Nothing needs setting up. The helper is the module `eef.connect`, which the eef
+node installer brings along, turned on. The coordinator's PC needs an eef node
+too; eef uses the helper that eef node runs.
+
+1. On the coordinator: `eef invites create`, as always. The answer says
    `"connect_from_anywhere": true`.
-3. On the other PC: `eefn connection join` with the code, as always.
+2. On the other PC: `eefn connection join` with the code, as always.
+
+The helper sleeps until an invite is open or a PC joined with one: it opens no
+port and contacts nobody. A minute after the last one is gone it sleeps again.
+
+To do without it: `eefn modules disable eef.connect`. It stops within seconds
+and stays off through updates. PCs that joined only through it can't reach the
+coordinator then.
 
 Joining tries the invite's addresses and the helper at once and keeps the first
 that answers. It gives up on the helper after two minutes. Later connections
@@ -99,7 +107,7 @@ eef-connect list --data DIR
 eef-connect run --data DIR --settings settings.json
 ```
 
-`run` writes one JSON event per line, never with an address, and follows `add`, `confirm` and `remove` without a
+`run` opens nothing until a PC is added. It writes one JSON event per line, never with an address, and follows `add`, `confirm` and `remove` without a
 restart. As a module service:
 
 ```json
@@ -117,6 +125,8 @@ instead of the public network. Set them with
 ## Building and testing
 
 `node tools/build-connect-module.mjs <program> <archive.zip>` packs the module.
+Raise the version in `crates/eef-connect/Cargo.toml` with every change that
+ships: an eef node takes the helper from a new installer only if it is newer.
 `node tools/test-connect.mjs` runs the whole path with the real programs and a
 private lookup network: invite, join, restarts, removal and rejoining. Its first
 lines say how to put the two PCs behind simulated routers.

@@ -106,6 +106,10 @@ impl RuntimeLayout {
         folders.dedup();
         folders
     }
+    /// Module archives this package brings along (`modules::add_shipped`).
+    pub fn shipped_modules(&self) -> PathBuf {
+        self.bundle.join("shipped-modules")
+    }
     pub fn module_pins(&self) -> PathBuf {
         self.bundle.join("module-pins.json")
     }

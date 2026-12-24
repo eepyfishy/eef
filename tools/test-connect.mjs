@@ -1,13 +1,14 @@
 // "Connect from anywhere" with the real programs (docs/CONNECT.md): a
 // coordinator with an eef node beside it, a joining eef node that can reach
-// none of the invite's addresses, and the eef.connect module on both PCs.
+// none of the invite's addresses, and the eef.connect module that comes with
+// eefn, on from the start on both PCs.
 // Uses a private lookup network, nothing on the internet.
 //   EEF_TEST_CONNECT_DIR  built eef-connect programs (default: its target/debug)
 // To run the two PCs in network namespaces behind simulated routers:
 //   EEF_TEST_HOST_PREFIX, EEF_TEST_GUEST_PREFIX, EEF_TEST_LOOKUP_PREFIX
 //   commands put before each program, and EEF_TEST_LOOKUP_ADDRESS.
 import assert from 'node:assert/strict';
-import {readFile,writeFile,mkdtemp,mkdir} from 'node:fs/promises';
+import {copyFile,readFile,writeFile,mkdtemp,mkdir} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:net';
@@ -31,7 +32,7 @@ function spawnOn(place,file,args,extra={},input=null){
  if(input!==null&&input!=='hold'){child.stdin.on('error',()=>{});child.stdin.end(input);}
  let out='',err='';child.stdout.on('data',b=>out=(out+b).slice(-1048576));child.stderr.on('data',b=>err=(err+b).slice(-1048576));
  child.logs=()=>({out,err});child.result=new Promise((yes,no)=>{child.once('error',no);child.once('close',code=>yes({code,out,err}));});child.result.catch(()=>{});children.push(child);return child;}
-const launch=(place,name,file,args,extra={},input=null)=>spawnOn(place,join(bin,name+exe),['--config',file,...args],extra,input);
+const launch=(place,name,file,args,extra={},input=null)=>spawnOn(place,join(name==='eefn'?join(scratch,'app'):bin,name+exe),['--config',file,...args],extra,input);
 async function cli(place,name,file,args,success=true,input=null){
  const child=launch(place,name,file,args,{},input),timer=setTimeout(()=>child.kill(),200000);
  try{const result=await child.result;assert.equal(result.code,success?0:1,name+' '+args.slice(0,2).join(' ')+' status '+result.err.slice(-300));return success?(result.out.trim().startsWith('{')?JSON.parse(result.out):result.out):result.out+result.err;}finally{clearTimeout(timer);}}
@@ -41,7 +42,11 @@ function step(next){phase=next;console.log('Connect fixture: '+phase);}
 try{
  const archive=join(scratch,'eef.connect-module.zip');
  const packed=spawnOn({prefix:[],env},process.execPath,[join(root,'tools/build-connect-module.mjs'),join(connectDir,'eef-connect'+exe),archive]);
- assert.equal((await packed.result).code,0,packed.logs().err);const {sha256}=JSON.parse(packed.logs().out);
+ assert.equal((await packed.result).code,0,packed.logs().err);const {version,sha256}=JSON.parse(packed.logs().out);
+ // eefn as its installer leaves it: with the module beside it, and pinned.
+ const app=join(scratch,'app');await mkdir(join(app,'shipped-modules'),{recursive:true});
+ await copyFile(join(bin,'eefn'+exe),join(app,'eefn'+exe));await copyFile(archive,join(app,'shipped-modules','eef.connect-module.zip'));
+ await writeFile(join(app,'module-pins.json'),JSON.stringify({schema_version:1,modules:{'eef.connect':{version,sha256}}}));
  const lookup=spawnOn({prefix:prefix('LOOKUP'),env},join(connectDir,'examples','lookup-network'+exe),[process.env.EEF_TEST_LOOKUP_ADDRESS||'127.0.0.1'],{},'hold');
  await until(()=>lookup.logs().out.includes('\n'),'lookup network');
  const settings=join(scratch,'connect-settings.json');await writeFile(settings,JSON.stringify({bootstrap:JSON.parse(lookup.logs().out)}));
@@ -54,7 +59,8 @@ try{
    update:{policy:'off'},dashboard:{enabled:true,ui_enabled:false,host:'127.0.0.1',port:apiPort},models:{provider:'llamacpp',llamacpp:{slots:[]}}});
   await mkdir(join(scratch,label),{recursive:true});await writeFile(file,JSON.stringify(value));
   const run=(args,success=true,input=null)=>cli(place,'eefn',file,args,success,input);
-  if(module){await run(['modules','install',archive,'--sha256',sha256,'--full-access','eef.connect']);await run(['modules','enable','eef.connect']);await run(['modules','service-settings','eef.connect',settings]);}
+  const listed=(await run(['modules','list'])).modules.find(m=>m.id==='eef.connect');assert(listed.enabled&&!listed.needs_full_access,'the helper is on from the start');
+  if(module)await run(['modules','service-settings','eef.connect',settings]);else await run(['modules','disable','eef.connect']);
   const self={id,file,run,start:()=>self.process=launch(place,'eefn',file,['--no-ui']),
    log:()=>readFile(join(scratch,label,'module-data','eef.connect','service.log'),'utf8')};
   self.start();
@@ -70,6 +76,8 @@ try{
  const startOwner=()=>launch(HOST,'eef',ownerFile,['--database',join(scratch,'jobs.db'),'--no-brain','--no-ui'],{EEF_NODE_PSK:randomBytes(24).toString('hex')});
  let coordinator=startOwner();
  await until(async()=>(await owner(['diagnostics'])).initialized,'coordinator');
+ // Nobody uses the helper yet, so it opens no port and says nothing.
+ for(const place of [home,friend]){await until(()=>place.log().then(()=>true),'the helper started');assert.equal((await place.log()).trim(),'','the helper sleeps');}
  // Nothing answers at this address, as when both PCs are behind home routers.
  // With 127.0.0.1 alone the invite would be for this PC, without the helper.
  const create=(...more)=>owner(['invites','create','--address','127.0.0.2:1',...more]);

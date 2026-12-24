@@ -149,6 +149,35 @@ pub struct Engine {
     _tasks: JoinSet<()>,
 }
 
+/// Whether an invite is open or a PC is paired. Keeps the endpoint offered to
+/// eefn in step, also while the helper sleeps.
+fn used(store: &Store) -> Result<bool> {
+    let state = store.load()?;
+    store.offer_endpoint(&state)?;
+    Ok(state.peers.iter().any(|peer| peer.usable(now_ms())))
+}
+
+/// Returns once a PC may connect. Until then the helper opens no port and asks
+/// nobody anything.
+pub async fn wait_until_used(store: &Store) -> Result<()> {
+    while !used(store)? {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Ok(())
+}
+
+/// Returns once no PC has been allowed to connect for `quiet`.
+pub async fn wait_until_unused(store: &Store, quiet: Duration) {
+    let mut since = Instant::now();
+    while since.elapsed() < quiet {
+        // A state that can't be read now is no reason to drop anyone.
+        if used(store).unwrap_or(true) {
+            since = Instant::now();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
 impl Engine {
     pub async fn start(options: Options) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
         if options
@@ -1125,6 +1154,30 @@ async fn moved(shared: &Shared, seen: SocketAddrV4) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_helper_sleeps_until_a_pc_may_connect() {
+        let store = Store::Memory(Arc::new(std::sync::Mutex::new(State::new())));
+        let soon = Duration::from_millis(1500);
+        let wait = || tokio::time::timeout(soon, wait_until_used(&store));
+        assert!(wait().await.is_err(), "nobody may connect");
+        let peer = |name: &str, expires_ms| crate::state::Peer {
+            name: name.into(),
+            role: Role::Host,
+            secret: rand::random(),
+            id: None,
+            expires_ms: Some(expires_ms),
+            hints: vec![],
+            listen: None,
+        };
+        let add = |peer| store.change(|state| state.add(peer)).unwrap();
+        add(peer("late", 1));
+        assert!(wait().await.is_err(), "the invite is over");
+        add(peer("open", now_ms() + 60_000));
+        wait().await.unwrap().unwrap();
+        let unused = tokio::time::timeout(soon, wait_until_unused(&store, soon / 2));
+        assert!(unused.await.is_err(), "an invite is open");
+    }
 
     #[test]
     fn addresses_are_ordered_and_limited() {

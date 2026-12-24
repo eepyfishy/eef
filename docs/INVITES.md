@@ -14,8 +14,9 @@ be cancelled until it is used.
 The dashboard does the same: **PCs, Add a PC** makes, lists and cancels invites,
 and the eef node's own **Network** page takes one.
 
-When neither PC can reach the other's addresses, enable the `eef.connect` module
-on both first ([CONNECT.md](CONNECT.md)). The steps stay the same.
+When neither PC can reach the other's addresses, the connect helper that comes
+with every eef node finds a way ([CONNECT.md](CONNECT.md)). The steps stay the
+same.
 
 The new PC starts as **borrowed**: nothing runs on it unless a request names it.
 Mark your own PCs with `eef nodes trust --node <id> --owned`. Joining changes no

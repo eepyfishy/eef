@@ -597,7 +597,7 @@ impl crate::NodeService {
                 };
                 if helper.is_none() && invitation.connect.is_some() {
                     return Err(error.context(
-                        "this invite also works between different home networks when the eef.connect module is installed and enabled on this PC",
+                        "this invite also works between different home networks when the eef.connect module is on at this PC (eefn modules enable eef.connect)",
                     ));
                 }
                 return Err(error);
