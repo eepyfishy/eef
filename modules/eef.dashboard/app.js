@@ -2807,14 +2807,11 @@ function nodeModulesPage() {
   const level = m => m.level === 'full_access' ? h('span', {class: 'danger'}, 'full access') : m.level ? h('span', {class: 'dim'}, 'sandboxed') : null;
   const get = id => button(`get (${sizeText(offered.get(id).size_bytes)})`, () => getModule(id));
   const installed = NODE.modules.map(m => {
-    const tick = entry({type: 'checkbox', checked: m.enabled, disabled: m.needs_full_access || !m.installed, ariaLabel: `use ${m.id}`});
-    tick.addEventListener('change', attempt(async () => {
-      try { await moduleDo(tick.checked ? 'enable' : 'disable', {id: m.id}, 'Saved. It changes within seconds.'); } catch (error) { tick.checked = !tick.checked; throw error; }
-    }));
-    return h('div', {class: 'trow', 'data-key': m.id}, tick, h('span', {class: 'title'}, m.id), h('span', {class: 'dim'}, m.description, m.installed ? '' : ' · not installed'), level(m),
+    return h('div', {class: 'trow', 'data-key': m.id}, h('span', {class: 'title'}, m.id), h('span', {class: 'dim'}, m.description, m.installed ? '' : ' · not installed'), level(m),
       m.needs_full_access ? [h('span', {class: 'danger'}, 'waits for your answer'), button('answer', () => moduleDo('allow', {module: m.id}, 'It has full access now.'), 'chip on')]
         : m.installed && m.level === 'full_access' ? button('take it away', () => moduleDo('disallow', {module: m.id}, 'It no longer has full access.')) : null,
-      m.removable ? button('uninstall', () => { if (confirm(`Uninstall ${m.id}? Its files are deleted. Its settings stay.`)) return moduleDo('uninstall', {id: m.id}, 'Uninstalled.'); }) : null,
+      m.installed && !m.needs_full_access ? button(m.enabled ? 'disable' : 'enable', () => moduleDo(m.enabled ? 'disable' : 'enable', {id: m.id}, m.enabled ? 'Disabled.' : 'Enabled.')) : null,
+      m.removable ? button('uninstall', () => confirm(`Uninstall ${m.id}? Its files are deleted. Its settings stay.`) && moduleDo('uninstall', {id: m.id}, 'Uninstalled.'), 'remove') : null,
       !m.installed && offered.has(m.id) ? get(m.id) : null);
   });
   page.append(box('modules on this PC', 'A sandboxed module sees only its own folder and what eef hands it. One with full access can do anything you can.', [h('div', {class: 'table'}, installed)], {className: 'wide', actions: [button('check again', nodeLoadModules)]}));

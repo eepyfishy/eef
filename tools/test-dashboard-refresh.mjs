@@ -142,6 +142,8 @@ function moduleReply(body) {
   if (['get', 'allow', 'install'].includes(action) && fields.full_access !== id) return {success: false, applied: false, needs_full_access: {name: id, version: '1.0.0', description: 'What it says about itself', warning, type_to_continue: id}};
   if (action === 'get') nodeModules.push({id, description: 'Weather', installed: true, enabled: false, level: 'full_access', needs_full_access: false});
   if (action === 'allow' || action === 'disallow') nodeModules.find(m => m.id === id).needs_full_access = action === 'disallow';
+  if (action === 'enable' || action === 'disable') nodeModules.find(m => m.id === id).enabled = action === 'enable';
+  if (action === 'uninstall') nodeModules.splice(nodeModules.findIndex(m => m.id === id), 1);
   return {success: true, modules: nodeModules};
 }
 const nodeApi = {
@@ -470,6 +472,27 @@ try {
     }
     assert.equal(await run(`document.querySelector('#page-title').textContent`), (await run(`document.querySelector('#nav a[data-page="${page}"] span').textContent`)));
   }
+  // A module has one button for on and off, and red text to uninstall it.
+  nodeModules.push({id: 'someone.clock', description: 'A clock', installed: true, enabled: true, removable: true, level: 'sandboxed', needs_full_access: false});
+  await run(`location.hash = '#modules'`);
+  await run(`[...document.querySelectorAll('#view button')].find(b => b.textContent === 'check again')?.click()`);
+  const row = `document.querySelector('[data-key="someone.clock"]')`, buttons = `[...${row}.querySelectorAll('button')]`;
+  await until(() => run(`Boolean(${row})`), 'the clock module');
+  assert.deepEqual(await run(`${buttons}.map(b => b.textContent)`), ['disable', 'uninstall']);
+  assert(await run(`getComputedStyle(${buttons}[1]).color !== getComputedStyle(${buttons}[0]).color`), 'uninstall is red');
+  assert(!await run(`document.querySelector('[data-key="eef.python"]').textContent.includes('uninstall')`), 'what came with eefn stays');
+  if (process.env.EEF_TEST_SHOTS) writeFileSync(join(process.env.EEF_TEST_SHOTS, 'node-module-row.png'), Buffer.from((await cdp('Page.captureScreenshot', {format: 'png'})).result.data, 'base64'));
+  await run(`${buttons}[0].click()`);
+  await until(() => run(`${buttons}[0].textContent === 'enable'`), 'the module to be off');
+  posts.length = 0;
+  await run(`window.confirm = () => false`);
+  await run(`${buttons}[1].click()`);
+  await sleep(300);
+  assert(!posts.some(([, body]) => body?.uninstall), 'nothing is uninstalled without a yes');
+  await run(`window.confirm = () => true`);
+  await run(`${buttons}[1].click()`);
+  await until(() => run(`${row} === null`), 'the module to be gone');
+  assert.deepEqual(posts.filter(([, body]) => body?.uninstall).map(([, body]) => body), [{uninstall: {id: 'someone.clock'}}]);
   // Asking the network goes to the coordinator only, never to the chat.
   await run(`location.hash = '#pc'`);
   await until(() => run(`Boolean(document.querySelector('.ask-form textarea'))`), 'the ask box');

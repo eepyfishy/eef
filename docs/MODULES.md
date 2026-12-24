@@ -89,7 +89,8 @@ installed graphics-card build is used in place of the bundled CPU one;
 
 ## Modules in the eef node app
 
-The eef node app's Models page lists this PC's modules with a switch each,
+The eef node app's Models page lists this PC's modules with a button to
+enable or disable each and red text to uninstall it,
 what the added module indexes offer with a Get button (the same as
 `eefn modules get`), and the llama.cpp build in use and the one suggested for
 this PC's graphics card. Only the person at this PC sees it (local API
