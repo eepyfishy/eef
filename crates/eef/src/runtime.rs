@@ -90,6 +90,9 @@ pub struct Runtime {
     pub node_names: Arc<crate::node_names::Store>,
     /// Hardware ratings and tiers (crate::node_ratings).
     pub node_ratings: Arc<crate::node_ratings::Store>,
+    /// What each PC's modules offer, as that PC last told it.
+    pub module_offers:
+        std::sync::RwLock<std::collections::BTreeMap<String, Vec<eefn::module_offers::Offer>>>,
     /// Tokens the dashboard holds for module pages (crate::module_tokens).
     pub module_tokens: crate::module_tokens::Tokens,
     pub epoch: Arc<crate::takeover::Epoch>,
@@ -645,6 +648,7 @@ impl Runtime {
             node_groups,
             node_names,
             node_ratings,
+            module_offers: Default::default(),
             module_tokens: Default::default(),
             epoch,
             initialized: AtomicBool::new(false),
@@ -1913,6 +1917,15 @@ impl Runtime {
                 .and_then(eefn::gpu_sensors::from_value)
                 .and_then(|gpus| gpus.cuda_driver),
         );
+        if let Some(offers) = message
+            .get("module_offers")
+            .and_then(eefn::module_offers::from_value)
+        {
+            self.module_offers
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(node_id.to_string(), offers);
+        }
         let hardware = crate::node_ratings::Hardware::from_heartbeat(&message);
         if let Some(tier) = self.node_ratings.observe(node_id, hardware) {
             self.sync_tiers();

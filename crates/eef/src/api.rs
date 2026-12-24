@@ -1166,6 +1166,21 @@ async fn api_catalogue(State(runtime): State<Arc<Runtime>>) -> Json<Value> {
     let mut report = api_catalogue_report();
     report["capabilities"] = json!(runtime.registry.all_capabilities());
     report["providers"] = json!(runtime.registry.all_providers());
+    let world = runtime.world.summary().await;
+    let offers = runtime
+        .module_offers
+        .read()
+        .unwrap_or_else(|p| p.into_inner());
+    report["node_modules"] = world["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["connected"] == true)
+        .filter_map(|d| {
+            let modules = offers.get(d["node_id"].as_str()?)?;
+            Some(json!({"node_id":d["node_id"],"name":d["name"],"modules":modules}))
+        })
+        .collect();
     Json(report)
 }
 

@@ -86,7 +86,7 @@ pub fn valid_module_id(id: &str) -> bool {
     valid_id(id)
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let mut parts = id.split('.');
     let namespace = parts.next().unwrap_or_default();
     let name = parts.collect::<Vec<_>>().join(".");

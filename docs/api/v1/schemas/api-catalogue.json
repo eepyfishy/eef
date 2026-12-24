@@ -10,7 +10,8 @@
     "permissions",
     "routes",
     "capabilities",
-    "providers"
+    "providers",
+    "node_modules"
   ],
   "properties": {
     "schema_version": {
@@ -72,6 +73,53 @@
     },
     "providers": {
       "type": "array"
+    },
+    "node_modules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "node_id",
+          "modules"
+        ],
+        "properties": {
+          "node_id": {
+            "type": "string"
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "version",
+                "kind",
+                "apis"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "apis": {
+                  "type": "array"
+                },
+                "helper_running": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

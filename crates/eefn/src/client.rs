@@ -918,6 +918,8 @@ impl NodeClient {
         }));
         let modules_config = self.module_endpoints.clone();
         let mut heartbeat = AbortTask(tokio::spawn(async move {
+            // What the modules offer goes along once, then when it changes.
+            let mut told = None;
             loop {
                 let started = Instant::now();
                 let snapshot = match system_snapshot().await {
@@ -969,13 +971,18 @@ impl NodeClient {
                         (
                             crate::modules::enabled_ids(&path),
                             crate::bypass::enabled(&path),
+                            crate::module_offers::current(&path),
                         )
                     };
-                    if let Ok((ids, bypass)) = tokio::task::spawn_blocking(read).await {
+                    if let Ok((ids, bypass, offers)) = tokio::task::spawn_blocking(read).await {
                         if let Some(ids) = ids {
                             message["modules"] = json!(ids);
                         }
                         message["bypass"] = json!(bypass);
+                        if offers.is_some() && offers != told {
+                            message["module_offers"] = json!(offers);
+                            told = offers;
+                        }
                     }
                 }
                 if write_session_frame(

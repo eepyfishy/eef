@@ -37,6 +37,15 @@ eve) can find what it offers without guessing:
 versions offered and the module offering each. The coordinator can read it
 through the eef node's session (`node.configure` action `modules`).
 
+An eef node also tells its coordinator by itself, when it connects and when
+something changes: each enabled module's id, version, description,
+capabilities, the permissions it needs, its APIs with their operations, and
+whether its helper program runs. Never a module's data, files or settings.
+`eef catalogue` shows it as `node_modules`. The coordinator takes a report
+only as a whole, up to 48 KiB, and only with names from each module's own
+namespace. Being listed gives a PC or a module no rights. Schemas are not
+sent; read them with `modules apis`. Calling a module's API is not possible yet.
+
 Today only modules this eef version knows can be installed (MODULES.md), so
 the registry lists what their installed manifests declare; the bundled
 modules declare none yet.

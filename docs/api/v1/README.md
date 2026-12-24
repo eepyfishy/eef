@@ -18,7 +18,8 @@ schemas. The schemas are JSON Schema (draft 2020-12) in `schemas/`.
 `GET /api/commands/catalogue` (`eef catalogue`) answers with this list: every
 route with what it does (`about`) and the permission it needs (`needs`), the
 permissions in plain words, and what the connected PCs can do now
-(`capabilities`, `providers`). Reading it grants nothing.
+(`capabilities`, `providers`) and what their own modules offer
+(`node_modules`). Reading it grants nothing.
 
 `needs` describes the strongest thing a route can do. It is not enforced yet:
 today every caller on the coordinator's PC counts as its owner. `owner` stays
