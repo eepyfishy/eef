@@ -185,6 +185,13 @@
             "items": {
               "type": "array"
             }
+          },
+          "link_history": {
+            "description": "The pings to the node over the last 15 minutes, kept in coordinator memory: [ms, round trip in ms], null when a ping was lost.",
+            "type": "array",
+            "items": {
+              "type": "array"
+            }
           }
         }
       }

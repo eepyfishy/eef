@@ -15,6 +15,8 @@ pub const INTERVAL: Duration = Duration::from_secs(10);
 pub const TIMEOUT: Duration = Duration::from_secs(2);
 /// Pings kept per eef node (five minutes at the default interval).
 pub const WINDOW: usize = 30;
+/// Pings kept for the charts (fifteen minutes at the default interval).
+pub const HISTORY: usize = 90;
 /// Pings needed before a link is graded.
 pub const MIN_SAMPLES: usize = 3;
 
@@ -45,6 +47,8 @@ pub struct Summary {
 #[derive(Debug, Clone, Default)]
 pub struct Window {
     samples: VecDeque<Option<f64>>,
+    /// The same pings with their time, for longer; never used for grading.
+    history: VecDeque<(u64, Option<f64>)>,
 }
 
 impl Window {
@@ -52,8 +56,18 @@ impl Window {
         if self.samples.len() == WINDOW {
             self.samples.pop_front();
         }
-        self.samples
-            .push_back(rtt_ms.filter(|value| value.is_finite() && *value >= 0.0));
+        let rtt_ms = rtt_ms.filter(|value| value.is_finite() && *value >= 0.0);
+        self.samples.push_back(rtt_ms);
+        if self.history.len() == HISTORY {
+            self.history.pop_front();
+        }
+        self.history
+            .push_back((eefn::protocol::now_ms(), rtt_ms.map(round)));
+    }
+
+    /// Time and round trip of each kept ping, oldest first; null when lost.
+    pub fn history(&self) -> Vec<(u64, Option<f64>)> {
+        self.history.iter().copied().collect()
     }
 
     pub fn summary(&self) -> Option<Summary> {
@@ -176,6 +190,17 @@ mod tests {
             1,
             "a nonsense time counts as lost"
         );
+    }
+
+    #[test]
+    fn the_chart_keeps_more_pings_than_the_grade() {
+        let mut link = window(&[Some(1.26); HISTORY]);
+        link.push(None);
+        let kept = link.history();
+        assert_eq!(kept.len(), HISTORY);
+        assert_eq!(kept[0].1, Some(1.3));
+        assert_eq!(kept[HISTORY - 1].1, None);
+        assert_eq!(link.summary().unwrap().samples, WINDOW);
     }
 
     #[test]

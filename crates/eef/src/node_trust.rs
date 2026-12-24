@@ -303,6 +303,14 @@ impl NodeTrust {
             .get(node_id)
             .and_then(crate::link_quality::Window::summary)
     }
+    pub fn link_history(&self, node_id: &str) -> Vec<(u64, Option<f64>)> {
+        let state = self.state.read().expect("node trust lock");
+        state
+            .links
+            .get(node_id)
+            .map(crate::link_quality::Window::history)
+            .unwrap_or_default()
+    }
     pub fn busy_reasons(&self, node_id: &str) -> Vec<eefn::local_activity::Reason> {
         self.state
             .read()
@@ -449,7 +457,8 @@ pub fn report(
             serde_json::json!({"node_id":node,"trust":value,"source":source,
                 "connected":connected.contains(node),"busy":!busy.is_empty(),"busy_reasons":busy,
                 "schedulable":trust.schedulable(node),"displays":trust.displays(node),
-                "link":trust.link(node),"history":trust.history(node)})
+                "link":trust.link(node),"history":trust.history(node),
+                "link_history":trust.link_history(node)})
         })
         .collect::<Vec<_>>();
     serde_json::json!({"schema_version":1,"report_type":"coordinator_node_trust","success":true,
