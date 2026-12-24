@@ -175,7 +175,7 @@ mod tests {
         assert!(!set(&config, false, 1).unwrap());
         assert!(set(&config, true, 5).unwrap());
         assert!(!set(&config, true, 6).unwrap());
-        assert_eq!(report(&config, false)["since_ms"], 5);
+        assert_eq!(report(&config)["since_ms"], 5);
         for bad in [
             &b"{"[..],
             br#"{"schema_version":2,"enabled":true,"since_ms":1}"#,
