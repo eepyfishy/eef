@@ -1,8 +1,9 @@
 """Opt-in keyboard and mouse control with PyAutoGUI's corner failsafe.
 
-Text goes to Windows as characters, not as keys, so it arrives the same
-whichever keyboard layout is on. Keys are sent by their place on a US keyboard,
-so ctrl+c works while a Thai layout is on too.
+Text goes to Windows as characters, not as keys, so every language arrives the
+same whichever keyboard layout is on. Single keys and shortcuts follow the
+layout of the window in front, and fall back to a US keyboard where that layout
+has no such key: ctrl+c works with a Thai or Russian keyboard too.
 """
 
 import ctypes
@@ -51,15 +52,48 @@ def _send(*keys):
         raise OSError("Windows did not accept the input; the screen may be locked")
 
 
+def _layout_key(char, typing):
+    """The key and shift that give a character in the window in front, if any.
+
+    `typing` asks for a key that puts the character there by itself.
+    """
+    user32 = ctypes.WinDLL("user32")
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    user32.GetKeyboardLayout.restype = ctypes.c_void_p
+    user32.VkKeyScanExW.argtypes = [wintypes.WCHAR, ctypes.c_void_p]
+    user32.VkKeyScanExW.restype = ctypes.c_short
+    user32.MapVirtualKeyExW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p]
+    user32.MapVirtualKeyExW.restype = wintypes.UINT
+    layout = user32.GetKeyboardLayout(user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), None))
+    if ord(char) > 0xFFFF:
+        return None
+    # Programs expect ctrl+/ from the US place where a layout has no Latin letters.
+    if not typing and char.isascii() and user32.VkKeyScanExW("a", layout) == -1:
+        return None
+    found = user32.VkKeyScanExW(char, layout)
+    if found == -1 or found >> 8 not in (0, 1):
+        return None
+    vk = found & 0xFF
+    # An accent key waits for the next letter.
+    if typing and user32.MapVirtualKeyExW(vk, 2, layout) & 0x80000000:
+        return None
+    return vk, found >> 8 == 1
+
+
 def _find(name):
     """The virtual key for a name, and whether it needs shift."""
     if len(name) == 1:
+        if name.isascii() and name.isalnum():
+            return ord(name.upper()), "A" <= name <= "Z"
+        found = _layout_key(name, typing=False)
+        if found:
+            return found
         base = SHIFTED.get(name, name)
-        shift = base != name or ("A" <= name <= "Z")
-        if base.isascii() and base.isalnum():
-            return ord(base.upper()), shift
         if base in SYMBOLS:
-            return SYMBOLS[base], shift
+            return SYMBOLS[base], base != name
+        if base != name:
+            return ord(base), True
     else:
         from pyautogui._pyautogui_win import keyboardMapping
 
@@ -89,9 +123,21 @@ def _type(text, interval):
     return len(text)
 
 
-def _together(names):
+def _press(name):
+    """A character arrives as itself, also when no key gives it here."""
+    if len(name) == 1 and name.isprintable():
+        found = _layout_key(name, typing=True)
+        if found:
+            _together([found])
+            return
+        if not (name.isascii() and name.isalnum()):
+            _type(name, 0)
+            return
+    _together([_find(name)])
+
+
+def _together(found):
     """Press keys in order and let go in reverse, whatever happens between."""
-    found = [_find(name) for name in names]
     held = []
     try:
         for vk, shift in found:
@@ -120,7 +166,7 @@ def handle(action, params):
         if not key:
             raise ValueError(f"{action} requires 'key'")
         if action == "press":
-            _together([key])
+            _press(key)
             return {"pressed": key}
         _send(_event(_find(key)[0], action == "key_up"))
         return {action: key}
@@ -128,7 +174,7 @@ def handle(action, params):
         keys = [str(key) for key in params.get("keys", [])]
         if not keys or len(keys) > 8:
             raise ValueError("hotkey requires between 1 and 8 keys")
-        _together(keys)
+        _together([_find(key) for key in keys])
         return {"hotkey": keys}
     if action == "move":
         x, y = int(params.get("x", 0)), int(params.get("y", 0))

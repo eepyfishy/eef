@@ -22,7 +22,7 @@ UP, UNICODE, EXTENDED = control.UP, control.UNICODE, control.EXTENDED
 
 class Input(unittest.TestCase):
     def setUp(self):
-        self.sent, self.wheel = [], []
+        self.sent, self.wheel, self.layout = [], [], {}
         gui = types.ModuleType("pyautogui")
         gui.failSafeCheck = lambda: None
         gui.scroll = self.wheel.append
@@ -33,6 +33,7 @@ class Input(unittest.TestCase):
             patch.object(control, "_send", lambda *events: self.sent.extend(events)),
             patch.object(control, "_event", lambda vk, up=False: (
                 vk, 0, (EXTENDED if vk in control.EXTENDED_KEYS else 0) | (UP if up else 0))),
+            patch.object(control, "_layout_key", lambda char, typing: self.layout.get(char)),
             patch.object(control.time, "sleep", lambda _: None),
         ):
             patched.start()
@@ -54,6 +55,18 @@ class Input(unittest.TestCase):
         control.handle("hotkey", {"keys": ["ctrl", "shift", "+"]})
         self.assertEqual([(vk, bool(flags & UP)) for vk, _, flags in self.sent],
                          [(0x11, False), (0x10, False), (0xBB, False), (0xBB, True), (0x10, True), (0x11, True)])
+
+    def test_keys_follow_the_layout_in_front(self):
+        self.layout = {"/": (0x37, True), "\u0444": (0x41, False)}  # German, Russian
+        down = lambda: [vk for vk, _, flags in self.sent if not flags & UP]
+        control.handle("hotkey", {"keys": ["ctrl", "/"]})
+        self.assertEqual(down(), [0x11, 0x10, 0x37])
+        self.sent.clear()
+        control.handle("hotkey", {"keys": ["ctrl", "\u0444"]})
+        self.assertEqual(down(), [0x11, 0x41])
+        self.sent.clear()
+        control.handle("press", {"key": "\u3042"})
+        self.assertEqual(self.sent, [(0, 0x3042, UNICODE), (0, 0x3042, UNICODE | UP)])
 
     def test_arrows_are_not_the_number_pads(self):
         control.handle("press", {"key": "left"})
