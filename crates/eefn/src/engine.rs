@@ -546,9 +546,7 @@ impl NodeEngine {
         }
         match crate::disruptive::mode(&config) {
             crate::disruptive::Mode::Always => Ok(()),
-            crate::disruptive::Mode::Disabled => {
-                bail!("mouse and keyboard control from other PCs is turned off on this PC")
-            }
+            crate::disruptive::Mode::Disabled => Err(crate::disruptive::InputRefused::Off.into()),
             crate::disruptive::Mode::Prompt => {
                 if crate::disruptive::input_session_until(
                     &service.config_path,
@@ -564,10 +562,8 @@ impl NodeEngine {
                         json!({"minutes":10,"reason":"a job asked to control the mouse and keyboard"}),
                     )
                     .await?;
-                bail!(
-                    "The person at this PC was asked to allow mouse and keyboard control for 10 minutes (request {}); nothing was done. Run it again once they accept.",
-                    asked["request_id"].as_str().unwrap_or("unknown")
-                )
+                let request = asked["request_id"].as_str().unwrap_or("unknown");
+                Err(crate::disruptive::InputRefused::Asked(request.into()).into())
             }
         }
     }
@@ -3121,6 +3117,11 @@ mod tests {
         assert!(write("a.txt").await.is_err());
         assert!(!offered("process.exec"));
         assert!(!engine.media_allowed("camera.capture"));
+        let refused = engine.input_control_gate().await.unwrap_err();
+        let refused = refused
+            .downcast_ref::<crate::disruptive::InputRefused>()
+            .unwrap();
+        assert_eq!(refused.code(), "input_control_asked_nothing_done");
         // A granted write to every folder cannot turn it on.
         let mut open = NodePolicy::default();
         open.filesystem.write = true;

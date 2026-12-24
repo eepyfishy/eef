@@ -50,7 +50,7 @@ eef node end-program --node <id> --pid 1234 --name game.exe [--reason "…"]
 - Mouse and keyboard control (`input.control`) follows the same mode
   (validation/v0.5/custom-gguf). Its media switch must still be on. Under
   Prompt, the first action of a job asks the person there to allow control
-  for 10 minutes and does nothing; once they accept, actions run until the
+  for 10 minutes and does nothing (`input_control_asked_nothing_done`); once they accept, actions run until the
   session ends (1 to 30 minutes, kept in `input-control-session.json`). Ask
   ahead with `eef node input-session --node <id> [--minutes 10]` or the
   dashboard's Nodes page; end it early on that PC with `eefn remote

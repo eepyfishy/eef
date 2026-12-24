@@ -18,6 +18,37 @@ pub const END_PROGRAM: &str = "end_program";
 pub const INPUT_SESSION: &str = "input_control_session";
 /// The longest input-control session one acceptance allows.
 pub const MAX_INPUT_MINUTES: u32 = 30;
+
+/// Why the mouse and keyboard were left alone. Nothing was done either way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InputRefused {
+    /// The person at this PC was asked, in this request.
+    Asked(String),
+    Off,
+}
+impl std::fmt::Display for InputRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Asked(request) => write!(
+                f,
+                "The person at this PC was asked to allow mouse and keyboard control for 10 minutes (request {request}); nothing was done. Run it again once they accept."
+            ),
+            Self::Off => {
+                f.write_str("mouse and keyboard control from other PCs is turned off on this PC")
+            }
+        }
+    }
+}
+impl std::error::Error for InputRefused {}
+impl InputRefused {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Asked(_) => "input_control_asked_nothing_done",
+            Self::Off => "input_control_off_nothing_done",
+        }
+    }
+}
+
 const INPUT_SESSION_FILE: &str = "input-control-session.json";
 
 /// Programs ending would break Windows or eef itself.
