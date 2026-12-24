@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eef.local/api/v1/schemas/api-catalogue.json",
+  "title": "Everything that can be called (eef catalogue)",
+  "type": "object",
+  "required": [
+    "report_type",
+    "success",
+    "version",
+    "permissions",
+    "routes",
+    "capabilities",
+    "providers"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "report_type": {
+      "const": "api_catalogue"
+    },
+    "success": {
+      "const": true
+    },
+    "version": {
+      "type": "string"
+    },
+    "permissions": {
+      "type": "object"
+    },
+    "routes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "operation",
+          "method",
+          "path",
+          "about",
+          "needs"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "about": {
+            "type": "string"
+          },
+          "needs": {
+            "type": "string"
+          },
+          "path_params": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "query": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "capabilities": {
+      "type": "array"
+    },
+    "providers": {
+      "type": "array"
+    }
+  }
+}

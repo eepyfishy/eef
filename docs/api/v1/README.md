@@ -13,6 +13,18 @@ schemas. The schemas are JSON Schema (draft 2020-12) in `schemas/`.
   generated clients return that text as the error body.
 - The local API answers loopback callers only.
 
+## For eve and other clients
+
+`GET /api/commands/catalogue` (`eef catalogue`) answers with this list: every
+route with what it does (`about`) and the permission it needs (`needs`), the
+permissions in plain words, and what the connected PCs can do now
+(`capabilities`, `providers`). Reading it grants nothing.
+
+`needs` describes the strongest thing a route can do. It is not enforced yet:
+today every caller on the coordinator's PC counts as its owner. `owner` stays
+with the person there: approving ahead of time, automation identities and
+sign-ins are never for a role.
+
 ## Checks in CI
 
 - `tools/test-api-schemas.mjs` reads the router in `crates/eef/src/api.rs` and
@@ -47,6 +59,7 @@ returned as JSON values; a refusal raises `EefApiError` (Python) or returns
 
 ## Adding or changing a route
 
-Add it to `routes.json` (its `operation` is the handler name), add or update
+Add it to `routes.json` (its `operation` is the handler name) with `about`
+and `needs`, add or update
 its schema when the response is a published contract, then regenerate the
 clients.

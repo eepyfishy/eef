@@ -28,6 +28,7 @@ const missing = served.filter(r => !listed.some(l => key(l) === key(r))).map(key
 const extra = listed.filter(l => !served.some(r => key(r) === key(l))).map(key);
 assert.deepEqual(missing, [], 'routes the coordinator serves but docs/api/v1/routes.json does not list');
 assert.deepEqual(extra, [], 'routes docs/api/v1/routes.json lists but the coordinator does not serve');
+assert.deepEqual(Object.keys(spec.permissions).filter(p => !listed.some(r => r.needs === p) && p !== 'notices'), [], 'every permission is used');
 assert.equal(new Set(listed.map(key)).size, listed.length, 'each route is listed once');
 assert.equal(new Set(listed.map(r => r.operation)).size, listed.length, 'operation names are unique');
 for (const route of listed) {
@@ -36,6 +37,8 @@ for (const route of listed) {
   assert.deepEqual(route.path_params ?? [], [...route.path.matchAll(/\{(\w+)\}/g)].map(m => m[1]), `${key(route)}: path parameters`);
   assert(['published', 'shape_only'].includes(route.contract), key(route));
   assert.equal(route.contract === 'published', route.response !== 'schemas/object.json', `${key(route)}: published routes have their own schema`);
+  assert(route.about?.length >= 5 && route.about.length <= 120, `${key(route)}: say in "about" what it does`);
+  assert(route.needs in spec.permissions, `${key(route)}: "needs" names one of the permissions in routes.json`);
   if (route.probe) assert.equal(route.method, 'GET', `${key(route)}: only reads are probed`);
 }
 

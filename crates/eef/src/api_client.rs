@@ -1341,6 +1341,17 @@ impl Client {
         )
         .await
     }
+
+    /// GET /api/commands/catalogue
+    pub async fn api_catalogue(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/catalogue".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
 }
 
 #[cfg(test)]

@@ -160,6 +160,9 @@ enum Command {
         #[command(subcommand)]
         command: ModulesCommand,
     },
+    /// Everything that can be called: each API route, what it does and the
+    /// permission it needs, and what the connected PCs can do now.
+    Catalogue,
     /// This coordinator's status: version, role, the eef nodes and what they
     /// report (the same as /api/status).
     Status,
@@ -4503,6 +4506,12 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         } => {
             client
                 .get(format!("{base}/api/coordinator/standby-copy"))
+                .send()
+                .await?
+        }
+        Command::Catalogue => {
+            client
+                .get(format!("{base}/api/commands/catalogue"))
                 .send()
                 .await?
         }

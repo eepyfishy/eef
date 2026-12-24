@@ -520,3 +520,7 @@ class EefClient:
     def ui_module_token(self, body):
         """POST /api/commands/ui/module-token (shape only)."""
         return self._call("POST", "/api/commands/ui/module-token", query=None, body=body)
+
+    def api_catalogue(self):
+        """GET /api/commands/catalogue (response: schemas/api-catalogue.json)."""
+        return self._call("GET", "/api/commands/catalogue", query=None)

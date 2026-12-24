@@ -4,11 +4,29 @@
   "base_url": "http://127.0.0.1:51334",
   "error": "schemas/error.json",
   "note": "Every /api route the coordinator registers is listed. contract=published routes have field-level schemas; shape_only routes are checked as JSON objects until their fields are published. The local API answers loopback callers only.",
+  "permissions": {
+    "see": "See the PCs, their use, models, modules and groups",
+    "activity": "See jobs and their results",
+    "events": "Read the event log and messages",
+    "work": "Run work on other PCs, within what each PC allows",
+    "models": "Load, unload and choose models on other PCs",
+    "notices": "Send notices",
+    "chat": "Read and send chat messages",
+    "nodes": "Rename, group and rate PCs, and mark them owned or borrowed",
+    "node_settings": "Change settings on other PCs, where they allow it",
+    "modules": "Turn modules on and off on other PCs, where they allow it",
+    "automations": "Make and change automations and rules",
+    "invites": "Add PCs to the network",
+    "settings": "Change the network's settings, restart and update the coordinator",
+    "owner": "Only the person at the coordinator's PC; no role can have it"
+  },
   "routes": [
     {
       "operation": "assistant_execute",
       "method": "POST",
       "path": "/api/assistant/execute",
+      "about": "Run one assistant action",
+      "needs": "work",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -17,6 +35,8 @@
       "operation": "assistant_status",
       "method": "GET",
       "path": "/api/assistant/status",
+      "about": "The assistant's rules and how often they ran",
+      "needs": "see",
       "request": null,
       "response": "schemas/assistant-status.json",
       "contract": "published",
@@ -26,6 +46,8 @@
       "operation": "capabilities",
       "method": "GET",
       "path": "/api/capabilities",
+      "about": "What the connected PCs can do, and which PC offers it",
+      "needs": "see",
       "request": null,
       "response": "schemas/capabilities.json",
       "contract": "published",
@@ -35,6 +57,8 @@
       "operation": "chat",
       "method": "POST",
       "path": "/api/chat",
+      "about": "Ask the network a question",
+      "needs": "work",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -43,6 +67,8 @@
       "operation": "automation_occurrence_command",
       "method": "POST",
       "path": "/api/commands/automation-occurrences",
+      "about": "Reserve and inspect single runs of an automation",
+      "needs": "automations",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -51,6 +77,8 @@
       "operation": "automation_policy_command",
       "method": "POST",
       "path": "/api/commands/automation-policies",
+      "about": "Reusable approvals for automations",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -59,6 +87,8 @@
       "operation": "automation_command",
       "method": "POST",
       "path": "/api/commands/automations",
+      "about": "Make, inspect and remove automation drafts",
+      "needs": "automations",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -67,6 +97,8 @@
       "operation": "automation_schedule_command",
       "method": "POST",
       "path": "/api/commands/automation-schedules",
+      "about": "Turn scheduled automatic work on and off",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -75,6 +107,8 @@
       "operation": "credential_status",
       "method": "GET",
       "path": "/api/commands/credentials",
+      "about": "The sign-ins of the PCs, never the keys",
+      "needs": "owner",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only",
@@ -84,6 +118,8 @@
       "operation": "credential_command",
       "method": "POST",
       "path": "/api/commands/credentials",
+      "about": "Make, replace and revoke a PC's sign-in",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -92,6 +128,8 @@
       "operation": "discovery_status",
       "method": "GET",
       "path": "/api/commands/discovery",
+      "about": "Which PC may see which other PC",
+      "needs": "see",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only",
@@ -101,6 +139,8 @@
       "operation": "discovery_command",
       "method": "POST",
       "path": "/api/commands/discovery",
+      "about": "Change which PC may see which other PC",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -109,6 +149,8 @@
       "operation": "interpreter_policy_command",
       "method": "POST",
       "path": "/api/commands/interpreter-policies",
+      "about": "Who may use a shared interpreter model",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -117,6 +159,8 @@
       "operation": "interpreter_route_preview",
       "method": "POST",
       "path": "/api/commands/interpreter-route",
+      "about": "Which interpreter model a request would use",
+      "needs": "see",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -125,6 +169,8 @@
       "operation": "interpreter_usage",
       "method": "POST",
       "path": "/api/commands/interpreter-usage",
+      "about": "How much of a shared interpreter was used",
+      "needs": "see",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -133,6 +179,8 @@
       "operation": "process_stop_status",
       "method": "POST",
       "path": "/api/commands/jobs/stop-status",
+      "about": "Whether a stopped job's program has ended",
+      "needs": "activity",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -141,6 +189,8 @@
       "operation": "model_inventory",
       "method": "GET",
       "path": "/api/commands/models",
+      "about": "The models the connected PCs offer",
+      "needs": "see",
       "query": {
         "node_id": {},
         "capability": {},
@@ -156,6 +206,8 @@
       "operation": "model_route_preview",
       "method": "GET",
       "path": "/api/commands/models/route",
+      "about": "Which PC and model a request would use",
+      "needs": "see",
       "query": {
         "capability": {
           "required": true
@@ -175,6 +227,8 @@
       "operation": "node_camera",
       "method": "POST",
       "path": "/api/commands/node/camera",
+      "about": "Set up a PC's camera",
+      "needs": "node_settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -183,6 +237,8 @@
       "operation": "node_camera_check",
       "method": "POST",
       "path": "/api/commands/node/camera/check",
+      "about": "Check a PC's camera setup",
+      "needs": "node_settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -191,6 +247,8 @@
       "operation": "node_camera_workload_sources",
       "method": "POST",
       "path": "/api/commands/node/camera-workload-sources",
+      "about": "Camera sources a PC offers for ongoing work",
+      "needs": "node_settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -199,6 +257,8 @@
       "operation": "node_model_bootstrap",
       "method": "POST",
       "path": "/api/commands/node/model-bootstrap-policy",
+      "about": "How a PC gets its first model",
+      "needs": "models",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -207,6 +267,8 @@
       "operation": "node_model_lifecycle",
       "method": "POST",
       "path": "/api/commands/node/model-lifecycle",
+      "about": "Load or unload a model on a PC",
+      "needs": "models",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -215,6 +277,8 @@
       "operation": "node_model_lifecycle_policy",
       "method": "POST",
       "path": "/api/commands/node/model-lifecycle-policy",
+      "about": "When a PC loads and unloads models",
+      "needs": "models",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -223,6 +287,8 @@
       "operation": "node_models",
       "method": "POST",
       "path": "/api/commands/node/models",
+      "about": "List, choose and download models on a PC",
+      "needs": "models",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -231,6 +297,8 @@
       "operation": "model_verification",
       "method": "POST",
       "path": "/api/commands/node/model-verification",
+      "about": "Check that a model on a PC works",
+      "needs": "models",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -239,6 +307,8 @@
       "operation": "node_permissions",
       "method": "POST",
       "path": "/api/commands/node/permissions",
+      "about": "What a PC allows others to do on it; the PC decides whether to take changes",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -247,6 +317,8 @@
       "operation": "node_python_policy",
       "method": "POST",
       "path": "/api/commands/node/python",
+      "about": "Limits of a PC's Python modules",
+      "needs": "node_settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -255,6 +327,8 @@
       "operation": "node_relay",
       "method": "POST",
       "path": "/api/commands/node/relay",
+      "about": "Set up sound transfer on a PC",
+      "needs": "node_settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -263,6 +337,8 @@
       "operation": "node_package_policy",
       "method": "POST",
       "path": "/api/commands/node/repair-setup-policy",
+      "about": "Whether a PC repairs missing files by itself",
+      "needs": "node_settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -271,6 +347,8 @@
       "operation": "node_restart",
       "method": "POST",
       "path": "/api/commands/node/restart",
+      "about": "Restart eefn on a PC",
+      "needs": "node_settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -279,6 +357,8 @@
       "operation": "graphs_status",
       "method": "GET",
       "path": "/api/commands/graphs",
+      "about": "Jobs with several parts, and their state",
+      "needs": "activity",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -287,6 +367,8 @@
       "operation": "graphs_command",
       "method": "POST",
       "path": "/api/commands/graphs",
+      "about": "Propose, approve, stop and read jobs with several parts",
+      "needs": "work",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -295,6 +377,8 @@
       "operation": "nodes_status",
       "method": "GET",
       "path": "/api/commands/nodes",
+      "about": "The PCs: trust, use, displays and link quality",
+      "needs": "see",
       "request": null,
       "response": "schemas/node-trust.json",
       "contract": "published",
@@ -304,6 +388,8 @@
       "operation": "nodes_command",
       "method": "POST",
       "path": "/api/commands/nodes",
+      "about": "Mark a PC as owned or borrowed",
+      "needs": "nodes",
       "request": "schemas/object.json",
       "response": "schemas/node-trust.json",
       "contract": "published"
@@ -312,6 +398,8 @@
       "operation": "ui_dashboards",
       "method": "GET",
       "path": "/api/commands/ui",
+      "about": "The installed dashboards, pages and blocks",
+      "needs": "see",
       "request": null,
       "response": "schemas/ui-dashboards.json",
       "contract": "published",
@@ -321,6 +409,8 @@
       "operation": "ui_dashboards_command",
       "method": "POST",
       "path": "/api/commands/ui",
+      "about": "Choose the dashboard that opens",
+      "needs": "settings",
       "request": "schemas/object.json",
       "response": "schemas/ui-dashboards.json",
       "contract": "published"
@@ -329,6 +419,8 @@
       "operation": "invites_status",
       "method": "GET",
       "path": "/api/commands/invites",
+      "about": "Open and used invites",
+      "needs": "invites",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -337,6 +429,8 @@
       "operation": "invites_command",
       "method": "POST",
       "path": "/api/commands/invites",
+      "about": "Make and cancel invites",
+      "needs": "invites",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -345,6 +439,8 @@
       "operation": "principals_status",
       "method": "GET",
       "path": "/api/commands/principals",
+      "about": "Automation identities and their latest requests",
+      "needs": "owner",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -353,6 +449,8 @@
       "operation": "principals_command",
       "method": "POST",
       "path": "/api/commands/principals",
+      "about": "Create and revoke automation identities",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -361,6 +459,8 @@
       "operation": "standing_grants_status",
       "method": "GET",
       "path": "/api/commands/standing-grants",
+      "about": "What is approved ahead of time",
+      "needs": "owner",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -369,6 +469,8 @@
       "operation": "standing_grants_command",
       "method": "POST",
       "path": "/api/commands/standing-grants",
+      "about": "Approve or revoke ahead of time",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -377,6 +479,8 @@
       "operation": "coordinator_epoch",
       "method": "GET",
       "path": "/api/coordinator/epoch",
+      "about": "Which coordinator is in charge",
+      "needs": "see",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -385,6 +489,8 @@
       "operation": "coordinator_takeover",
       "method": "POST",
       "path": "/api/coordinator/epoch",
+      "about": "Make this the coordinator in charge",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -393,6 +499,8 @@
       "operation": "coordinator_snapshot",
       "method": "GET",
       "path": "/api/coordinator/snapshot",
+      "about": "A copy of the network's state for a backup coordinator",
+      "needs": "owner",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -401,6 +509,8 @@
       "operation": "standby_copy",
       "method": "GET",
       "path": "/api/coordinator/standby-copy",
+      "about": "The state kept for a backup coordinator",
+      "needs": "owner",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -409,6 +519,8 @@
       "operation": "standby_copy_store",
       "method": "POST",
       "path": "/api/coordinator/standby-copy",
+      "about": "Store the state for a backup coordinator",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -417,6 +529,8 @@
       "operation": "node_modules",
       "method": "POST",
       "path": "/api/commands/node/modules",
+      "about": "List modules on a PC and turn them on or off",
+      "needs": "modules",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -425,6 +539,8 @@
       "operation": "chat_command",
       "method": "POST",
       "path": "/api/commands/chat",
+      "about": "Read, write and manage conversations",
+      "needs": "chat",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -433,6 +549,8 @@
       "operation": "chat_file",
       "method": "POST",
       "path": "/api/commands/chat/file",
+      "about": "Send and save chat files",
+      "needs": "chat",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -441,6 +559,8 @@
       "operation": "events",
       "method": "GET",
       "path": "/api/events",
+      "about": "What happened: jobs, PCs, models and approvals, in order",
+      "needs": "events",
       "query": {
         "after_seq": {},
         "topics": {},
@@ -454,6 +574,8 @@
       "operation": "node_setup",
       "method": "POST",
       "path": "/api/commands/node/setup",
+      "about": "What a PC still needs to be ready",
+      "needs": "see",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -462,6 +584,8 @@
       "operation": "setup_model_check",
       "method": "POST",
       "path": "/api/commands/node/setup-model-check",
+      "about": "Check a model during setup",
+      "needs": "models",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -470,6 +594,8 @@
       "operation": "node_vision_workload_sources",
       "method": "POST",
       "path": "/api/commands/node/vision-workload-sources",
+      "about": "Picture sources a PC offers for ongoing work",
+      "needs": "node_settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -478,6 +604,8 @@
       "operation": "node_workload_policy",
       "method": "POST",
       "path": "/api/commands/node/workload-policy",
+      "about": "Limits for ongoing work on a PC",
+      "needs": "node_settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -486,6 +614,8 @@
       "operation": "node_busy",
       "method": "POST",
       "path": "/api/commands/node/busy",
+      "about": "Say that a PC is in use or free again",
+      "needs": "node_settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -494,6 +624,8 @@
       "operation": "node_notification_settings",
       "method": "POST",
       "path": "/api/commands/node/notification-settings",
+      "about": "How a PC shows notices",
+      "needs": "node_settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -502,6 +634,8 @@
       "operation": "node_workload_sources",
       "method": "POST",
       "path": "/api/commands/node/workload-sources",
+      "about": "Sources a PC offers for ongoing work",
+      "needs": "node_settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -510,6 +644,8 @@
       "operation": "request_abandon",
       "method": "POST",
       "path": "/api/commands/requests/abandon",
+      "about": "Give up a request that has not run",
+      "needs": "work",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -518,6 +654,8 @@
       "operation": "workload_approval",
       "method": "POST",
       "path": "/api/commands/requests/approve-session",
+      "about": "Approve a session of ongoing work",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -526,6 +664,8 @@
       "operation": "request_execute",
       "method": "POST",
       "path": "/api/commands/requests/execute",
+      "about": "Run an approved request",
+      "needs": "work",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -534,6 +674,8 @@
       "operation": "request_planning",
       "method": "POST",
       "path": "/api/commands/requests/planning",
+      "about": "Plan and approve a request",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -542,6 +684,8 @@
       "operation": "request_receipt",
       "method": "POST",
       "path": "/api/commands/requests/receipt",
+      "about": "The receipt of a request",
+      "needs": "activity",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -550,6 +694,8 @@
       "operation": "request_recovery",
       "method": "POST",
       "path": "/api/commands/requests/recover-result",
+      "about": "Fetch a result that was not delivered",
+      "needs": "activity",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -558,6 +704,8 @@
       "operation": "request_result",
       "method": "POST",
       "path": "/api/commands/requests/result",
+      "about": "The result of a request",
+      "needs": "activity",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -566,6 +714,8 @@
       "operation": "request_stop_receipt",
       "method": "POST",
       "path": "/api/commands/requests/stop-receipt",
+      "about": "Whether a request was stopped",
+      "needs": "activity",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -574,6 +724,8 @@
       "operation": "request_stored_result",
       "method": "POST",
       "path": "/api/commands/requests/stored-result",
+      "about": "A result kept on the coordinator",
+      "needs": "activity",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -582,6 +734,8 @@
       "operation": "scheduling_status",
       "method": "GET",
       "path": "/api/commands/scheduling",
+      "about": "How many jobs may run at once",
+      "needs": "see",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only",
@@ -591,6 +745,8 @@
       "operation": "scheduling_command",
       "method": "POST",
       "path": "/api/commands/scheduling",
+      "about": "Change how many jobs may run at once",
+      "needs": "settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -599,6 +755,8 @@
       "operation": "enrollment_status",
       "method": "GET",
       "path": "/api/commands/setup/enrollment",
+      "about": "Whether this PC's own eef node was added",
+      "needs": "owner",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -607,6 +765,8 @@
       "operation": "enrollment_prepare",
       "method": "POST",
       "path": "/api/commands/setup/enrollment",
+      "about": "Add this PC's own eef node",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -615,6 +775,8 @@
       "operation": "enrollment_restart",
       "method": "POST",
       "path": "/api/commands/setup/restart",
+      "about": "Restart to finish adding this PC's own eef node",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -623,6 +785,8 @@
       "operation": "config_get",
       "method": "GET",
       "path": "/api/config",
+      "about": "The coordinator's settings, without secrets",
+      "needs": "settings",
       "request": null,
       "response": "schemas/saved-config.json",
       "contract": "published",
@@ -632,6 +796,8 @@
       "operation": "config_save",
       "method": "PUT",
       "path": "/api/config",
+      "about": "Replace the coordinator's settings",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -640,6 +806,8 @@
       "operation": "device_manage",
       "method": "POST",
       "path": "/api/devices/{node_id}/manage",
+      "about": "Read or change settings on a PC, where it allows that",
+      "needs": "node_settings",
       "path_params": [
         "node_id"
       ],
@@ -651,6 +819,8 @@
       "operation": "diagnostics",
       "method": "GET",
       "path": "/api/diagnostics",
+      "about": "The coordinator's health, without names or addresses",
+      "needs": "see",
       "request": null,
       "response": "schemas/diagnostics.json",
       "contract": "published",
@@ -660,6 +830,8 @@
       "operation": "diagnostic_probe",
       "method": "POST",
       "path": "/api/diagnostics/probe",
+      "about": "Ping a PC through eef",
+      "needs": "see",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -668,6 +840,8 @@
       "operation": "firmware_generate",
       "method": "POST",
       "path": "/api/firmware/generate",
+      "about": "Make firmware for a small device",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -676,6 +850,8 @@
       "operation": "firmware_list",
       "method": "GET",
       "path": "/api/firmware/list",
+      "about": "The kinds of small device eef knows",
+      "needs": "see",
       "request": null,
       "response": "schemas/firmware-list.json",
       "contract": "published",
@@ -685,6 +861,8 @@
       "operation": "firmware_push",
       "method": "POST",
       "path": "/api/firmware/push",
+      "about": "Put firmware on a small device",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -693,6 +871,8 @@
       "operation": "jobs_list",
       "method": "GET",
       "path": "/api/jobs",
+      "about": "Single jobs and their state",
+      "needs": "activity",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only",
@@ -702,6 +882,8 @@
       "operation": "jobs_create",
       "method": "POST",
       "path": "/api/jobs",
+      "about": "Start a single job",
+      "needs": "work",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -710,6 +892,8 @@
       "operation": "jobs_remove",
       "method": "DELETE",
       "path": "/api/jobs/{id}",
+      "about": "Remove a finished job",
+      "needs": "work",
       "path_params": [
         "id"
       ],
@@ -721,6 +905,8 @@
       "operation": "jobs_get",
       "method": "GET",
       "path": "/api/jobs/{id}",
+      "about": "One job",
+      "needs": "activity",
       "path_params": [
         "id"
       ],
@@ -732,6 +918,8 @@
       "operation": "jobs_control",
       "method": "POST",
       "path": "/api/jobs/{id}/{action}",
+      "about": "Pause, continue or stop a job",
+      "needs": "work",
       "path_params": [
         "id",
         "action"
@@ -744,6 +932,8 @@
       "operation": "logs",
       "method": "GET",
       "path": "/api/logs",
+      "about": "The coordinator's latest messages",
+      "needs": "events",
       "query": {
         "limit": {}
       },
@@ -756,6 +946,8 @@
       "operation": "memory",
       "method": "GET",
       "path": "/api/memory",
+      "about": "What the assistant remembers",
+      "needs": "owner",
       "request": null,
       "response": "schemas/memory.json",
       "contract": "published",
@@ -765,6 +957,8 @@
       "operation": "memory_reset",
       "method": "POST",
       "path": "/api/memory/reset",
+      "about": "Make the assistant forget",
+      "needs": "owner",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -773,6 +967,8 @@
       "operation": "invite",
       "method": "POST",
       "path": "/api/network/invite",
+      "about": "Make a pairing code with the network key",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -781,6 +977,8 @@
       "operation": "node_invoke",
       "method": "POST",
       "path": "/api/node/{node_id}/invoke",
+      "about": "Use one ability of one PC",
+      "needs": "work",
       "path_params": [
         "node_id"
       ],
@@ -792,6 +990,8 @@
       "operation": "node_status",
       "method": "GET",
       "path": "/api/node/status",
+      "about": "This PC's own eef node",
+      "needs": "see",
       "request": null,
       "response": "schemas/node-status.json",
       "contract": "published",
@@ -801,6 +1001,8 @@
       "operation": "restart",
       "method": "POST",
       "path": "/api/restart",
+      "about": "Restart the coordinator",
+      "needs": "settings",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -809,6 +1011,8 @@
       "operation": "rules_list",
       "method": "GET",
       "path": "/api/rules",
+      "about": "The assistant's rules",
+      "needs": "see",
       "request": null,
       "response": "schemas/rules.json",
       "contract": "published",
@@ -818,6 +1022,8 @@
       "operation": "rules_create",
       "method": "POST",
       "path": "/api/rules",
+      "about": "Add a rule",
+      "needs": "automations",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -826,6 +1032,8 @@
       "operation": "rules_delete",
       "method": "DELETE",
       "path": "/api/rules/{rule_id}",
+      "about": "Remove a rule",
+      "needs": "automations",
       "path_params": [
         "rule_id"
       ],
@@ -837,6 +1045,8 @@
       "operation": "rules_toggle",
       "method": "POST",
       "path": "/api/rules/{rule_id}/toggle",
+      "about": "Turn a rule on or off",
+      "needs": "automations",
       "path_params": [
         "rule_id"
       ],
@@ -848,6 +1058,8 @@
       "operation": "startup_get",
       "method": "GET",
       "path": "/api/startup",
+      "about": "Whether eef starts at sign-in",
+      "needs": "see",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only",
@@ -857,6 +1069,8 @@
       "operation": "startup_set",
       "method": "PUT",
       "path": "/api/startup",
+      "about": "Start eef at sign-in, or not",
+      "needs": "settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -865,6 +1079,8 @@
       "operation": "status",
       "method": "GET",
       "path": "/api/status",
+      "about": "Everything the dashboard shows at a glance",
+      "needs": "see",
       "request": null,
       "response": "schemas/status.json",
       "contract": "published",
@@ -874,6 +1090,8 @@
       "operation": "tasks",
       "method": "GET",
       "path": "/api/tasks",
+      "about": "Saved task plans",
+      "needs": "activity",
       "request": null,
       "response": "schemas/tasks.json",
       "contract": "published",
@@ -883,6 +1101,8 @@
       "operation": "ui_info",
       "method": "GET",
       "path": "/api/ui",
+      "about": "Where the dashboards are",
+      "needs": "see",
       "request": null,
       "response": "schemas/ui.json",
       "contract": "published",
@@ -892,6 +1112,8 @@
       "operation": "update_apply",
       "method": "POST",
       "path": "/api/update/apply",
+      "about": "Install a new version of eef",
+      "needs": "settings",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -900,6 +1122,8 @@
       "operation": "update_check",
       "method": "POST",
       "path": "/api/update/check",
+      "about": "Look for a new version of eef",
+      "needs": "settings",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -908,6 +1132,8 @@
       "operation": "update_status",
       "method": "GET",
       "path": "/api/update/status",
+      "about": "Whether a new version of eef is available",
+      "needs": "see",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only",
@@ -917,6 +1143,8 @@
       "operation": "world",
       "method": "GET",
       "path": "/api/world",
+      "about": "The PCs and areas eef knows",
+      "needs": "see",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only",
@@ -926,6 +1154,8 @@
       "operation": "network_sound_status",
       "method": "GET",
       "path": "/api/commands/network-sound",
+      "about": "The network's notice sound",
+      "needs": "see",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -934,6 +1164,8 @@
       "operation": "network_sound_set",
       "method": "PUT",
       "path": "/api/commands/network-sound",
+      "about": "Change the network's notice sound",
+      "needs": "settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -942,6 +1174,8 @@
       "operation": "network_sound_clear",
       "method": "DELETE",
       "path": "/api/commands/network-sound",
+      "about": "Go back to the usual notice sound",
+      "needs": "settings",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -950,6 +1184,8 @@
       "operation": "node_groups_list",
       "method": "GET",
       "path": "/api/commands/node-groups",
+      "about": "Groups of PCs and their settings",
+      "needs": "see",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -958,6 +1194,8 @@
       "operation": "node_groups_change",
       "method": "POST",
       "path": "/api/commands/node-groups",
+      "about": "Make, change and remove groups",
+      "needs": "nodes",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -966,6 +1204,8 @@
       "operation": "node_groups_apply",
       "method": "POST",
       "path": "/api/commands/node-groups/apply",
+      "about": "Send a group's settings to its PCs",
+      "needs": "node_settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -974,6 +1214,8 @@
       "operation": "node_names_list",
       "method": "GET",
       "path": "/api/commands/node-names",
+      "about": "The names given to PCs",
+      "needs": "see",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -982,6 +1224,8 @@
       "operation": "node_names_change",
       "method": "POST",
       "path": "/api/commands/node-names",
+      "about": "Rename a PC",
+      "needs": "nodes",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -990,6 +1234,8 @@
       "operation": "node_ratings_list",
       "method": "GET",
       "path": "/api/commands/node-ratings",
+      "about": "How strong each PC is",
+      "needs": "see",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -998,6 +1244,8 @@
       "operation": "node_ratings_change",
       "method": "POST",
       "path": "/api/commands/node-ratings",
+      "about": "Change how strong a PC counts as",
+      "needs": "nodes",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -1006,6 +1254,8 @@
       "operation": "module_status",
       "method": "GET",
       "path": "/api/commands/module-status",
+      "about": "A short status without names",
+      "needs": "see",
       "request": null,
       "response": "schemas/object.json",
       "contract": "shape_only"
@@ -1014,6 +1264,8 @@
       "operation": "module_catalogue",
       "method": "GET",
       "path": "/api/commands/modules/catalogue",
+      "about": "The modules eef ships",
+      "needs": "see",
       "request": null,
       "response": "schemas/module-catalogue.json",
       "contract": "published",
@@ -1023,9 +1275,22 @@
       "operation": "ui_module_token",
       "method": "POST",
       "path": "/api/commands/ui/module-token",
+      "about": "A short-lived token for a module's page",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"
+    },
+    {
+      "operation": "api_catalogue",
+      "method": "GET",
+      "path": "/api/commands/catalogue",
+      "about": "This list: everything that can be called",
+      "needs": "see",
+      "request": null,
+      "response": "schemas/api-catalogue.json",
+      "contract": "published",
+      "probe": true
     }
   ]
 }

@@ -183,6 +183,7 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         )
         .route("/api/commands/module-status", get(module_status))
         .route("/api/commands/modules/catalogue", get(module_catalogue))
+        .route("/api/commands/catalogue", get(api_catalogue))
         .route(
             "/api/commands/ui/module-token",
             post(ui_module_token).layer(axum::extract::DefaultBodyLimit::max(1024)),
@@ -1156,6 +1157,32 @@ async fn module_status(State(runtime): State<Arc<Runtime>>) -> Json<Value> {
         json!({"schema_version":1,"running":true,"version":eefn::VERSION,
         "eef_nodes":devices,"eef_nodes_online":online,"time_ms":eefn::protocol::now_ms()}),
     )
+}
+
+/// Everything that can be called: the routes, what each does and which
+/// permission it needs, and what the connected PCs can do now. For eve and
+/// any other client, so none has to guess. Reading it grants nothing.
+async fn api_catalogue(State(runtime): State<Arc<Runtime>>) -> Json<Value> {
+    let mut report = api_catalogue_report();
+    report["capabilities"] = json!(runtime.registry.all_capabilities());
+    report["providers"] = json!(runtime.registry.all_providers());
+    Json(report)
+}
+
+fn api_catalogue_report() -> Value {
+    let mut listed: Value = serde_json::from_str(include_str!("../../../docs/api/v1/routes.json"))
+        .expect("routes.json is checked by the tests");
+    for route in listed["routes"].as_array_mut().into_iter().flatten() {
+        if let Some(route) = route.as_object_mut() {
+            // For the checks in CI, not for callers.
+            for key in ["request", "response", "contract", "probe"] {
+                route.remove(key);
+            }
+        }
+    }
+    json!({"schema_version":1,"report_type":"api_catalogue","success":true,
+        "version":eefn::VERSION,"permissions":listed["permissions"].take(),
+        "routes":listed["routes"].take()})
 }
 
 /// The modules eef ships (eefn's catalogue), so the dashboard lists them
@@ -2140,6 +2167,27 @@ mod job_inspection_tests {
             .await
             .unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[test]
+    fn the_api_catalogue_describes_every_route() {
+        let report = api_catalogue_report();
+        let permissions = report["permissions"].as_object().unwrap();
+        let routes = report["routes"].as_array().unwrap();
+        assert!(routes.len() > 100);
+        for route in routes {
+            assert!(!route["about"].as_str().unwrap().is_empty(), "{route}");
+            assert!(
+                permissions.contains_key(route["needs"].as_str().unwrap()),
+                "{route}"
+            );
+            assert!(route.get("contract").is_none());
+        }
+        // Handing out authority is never for a role.
+        for operation in ["standing_grants_command", "principals_command"] {
+            let route = routes.iter().find(|r| r["operation"] == operation);
+            assert_eq!(route.unwrap()["needs"], "owner");
+        }
     }
 
     #[test]
