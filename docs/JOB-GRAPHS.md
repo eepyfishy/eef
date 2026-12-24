@@ -225,6 +225,12 @@ configuration; that value stays on the PC, which refuses a longer part when it
 arrives. `eef models run --timeout <seconds>` (default 300, at most 600) sets
 the part's limit, and Ctrl+C stops the run on its PC.
 
+Thinking: many models think privately before they answer, which can take several
+times as long as the answer. `"thinking": false` in a part's parameters asks for
+the answer straight away, `true` asks the model to think; left out, the model
+does what it usually does. `eef models run --thinking off` does the same. If the
+owner of the PC set a thinking mode there, that setting wins.
+
 Live output: a model part with `"live_output": true` in its parameters sends
 its text to the coordinator while it is written (Ollama models; llama.cpp
 answers still arrive whole). `output` on a running part returns it as

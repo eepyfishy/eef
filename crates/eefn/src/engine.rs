@@ -2123,6 +2123,14 @@ impl NodeEngine {
         Ok(json!({"model":{"backend":backend,"model_id":model},"output":output}))
     }
 
+    /// Whether the model should think first: this PC's own setting, or else what
+    /// the request asks for with `"thinking": true` or `false`.
+    fn thinking(&self, params: &Value) -> Option<bool> {
+        self.thinking_mode
+            .hint()
+            .or_else(|| params.get("thinking").and_then(Value::as_bool))
+    }
+
     fn ollama_payload(&self, params: &Value, schema: Option<Value>) -> Result<Value> {
         let model = params
             .get("model")
@@ -2147,7 +2155,7 @@ impl NodeEngine {
         if let Some(tokens) = self.ollama_context_tokens {
             payload["options"]["num_ctx"] = json!(tokens);
         }
-        if let Some(enabled) = self.thinking_mode.hint() {
+        if let Some(enabled) = self.thinking(params) {
             payload["think"] = json!(enabled);
         }
         if let Some(schema) = schema {
@@ -2458,7 +2466,7 @@ impl NodeEngine {
         if let Some(schema) = schema {
             payload["response_format"] = json!({"type":"json_object","schema":schema});
         }
-        if let Some(enabled) = self.thinking_mode.hint() {
+        if let Some(enabled) = self.thinking(params) {
             payload["chat_template_kwargs"] = json!({"enable_thinking":enabled});
             if !enabled {
                 payload["reasoning_effort"] = json!("none");
@@ -3500,6 +3508,41 @@ mod tests {
             assert_eq!(payload["format"], schema);
             assert_eq!(payload["options"]["num_predict"], 16);
             assert_eq!(payload["stream"], false);
+        }
+    }
+    #[test]
+    fn a_request_chooses_thinking_only_where_the_owner_left_it_open() {
+        use crate::model_lifecycle_policy::{ModelLifecyclePolicy, ThinkingMode};
+        let directory = tempfile::tempdir().unwrap();
+        for (mode, asked, expected) in [
+            (ThinkingMode::Inherit, json!(null), None),
+            (ThinkingMode::Inherit, json!("yes"), None),
+            (ThinkingMode::Inherit, json!(false), Some(false)),
+            (ThinkingMode::Inherit, json!(true), Some(true)),
+            (ThinkingMode::Disabled, json!(true), Some(false)),
+            (ThinkingMode::Enabled, json!(false), Some(true)),
+        ] {
+            let engine = NodeEngine::new(false, vec![], directory.path().into())
+                .unwrap()
+                .with_model_request_preferences(&ModelLifecyclePolicy {
+                    thinking_mode: mode,
+                    ..Default::default()
+                })
+                .unwrap();
+            let params = json!({"model":"selected","prompt":"hello","thinking":asked});
+            assert_eq!(
+                engine.ollama_payload(&params, None).unwrap()["think"],
+                json!(expected)
+            );
+            let llama = engine.llamacpp_payload(&params, None);
+            assert_eq!(
+                llama["chat_template_kwargs"]["enable_thinking"],
+                json!(expected)
+            );
+            assert_eq!(
+                llama.get("reasoning_effort").is_some(),
+                expected == Some(false)
+            );
         }
     }
     #[test]

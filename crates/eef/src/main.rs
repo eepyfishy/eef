@@ -752,6 +752,11 @@ enum ModelsCommand {
         #[arg(long, default_value_t = 300,
             value_parser = clap::value_parser!(u64).range(1..=600))]
         timeout: u64,
+        /// Whether the model thinks before it answers: off is much faster, on
+        /// is better at hard questions. Left out, the model decides. The
+        /// setting of the PC that runs it wins.
+        #[arg(long, value_parser = ["on", "off"])]
+        thinking: Option<String>,
     },
 }
 
@@ -2865,6 +2870,7 @@ async fn model_run_cli(
     node: Option<&str>,
     max_tokens: u64,
     timeout: u64,
+    thinking: Option<&str>,
 ) -> Result<serde_json::Value> {
     use eef::job_graph::{GraphSpec, GraphsCommand, PartSpec};
     use serde_json::json;
@@ -2902,15 +2908,19 @@ async fn model_run_cli(
             .unwrap_or_default()
             .as_millis()
     );
+    let mut params = json!({"model_id":model,"model":model,"backend":backend,
+        "messages":[{"role":"user","content":prompt}],"max_tokens":max_tokens,
+        "timeout":timeout,"live_output":true});
+    if let Some(thinking) = thinking {
+        params["thinking"] = json!(thinking == "on");
+    }
     let spec = GraphSpec {
         parts: vec![PartSpec {
             part_id: "infer".into(),
             node_id: node_id.clone(),
             capability: "llm.infer".into(),
             action: "run".into(),
-            params: json!({"model_id":model,"model":model,"backend":backend,
-                "messages":[{"role":"user","content":prompt}],"max_tokens":max_tokens,
-                "timeout":timeout,"live_output":true}),
+            params,
             resource_id: None,
             model_id: Some(model.into()),
             backend: Some(backend.clone()),
@@ -4168,6 +4178,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     node,
                     max_tokens,
                     timeout,
+                    thinking,
                 },
         } => {
             return model_run_cli(
@@ -4178,6 +4189,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 node.as_deref(),
                 *max_tokens,
                 *timeout,
+                thinking.as_deref(),
             )
             .await;
         }

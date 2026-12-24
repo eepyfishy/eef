@@ -276,7 +276,8 @@ and llama.cpp's [`chat_template_kwargs.enable_thinking`](https://github.com/ggml
 For llama.cpp, disabled also sends `reasoning_effort:"none"`. It does **not**
 send `reasoning_format:"none"`, which changes parsing rather than disabling
 thinking. Model names are not special-cased. Caller/model-supplied parameters
-cannot override this applied owner preference. Prompts, schema, result validation,
+cannot override this applied owner preference; with `inherit`, a request may
+choose with a Boolean `thinking` parameter. Prompts, schema, result validation,
 token/byte/time limits, execution permission and partial-output metadata are
 unchanged; reasoning output is not promoted to final text.
 
