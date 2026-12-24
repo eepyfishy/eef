@@ -51,7 +51,7 @@ automatically only when their corresponding `permissions.media` switch is on.
 | `tts.speak` | `voices`, `speak` | text, voice, rate, volume; uses voices installed in Windows. |
 | `camera.capture` | `list`, `capture` | device, width, height, JPEG quality; returns base64 JPEG. |
 | `screen.capture` | `capture` | PNG/JPEG format and quality; returns base64 image. |
-| `input.control` | `type`, `press`, `hotkey`, `key_down`, `key_up`, `move`, `click`, `scroll` | Action-specific keyboard/mouse parameters; PyAutoGUI's corner failsafe stays enabled. |
+| `input.control` | `type`, `press`, `hotkey`, `key_down`, `key_up`, `move`, `click`, `scroll` | Action-specific keyboard/mouse parameters. `type` sends characters, so any language arrives whichever keyboard layout is on; the other key actions go by the place of a key on a US keyboard, and an unknown key is refused. `scroll` counts wheel notches, up is positive. PyAutoGUI's corner failsafe stays enabled. |
 
 ## Policy example
 

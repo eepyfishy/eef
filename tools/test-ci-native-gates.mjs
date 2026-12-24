@@ -68,7 +68,7 @@ for(const os of ['windows-2025','ubuntu-24.04'])for(const mode of ['headless','d
   assert.equal(canRollback(matrix,reachable,()=>cancelled),false,'Skipped prerequisites must not reach installer rollback execution');
  }
 }
-const scripts=[...native.matchAll(/'(test-[\w-]+\.mjs)'/g)].map(match=>match[1]);assert.equal(scripts.length,42);assert.equal(new Set(scripts).size,42);
+const scripts=[...native.matchAll(/'(test-[\w-]+\.mjs)'/g)].map(match=>match[1]);assert.equal(scripts.length,43);assert.equal(new Set(scripts).size,43);
 assert(scripts.includes('test-stored-results.mjs'));
 assert(scripts.includes('test-setup-startup.mjs'));
 assert(scripts.includes('test-interpreter-quality-ollama.mjs'));
@@ -77,7 +77,7 @@ assert(scripts.includes('test-camera-check.mjs'));
 assert(scripts.includes('test-setup-model-check.mjs'));
 assert(scripts.includes('test-coordinator-initialization.mjs'));assert(scripts.includes('test-bundled-components.mjs'));assert(scripts.includes('test-python-bridge.mjs'));
 assert(scripts.includes('test-python-stream.mjs'));
-assert(scripts.includes('test-microphone-energy.mjs'));assert(scripts.includes('test-microphone-stream.mjs'));
+assert(scripts.includes('test-microphone-energy.mjs'));assert(scripts.includes('test-input-control.mjs'));assert(scripts.includes('test-microphone-stream.mjs'));
 assert(scripts.includes('test-listening-commands.mjs'));
 assert.match(native,/EEF_TEST_NODE_OUTPUT_PREFIX_CLOSE = '1'/);
 assert.match(native,/foreach \(\$script in \$scripts\)[\s\S]*?if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/);

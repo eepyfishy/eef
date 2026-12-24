@@ -250,6 +250,7 @@ jobs:
             'test-camera-check.mjs',
             'test-python-stream.mjs',
             'test-microphone-energy.mjs',
+            'test-input-control.mjs',
             'test-microphone-stream.mjs',
             'test-listening-commands.mjs',
             'test-permission-commands.mjs',
