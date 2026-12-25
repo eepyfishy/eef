@@ -200,6 +200,11 @@ impl SharedStore {
         Ok((used * pages("page_size")?) as u64)
     }
 
+    /// The bytes in use, and from how many on it takes no more notes.
+    pub fn room(&self) -> Result<(u64, u64)> {
+        Ok((self.live_bytes()?, self.storage.quota_bytes))
+    }
+
     fn held(&self, author: &str) -> Result<u64> {
         Ok(self.db.query_row(
             "SELECT COALESCE(MAX(number),0) FROM records WHERE author=?1",
@@ -338,14 +343,16 @@ impl SharedStore {
     }
 
     fn write(&self, change: Change, now_ms: u64) -> Result<Id> {
-        // Forgetting must work in a full store, or it could never be emptied.
-        if !matches!(change, Change::Forget { .. }) {
-            ensure!(
-                self.live_bytes()? <= self.storage.quota_bytes,
-                "the shared store has used its {} bytes",
-                self.storage.quota_bytes
-            );
-        }
+        // Forgetting and removing must work in a full store, or it could never
+        // be emptied. Values have some room of their own after that: a new one
+        // replaces the old, and a full store must not stop what comes next.
+        let (used, limit) = self.room()?;
+        let limit = match &change {
+            Change::Note { .. } => limit,
+            Change::Set { data, .. } if !data.is_null() => limit + limit / 16,
+            _ => u64::MAX,
+        };
+        ensure!(used <= limit, "this memory is full");
         let transaction = self.db.unchecked_transaction()?;
         let author = self.author()?;
         let clock: i64 =
@@ -807,6 +814,43 @@ mod tests {
             a.1.person_add(5).unwrap();
         }
         assert!(a.1.person_add(5).is_err());
+    }
+
+    #[test]
+    fn a_full_store_keeps_its_moments_and_can_be_emptied() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.json");
+        let storage = ModuleStorage::open(&config, "eef.memory", 256 << 10).unwrap();
+        let store = SharedStore::open(storage, "a").unwrap();
+        let first = store.add("said", json!("x".repeat(4096)), 1).unwrap();
+        let person = store.person_add(1).unwrap();
+        let mut error = None;
+        for at in 0..200 {
+            if let Err(full) = store.add("said", json!("x".repeat(4096)), at) {
+                error = Some(full);
+                break;
+            }
+        }
+        assert_eq!(error.unwrap().to_string(), "this memory is full");
+        let (used, limit) = store.room().unwrap();
+        assert!(used > limit && used < limit + limit / 16);
+
+        // What was to come still comes, and can be stopped.
+        store.wake_at("tea", Some(5), 2).unwrap();
+        store.wake_at("tea", Some(9), 3).unwrap();
+        assert_eq!(store.next_wake().unwrap(), Some(9));
+        // Values do not grow without end either.
+        let big = |n: u32| store.set(&format!("v{n}"), json!("x".repeat(8192)), 4);
+        assert!((0..20).any(|n| big(n).is_err()));
+        store.wake_at("tea", None, 5).unwrap();
+        assert_eq!(store.next_wake().unwrap(), None);
+        store.person_remove(&person, 5).unwrap();
+
+        store.forget(&first, 6).unwrap();
+        for note in store.notes(20).unwrap() {
+            store.forget(&note.id, 6).unwrap();
+        }
+        store.add("said", json!("room again"), 7).unwrap();
     }
 
     #[test]

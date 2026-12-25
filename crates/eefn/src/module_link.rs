@@ -72,6 +72,8 @@ enum Call {
     Notes(Notes),
     #[serde(rename = "store.forget")]
     Forget(Forget),
+    #[serde(rename = "store.room")]
+    Room(Room),
     #[serde(rename = "people.add")]
     PersonAdd(Nothing),
     #[serde(rename = "people.list")]
@@ -136,6 +138,13 @@ struct Forget {
     #[serde(default)]
     person: Option<String>,
     note: Id,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Room {
+    #[serde(default)]
+    person: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -344,6 +353,7 @@ impl Link {
             call,
             Call::Get(_)
                 | Call::Notes(_)
+                | Call::Room(_)
                 | Call::People(_)
                 | Call::Show(_)
                 | Call::About(_)
@@ -379,6 +389,10 @@ impl Link {
             Call::Forget(Forget { person, note }) => self.with(person.as_deref(), |store| {
                 store.forget(&note, now_ms)?;
                 Ok(json!({}))
+            }),
+            Call::Room(Room { person }) => self.with(person.as_deref(), |store| {
+                let (used, limit) = store.room()?;
+                Ok(json!({"used_bytes": used, "limit_bytes": limit}))
             }),
             Call::PersonAdd(Nothing {}) => self.with(None, |store| {
                 Ok(json!({"person": store.person_add(now_ms)?}))
@@ -928,6 +942,8 @@ mod tests {
         let said = json!({"kind": "said", "data": {"text": "hello"}});
         let note = ask(&one, "store.add", said)["result"]["note"].clone();
         ask(&one, "store.set", json!({"name": "mood", "data": "calm"}));
+        let room = ask(&one, "store.room", json!({}))["result"].clone();
+        assert!(room["used_bytes"].as_u64().unwrap() < room["limit_bytes"].as_u64().unwrap());
         assert_eq!(
             ask(&one, "store.get", json!({"name": "mood"}))["result"]["data"],
             "calm"
@@ -981,6 +997,7 @@ mod tests {
         let link = link(folder.path(), "someone.one");
         for (call, params) in [
             ("store.open", json!({})),
+            ("store.room", json!({"module": "someone.two"})),
             ("job.propose", json!({})),
             ("store.get", json!({})),
             ("store.get", json!({"name": "x", "module": "someone.two"})),

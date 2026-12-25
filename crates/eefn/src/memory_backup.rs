@@ -7,6 +7,7 @@
 //! what was forgotten or removed here since stays so.
 use crate::chat::keys::{decrypt, encrypt, random, valid_id};
 use crate::chat::protect;
+use crate::module_storage::ModuleStorage;
 use crate::shared_store::{Have, Record, SharedStore};
 use crate::store_sync::Stores;
 use anyhow::{Context, Result, ensure};
@@ -177,7 +178,8 @@ fn list(config: &Path) -> Result<Value> {
     modules.sort();
     let modules = modules.iter().map(|module| {
         json!({"module": module, "saved_ms": saved.get(module),
-            "copies": copies.get(module).cloned().unwrap_or_default()})
+            "copies": copies.get(module).cloned().unwrap_or_default(),
+            "bytes": ModuleStorage::open(config, module, 0).map_or(0, |all| all.used_bytes())})
     });
     Ok(json!({"schema_version": 1, "modules": modules.collect::<Vec<_>>()}))
 }
@@ -375,7 +377,12 @@ mod tests {
             store.add("fact", json!("a cat"), 1).unwrap()
         });
         with(&one, &of(&gone), |s| s.add("fact", json!("x"), 1).unwrap());
-        let list = || run(&one, &Action::List {}, 2).unwrap()["modules"].clone();
+        let list = || {
+            let mut all = run(&one, &Action::List {}, 2).unwrap()["modules"].clone();
+            let bytes = all[0].as_object_mut().unwrap().remove("bytes");
+            assert!(bytes.unwrap().as_u64() > Some(0));
+            all
+        };
         assert_eq!(
             list(),
             json!([{"module": EVE, "saved_ms": null, "copies": {}}])

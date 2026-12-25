@@ -581,12 +581,12 @@ try {
   await askedAccess();
   await press('cancel');
   // What modules remember: saved with its name and day, the key only when asked.
-  memories = [{module: 'someone.memory', saved_ms: null}];
+  memories = [{module: 'someone.memory', saved_ms: null, bytes: 2_400_000}];
   await run(`location.hash = '#pc'`);
   await sleep(300);
   await run(`location.hash = '#modules'`);
   await until(() => run(`document.querySelector('#view').textContent.includes('never saved')`), 'what modules remember');
-  assert(await run(`document.querySelector('#view').textContent.includes('only on this PC')`), 'one copy is a risk');
+  assert(await run(`document.querySelector('#view').textContent.includes('2.4 MBonly on this PC')`), 'its size, and that one copy is a risk');
   assert(!await run(`document.querySelector('#view').textContent.includes('ABCD-')`), 'the key is not shown by itself');
   await press('show the recovery key');
   await until(() => run(`document.querySelector('#view').textContent.includes('ABCD-EFGH')`), 'the recovery key');

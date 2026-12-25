@@ -54,7 +54,10 @@ and so does the coordinator.
 
 - Removing a person deletes their store on every node, also on one that was off,
   once it is back. That id never comes back.
-- At most 32 people, 64 MiB each.
+- At most 32 people, 64 MiB each. A full store takes no new notes and says so;
+  nothing old is dropped to make room. Values and moments have 4 MiB more, so
+  reminders go on, and forgetting always works. A module can ask how much is
+  used and warn before that.
 - The owner of the nodes can still open every store on them, so this keeps
   people apart inside the module, not from the owner.
 - For now every node that keeps the module's store keeps everyone's.

@@ -30,6 +30,7 @@ send an `event` without an id, such as a new message from the person.
 | `store.get` | `name` | `data`, null when there is none |
 | `store.notes` | `limit` (1 to 1000), `kind` for only that kind | `notes`: the newest that fit in a line, oldest first |
 | `store.forget` | `note`: its id | |
+| `store.room` | | `used_bytes`, and `limit_bytes`, from which on `store.add` is refused |
 | `people.add` | | `person`: a random id for someone new |
 | `people.list` | | `people`: their ids |
 | `people.remove` | `person` | deletes everything of theirs, on every node |
