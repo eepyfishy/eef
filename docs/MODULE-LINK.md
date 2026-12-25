@@ -81,6 +81,7 @@ Each call replaces the whole page.
   memory, and only the same Windows account can read it, as with chat.
 - A dashboard uses `POST /api/commands/module-views` with `list`, `show` (with
   `after`, the answer waits up to 25 seconds for a newer page) and `do`.
+  `eef module-views` does the same from the command line.
 - At most 64 blocks, 300 entries or items in one, and 256 KiB together.
 
 ## Asking a model

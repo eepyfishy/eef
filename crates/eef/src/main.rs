@@ -236,6 +236,11 @@ enum Command {
         #[command(subcommand)]
         command: eefn::chat::Command,
     },
+    /// See and use the pages of modules on this PC (docs/MODULE-LINK.md).
+    ModuleViews {
+        #[command(subcommand)]
+        command: eefn::module_views::Command,
+    },
     /// Manage exact, directional peer-discovery grants as the local eef owner.
     Discovery {
         #[command(subcommand)]
@@ -4630,6 +4635,13 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 &eefn::chat::upload_first(std::net::SocketAddr::new(host, port), command).await?;
             client
                 .post(format!("{base}/api/commands/chat"))
+                .json(command)
+                .send()
+                .await?
+        }
+        Command::ModuleViews { command } => {
+            client
+                .post(format!("{base}/api/commands/module-views"))
                 .json(command)
                 .send()
                 .await?

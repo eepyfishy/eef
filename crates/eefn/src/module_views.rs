@@ -179,7 +179,7 @@ impl View {
 }
 
 /// What the person at this PC, or their dashboard, asks for.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, clap::Subcommand, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// The modules that show a page now.
@@ -188,6 +188,7 @@ pub enum Command {
     /// than that revision.
     Show {
         module: String,
+        #[arg(long)]
         #[serde(default)]
         after: Option<u64>,
     },
@@ -195,6 +196,7 @@ pub enum Command {
     Do {
         module: String,
         name: String,
+        #[arg(default_value = "")]
         #[serde(default)]
         value: String,
     },
