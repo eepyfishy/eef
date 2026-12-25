@@ -110,6 +110,12 @@ lifetime) three times each against release builds with and without it: all
 passed, and none was slower. `opt-level = "z"` would save about 2.3 MB more
 on each, at more cost in speed, so it is not used.
 
+`eefn.exe` came to 26,176,000 bytes in run 51780675765, over its budget of
+26,000,000; the test build before it was already at 25,981,440. The budget
+stays. Dependencies that run only now and then (command lines, settings, logs,
+certificates, archives, downloads) are built for size as well. `ring`,
+`rustls`, `aes-gcm`, `hyper` and `tokio` keep full optimization.
+
 ## Model backends
 
 The eef node bundles llama-server for the default llama.cpp backend; Ollama
