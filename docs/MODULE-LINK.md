@@ -1,8 +1,7 @@
 # Module link
 
-**Status:** the line itself, the `store.*`, `people.*`, `wake.at` and
-`model.run` calls, and
-the `time` and `store` events are built (`crates/eefn/src/module_link.rs`). What
+**Status:** the line itself, the `store.*`, `people.*`, `wake.at`,
+`page.show` and `model.run` calls, and the `time`, `store` and `page` events are built (`crates/eefn/src/module_link.rs`). What
 a module writes reaches the owner's other nodes that have it
 ([SHARED-STORE.md](SHARED-STORE.md)). The other calls and events are designed
 here and refused until they exist.
@@ -44,7 +43,7 @@ Every `store.*` call takes a `person` too and then uses that person's own store
 | Call | Does | Allowed |
 | --- | --- | --- |
 | `store.*`, `people.*` | its own [shared stores](SHARED-STORE.md) | always, only its own |
-| `person.*` | show an answer on its page and read what the person writes there | always, only its own page |
+| `page.show` | show a page and hear what the person does there | always, only its own page |
 | `status` | which nodes are on and how they are | the owner said yes once |
 | `model.run` | ask a model on this node | the person at this PC said yes once |
 | `job.propose` | ask for any other work | every time, unless a standing grant or role covers it |
@@ -57,6 +56,32 @@ Every `store.*` call takes a `person` too and then uses that person's own store
   pretending the work was done.
 - Lines are at most 1 MiB and are answered in order, except `model.run`. A program that
   breaks the rules is stopped like one that crashed.
+
+## Its page
+
+    {"id": 9, "call": "page.show", "params": {"title": "eve", "badge": "2", "blocks": [
+      {"type": "thread", "entries": [{"id": "1", "from": "eve", "text": "…", "at_ms": 0}]},
+      {"type": "ask", "name": "say", "label": "Write to eve", "button": "Send"}]}}
+
+The module describes its page and the dashboard draws it, so the module puts no
+code of its own there, and every dashboard can show the page in its own style.
+Each call replaces the whole page.
+
+| Block | Fields |
+| --- | --- |
+| `heading` | `text` |
+| `text` | `text`, `quiet` when it matters less |
+| `thread` | `entries`: `id`, `from` (left out for something that happened), `mine`, `text`, `at_ms` |
+| `list` | `items`: `id`, `title`, `text`, `buttons` |
+| `buttons` | `buttons`: `name`, `label`, `value`, `kind` (`plain`, `main`, `remove`) |
+| `ask` | a field to write in: `name`, `label`, `button` |
+
+- A button or a field sends the event `page` with its `name` and `value`.
+- The page is there while the program runs, and only on that PC. eefn keeps it in
+  memory, and only the same Windows account can read it, as with chat.
+- A dashboard uses `POST /api/commands/module-views` with `list`, `show` (with
+  `after`, the answer waits up to 25 seconds for a newer page) and `do`.
+- At most 64 blocks, 300 entries or items in one, and 256 KiB together.
 
 ## Asking a model
 
@@ -94,7 +119,8 @@ a line without an `id`; it can come between a question and its answer.
 | `store` | another node added something to one of its stores | `person`, null for its own; without the field, look at all of them |
 | `job` (not built) | work it proposed was approved, refused, finished or failed | |
 | `node` (not built) | a node came or went, if it may see `status` | |
-| `person` (not built) | someone wrote to it, came back to the PC or left it, if they allowed that | |
+| `page` | the person pressed a button on its page or sent what they wrote | `name`, `value` |
+| `person` (not built) | someone came back to the PC or left it, if they allowed that | |
 
 `wake.at` takes `name`, `at_ms` and optionally `person`. The same name again
 moves it, null cancels it. The moment is kept in the store, so it survives a

@@ -5,8 +5,7 @@
 //! its restart policy says, with a limit, and its output kept in a log in
 //! the module's data folder. Settings the owner gives it are written to a
 //! file it is told about; nothing else is passed.
-use crate::module_link::{Link, Thinks};
-use crate::store_sync::Stores;
+use crate::module_link::{Host, Link};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -320,17 +319,15 @@ struct Record {
 /// Keeps the helpers of enabled modules running.
 pub struct Supervisor {
     config: PathBuf,
-    stores: Arc<Stores>,
-    thinks: Thinks,
+    host: Host,
     records: BTreeMap<String, Record>,
 }
 
 impl Supervisor {
-    pub fn new(config: &Path, stores: Arc<Stores>, thinks: Thinks) -> Self {
+    pub fn new(config: &Path, host: Host) -> Self {
         Self {
             config: config.to_owned(),
-            stores,
-            thinks,
+            host,
             records: BTreeMap::new(),
         }
     }
@@ -413,8 +410,7 @@ impl Supervisor {
                 continue;
             }
             let link = match service.link {
-                true => Link::open(&self.config, self.stores.clone(), self.thinks.clone(), &id)
-                    .map(Some),
+                true => Link::open(&self.config, self.host.clone(), &id).map(Some),
                 false => Ok(None),
             };
             match link.and_then(|link| start(&self.config, &id, &wanted, &settings, link)) {
@@ -572,8 +568,8 @@ pub fn status_path(config: &Path) -> PathBuf {
 }
 
 /// Run the supervisor until eefn stops; its helpers stop with it.
-pub async fn run(config: PathBuf, stores: Arc<Stores>, thinks: Thinks) {
-    let mut supervisor = Supervisor::new(&config, stores, thinks);
+pub async fn run(config: PathBuf, host: Host) {
+    let mut supervisor = Supervisor::new(&config, host);
     loop {
         supervisor.check();
         crate::modules::finish_removals(&config);

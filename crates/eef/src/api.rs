@@ -408,6 +408,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             post(chat_command).layer(axum::extract::DefaultBodyLimit::max(32 * 1024)),
         )
         .route("/api/commands/chat/file", post(chat_file))
+        .route(
+            "/api/commands/module-views",
+            post(module_views).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+        )
         .route("/api/capabilities", get(capabilities))
         .route("/api/assistant/status", get(assistant_status))
         .route("/api/assistant/execute", post(assistant_execute))
@@ -2146,6 +2150,25 @@ async fn chat_command(
         StatusCode::CONFLICT
     };
     Ok((status, Json(value)).into_response())
+}
+
+/// What modules on this PC show, for the person here: passed to this PC's own
+/// eef node. The coordinator keeps none of it.
+async fn module_views(
+    connection: axum::extract::ConnectInfo<std::net::SocketAddr>,
+    port: Option<Extension<eefn::local_peer::OwnPort>>,
+    Json(command): Json<eefn::module_views::Command>,
+) -> ApiResult<Value> {
+    let port = port.context("could not check which program is asking")?;
+    eefn::chat::check_caller(connection.0, port.0.0)?;
+    let Some(address) = eefn::local_commands::advertised_node() else {
+        return Ok(Json(
+            json!({"schema_version":1,"available":false,"pages":[],
+            "reason":"no eef node runs on this PC"}),
+        ));
+    };
+    let path = eefn::module_views::COMMAND_PATH;
+    Ok(Json(eefn::chat::ask_at(address, path, &command).await?))
 }
 
 /// A file to send in chat, passed to this PC's own eef node as it arrives.

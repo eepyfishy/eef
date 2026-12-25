@@ -4857,8 +4857,7 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
     // Helper programs of enabled modules run while eefn runs.
     let _module_services = tokio::spawn(eefn::module_services::run(
         args.config.clone(),
-        dashboard.stores.clone(),
-        eefn::module_link::thinks(&dashboard),
+        eefn::module_link::Host::new(&dashboard),
     ));
     if dashboard_task.is_some()
         && let Some(path) = eefn::local_commands::node_advertisement_path()

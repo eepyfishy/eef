@@ -204,6 +204,26 @@ try {
   await new Promise(done => setTimeout(done, 4000));
   assert.deepEqual(await reminders(), [{event: 'time', person: null, name: 'reminder', at_ms: at}]);
 
+  // Its page is on this PC, through the coordinator's address too, and says what the person did there.
+  const views = async (url, command) => {
+    const reply = await request(url + '/api/commands/module-views', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(command), signal: AbortSignal.timeout(40000)});
+    return {status: reply.status, ...await reply.json()};
+  };
+  await call(mika, 'page.show', {title: 'Memory', blocks: [{type: 'text', text: 'someone private'}, {type: 'ask', name: 'say', label: 'Write', button: 'Send'}]});
+  assert.deepEqual((await views(mika.api, {operation: 'list'})).pages.map(page => page.title), ['Memory']);
+  const page = await views(mika.api, {operation: 'show', module: MODULE});
+  assert.equal(page.view.blocks[0].text, 'someone private');
+  assert.deepEqual((await views(desk.api, {operation: 'list'})).pages, [], 'a page is only where its program shows it');
+  const newer = views(mika.api, {operation: 'show', module: MODULE, after: page.revision});
+  await call(mika, 'page.show', {title: 'Memory', blocks: []});
+  assert.deepEqual((await newer).view.blocks, []);
+  assert.equal((await views(mika.api, {operation: 'do', module: MODULE, name: 'say', value: 'hello there'})).sent, true);
+  await until(async () => (await events(mika)).some(e => e.event === 'page' && e.name === 'say' && e.value === 'hello there'), 'the program hears what was written');
+  const through = await views(base, {operation: 'list'});
+  assert.equal(through.status, 200, JSON.stringify(through));
+  // It may not think with a model before someone says yes.
+  assert.match(JSON.parse(await line(mika, JSON.stringify({id: ++id, call: 'model.run', params: {messages: [{role: 'user', content: 'hello'}]}}))).error, /not allowed yet/);
+
   // Forgotten on one, gone on both.
   await call(desk, 'store.forget', {note: once});
   await same(mika, ['works at night'], 'forgetting reaches the other node');

@@ -2,6 +2,7 @@
 //! JSON lines over the program's own input and output. eefn started the
 //! program and holds both ends, so it knows which module is asking, and a
 //! sandboxed one needs no network or port for it.
+use crate::module_views::{View, Views};
 use crate::shared_store::{Id, RESERVED, SharedStore};
 use crate::store_sync::Stores;
 use anyhow::{Context, Result, ensure};
@@ -61,6 +62,8 @@ enum Call {
     PersonRemove(Person),
     #[serde(rename = "wake.at")]
     WakeAt(WakeAt),
+    #[serde(rename = "page.show")]
+    Show(View),
 }
 
 #[derive(Deserialize)]
@@ -176,13 +179,26 @@ pub(crate) async fn unless<T>(
 /// Asks a model on this PC.
 pub type Thinks = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Value>> + Send + Sync>;
 
-/// The models of this eef node.
-pub fn thinks(service: &Arc<crate::NodeService>) -> Thinks {
-    let service = service.clone();
-    Arc::new(move |params| {
-        let service = service.clone();
-        Box::pin(async move { service.think(params).await })
-    })
+/// The parts of this eef node a line leads to.
+#[derive(Clone)]
+pub struct Host {
+    pub stores: Arc<Stores>,
+    pub thinks: Thinks,
+    pub views: Arc<Views>,
+}
+
+impl Host {
+    pub fn new(service: &Arc<crate::NodeService>) -> Self {
+        let models = service.clone();
+        Self {
+            stores: service.stores.clone(),
+            thinks: Arc::new(move |params| {
+                let models = models.clone();
+                Box::pin(async move { models.think(params).await })
+            }),
+            views: service.views.clone(),
+        }
+    }
 }
 
 /// The newest notes that fit in one line, oldest first.
@@ -205,25 +221,23 @@ fn newest(store: &SharedStore, limit: u32) -> Result<Value> {
 
 /// What a module can reach: only its own things.
 pub struct Link {
-    stores: Arc<Stores>,
-    thinks: Thinks,
+    host: Host,
     config: PathBuf,
     node: String,
     module: String,
 }
 
 impl Link {
-    pub fn open(config: &Path, stores: Arc<Stores>, thinks: Thinks, module: &str) -> Result<Self> {
+    pub fn open(config: &Path, host: Host, module: &str) -> Result<Self> {
         let settings: Value = serde_json::from_slice(&std::fs::read(config)?)
             .context("this eef node's settings cannot be read")?;
         let node = settings["node_id"]
             .as_str()
             .context("this eef node has no id yet")?;
         // A store that cannot be used stops the program from starting.
-        stores.open(config, node, module)?;
+        host.stores.open(config, node, module)?;
         Ok(Self {
-            stores,
-            thinks,
+            host,
             config: config.to_owned(),
             node: node.to_owned(),
             module: module.to_owned(),
@@ -240,14 +254,21 @@ impl Link {
             Some(person) => format!("{}/{person}", self.module),
             None => self.module.clone(),
         };
-        let store = self.stores.open(&self.config, &self.node, &name)?;
+        let store = self.host.stores.open(&self.config, &self.node, &name)?;
         let store = store.lock().unwrap_or_else(|poison| poison.into_inner());
         use_it(&store)
     }
 
     fn call(&self, call: Call, now_ms: u64) -> Result<Value> {
-        let writes = !matches!(call, Call::Get(_) | Call::Notes(_) | Call::People(_));
+        let writes = !matches!(
+            call,
+            Call::Get(_) | Call::Notes(_) | Call::People(_) | Call::Show(_)
+        );
         let result = match call {
+            Call::Show(view) => {
+                self.host.views.show(&self.module, view)?;
+                Ok(json!({}))
+            }
             Call::Add(Add { person, kind, data }) => self.with(person.as_deref(), |store| {
                 Ok(json!({"note": store.add(&kind, data, now_ms)?}))
             }),
@@ -287,7 +308,7 @@ impl Link {
             }),
         }?;
         if writes {
-            self.stores.changed();
+            self.host.stores.changed();
         }
         Ok(result)
     }
@@ -321,7 +342,7 @@ impl Link {
         if let Some(thinking) = think.thinking {
             params["thinking"] = json!(thinking);
         }
-        let answer = (self.thinks)(params);
+        let answer = (self.host.thinks)(params);
         Ok(Box::pin(async move {
             tokio::time::timeout(THINK_WITHIN, answer)
                 .await
@@ -348,7 +369,7 @@ impl Link {
                 Some(person) => format!("{}/{person}", self.module),
                 None => self.module.clone(),
             };
-            let Some(wait) = self.stores.wait(&self.node, &name) else {
+            let Some(wait) = self.host.stores.wait(&self.node, &name) else {
                 continue;
             };
             let until = now_ms.saturating_sub(wait.as_millis() as u64);
@@ -374,7 +395,7 @@ impl Link {
             }
             Ok(())
         })?;
-        self.stores.changed();
+        self.host.stores.changed();
         Ok(())
     }
 
@@ -387,7 +408,8 @@ impl Link {
     ) -> Result<()> {
         let mut from = BufReader::new(from);
         let mut line = Vec::new();
-        let mut news = self.stores.news();
+        let mut news = self.host.stores.news();
+        let mut page = self.host.views.open(&self.module);
         let mut thinking: Option<(u64, BoxFuture<'static, Result<Value>>)> = None;
         loop {
             let (due, next) = self.moments(crate::protocol::now_ms())?;
@@ -412,6 +434,10 @@ impl Link {
                 } => {
                     thinking = None;
                     send(&mut to, &answer).await?;
+                    continue;
+                }
+                Some(event) = page.done.recv() => {
+                    send(&mut to, &event).await?;
                     continue;
                 }
                 name = news.recv() => {
@@ -491,7 +517,12 @@ mod tests {
     fn link(folder: &Path, module: &str) -> Link {
         let config = folder.join("config.json");
         std::fs::write(&config, br#"{"node_id":"here"}"#).unwrap();
-        Link::open(&config, Arc::default(), echo(), module).unwrap()
+        let host = Host {
+            stores: Arc::default(),
+            thinks: echo(),
+            views: Arc::default(),
+        };
+        Link::open(&config, host, module).unwrap()
     }
 
     /// A model that takes a while to repeat the last message.
@@ -649,7 +680,7 @@ mod tests {
         }
         // Another PC may have told it while this one was off.
         assert_eq!(link.moments(100).unwrap(), (vec![], LOOK));
-        let stores = link.stores.clone();
+        let stores = link.host.stores.clone();
         stores.test_alone();
         let (program, here) = tokio::io::duplex(4096);
         let (from, to) = tokio::io::split(here);
@@ -749,6 +780,42 @@ mod tests {
         );
         asks.shutdown().await.unwrap();
         served.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_program_shows_a_page_and_hears_what_is_done_there() {
+        use crate::module_views::Command;
+        let folder = tempfile::tempdir().unwrap();
+        let link = link(folder.path(), "someone.one");
+        let views = link.host.views.clone();
+        let (program, here) = tokio::io::duplex(1 << 16);
+        let (from, to) = tokio::io::split(here);
+        let served = tokio::spawn(link.serve(from, to));
+        let (answers, mut asks) = tokio::io::split(program);
+        let mut answers = BufReader::new(answers).lines();
+        let show = json!({"id": 1, "call": "page.show", "params": {"title": "One", "blocks":
+            [{"type": "ask", "name": "say", "label": "Write", "button": "Send"}]}});
+        asks.write_all(format!("{show}\n").as_bytes())
+            .await
+            .unwrap();
+        let line = answers.next_line().await.unwrap().unwrap();
+        assert_eq!(line, r#"{"id":1,"result":{}}"#);
+        let say = Command::Do {
+            module: "someone.one".into(),
+            name: "say".into(),
+            value: "hello".into(),
+        };
+        views.execute(say).await.unwrap();
+        let line = answers.next_line().await.unwrap().unwrap();
+        let event: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            event,
+            json!({"event": "page", "name": "say", "value": "hello"})
+        );
+        asks.shutdown().await.unwrap();
+        served.await.unwrap().unwrap();
+        let pages = views.execute(Command::List {}).await.unwrap();
+        assert_eq!(pages["pages"], json!([]));
     }
 
     #[tokio::test]

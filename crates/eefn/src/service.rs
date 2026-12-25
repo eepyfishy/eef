@@ -45,6 +45,8 @@ pub struct NodeService {
     pub chat: Arc<crate::chat::Driver>,
     /// The shared stores of modules here (crate::store_sync).
     pub stores: Arc<crate::store_sync::Stores>,
+    /// What modules here show (crate::module_views).
+    pub views: Arc<crate::module_views::Views>,
     pub(crate) local_enrollment: Arc<tokio::sync::Mutex<()>>,
     pub(crate) installed_selection: Arc<tokio::sync::Mutex<()>>,
     pub(crate) download_receipts: Arc<std::sync::Mutex<crate::download_receipts::Journal>>,
@@ -172,6 +174,7 @@ impl NodeService {
             preview: Arc::new(crate::request_preview::PreviewRuntime::default()),
             config_lock: Arc::new(std::sync::Mutex::new(())),
             chat: Default::default(),
+            views: Default::default(),
             stores: Default::default(),
             local_enrollment: Arc::new(tokio::sync::Mutex::new(())),
             installed_selection: Arc::new(tokio::sync::Mutex::new(())),

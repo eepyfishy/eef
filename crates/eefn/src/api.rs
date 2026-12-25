@@ -112,6 +112,10 @@ impl NodeService {
                 post(chat_command).layer(axum::extract::DefaultBodyLimit::max(32 * 1024)),
             )
             .route(crate::chat::FILE_PATH, post(chat_file))
+            .route(
+                crate::module_views::COMMAND_PATH,
+                post(module_views).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+            )
             .route("/api/commands/notifications", post(notifications_command))
             .route("/api/commands/busy", post(busy_command))
             .route("/api/commands/remote", post(remote_command))
@@ -463,6 +467,16 @@ async fn take_chat_file(
         incoming.write(&chunk)?;
     }
     state.chat.uploaded(state, incoming)
+}
+/// What modules here show (crate::module_views), for this Windows account only.
+async fn module_views(
+    State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
+    Json(command): Json<crate::module_views::Command>,
+) -> Result<Json<Value>, ApiError> {
+    crate::chat::check_caller(peer, port)?;
+    Ok(Json(state.views.execute(command).await?))
 }
 /// Node chat on this PC (crate::chat), for this Windows account only.
 async fn chat_command(

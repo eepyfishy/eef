@@ -556,6 +556,16 @@
       "contract": "shape_only"
     },
     {
+      "operation": "module_views",
+      "method": "POST",
+      "path": "/api/commands/module-views",
+      "about": "See and use the pages of modules on this PC",
+      "needs": "owner",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "events",
       "method": "GET",
       "path": "/api/events",

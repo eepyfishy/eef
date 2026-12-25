@@ -249,6 +249,10 @@ class EefClient:
         """POST /api/commands/chat/file (shape only)."""
         return self._call("POST", "/api/commands/chat/file", query=None, body=body)
 
+    def module_views(self, body):
+        """POST /api/commands/module-views (shape only)."""
+        return self._call("POST", "/api/commands/module-views", query=None, body=body)
+
     def events(self, query=None):
         """GET /api/events (shape only)."""
         return self._call("GET", "/api/events", query=query)

@@ -7,7 +7,7 @@ import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, c
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
 const state = {status: null, nodes: null, graphs: [], ui: null, groups: null, ratings: null, catalogue: null, feed: [], eventSeq: null, updates: null,
   route: parseRoute(location.hash), failures: 0, lastOk: null, editing: false, jobFilter: 'all', settingsFor: 'network', naming: null, card: null, pings: new Map(), set: {}, restart: false, roles: null, role: 'everyone',
-  models: new Map(), modules: new Map(), working: new Map(), note: null, chat: null, talk: 'everyone', messages: {}, invite: null};
+  models: new Map(), modules: new Map(), working: new Map(), note: null, chat: null, talk: 'everyone', messages: {}, invite: null, shows: [], shown: null};
 
 // ---- what the coordinator said
 const devices = () => state.status?.world?.devices ?? [];
@@ -574,6 +574,39 @@ const PAGES = [
 const pageLink = p => routeTo(...p.id.split('/'));
 const modulePages = () => views().pages.map(v => ({id: `modules/${v.module}/${v.id}`, title: v.title, build: () => h('div', {class: 'page'}, frame(v)), heading: () => [v.title, `Added by ${v.module}`]}));
 
+// ---- what programs of modules on this PC show, such as eve. They describe it
+// in blocks (docs/MODULE-LINK.md) and this draws it; none of it is their code.
+const ask = (operation, fields = {}) => post('/api/commands/module-views', {operation, ...fields});
+const showPages = () => state.shows.map(p => ({id: `modules/${p.module}/now`, title: p.title, count: () => p.badge, build: () => showPage(p.module), heading: () => [p.title, `Module ${p.module}`]}));
+const showing = () => { const {page} = state.route, [module, at] = state.route.rest; return page === 'modules' && at === 'now' ? module : null; };
+const pressed = (module, b) => btn(b.label, 'show-do', {'data-module': module, 'data-name': b.name, 'data-value': b.value, 'data-key': `${b.name}-${b.value}`}, `slim${{main: ' main', remove: ' warn'}[b.kind] ?? ''}`);
+const SHOWN = {
+  heading: b => h('h2', null, b.text),
+  text: b => h('p', {class: b.quiet ? 'soft lines' : 'lines'}, b.text),
+  thread: b => h('ol', {class: 'log', 'data-key': 'log'}, b.entries.length ? b.entries.map(e => h('li', {class: e.mine ? 'mine' : e.from ? null : 'event', 'data-key': e.id}, e.from ? h('small', null, [e.from, e.at_ms ? clock(e.at_ms) : null].filter(Boolean).join(', ')) : null, e.text)) : h('li', {class: 'event'}, 'Nothing yet.')),
+  list: (b, m) => h('ul', {class: 'list'}, b.items.map(i => h('li', {'data-key': i.id}, h('span', null, i.title, i.text ? h('small', null, i.text) : null), h('span', {class: 'row'}, i.buttons.map(x => pressed(m, x)))))),
+  buttons: (b, m) => h('div', {class: 'row'}, b.buttons.map(x => pressed(m, x))),
+  ask: (b, m) => h('form', {class: 'say', 'data-form': 'show', 'data-module': m, 'data-name': b.name, 'data-key': `ask-${b.name}`}, h('textarea', {name: 'text', rows: 1, maxlength: 4096, required: true, 'aria-label': b.label, placeholder: b.label}), h('button', {class: 'btn main'}, b.button)),
+};
+function showPage(module) {
+  const s = state.shown?.module === module ? state.shown : null;
+  if (!s) return none('Reading…');
+  return h('div', {class: 'shows'}, s.view ? s.view.blocks.map((b, i) => h('div', {class: b.type === 'thread' ? 'fill' : null, 'data-key': `${b.type}-${i}`}, SHOWN[b.type]?.(b, module) ?? none('This needs a newer dashboard.'))) : none('It is not running now.'));
+}
+ACT['show-do'] = el => ask('do', {module: el.dataset.module, name: el.dataset.name, value: el.dataset.value ?? ''});
+// While such a page is open, one question stays open until there is news.
+let following = null;
+async function follow() {
+  const module = showing();
+  if (!module || following === module) return;
+  following = module;
+  while (showing() === module && document.visibilityState === 'visible') {
+    const after = state.shown?.module === module ? state.shown.revision : null;
+    try { const next = await ask('show', {module, after}); if (!Number.isFinite(next.revision)) throw new Error('no eef node here'); if (showing() !== module) break; if (next.revision !== after) { state.shown = next; render(); } } catch { await new Promise(done => setTimeout(done, 3000)); }
+  }
+  if (following === module) following = null;
+}
+
 // ---- the page itself
 // The address stays short: this page is what / opens while it is the chosen
 // dashboard, and a node's page is named after the node, also after a rename.
@@ -631,7 +664,7 @@ function renderFlock() {
 }
 
 function render() {
-  const {page, rest} = route(), extra = modulePages(), all = [...PAGES, ...extra], def = all.find(p => p.id === page) ?? {title: state.ui ? 'Page not found' : '…', build: () => none(state.ui ? 'This page does not exist, or its module is off.' : 'Reading…')};
+  const {page, rest} = route(), extra = [...showPages(), ...modulePages()], all = [...PAGES, ...extra], def = all.find(p => p.id === page) ?? {title: state.ui ? 'Page not found' : '…', build: () => none(state.ui ? 'This page does not exist, or its module is off.' : 'Reading…')};
   const [title, under] = def.heading?.(rest) ?? [def.title, ''], key = location.hash;
   $('title').textContent = title;
   $('under').textContent = under;
@@ -670,6 +703,7 @@ const FORMS = {
     state.role = id;
     ACT.close();
   },
+  show: async f => { const field = f.elements.text, value = field.value; if (!value.trim()) return; await ask('do', {module: f.dataset.module, name: f.dataset.name, value}); field.value = ''; forget(field); },
   ask: askModel, notice: sendNotice,
   say: async f => { const field = f.elements.text, text = field.value; if (!text.trim()) return; await say('send', {conversation: f.dataset.id, text, client_id: crypto.randomUUID()}); field.value = ''; forget(field); await readChat(); },
 };
@@ -692,7 +726,7 @@ addEventListener('keydown', e => {
 });
 
 // ---- find
-const findable = () => [...PAGES.filter(p => p.when?.() ?? true), ...modulePages()].map(p => ({label: p.title, kind: 'page', href: pageLink(p)})).concat(devices().map(d => ({label: d.name || d.node_id, kind: 'node', href: nodeLink(d.node_id)})), [...new Set((state.status?.models ?? []).map(m => m.model_id))].map(m => ({label: m, kind: 'model', href: '#models'})), jobs().slice(0, 200).map(g => ({label: g.graph_id, kind: 'job', href: routeTo('jobs', g.graph_id)})));
+const findable = () => [...PAGES.filter(p => p.when?.() ?? true), ...showPages(), ...modulePages()].map(p => ({label: p.title, kind: 'page', href: pageLink(p)})).concat(devices().map(d => ({label: d.name || d.node_id, kind: 'node', href: nodeLink(d.node_id)})), [...new Set((state.status?.models ?? []).map(m => m.model_id))].map(m => ({label: m, kind: 'model', href: '#models'})), jobs().slice(0, 200).map(g => ({label: g.graph_id, kind: 'job', href: routeTo('jobs', g.graph_id)})));
 let at = 0;
 function results() { const list = matchItems(findable(), $('search').value); at = Math.min(at, Math.max(0, list.length - 1)); $('results').hidden = !list.length; $('results').replaceChildren(...list.map((r, i) => h('li', null, h('a', {href: r.href, class: i === at ? 'at' : null}, h('span', null, r.label), h('small', null, r.kind))))); return list; }
 const endFind = () => { $('search').value = ''; $('results').hidden = true; };
@@ -742,7 +776,8 @@ async function refresh() {
     Object.assign(state, {status, nodes, graphs: graphs.graphs ?? [], ui: ui ?? state.ui, groups: groups ?? state.groups, ratings: ratings ?? state.ratings, catalogue: catalogue?.modules ?? state.catalogue, roles: roles ?? state.roles, failures: 0, lastOk: Date.now()});
     notePings();
     if (state.route.page === 'settings') await quiet(readSettings());
-    await Promise.all([quiet(readEvents()), slow || state.route.page === 'chat' ? quiet(readChat()) : null]);
+    await Promise.all([quiet(readEvents()), slow || state.route.page === 'chat' ? quiet(readChat()) : null, slow || showing() ? ask('list').then(r => { state.shows = r.pages ?? []; }, () => { state.shows = []; }) : null]);
+    follow();
   } catch { state.failures += 1; }
   busy = false;
   render();

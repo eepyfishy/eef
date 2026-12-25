@@ -554,13 +554,13 @@ impl Driver {
 /// this eef node itself (a job's HTTP request must not read chat).
 pub fn check_caller(peer: std::net::SocketAddr, port: u16) -> Result<()> {
     let caller = crate::local_peer::connected(peer, port)
-        .context("chat could not check which program is asking")?;
+        .context("could not check which program is asking")?;
     ensure!(
         caller.same_user,
-        "chat answers only the Windows account it belongs to"
+        "this answers only the Windows account it belongs to"
     );
     if caller.this_process && !cfg!(test) {
-        bail!("chat does not answer requests made by the eef node itself")
+        bail!("this does not answer requests made by the eef node itself")
     }
     Ok(())
 }
@@ -575,15 +575,23 @@ pub fn check_own(address: std::net::SocketAddr) -> Result<()> {
     Ok(())
 }
 
+pub async fn ask(address: std::net::SocketAddr, command: &Command) -> Result<Value> {
+    ask_at(address, super::COMMAND_PATH, command).await
+}
+
 /// Hand a command to the eef node at `address` on this PC, after checking
 /// that the program there belongs to this Windows account.
-pub async fn ask(address: std::net::SocketAddr, command: &Command) -> Result<Value> {
+pub async fn ask_at(
+    address: std::net::SocketAddr,
+    path: &str,
+    command: &impl serde::Serialize,
+) -> Result<Value> {
     check_own(address)?;
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()?
-        .post(format!("http://{address}{}", super::COMMAND_PATH))
+        .post(format!("http://{address}{path}"))
         .timeout(Duration::from_secs(130))
         .json(command)
         .send()
@@ -593,7 +601,7 @@ pub async fn ask(address: std::net::SocketAddr, command: &Command) -> Result<Val
     if !ok && value["code"].is_null() {
         bail!(
             "{}",
-            value["error"].as_str().unwrap_or("the chat command failed")
+            value["error"].as_str().unwrap_or("the eef node refused")
         )
     }
     Ok(value)
