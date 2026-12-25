@@ -48,6 +48,7 @@ zip.workspace = true
 tempfile.workspace = true
 
 [build-dependencies]
+zip.workspace = true
 winresource.workspace = true
 
 [target.'cfg(windows)'.dependencies]

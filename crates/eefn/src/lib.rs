@@ -121,6 +121,7 @@ pub mod pipeline;
 pub mod pipeline_progress;
 mod pipeline_runtime;
 pub mod principal;
+pub mod private_folders;
 mod process_cpu;
 mod process_lifetime;
 pub mod process_stop;

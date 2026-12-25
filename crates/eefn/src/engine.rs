@@ -1365,6 +1365,7 @@ impl NodeEngine {
                 if !self.policy().filesystem.read {
                     bail!("filesystem.list is not enabled on this node")
                 }
+                let private = self.private_folders()?;
                 let mut directory = tokio::fs::read_dir(&path).await?;
                 let mut entries = Vec::new();
                 let mut truncated = false;
@@ -1372,6 +1373,13 @@ impl NodeEngine {
                     if entries.len() >= self.policy().filesystem.max_list_entries {
                         truncated = true;
                         break;
+                    }
+                    // Not even their names. A plain file here is not in one.
+                    if let Some(private) = &private
+                        && !entry.file_type().await.is_ok_and(|kind| kind.is_file())
+                        && private.covers(&entry.path())
+                    {
+                        continue;
                     }
                     entries.push(entry.path().to_string_lossy().into_owned());
                 }
@@ -1388,7 +1396,9 @@ impl NodeEngine {
                     .as_ref()
                     .is_some_and(|service| is_personal_choice(&path, &service.config_path))
                 {
-                    bail!("the bypass and full access for modules are changed only at this PC")
+                    bail!(
+                        "what the person at this PC decided is changed only there, not through files"
+                    )
                 }
                 if content.len() > self.policy().filesystem.max_write_bytes {
                     bail!("filesystem.write content exceeds the configured byte limit")
@@ -1410,8 +1420,20 @@ impl NodeEngine {
         }
     }
 
+    /// The folders the person here keeps private, as they are now.
+    fn private_folders(&self) -> Result<Option<crate::private_folders::List>> {
+        self.service
+            .as_ref()
+            .map(|service| crate::private_folders::current(&service.config_path))
+            .transpose()
+    }
+
     fn resolve(&self, raw: &str, full_access: bool) -> Result<PathBuf> {
         let path = normalize_path(Path::new(raw))?;
+        // Before everything else, also with the bypass on.
+        if let Some(private) = self.private_folders()? {
+            private.check(&path)?;
+        }
         if full_access {
             return Ok(path);
         }
@@ -2666,8 +2688,11 @@ fn plugin_module(path: &Path) -> String {
 }
 
 /// The files that hold what only the person at this PC decides: the bypass
-/// (crate::bypass), which modules have full access (crate::module_access)
-/// and dev mode (crate::dev_mode).
+/// (crate::bypass), which modules have full access (crate::module_access),
+/// what modules may use and do (crate::module_uses, crate::module_commands),
+/// private folders (crate::private_folders) and dev mode (crate::dev_mode).
+/// The coordinator's own list of what modules may do has the same name, so
+/// that name is closed in every folder.
 fn is_personal_choice(path: &Path, config: &Path) -> bool {
     // Also `bypass.json::$DATA` and trailing dots, which Windows opens as
     // the same file.
@@ -2678,6 +2703,9 @@ fn is_personal_choice(path: &Path, config: &Path) -> bool {
                 crate::bypass::FILE,
                 crate::module_access::FILE,
                 crate::dev_mode::FILE,
+                crate::private_folders::FILE,
+                crate::module_commands::FILE,
+                crate::module_uses::FILE,
             ]
             .iter()
             .any(|file| name.starts_with(file))
@@ -2688,7 +2716,14 @@ fn is_personal_choice(path: &Path, config: &Path) -> bool {
     let is = |path: &Path| named(path) && here.is_some() && folder(path) == here;
     // An existing file also by its real name and place: a Windows short name
     // (MODULE~1.JSO) or a link to one of them is the same file.
-    is(path) || path.canonicalize().is_ok_and(|real| is(&real))
+    let list = |path: &Path| {
+        path.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy().to_ascii_lowercase();
+            name.starts_with(crate::module_commands::FILE)
+        })
+    };
+    let closed = |path: &Path| is(path) || list(path);
+    closed(path) || path.canonicalize().is_ok_and(|real| closed(&real))
 }
 
 fn grant_policy_scope(policy: &NodePolicy, capability: &str, action: &str, section: &str) -> Value {
@@ -3257,11 +3292,69 @@ mod tests {
             "BYPASS.json",
             "bypass.json::$DATA",
             "module-access.json",
+            "module-commands.json",
+            "module-uses.json",
+            "private-folders.json",
+            "elsewhere/module-commands.json",
         ] {
             let file = json!({"path":home.join(name),"content":"x"});
             assert!(engine.execute("filesystem", "write", file).await.is_err());
         }
         assert!(!home.join("bypass.json").exists());
+    }
+
+    #[tokio::test]
+    async fn private_folders_stay_closed_with_every_file_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let config = home.join("node.json");
+        std::fs::create_dir(home.join("diary")).unwrap();
+        std::fs::write(home.join("diary/today.txt"), "mine").unwrap();
+        std::fs::write(home.join("open.txt"), "x").unwrap();
+        let service = crate::NodeService::new(config.clone(), "fixture-node".into());
+        let engine = NodeEngine::new(false, vec![], home.clone())
+            .unwrap()
+            .with_policy(NodePolicy::default())
+            .unwrap()
+            .with_service(service.clone());
+        service.set_bypass(true).unwrap();
+        let ask = |action: &'static str, name: &str| {
+            engine.execute(
+                "filesystem",
+                action,
+                json!({"path":home.join(name),"content":"x"}),
+            )
+        };
+        assert_eq!(
+            ask("read", "diary/today.txt").await.unwrap()["content"],
+            "mine"
+        );
+        let folder = home.join("diary");
+        let private = crate::private_folders::Action::Add {
+            folder: folder.clone(),
+        };
+        crate::private_folders::change(&config, &private, 1).unwrap();
+        for (action, name) in [
+            ("read", "diary/today.txt"),
+            ("read", "open/../diary/today.txt"),
+            ("list", "diary"),
+            ("write", "diary/new.txt"),
+            ("mkdir", "diary/new"),
+        ] {
+            let refused = ask(action, name).await.unwrap_err();
+            assert!(refused.to_string().contains(crate::private_folders::NO));
+        }
+        let seen = ask("list", ".").await.unwrap()["entries"].to_string();
+        assert!(
+            seen.contains("open.txt") && !seen.contains("diary"),
+            "{seen}"
+        );
+        let public = crate::private_folders::Action::Remove { folder };
+        crate::private_folders::change(&config, &public, 2).unwrap();
+        ask("read", "diary/today.txt").await.unwrap();
+        // A list that cannot be read closes every file.
+        std::fs::write(home.join(crate::private_folders::FILE), "{").unwrap();
+        assert!(ask("read", "open.txt").await.is_err());
     }
 
     #[tokio::test]

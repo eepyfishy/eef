@@ -12,10 +12,17 @@ pub(crate) mod web {
     use std::sync::atomic::{AtomicBool, Ordering};
     // The eef node serves the same dashboard module as the coordinator; the
     // page sees `/api/ui` answer `device` and shows this PC's own pages.
-    const INDEX: &str = include_str!("../../../modules/eef.dashboard/index.html");
-    const SCRIPT: &str = include_str!("../../../modules/eef.dashboard/app.js");
-    const STYLE: &str = include_str!("../../../modules/eef.dashboard/app.css");
-    const ICON: &str = include_str!("../../../modules/eef.dashboard/icon.svg");
+    // They are kept compressed (build.rs), about a third of their size.
+    static FILES: std::sync::LazyLock<[axum::body::Bytes; 4]> = std::sync::LazyLock::new(|| {
+        let kept: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dashboard.zip"));
+        let mut kept = zip::ZipArchive::new(std::io::Cursor::new(kept)).expect("dashboard files");
+        ["index.html", "app.js", "app.css", "icon.svg"].map(|name| {
+            let mut file = kept.by_name(name).expect("a dashboard file");
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut bytes).expect("a whole dashboard file");
+            bytes.into()
+        })
+    });
     const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
         style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; \
         frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
@@ -46,7 +53,7 @@ pub(crate) mod web {
             axum::http::StatusCode::NOT_FOUND.into_response()
         }
     }
-    fn page(content_type: &'static str, body: &'static str) -> axum::response::Response {
+    fn page(content_type: &'static str, body: usize) -> axum::response::Response {
         use axum::http::header;
         (
             [
@@ -55,21 +62,21 @@ pub(crate) mod web {
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 (header::CACHE_CONTROL, "no-cache"),
             ],
-            body,
+            FILES[body].clone(),
         )
             .into_response()
     }
     async fn index() -> axum::response::Response {
-        page("text/html; charset=utf-8", INDEX)
+        page("text/html; charset=utf-8", 0)
     }
     async fn script() -> axum::response::Response {
-        page("text/javascript; charset=utf-8", SCRIPT)
+        page("text/javascript; charset=utf-8", 1)
     }
     async fn style() -> axum::response::Response {
-        page("text/css; charset=utf-8", STYLE)
+        page("text/css; charset=utf-8", 2)
     }
     async fn icon() -> axum::response::Response {
-        page("image/svg+xml", ICON)
+        page("image/svg+xml", 3)
     }
     async fn to_dashboard() -> axum::response::Redirect {
         axum::response::Redirect::to("/")

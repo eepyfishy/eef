@@ -198,6 +198,12 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::dev_mode::Action,
     },
+    /// Folders eef never reads, lists or changes for anyone
+    /// (docs/PRIVATE-FOLDERS.md). Changed only at this PC.
+    PrivateFolders {
+        #[command(subcommand)]
+        command: eefn::private_folders::Action,
+    },
     /// Show notices on this PC's screen, answer them, and change how they show.
     Notify {
         #[command(subcommand)]
@@ -3427,6 +3433,11 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     }
     if let Some(Commands::Bypass { command }) = &args.command {
         return execute_bypass(args, *command).await;
+    }
+    if let Some(Commands::PrivateFolders { command }) = &args.command {
+        let now = eefn::notifications::now_ms();
+        eefn::private_folders::change(&args.config, command, now)?;
+        return eefn::private_folders::report(&args.config);
     }
     if let Some(Commands::DevMode { command }) = &args.command {
         return execute_dev_mode(args, *command).await;

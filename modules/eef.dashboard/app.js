@@ -570,6 +570,7 @@ function matchItems(items, text, limit = 7) {
 // ---- page
 const SVG = 'http://www.w3.org/2000/svg';
 const $ = id => document.getElementById(id);
+const hear = (el, ...more) => el.addEventListener(...more);
 const element = (tag, className, text) => {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -720,8 +721,8 @@ function networkSoundForm() {
   const show = s => now.replaceChildren(line('sound', s ? `${(s.bytes / 1024).toFixed(0)} KB · ${s.volume_percent}% · ${s.sha256.slice(0, 12)}` : 'none: each PC uses its own'));
   get('/api/commands/network-sound').then(v => show(v.sound)).catch(() => now.replaceChildren(missing('not available')));
   const file = entry({type: 'file', accept: '.wav,audio/wav'}), volume = entry({type: 'range', min: 0, max: 200, step: 5, value: 100});
-  volume.addEventListener('input', () => { shown.textContent = `${volume.value}%`; });
-  return h('div', {class: 'form'}, now, h('label', {class: 'inline'}, 'wav file', file), h('label', {class: 'inline'}, 'volume', volume, shown),
+  hear(volume, 'input', () => { shown.textContent = `${volume.value}%`; });
+  return h('div', {class: 'form'}, now, inline('wav file', file), inline('volume', volume, shown),
     button('Use for the network', async () => {
       const chosen = file.files?.[0];
       if (!chosen) throw new Error('Choose a WAV file first.');
@@ -742,7 +743,7 @@ async function putConfig(config) {
   return value;
 }
 function jobStorageForm() {
-  const count = entry({type: 'number', min: 1}), size = entry({type: 'number', min: 1}), status = element('span', 'dim', 'reading…');
+  const count = entry({type: 'number', min: 1}), size = entry({type: 'number', min: 1}), status = dim('reading…');
   count.dataset.field = 'jobs.max_count';
   size.dataset.field = 'jobs.max_bytes';
   const save = h('button', {type: 'submit', class: 'chip on'}, 'save');
@@ -756,8 +757,8 @@ function jobStorageForm() {
     size.value = config.jobs?.max_bytes ? Math.round(config.jobs.max_bytes / 1048576) : '';
     status.textContent = '';
   }).catch(error => { status.textContent = error.message; save.disabled = true; });
-  form.addEventListener('input', () => form.classList.add('editing'));
-  form.addEventListener('submit', async event => {
+  hear(form, 'input', () => form.classList.add('editing'));
+  hear(form, 'submit', async event => {
     event.preventDefault();
     if (!config) return;
     save.disabled = true;
@@ -810,7 +811,7 @@ function interactiveChart(key, lines, {height = 110, span = HISTORY_SPAN_MS} = {
     const b = element('button', `key ${cls}${view.focus === k ? ' on' : ''}${view.focus && view.focus !== k ? ' dim' : ''}`, label);
     b.type = 'button';
     b.title = 'click: highlight · again: only this · again: all';
-    b.addEventListener('click', () => { Object.assign(view, legendStep(view, k)); draw(); legendButtons(); });
+    hear(b, 'click', () => { Object.assign(view, legendStep(view, k)); draw(); legendButtons(); });
     legend.append(b);
   }
   const legendButtons = () => [...legend.children].slice(0, lines.length).forEach((b, i) => {
@@ -820,7 +821,7 @@ function interactiveChart(key, lines, {height = 110, span = HISTORY_SPAN_MS} = {
   });
   const reset = element('button', 'chip reset', 'reset zoom');
   reset.type = 'button';
-  reset.addEventListener('click', () => { view.from = view.to = null; draw(); });
+  hear(reset, 'click', () => { view.from = view.to = null; draw(); });
   legend.append(reset);
   const plot = svg('svg', {viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', class: 'chart'});
   const tip = element('div', 'tip');
@@ -855,8 +856,8 @@ function interactiveChart(key, lines, {height = 110, span = HISTORY_SPAN_MS} = {
       }
       tip.replaceChildren(element('b', '', new Date(at).toLocaleTimeString([], {hour12: false})),
         ...rows.map(([k, v]) => { const r = element('span', `key ${SERIES[k][1]}`); r.textContent = `${SERIES[k][0]} ${Math.round(v)}${SERIES[k][2]}`; return r; }),
-        ...(rows.length ? [] : [element('span', 'dim', 'no reading here')]),
-        ...(view.pin === at ? [element('span', 'dim', 'pinned · click to unpin')] : []));
+        ...(rows.length ? [] : [dim('no reading here')]),
+        ...(view.pin === at ? [dim('pinned · click to unpin')] : []));
       tip.hidden = false;
       const left = (x(at) / width) * 100;
       tip.style.left = left > 60 ? '' : `calc(${left}% + 10px)`;
@@ -870,15 +871,15 @@ function interactiveChart(key, lines, {height = 110, span = HISTORY_SPAN_MS} = {
     const f = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
     return {t: from + f * (to - from), px: f * width};
   };
-  plot.addEventListener('pointermove', e => {
+  hear(plot, 'pointermove', e => {
     const {t, px} = timeAt(e);
     if (view.drag) view.drag[1] = px;
     view.hover = t;
     draw();
   });
-  plot.addEventListener('pointerleave', () => { view.hover = null; if (view.drag) view.drag = null; draw(); });
-  plot.addEventListener('pointerdown', e => { const {t, px} = timeAt(e); view.drag = [px, px]; view.dragFrom = t; plot.setPointerCapture?.(e.pointerId); });
-  plot.addEventListener('pointerup', e => {
+  hear(plot, 'pointerleave', () => { view.hover = null; if (view.drag) view.drag = null; draw(); });
+  hear(plot, 'pointerdown', e => { const {t, px} = timeAt(e); view.drag = [px, px]; view.dragFrom = t; plot.setPointerCapture?.(e.pointerId); });
+  hear(plot, 'pointerup', e => {
     const {t, px} = timeAt(e);
     const moved = view.drag ? Math.abs(px - view.drag[0]) : 0;
     view.drag = null;
@@ -913,7 +914,7 @@ const btn = (text, act, props = {}, className = 'btn') => h('button', {type: 'bu
 const entry = props => Object.assign(element('input'), props);
 const keyRow = (key, ...inside) => h('div', {class: 'trow', 'data-key': key}, ...inside);
 const made = (tag, name) => (...inside) => h(tag, {class: name}, ...inside);
-const dim = made('span', 'dim'), titled = made('span', 'title'), danger = made('span', 'danger'), dimP = made('p', 'dim'), smallP = made('p', 'dim small'), actsRow = made('div', 'acts');
+const dim = made('span', 'dim'), titled = made('span', 'title'), danger = made('span', 'danger'), dimP = made('p', 'dim'), smallP = made('p', 'dim small'), actsRow = made('div', 'acts'), listOf = made('ul', 'list'), inline = made('label', 'inline'), fieldOf = made('label', 'field');
 const options = (list, value) => list.map(([v, text]) => h('option', {value: v, selected: String(v) === String(value)}, text));
 const ACT = {};
 function acted(event, name) {
@@ -1041,7 +1042,7 @@ function lookPanel() {
     h('h3', null, 'Colours'),
     h('div', {class: 'themes'}, Object.entries(THEMES).map(([id, title]) => h('button', {type: 'button', 'data-do': 'theme', 'data-id': id, 'aria-pressed': String(look.theme === id)}, swatch(id), title))),
     NODE.on ? null : [h('h3', null, 'Home page'),
-      h('ul', {class: 'list'}, on.map((b, i) => h('li', {'data-key': b}, tick(b, true),
+      listOf(on.map((b, i) => h('li', {'data-key': b}, tick(b, true),
         btn('↑', 'block-up', {'data-id': b, disabled: i === 0, 'aria-label': `Move ${name(b)} up`}, 'mini-btn'),
         btn('↓', 'block-down', {'data-id': b, disabled: i === on.length - 1, 'aria-label': `Move ${name(b)} down`}, 'mini-btn'))),
       off.map(b => h('li', {'data-key': b}, tick(b, false)))),
@@ -1126,19 +1127,19 @@ function searchBox() {
     found = matchItems(findItems(), input.value);
     list.replaceChildren(...found.map((item, i) => {
       const b = h('button', {type: 'button', class: i === 0 ? 'first' : ''}, h('span', null, item.label), h('code', null, item.hint));
-      b.addEventListener('click', () => pick(item));
+      hear(b, 'click', () => pick(item));
       return b;
     }));
     list.hidden = !found.length;
   };
   const pick = item => { input.value = ''; show(); input.blur(); item.run(); };
-  input.addEventListener('input', show);
-  input.addEventListener('keydown', e => {
+  hear(input, 'input', show);
+  hear(input, 'keydown', e => {
     if (e.key === 'Enter' && found[0]) { e.preventDefault(); pick(found[0]); }
     if (e.key === 'Escape') { input.value = ''; show(); input.blur(); e.stopPropagation(); }
   });
-  input.addEventListener('blur', () => setTimeout(() => { list.hidden = true; }, 200));
-  input.addEventListener('focus', show);
+  hear(input, 'blur', () => setTimeout(() => { list.hidden = true; }, 200));
+  hear(input, 'focus', show);
 }
 const words = text => String(text ?? '').replaceAll('_', ' ');
 const dateTime = ms => new Date(ms).toLocaleString([], {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false});
@@ -1434,7 +1435,7 @@ function pcsPage() {
   };
   const sections = pcSections(groupBy, devices, groupList(), state.ratings?.nodes);
   return h('div', {class: 'page'}, h('div', {class: 'head'},
-    h('label', {class: 'inline'}, 'Group by', h('select', {'data-on': 'by'}, options([['none', 'nothing'], ['mine', 'my groups'], ['strength', 'strength, rated by eef']], groupBy))),
+    inline('Group by', h('select', {'data-on': 'by'}, options([['none', 'nothing'], ['mine', 'my groups'], ['strength', 'strength, rated by eef']], groupBy))),
     groupBy === 'mine' ? btn('New group', 'new-group') : null, btn('Add a PC', 'open', {'data-kind': 'add', 'data-id': 'pc'}, 'btn main')),
   tableOf(heads, sections.flatMap(s => [
     s.flat ? null : h('tr', {class: 'group', 'data-key': `g-${s.id}`, 'data-drop': s.own ? s.id : s.id === '' ? '-' : null}, h('th', {colspan: heads.length}, s.own ? nameOf('group', s.id, s.name) : h('b', null, s.name),
@@ -1502,11 +1503,11 @@ function pcPanel(id) {
     d.connected ? [actsRow(btn(held?.mode === 'busy' ? 'Give this PC back' : 'I need this PC now', 'busy', {'data-id': id, 'data-on_': held?.mode === 'busy' ? 'yes' : 'no'}, 'btn main'),
       isHub(d) ? null : btn('Message', 'message', {'data-id': id})),
     smallP(held ? `Set to ${held.mode} by ${words(held.set_by)}${held.reason ? `: ${held.reason}` : ''}.` : 'Work on it moves to a free PC when you need it.')] : null,
-    trust.trust ? h('label', {class: 'inline'}, 'This PC is', h('select', {'data-on': 'trust', 'data-id': id}, options([['mine', 'mine'], ['borrowed', 'borrowed']], trust.trust === 'borrowed' ? 'borrowed' : 'mine'))) : null,
+    trust.trust ? inline('This PC is', h('select', {'data-on': 'trust', 'data-id': id}, options([['mine', 'mine'], ['borrowed', 'borrowed']], trust.trust === 'borrowed' ? 'borrowed' : 'mine'))) : null,
     trust.trust === 'borrowed' ? smallP('eef gives it work only when a job names it, and it never controls your PCs.') : null,
     h('h3', null, 'Strength'), h('p', null, strength), smallP(why),
-    h('label', {class: 'inline'}, 'Set by', h('select', {'data-on': 'tier', 'data-id': id}, options([['', 'eef'], ...Object.entries(TIERS).map(([v, [name]]) => [v, `me: ${name.toLowerCase()}`])], rating?.source === 'owner' ? rating.override?.tier ?? rating.override ?? rating.tier : ''))),
-    h('h3', null, 'Working on'), h('ul', {class: 'list'}, runningOn(id).map(r => h('li', null, dot(r.job), panelLink('job', r.job, r.job), dim(r.part))), runningOn(id).length ? null : h('li', {class: 'dim'}, 'Nothing right now')),
+    inline('Set by', h('select', {'data-on': 'tier', 'data-id': id}, options([['', 'eef'], ...Object.entries(TIERS).map(([v, [name]]) => [v, `me: ${name.toLowerCase()}`])], rating?.source === 'owner' ? rating.override?.tier ?? rating.override ?? rating.tier : ''))),
+    h('h3', null, 'Working on'), listOf(runningOn(id).map(r => h('li', null, dot(r.job), panelLink('job', r.job, r.job), dim(r.part))), runningOn(id).length ? null : h('li', {class: 'dim'}, 'Nothing right now')),
     h('h3', null, 'Groups'), groupList().length ? groupList().map(g => h('label', {class: 'tick'}, h('input', {type: 'checkbox', 'data-on': 'member', 'data-id': g.id, 'data-node': id, checked: (g.members ?? []).includes(id)}), g.name))
       : smallP('No groups yet. Make one on the PCs page.'),
     h('h3', null, 'Last 10 minutes'), pcChart(`panel:${id}`, id),
@@ -1569,12 +1570,12 @@ function addPanel() {
     made?.state === 'open' ? h('div', {'data-key': 'made'}, h('h3', null, made.node_id ? `Invite for ${names()[made.node_id] ?? made.node_id}` : 'Your invite'), codeBox(state.invite.code, 'Invite'),
       smallP(`It works once, ${leftText(made.expires_ms - Date.now())}. Whoever uses it first joins, so send it privately. eef cannot show it again later.`), actsRow(btn('Make another', 'another')))
       : h('form', {class: 'form invite-form', 'data-key': 'make'}, made?.state === 'used' ? h('p', null, `${names()[made.used_by] ?? made.used_by} joined with your last invite.`) : null,
-        h('label', {class: 'field'}, h('span', null, 'Who is it for? (a note for you)'), h('input', {name: 'label', maxlength: 64})),
-        h('label', {class: 'field'}, h('span', null, 'It works for'), h('select', {name: 'minutes'}, options([['60', '1 hour'], ['1440', '1 day'], ['10080', '7 days']], '60'))),
+        fieldOf(h('span', null, 'Who is it for? (a note for you)'), h('input', {name: 'label', maxlength: 64})),
+        fieldOf(h('span', null, 'It works for'), h('select', {name: 'minutes'}, options([['60', '1 hour'], ['1440', '1 day'], ['10080', '7 days']], '60'))),
         h('details', {'data-key': 'where'}, h('summary', null, 'Address of this PC'), smallP('eef puts in the addresses it finds. Fill this in only if the other PC needs a different one, such as 26.1.2.3:51335.'), h('input', {name: 'addresses', 'aria-label': 'Address of this PC'})),
         actsRow(btn('Make an invite', 'invite', {}, 'btn main'))),
-    open.length ? [h('h3', null, 'Not used yet'), h('ul', {class: 'list'}, open.map(i => h('li', {'data-key': i.invite_id}, h('div', {class: 'grow'}, i.label ?? 'Invite', h('small', null, leftText(i.expires_ms - Date.now()))), btn('Cancel', 'cancel-invite', {'data-id': i.invite_id}, 'mini-btn'))))] : null,
-    used.length ? [h('h3', null, 'Joined'), h('ul', {class: 'list'}, used.map(i => h('li', {'data-key': i.invite_id, vars: pcVars(i.used_by)}, ring(), h('div', null, panelLink('node', i.used_by, names()[i.used_by] ?? i.used_by), h('small', null, [i.label, ago(i.used_ms, Date.now())].filter(Boolean).join(', '))),
+    open.length ? [h('h3', null, 'Not used yet'), listOf(open.map(i => h('li', {'data-key': i.invite_id}, h('div', {class: 'grow'}, i.label ?? 'Invite', h('small', null, leftText(i.expires_ms - Date.now()))), btn('Cancel', 'cancel-invite', {'data-id': i.invite_id}, 'mini-btn'))))] : null,
+    used.length ? [h('h3', null, 'Joined'), listOf(used.map(i => h('li', {'data-key': i.invite_id, vars: pcVars(i.used_by)}, ring(), h('div', null, panelLink('node', i.used_by, names()[i.used_by] ?? i.used_by), h('small', null, [i.label, ago(i.used_ms, Date.now())].filter(Boolean).join(', '))),
       trustOf(i.used_by).trust === 'borrowed' ? btn('It is mine', 'mine', {'data-id': i.used_by}, 'mini-btn') : null)))] : null,
     smallP('A new PC starts as borrowed: it gets work only when a job names it. In a terminal: eef invites create'),
     state.oldCode ? h('details', {'data-key': 'old'}, h('summary', null, 'The other PC still has eef 0.4'), smallP('It needs the older code, which holds your network’s shared key. Anyone who has the code can join, any number of times. Updating that PC first is safer.'),
@@ -1601,7 +1602,7 @@ function jobsPage() {
   const all = state.graphs.filter(g => !isNotice(g)).sort((a, b) => b.created_ms - a.created_ms);
   const shown = all.filter(JOB_GROUPS[jobFilter]).filter(g => g.graph_id.includes(jobText));
   const find = h('input', {type: 'search', class: 'filter', placeholder: 'Filter by name', value: jobText, 'aria-label': 'Filter by name'});
-  find.addEventListener('input', () => { jobText = find.value; render(); });
+  hear(find, 'input', () => { jobText = find.value; render(); });
   return h('div', {class: 'page'}, tracks(), h('div', {class: 'head'}, segment('jobs', Object.keys(JOB_GROUPS).map(k => [k, `${k[0].toUpperCase()}${k.slice(1)}`]), jobFilter), find),
     tableOf(['Job', 'State', 'Parts done', 'PCs', 'Started', 'Took', ''], shown.slice(0, 200).map(g => {
       const parts = g.parts ?? [];
@@ -1617,11 +1618,11 @@ function jobPanel(id) {
   const parts = g.parts ?? [];
   return [g.graph_id, [dimP(`${words(g.status)}, on ${new Set(parts.map(placedOn)).size} PC${new Set(parts.map(placedOn)).size === 1 ? '' : 's'}`),
     g.status === 'running' ? actsRow(btn('Stop this job', 'stop', {'data-id': id}, 'btn main')) : null,
-    h('h3', null, 'Parts'), h('ul', {class: 'list'}, parts.map(p => h('li', {'data-key': p.part_id}, h('i', {class: `dot ${PART_STATE[p.status] ?? 'wait'}`, vars: {'--c': jobColour(id)}}),
+    h('h3', null, 'Parts'), listOf(parts.map(p => h('li', {'data-key': p.part_id}, h('i', {class: `dot ${PART_STATE[p.status] ?? 'wait'}`, vars: {'--c': jobColour(id)}}),
       h('span', null, p.part_id, h('small', null, `${capabilityName(p.capability)} on `, panelLink('node', placedOn(p), names()[placedOn(p)] ?? 'a PC'), p.depends_on?.length ? `, after ${listed(p.depends_on)}` : ''),
         p.refusal || p.pause_reason ? h('small', {class: 'warn'}, words(p.refusal || p.pause_reason)) : null),
       dim(words(p.status ?? 'waiting'))))),
-    (g.parts ?? []).some(p => p.timeline?.moves?.length) ? [h('h3', null, 'Moved'), h('ul', {class: 'list'}, parts.flatMap(p => (p.timeline?.moves ?? []).map(m => h('li', null, h('span', {class: 'num'}, clock(m.at_ms)),
+    (g.parts ?? []).some(p => p.timeline?.moves?.length) ? [h('h3', null, 'Moved'), listOf(parts.flatMap(p => (p.timeline?.moves ?? []).map(m => h('li', null, h('span', {class: 'num'}, clock(m.at_ms)),
       h('span', null, `${p.part_id}: ${names()[m.from_node] ?? m.from_node} to ${names()[m.to_node] ?? m.to_node}`), dim(words(m.reason))))))] : null,
     h('h3', null, 'Times'), line('created', new Date(g.created_ms).toLocaleString()), line('approved', g.approved_ms ? new Date(g.approved_ms).toLocaleString() : 'not yet'), line('took', took(g)),
     g.status === 'proposed' ? h('p', null, 'It waits for your approval, given in a terminal:') : null,
@@ -1960,7 +1961,7 @@ ACT['clear-talk'] = el => { if (confirm('Clear this conversation on this PC? The
 ACT['leave-room'] = el => { if (confirm('Leave this room? You keep what you already received and get nothing new.')) chatAct('room_leave', {conversation: el.dataset.id}, 'You left the room.'); };
 const personRow = (p, tail) => h('li', {'data-key': p.node_id, vars: pcVars(p.node_id), class: p.online || p.node_id === chat.state.node_id ? '' : 'away'}, ring(),
   h('div', null, chatName(p.node_id), h('small', null, [p.borrowed ? 'borrowed PC' : '', CHAT_WORDS[p.chat]].filter(Boolean).join(', '))), tail);
-const roomTicks = (members, on, owner = true) => h('ul', {class: 'list'}, chatPeople().filter(p => p.node_id !== chat.state.node_id && (owner || members.has(p.node_id)))
+const roomTicks = (members, on, owner = true) => listOf(chatPeople().filter(p => p.node_id !== chat.state.node_id && (owner || members.has(p.node_id)))
   .map(p => personRow(p, owner ? h('input', {type: 'checkbox', 'aria-label': p.name, 'data-on': on, 'data-id': p.node_id, checked: members.has(p.node_id), disabled: !members.has(p.node_id) && p.chat !== 'ready'}) : null)));
 function talkPanel(id) {
   if (!chat.state?.enabled) return ['Chat', h('p', null, chatStop())];
@@ -1974,7 +1975,7 @@ function talkPanel(id) {
       actsRow(btn(p.verified ? 'Forget that we compared' : 'The codes match', 'verify', {'data-id': p.node_id, 'data-code': p.safety_code, 'data-to': String(!p.verified)}))]
       : dimP(`${CHAT_WORDS[p.chat] ?? 'No key from this PC yet'}.`), clear], pcVars(p.node_id)];
   if (talk.kind === 'everyone') return ['Everyone', [h('p', null, 'The network’s owner decides which PCs are in it, so it is only as private as the network. A PC that joins later sees nothing from before.'),
-    h('h3', null, 'Who reads this'), h('ul', {class: 'list'}, chatPeople().map(x => personRow(x))), clear]];
+    h('h3', null, 'Who reads this'), listOf(chatPeople().map(x => personRow(x))), clear]];
   const mine = talk.owner === chat.state.node_id && !talk.left, members = new Set(talk.members ?? []);
   return [mine ? h('input', {class: 'title', 'data-on': 'room-name', 'data-id': id, value: talk.name, maxlength: 64, 'aria-label': 'Name of the room'}) : talk.name,
     [dimP(`Only the PCs in it can read this. ${mine ? 'You made this room, so only you can change who is in it.' : `${chatName(talk.owner)} decides who is in it.`} Someone you add sees nothing from before.`),
@@ -2015,11 +2016,11 @@ addEventListener('submit', async event => {
 });
 function chatSettings() {
   const s = chat.state.settings ?? {}, tick = (key, label, about) => h('label', {class: 'switch'}, h('input', {type: 'checkbox', 'data-on': 'chat-set', name: key, checked: s[key]}), h('span', null, h('b', null, label), h('small', {class: 'dim'}, about)));
-  return h('div', {class: 'form'}, h('label', {class: 'field'}, h('span', null, 'Show new messages on this screen'), h('select', {name: 'notices', 'data-on': 'chat-set'},
+  return h('div', {class: 'form'}, fieldOf(h('span', null, 'Show new messages on this screen'), h('select', {name: 'notices', 'data-on': 'chat-set'},
       options([['all', 'all of them'], ['direct', 'direct messages and rooms'], ['asked', 'only those sent to my screen'], ['none', 'none']], s.notices))),
     tick('show_text', 'Show the text', 'Off shows only who wrote.'), tick('seen', 'Say when I have read a message', 'In direct messages and rooms. Off also hides it from you.'),
-    h('label', {class: 'field'}, h('span', null, 'Keep messages for this many days'), h('input', {type: 'number', name: 'keep_days', min: 1, max: 3650, value: s.keep_days || '', placeholder: 'the newest 5,000', 'data-on': 'chat-set'})),
-    chatCan('files') ? h('label', {class: 'field'}, h('span', null, 'Save files in this folder'), h('input', {name: 'files_to', maxlength: 1024, value: s.files_to ?? '', placeholder: 'the Downloads folder', 'data-on': 'chat-set'})) : null,
+    fieldOf(h('span', null, 'Keep messages for this many days'), h('input', {type: 'number', name: 'keep_days', min: 1, max: 3650, value: s.keep_days || '', placeholder: 'the newest 5,000', 'data-on': 'chat-set'})),
+    chatCan('files') ? fieldOf(h('span', null, 'Save files in this folder'), h('input', {name: 'files_to', maxlength: 1024, value: s.files_to ?? '', placeholder: 'the Downloads folder', 'data-on': 'chat-set'})) : null,
     smallP('These are for this PC only. History is kept encrypted on this PC.'));
 }
 // A refused value goes back to the one that counts.
@@ -2112,7 +2113,7 @@ function settingsPage() {
     return out;
   };
   return h('div', {class: 'page'},
-    h('label', {class: 'inline'}, 'Settings for', h('select', {'data-on': 'settings-for'}, options([['network', 'every PC'], ...groupList().map(g => [g.id, `the group ${g.name}`]), ...devicesNow().map(d => [`node:${d.node_id}`, d.name || d.node_id])], settingsFor))),
+    inline('Settings for', h('select', {'data-on': 'settings-for'}, options([['network', 'every PC'], ...groupList().map(g => [g.id, `the group ${g.name}`]), ...devicesNow().map(d => [`node:${d.node_id}`, d.name || d.node_id])], settingsFor))),
     SETTINGS.map(([title, section, list]) => h('section', {class: 'opts'}, h('h2', null, title), list.map(s => row(section, s)))),
     actsRow(btn('Send to the connected PCs', 'send-settings', {}, 'btn main'), h('label', {class: 'tick'}, h('input', {type: 'checkbox', 'data-on': 'on-connect', checked: groups?.apply_on_connect === true}), 'Also send them whenever a PC connects')),
     state.applied ? h('div', {class: 'note-box'}, state.applied.map(t => h('p', null, t))) : null,
@@ -2184,7 +2185,7 @@ function disruptiveForm(d) {
   });
   const delay = entry({type: 'number', min: 30, max: 3600, value: 60}), minutes = entry({type: 'number', min: 1, max: 30, value: 10});
   const pid = entry({type: 'number', min: 1, placeholder: 'process id'}), name = entry({placeholder: 'game.exe'});
-  const label = (text, ...controls) => h('label', {class: 'inline'}, text, controls);
+  const label = (text, ...controls) => inline(text, controls);
   return h('div', {class: 'form'}, label('warning, seconds', delay),
     act('Restart this PC', () => ['restart_pc', {delay_s: Number(delay.value)}, `Restart ${who} after ${delay.value} seconds? Unsaved work there may be lost.`]),
     label('program', pid, name), act('End this program', () => {
@@ -2195,7 +2196,7 @@ function disruptiveForm(d) {
     smallP('The person at that PC is asked first unless they chose Always there.'));
 }
 function configureForm(d) {
-  const status = element('span', 'dim', 'Loads this PC\'s settings when opened.'), fields = element('div', 'fields');
+  const status = dim('Loads this PC\'s settings when opened.'), fields = element('div', 'fields');
   const close = () => { form.classList.remove('editing'); render(true); };
   const load = button('configure this PC', async () => {
     form.classList.add('editing');
@@ -2469,7 +2470,7 @@ const attempt = fn => async event => {
 function button(text, action, className = 'chip') {
   const b = element('button', className, text);
   b.type = 'button';
-  b.addEventListener('click', attempt(async () => { b.disabled = true; try { await action(); } finally { b.disabled = false; } }));
+  hear(b, 'click', attempt(async () => { b.disabled = true; try { await action(); } finally { b.disabled = false; } }));
   return b;
 }
 function saveBar() {
@@ -2515,12 +2516,12 @@ function cfgText(label, path, {placeholder = '', area = false, max = 200, help =
   const input = entry({type, placeholder, maxLength: max});
   const v = pathGet(NODE.config, path);
   input.value = area ? (Array.isArray(v) ? v.join(' / ') : '') : (v ?? '');
-  input.addEventListener('input', () => nodeEdit(path, area ? input.value.split('/').map(s => s.trim()).filter(Boolean) : input.value));
+  hear(input, 'input', () => nodeEdit(path, area ? input.value.split('/').map(s => s.trim()).filter(Boolean) : input.value));
   return field(label, input, help);
 }
 function cfgSelect(label, path, list, help) {
   const select = h('select', null, options(list, pathGet(NODE.config, path) ?? list[0][0]));
-  select.addEventListener('change', () => nodeEdit(path, select.value));
+  hear(select, 'change', () => nodeEdit(path, select.value));
   return field(label, select, help);
 }
 // A permission switch; some also hold a full grant of their feature.
@@ -2530,7 +2531,7 @@ function cfgSwitch(label, path, help, risk = false) {
   const row = element('label', 'switch');
   const tick = entry({type: 'checkbox', checked: pathGet(NODE.config, path) === true});
   const grant = FEATURE_GRANTS[path.replace(/^permissions\./, '')];
-  tick.addEventListener('change', () => {
+  hear(tick, 'change', () => {
     nodeEdit(path, tick.checked);
     if (grant) {
       const grants = new Set(pathGet(NODE.config, 'permissions.full_access') ?? []);
@@ -2582,7 +2583,7 @@ async function setDev(enabled) {
 function ownSwitch(title, name, about, now, set, question) {
   const tick = entry({type: 'checkbox', checked: now.enabled});
   const list = (title, items) => items?.length ? [element('b', '', title), h('ul', {class: 'skips'}, items.map(text => h('li', null, text)))] : [];
-  tick.addEventListener('change', attempt(async () => {
+  hear(tick, 'change', attempt(async () => {
     const on = tick.checked;
     tick.checked = !on;
     if (on && question && !confirm(question)) return;
@@ -2671,14 +2672,14 @@ function pcPage() {
   const text = element('textarea');
   text.rows = 2;
   text.placeholder = 'ask your network';
-  text.addEventListener('input', () => form.classList.toggle('editing', text.value !== ''));
+  hear(text, 'input', () => form.classList.toggle('editing', text.value !== ''));
   const ask = element('button', 'chip on', NODE.asking ? 'waiting…' : 'send');
   ask.type = 'submit';
   ask.disabled = Boolean(NODE.asking);
   const stop = button('stop waiting', async () => NODE.asking?.abort());
   stop.hidden = !NODE.asking;
   form.append(text, ask, stop);
-  form.addEventListener('submit', attempt(async () => {
+  hear(form, 'submit', attempt(async () => {
     if (!text.value.trim() || NODE.asking) return;
     if (NODE.status?.connection?.state !== 'connected') throw new Error('Connect this eef node first.');
     const controller = new AbortController();
@@ -2716,8 +2717,8 @@ function nodeModelsPage() {
   for (const model of installed) {
     const chosen = selected.some(s => s.model_id === model.id);
     const row = keyRow(model.id);
-    row.append(element('span', 'title', model.name ?? model.id),
-      element('span', 'dim', `${model.source ?? 'local file'}${model.size || model.bytes ? ` · ${gb(model.size || model.bytes)}` : ''}`),
+    row.append(titled(model.name ?? model.id),
+      dim(`${model.source ?? 'local file'}${model.size || model.bytes ? ` · ${gb(model.size || model.bytes)}` : ''}`),
       element('span', `status${chosen ? ' ok' : ''}`, model.available === false ? 'file missing' : chosen ? 'offered' : 'not offered'),
       chosen ? button('stop offering', async () => { nodeEdit(path, selected.filter(s => s.model_id !== model.id)); render(); })
         : button('offer it', async () => {
@@ -2733,16 +2734,16 @@ function nodeModelsPage() {
   }
   page.append(box('models on this PC', ollama ? 'From the Ollama service on this PC.' : 'Run by the bundled llama.cpp.',
     [installed.length ? list : empty('No models yet. Install one below or add your own file.'),
-      element('p', 'dim', m.storage ? `${m.storage.free_bytes != null ? `${gb(m.storage.free_bytes)} free. ` : ''}${m.storage.message ?? ''}` : '')],
+      dimP(m.storage ? `${m.storage.free_bytes != null ? `${gb(m.storage.free_bytes)} free. ` : ''}${m.storage.message ?? ''}` : '')],
     {actions: [button('check again', nodeLoadModels)]}));
   // Catalogue: nothing downloads until Install.
   const search = entry({type: 'search', placeholder: 'find a model', value: NODE.modelSearch});
-  search.addEventListener('input', () => { NODE.modelSearch = search.value; render(); });
+  hear(search, 'input', () => { NODE.modelSearch = search.value; render(); });
   const catalogue = element('div', 'table');
   const ram = Number(NODE.status?.hardware?.ram_mb ?? 0) / 1024;
   for (const c of (m.catalog ?? []).filter(c => `${c.name} ${c.description ?? ''}`.toLowerCase().includes(NODE.modelSearch.toLowerCase()))) {
     const row = keyRow(c.id);
-    row.append(element('span', 'title', c.name), element('span', 'dim', [c.description, sizeText(c.bytes), c.recommended_ram_gb ? `about ${c.recommended_ram_gb} GB memory${ram && ram < c.recommended_ram_gb ? ' (more than this PC has)' : ''}` : ''].filter(Boolean).join(' · ')),
+    row.append(titled(c.name), dim([c.description, sizeText(c.bytes), c.recommended_ram_gb ? `about ${c.recommended_ram_gb} GB memory${ram && ram < c.recommended_ram_gb ? ' (more than this PC has)' : ''}` : ''].filter(Boolean).join(' · ')),
       button('install', async () => { await local('/api/models/install', 'POST', {id: c.id}); toast('Downloading. It is not offered until you choose it.'); await nodeLoadModels(); }));
     catalogue.append(row);
   }
@@ -2774,7 +2775,7 @@ function nodeModelsPage() {
   const l = NODE.llama;
   const suggestion = l ? `In use: ${l.in_use || 'the bundled CPU build'}. Suggested here: ${l.suggested?.length ? l.suggested.join(' + ') : 'the bundled CPU build'}${l.why ? ` (${l.why})` : ''}.` : 'checking this PC’s graphics card…';
   const offered = moduleOffers(), gets = (l?.suggested ?? []).filter(id => !(NODE.modules ?? []).some(x => x.id === id && x.installed))
-    .map(id => offered.has(id) ? button(`get ${id} (${gb(offered.get(id).size_bytes)})`, () => getModule(id), 'chip on') : element('span', 'dim', `${id} is not in your module indexes`));
+    .map(id => offered.has(id) ? button(`get ${id} (${gb(offered.get(id).size_bytes)})`, () => getModule(id), 'chip on') : dim(`${id} is not in your module indexes`));
   page.append(box('model runtime on this PC', 'Graphics-card builds are optional modules; nothing downloads until you choose Get. Models use a new one when they load next.',
     [element('p', '', suggestion), ...gets]));
   return page;
@@ -2785,12 +2786,12 @@ const moduleOffers = () => new Map((NODE.offers ?? []).filter(o => o.get).map(o 
 function askAccess({name, version, description, warning, type_to_continue}, wrong) {
   return new Promise(done => {
     const typed = h('input', {autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Name of the module'}), yes = h('button', {class: 'btn main', disabled: true}, 'Give it full access');
-    typed.addEventListener('input', () => { yes.disabled = typed.value.trim() !== type_to_continue; });
+    hear(typed, 'input', () => { yes.disabled = typed.value.trim() !== type_to_continue; });
     const form = h('form', {method: 'dialog'}, h('h2', null, `${name}${version ? ` ${version}` : ''}`), description ? h('p', null, description) : null, h('p', {class: 'danger'}, warning), wrong ? h('p', {class: 'warn'}, wrong) : null,
-      h('label', {class: 'field'}, h('span', null, `Type ${type_to_continue} to go on`), typed), actsRow(yes, button('Cancel', () => dialog.close(), 'btn')));
+      fieldOf(h('span', null, `Type ${type_to_continue} to go on`), typed), actsRow(yes, button('Cancel', () => dialog.close(), 'btn')));
     const dialog = h('dialog', {class: 'access'}, form);
-    form.addEventListener('submit', () => { dialog.returnValue = typed.value; });
-    dialog.addEventListener('close', () => { dialog.remove(); done(dialog.returnValue || null); });
+    hear(form, 'submit', () => { dialog.returnValue = typed.value; });
+    hear(dialog, 'close', () => { dialog.remove(); done(dialog.returnValue || null); });
     document.body.append(dialog);
     dialog.showModal();
   });
@@ -2875,15 +2876,20 @@ const PERMISSION_GROUPS = [
   ['mouse and keyboard', [['media.input_control', 'mouse and keyboard', 'Click and type on this PC. Other PCs also need the person here to accept a session, unless set to Always on the requests page.', true]]],
   ['updates', [['remote_updates', 'remote updates', 'Let eef install updates from your update feed.', true]]],
 ];
+const PRIVATE = '/api/v1/settings/private-folders';
+async function privateDo(action, folder) { NODE.private = await local(PRIVATE, 'PUT', {[action]: {folder}}); rebuild(); }
 function permissionsPage() {
   const page = nodePage('page cols');
   if (!NODE.config) { page.append(box('permissions', 'reading…')); return page; }
   const hw = NODE.status?.hardware ?? {};
   page.append(box('what this PC may do for eef', 'Each switch allows its feature with your Windows account’s access, never administrator rights. Changes apply after saving and a restart.', [
-    element('p', 'dim', hw.inventory_available ? `Found here: ${(hw.devices ?? []).map(d => d.Name).join(' · ') || 'no camera, microphone or screen reported'}.` : 'This PC did not report its cameras and microphones.')], {className: 'wide'}));
+    dimP(hw.inventory_available ? `Found here: ${(hw.devices ?? []).map(d => d.Name).join(' · ') || 'no camera, microphone or screen reported'}.` : 'This PC did not report its cameras and microphones.')], {className: 'wide'}));
   for (const [name, switches] of PERMISSION_GROUPS) {
     page.append(box(name, '', switches.map(([key, label, help, risk]) => cfgSwitch(label, `permissions.${key}`, help, risk))));
   }
+  if (NODE.private) page.append(box('private folders', 'eef never reads, lists or changes anything in these for anyone, with every switch above on too. This counts right away.', [
+    ...NODE.private.folders.map(folder => keyRow(folder, titled(folder), button('open it again', () => confirm(`Let eef use ${folder} again?`) && privateDo('remove', folder), 'remove'))),
+    button('add a folder…', async () => { const {path} = await local('/api/pick', 'POST', {kind: 'folder'}); if (path) await privateDo('add', path); }), smallP(NODE.private.limits)]));
   page.append(box('speech service', 'Used by speech recognition.', [
     cfgText('address', 'permissions.stt.endpoint', {placeholder: 'from your speech service'}), cfgText('model', 'permissions.stt.model')]));
   return page;
@@ -2945,8 +2951,8 @@ function nodeNetworkPage() {
       NODE.config.local_pairing = false;
       saveBar();
     };
-    address.addEventListener('input', change);
-    priority.addEventListener('input', change);
+    hear(address, 'input', change);
+    hear(priority, 'input', change);
     row.append(field('address', address), field('priority', priority), button('remove', async () => { NODE.config.endpoints.splice(i, 1); saveBar(); rebuild(); }));
     return row;
   });
@@ -2964,10 +2970,10 @@ function nodeNetworkPage() {
   const key = entry({type: 'password'});
   key.autocomplete = 'off';
   key.value = NODE.config.psk ?? '';
-  key.addEventListener('input', () => nodeEdit('psk', key.value));
+  hear(key, 'input', () => nodeEdit('psk', key.value));
   page.append(box('saved coordinators', 'Higher priority is tried first when reconnecting.', [...rows,
     button('add an address', async () => { NODE.config.endpoints ??= []; NODE.config.endpoints.push({address: '', priority: 0}); saveBar(); rebuild(); }),
-    element('h3', '', 'on this network'), element('p', 'dim', 'Only a coordinator whose owner turned discovery on answers; finding one grants nothing.'),
+    element('h3', '', 'on this network'), dimP('Only a coordinator whose owner turned discovery on answers; finding one grants nothing.'),
     button('look on this network', async () => { NODE.found = (await local('/api/v1/discover')).found ?? []; rebuild(); }), found,
     field('network key', key)]));
   return page;
@@ -2979,9 +2985,9 @@ function requestsPage() {
   const page = nodePage('page cols');
   if (!r) { page.append(box('requests from other PCs', 'reading…')); return page; }
   const mode = h('select', null, options([['disabled', 'never: refuse them'], ['prompt', 'ask me here first'], ['always', 'always: apply them and list them here']], r.mode));
-  mode.addEventListener('change', set(() => ({mode: mode.value})));
+  hear(mode, 'change', set(() => ({mode: mode.value})));
   const disruptive = h('select', null, options([['prompt', 'ask me here first'], ['always', 'always: do it and list it here'], ['disabled', 'never']], r.disruptive_mode || 'prompt'));
-  disruptive.addEventListener('change', set(() => ({disruptive: disruptive.value})));
+  hear(disruptive, 'change', set(() => ({disruptive: disruptive.value})));
   const session = r.input_control_until_ms ? [line('mouse and keyboard', `allowed until ${new Date(r.input_control_until_ms).toLocaleTimeString()}`),
     button('end it now', async () => { NODE.remote = await local('/api/commands/remote', 'POST', {end_input: {}}); render(); })] : [];
   page.append(box('how this PC answers', 'Set only here. Use Always only on a network you trust.', [
@@ -2995,7 +3001,7 @@ function requestsPage() {
       NODE.remote = await local('/api/v1/settings/remote');
       render();
     }, accept ? 'chip on' : 'chip');
-    row.append(element('b', 'asks', p.summary), element('span', 'dim', `asked ${new Date(p.asked_ms).toLocaleTimeString()}, expires ${new Date(p.expires_ms).toLocaleTimeString()}`), actsRow(answer(true), answer(false)));
+    row.append(element('b', 'asks', p.summary), dim(`asked ${new Date(p.asked_ms).toLocaleTimeString()}, expires ${new Date(p.expires_ms).toLocaleTimeString()}`), actsRow(answer(true), answer(false)));
     waiting.append(row);
   }
   page.append(box('waiting for your answer', '', [r.waiting?.length ? waiting : empty('Nothing waiting.')]));
@@ -3003,7 +3009,7 @@ function requestsPage() {
   const log = element('div', 'table');
   for (const c of r.recent_changes ?? []) {
     const row = element('div', 'trow');
-    row.append(element('span', 'dim', new Date(c.at_ms).toLocaleString()), element('b', 'asks', c.summary),
+    row.append(dim(new Date(c.at_ms).toLocaleString()), element('b', 'asks', c.summary),
       element('span', `status${c.how === 'declined' ? '' : c.applied ? ' ok' : ' failed'}`, `${HOW_ANSWERED[c.how] || 'applied (always)'}${c.error ? ` · ${c.error}` : ''}`));
     log.append(row);
   }
@@ -3027,8 +3033,8 @@ function nodeJobsPage() {
       else await local(`/api/jobs/${encodeURIComponent(j.id)}/${action}`, 'POST', {});
       await nodeLoadJobs();
     });
-    row.append(element('span', 'title', j.description || 'job'), element('span', `status ${j.status}`, JOB_WORDS[j.status] ?? j.status),
-      element('span', 'dim', `${j.completed_tasks} of ${j.task_count} steps · ${new Date(j.updated_at_ms).toLocaleString()}`),
+    row.append(titled(j.description || 'job'), element('span', `status ${j.status}`, JOB_WORDS[j.status] ?? j.status),
+      dim(`${j.completed_tasks} of ${j.task_count} steps · ${new Date(j.updated_at_ms).toLocaleString()}`),
       button('steps', async () => { NODE.jobId = j.id; await nodeLoadJobs(); }),
       ...(['pending', 'running'].includes(j.status) ? [control('pause')] : []), ...(j.can_resume ? [control('resume')] : []),
       control(finished ? 'remove' : 'stop'));
@@ -3061,14 +3067,14 @@ function nodeSettingsPage() {
   const rows = resources.map(r => {
     const row = keyRow(r.id);
     const name = entry({value: r.name ?? ''});
-    name.addEventListener('input', () => { r.name = name.value; saveBar(); });
+    hear(name, 'input', () => { r.name = name.value; saveBar(); });
     const area = entry({value: (r.area ?? []).join(' / '), placeholder: 'the PC’s area'});
-    area.addEventListener('input', () => { r.area = area.value.split('/').map(s => s.trim()).filter(Boolean); saveBar(); });
+    hear(area, 'input', () => { r.area = area.value.split('/').map(s => s.trim()).filter(Boolean); saveBar(); });
     const offered = entry({type: 'checkbox', checked: r.available !== false});
-    offered.addEventListener('change', () => { r.available = offered.checked; saveBar(); });
+    hear(offered, 'change', () => { r.available = offered.checked; saveBar(); });
     const offer = element('label', 'inline', 'offered');
     offer.prepend(offered);
-    row.append(element('span', 'dim', capabilityName(r.capability)), field('name', name), field('area', area), offer,
+    row.append(dim(capabilityName(r.capability)), field('name', name), field('area', area), offer,
       button('remove', async () => { resources.splice(resources.indexOf(r), 1); saveBar(); rebuild(); }));
     return row;
   });
@@ -3083,7 +3089,7 @@ function nodeSettingsPage() {
       rebuild();
     })]));
   const startup = entry({type: 'checkbox', checked: NODE.startup?.enabled === true, disabled: NODE.startup?.supported === false});
-  startup.addEventListener('change', attempt(async () => {
+  hear(startup, 'change', attempt(async () => {
     try { NODE.startup = await local('/api/startup', 'PUT', {enabled: startup.checked}); toast('Saved.'); } catch (error) { startup.checked = !startup.checked; throw error; }
   }));
   const start = element('label', 'inline', 'start this eef node when I sign in');
@@ -3101,7 +3107,7 @@ function nodeSettingsPage() {
       NODE.update = 'Installed. Restart to use it.';
       render();
     }),
-    element('p', 'dim', NODE.update)]));
+    dimP(NODE.update)]));
   if (NODE.dev) page.append(ownSwitch('dev mode', 'Take test versions', h('small', null, 'Also offers test and nightly builds of eef. They are newer and less tested.'), NODE.dev, setDev));
   if (NODE.bypass) page.append(ownSwitch('bypass', 'Bypass everything', h('small', {class: 'risk'}, BYPASS), NODE.bypass, setBypass, `Skip every eef check on this PC? ${BYPASS}`));
   return page;
@@ -3178,6 +3184,7 @@ async function nodeRefresh() {
       if (NODE.dev?.enabled !== v.enabled) builtPage = null;
       NODE.dev = v;
     }));
+    if (page === 'permissions' && !NODE.private) loads.push(local(PRIVATE).then(r => { NODE.private = r; rebuild(); }));
     if (page === 'jobs' && slow) loads.push(nodeLoadJobs());
     if (page === 'models' && (slow || !NODE.models)) loads.push(local('/api/models').then(m => { NODE.models = m; }));
     if (['models', 'modules'].includes(page) && !NODE.modules) loads.push(nodeLoadModules());
@@ -3237,7 +3244,7 @@ async function start() {
   if (!NODE.on) state.history = loadHistory();
   state.page = null;
   route();
-  document.addEventListener('visibilitychange', schedule);
+  hear(document, 'visibilitychange', schedule);
   schedule();
 }
 start();

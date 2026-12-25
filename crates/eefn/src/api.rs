@@ -127,6 +127,10 @@ impl NodeService {
                 "/api/v1/settings/dev-mode",
                 get(dev_mode_settings).put(dev_mode_settings_set),
             )
+            .route(
+                "/api/v1/settings/private-folders",
+                get(private_folders).put(private_folders_set),
+            )
             .route("/api/v1/discover", get(discover_coordinators))
             .route("/api/commands/modules", post(modules_command))
             .route(
@@ -679,6 +683,21 @@ async fn bypass_settings_set(
         by_the_person_here(peer, port, "bypass is turned on")?;
     }
     Ok(Json(state.set_bypass(body.enabled)?))
+}
+
+async fn private_folders(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(crate::private_folders::report(&state.config_path)?))
+}
+async fn private_folders_set(
+    State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
+    Json(action): Json<crate::private_folders::Action>,
+) -> Result<Json<Value>, ApiError> {
+    by_the_person_here(peer, port, "private folders are changed")?;
+    let now = crate::notifications::now_ms();
+    crate::private_folders::change(&state.config_path, &action, now)?;
+    Ok(Json(crate::private_folders::report(&state.config_path)?))
 }
 
 async fn dev_mode_settings(State(state): State<Arc<NodeService>>) -> Json<Value> {
