@@ -18,6 +18,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const KEY_FILE: &str = "recovery.key";
+/// When each module was last saved on this node.
+const SAVED_FILE: &str = "memory-saved.json";
 const FIRST_LINE: &[u8] = b"eef-memory-1\n";
 const KEY_BYTES: usize = 20;
 const MAX_FILE_BYTES: u64 = 1 << 30;
@@ -27,6 +29,9 @@ const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 #[derive(Clone, Debug, clap::Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    /// The modules that remember something on this node, and when each was
+    /// last saved here.
+    List {},
     /// The recovery key of this eef node. Write it down and keep it away from
     /// this PC: whoever has it and a saved file can read the memory.
     Key {},
@@ -146,6 +151,36 @@ fn all(store: &SharedStore) -> Result<Vec<Record>> {
     store.missing(&Have::new(), usize::MAX)
 }
 
+type SavedAt = BTreeMap<String, u64>;
+
+/// Only for the person to look at: without it nothing is lost.
+fn saved_at(config: &Path) -> SavedAt {
+    std::fs::read(config.with_file_name(SAVED_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn list(config: &Path) -> Result<Value> {
+    let saved = saved_at(config);
+    let folder = config.with_file_name("module-data");
+    let mut modules = vec![];
+    if folder.exists() {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            let module = entry.file_name().to_string_lossy().into_owned();
+            if crate::modules::valid_module_id(&module) && entry.path().join("shared.db").exists() {
+                modules.push(module);
+            }
+        }
+    }
+    modules.sort();
+    let modules = modules
+        .iter()
+        .map(|module| json!({"module": module, "saved_ms": saved.get(module)}));
+    Ok(json!({"schema_version": 1, "modules": modules.collect::<Vec<_>>()}))
+}
+
 fn node(config: &Path) -> Result<String> {
     let settings: Value = serde_json::from_slice(&std::fs::read(config)?)
         .context("this eef node's settings cannot be read")?;
@@ -229,6 +264,13 @@ fn save(config: &Path, module: &str, file: &Path, now_ms: u64) -> Result<Value> 
         back.own == saved.own && back.people == saved.people,
         "the file was written but is not the same"
     );
+    let mut at = saved_at(config);
+    at.insert(module.into(), now_ms);
+    // The memory is saved; not noting when must not say otherwise.
+    let _ = put(
+        &config.with_file_name(SAVED_FILE),
+        &serde_json::to_vec(&at)?,
+    );
     Ok(json!({"schema_version": 1, "saved": module, "file": file,
         "people": saved.people.len(), "bytes": std::fs::metadata(file)?.len()}))
 }
@@ -260,6 +302,7 @@ fn restore(config: &Path, file: &Path, key: Option<&str>) -> Result<Value> {
 
 pub fn run(config: &Path, action: &Action, now_ms: u64) -> Result<Value> {
     match action {
+        Action::List {} => list(config),
         Action::Key {} => Ok(json!({"schema_version": 1,
             "recovery_key": written(&own_key(config)?)})),
         Action::Save { module, file } => save(config, module, file, now_ms),
@@ -331,7 +374,10 @@ mod tests {
             store.add("fact", json!("a cat"), 1).unwrap()
         });
         with(&one, &of(&gone), |s| s.add("fact", json!("x"), 1).unwrap());
+        let list = || run(&one, &Action::List {}, 2).unwrap()["modules"].clone();
+        assert_eq!(list(), json!([{"module": EVE, "saved_ms": null}]));
         assert_eq!(run(&one, &save, 2).unwrap()["people"], 2);
+        assert_eq!(list(), json!([{"module": EVE, "saved_ms": 2}]));
         let bytes = std::fs::read(&file).unwrap();
         assert!(!String::from_utf8_lossy(&bytes).contains("secret"));
         let key = run(&one, &Action::Key {}, 2).unwrap()["recovery_key"].clone();

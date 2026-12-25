@@ -2812,6 +2812,34 @@ async function moduleDo(action, fields, done) {
 // What a module may use here, of what its manifest asks for (docs/MODULE-LINK.md).
 const USES = {models: 'ask the models on this PC', notices: 'show notices on this screen', status: 'see how your nodes are', jobs: 'ask eef to do things; your lists and your yes still decide each one'};
 const usesOf = m => m.installed && !m.needs_full_access ? Object.keys(USES).filter(w => m.permissions?.includes(w)).map(what => ({id: m.id, what, on: !!m.permitted?.includes(what)})) : [];
+// Everything a module remembers in one locked file (docs/SHARED-STORE.md).
+const askMemory = body => local('/api/v1/memory', 'POST', body);
+const pick = async kind => (await local('/api/pick', 'POST', {kind})).path;
+async function saveMemory(module) {
+  const folder = await pick('folder');
+  if (!folder) return;
+  const now = new Date(), day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-');
+  const file = `${folder.replace(/[\\/]+$/, '')}\\${module}-${day}.eef`;
+  await askMemory({save: {module, file}});
+  toast(`Saved: ${file}`);
+  NODE.memory = await askMemory({list: {}});
+  rebuild();
+}
+function memoryBox() {
+  const key = element('p', 'mono'), typed = entry({autocomplete: 'off', placeholder: 'only when it was saved on another PC'});
+  return box('what modules remember', 'Only this Windows account can open it on this disk. Save a locked file on another disk, so it survives when this PC doesn’t. Opening that file elsewhere takes the recovery key.', [
+    NODE.memory.modules.length ? h('div', {class: 'table'}, NODE.memory.modules.map(m => keyRow(m.module, titled(m.module), dim(m.saved_ms ? `last saved ${new Date(m.saved_ms).toLocaleString()}` : 'never saved'), button('save a copy…', () => saveMemory(m.module))))) : empty('No module remembers anything here yet.'),
+    button('show the recovery key', async () => { key.textContent = (await askMemory({key: {}})).recovery_key; }), key,
+    smallP('Write the key down and keep it away from this PC. Anyone with the key and a saved file can read everything in it; without the key nobody can.'),
+    field('recovery key', typed),
+    button('put a saved file back…', async () => {
+      const file = await pick('memory');
+      if (!file) return;
+      const {new_records} = await askMemory({restore: {file, ...(typed.value.trim() ? {key: typed.value.trim()} : {})}});
+      typed.value = '';
+      toast(new_records ? 'It is back.' : 'Everything in that file is already here.');
+    }), smallP('This only adds what is missing here.')], {className: 'wide'});
+}
 const getModule = id => { toast(`Downloading ${id}…`); return moduleDo('get', {id}, 'Installed and in use.'); };
 function nodeModulesPage() {
   const page = nodePage('page cols');
@@ -2832,6 +2860,7 @@ function nodeModulesPage() {
   if (uses.length) page.append(box('what modules may use', 'Only after your yes here. You can take it away again.', [h('div', {class: 'table'}, uses.map(({id, what, on}) =>
     keyRow(`${id}/${what}`, titled(id), dim(USES[what]),
       button(on ? 'take it away' : 'allow', () => moduleDo('permit', {module: id, what, off: on}, on ? 'It can no longer do that.' : 'Allowed.'), on ? 'chip' : 'chip on'))))], {className: 'wide'}));
+  if (NODE.memory) page.append(memoryBox());
   const more = [...offered.values()].filter(e => !known.has(e.id));
   page.append(box('get a module', 'From the module indexes you added. Nothing downloads until you choose Get.', [more.length ? h('div', {class: 'table'}, more.map(e => keyRow(e.id, titled(e.id), dim(e.description ?? ''), get(e.id))))
     : empty('Nothing more is offered. Add an index with: eefn modules add-index <file>')]));
@@ -3185,6 +3214,7 @@ async function nodeRefresh() {
       NODE.dev = v;
     }));
     if (page === 'permissions' && !NODE.private) loads.push(local(PRIVATE).then(r => { NODE.private = r; rebuild(); }));
+    if (page === 'modules' && !NODE.memory) loads.push(askMemory({list: {}}).then(r => { NODE.memory = r; rebuild(); }));
     if (page === 'jobs' && slow) loads.push(nodeLoadJobs());
     if (page === 'models' && (slow || !NODE.models)) loads.push(local('/api/models').then(m => { NODE.models = m; }));
     if (['models', 'modules'].includes(page) && !NODE.modules) loads.push(nodeLoadModules());

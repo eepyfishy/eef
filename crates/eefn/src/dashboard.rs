@@ -97,6 +97,9 @@ pub(crate) mod web {
             "model" => {
                 "Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Models (*.gguf)|*.gguf'; if($d.ShowDialog() -eq 'OK'){[Console]::Write($d.FileName)}"
             }
+            "memory" => {
+                "Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Saved memories (*.eef)|*.eef'; if($d.ShowDialog() -eq 'OK'){[Console]::Write($d.FileName)}"
+            }
             _ => return Err(anyhow::anyhow!("Unknown picker type").into()),
         };
         let mut command = tokio::process::Command::new("powershell.exe");
