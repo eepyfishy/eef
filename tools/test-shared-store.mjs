@@ -103,7 +103,7 @@ try {
     join(root, 'tools/shared-store-helper.rs')], {stdio: 'inherit'});
   const engine = (await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^version\s*=\s*"([^"]+)"/m)[1];
   const manifest = {schema_version: 1, id: MODULE, version: '1.0.0', kind: 'runtime', description: 'Keeps notes for a test',
-    min_engine: engine, level: 'sandboxed', service: {command, args: ['{data}'], restart: 'always', link: true}};
+    min_engine: engine, level: 'sandboxed', permissions: ['status'], service: {command, args: ['{data}'], restart: 'always', link: true}};
   const archive = join(scratch, 'memory.zip');
   const packed = zip([['module.json', Buffer.from(JSON.stringify(manifest))], [command, await readFile(program)]]);
   await writeFile(archive, packed);
