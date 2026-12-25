@@ -8,12 +8,14 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const FILE: &str = "private-folders.json";
 pub const NO: &str = "the person at this PC keeps this folder private";
+/// What a job's report says, so whoever asked can tell why.
+pub(crate) const CODE: &str = "private_folder_nothing_done";
 const SCHEMA: u32 = 1;
 const MAX: usize = 256;
 
@@ -27,6 +29,15 @@ pub enum Action {
     /// No longer keep it private. Only on this PC.
     Remove { folder: PathBuf },
 }
+
+#[derive(Debug)]
+pub(crate) struct Refused;
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(NO)
+    }
+}
+impl std::error::Error for Refused {}
 
 /// The drive's number and the folder's number on it. Stays the same when the
 /// folder is renamed, and under every other name of it.
@@ -93,7 +104,7 @@ impl List {
 
     pub fn check(&self, path: &Path) -> Result<()> {
         if self.covers(path) {
-            bail!(NO)
+            return Err(Refused.into());
         }
         Ok(())
     }
@@ -160,7 +171,12 @@ pub fn change(config: &Path, action: &Action, now_ms: u64) -> Result<bool> {
                 folders.push(Folder { path, identity });
             }
         }
-        Action::Remove { folder } => folders.retain(|f| !same_name(&f.path, folder)),
+        Action::Remove { folder } => {
+            // By the name in the list, or the one it has now.
+            let now = identity(folder);
+            folders.retain(|f| !same_name(&f.path, folder) && now != Some(f.identity));
+            ensure!(folders != before, "this folder is not in the list");
+        }
     }
     if folders == before {
         return Ok(false);
@@ -257,6 +273,13 @@ mod tests {
         let folder = PathBuf::from(shown.as_str().unwrap());
         assert!(set(&config, Action::Remove { folder }).unwrap());
         assert!(!current(&config).unwrap().covers(&at("Renamed")));
+        // Also by the name it has now, and never silently for nothing.
+        assert!(add(at("Renamed")).unwrap());
+        std::fs::rename(at("Renamed"), at("Again")).unwrap();
+        let remove = |name: &str| set(&config, Action::Remove { folder: at(name) });
+        assert!(remove("Secret notes").is_err());
+        assert!(remove("Again").unwrap());
+        assert!(!current(&config).unwrap().covers(&at("Again")));
     }
 
     #[test]

@@ -3343,6 +3343,8 @@ mod tests {
         ] {
             let refused = ask(action, name).await.unwrap_err();
             assert!(refused.to_string().contains(crate::private_folders::NO));
+            let known = refused.downcast_ref::<crate::private_folders::Refused>();
+            assert!(known.is_some(), "a job's report can say why");
         }
         let seen = ask("list", ".").await.unwrap()["entries"].to_string();
         assert!(

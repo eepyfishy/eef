@@ -10,7 +10,8 @@ for jobs, for other PCs and for you from another PC. It also counts with
 
 A change counts from the next request, without a restart. When eef lists the
 folder around it, the private one is left out. Whoever asks for a path inside
-gets "the person at this PC keeps this folder private".
+gets "the person at this PC keeps this folder private"; a job reports
+`private_folder_nothing_done`.
 
 Only the Windows account the eef node runs as, at that PC, changes the list. It
 is kept in `private-folders.json` beside the node's settings, cannot be written

@@ -1189,6 +1189,7 @@ impl AcceptedGrant {
                                     error.downcast_ref::<crate::python::BridgeFailure>().map(|failure|failure.code())
                                         .or_else(||error.downcast_ref::<crate::peer::Failure>().map(|failure|failure.code()))
                                         .or_else(||error.downcast_ref::<crate::disruptive::InputRefused>().map(|refused|refused.code()))
+                                        .or_else(||error.downcast_ref::<crate::private_folders::Refused>().map(|_|crate::private_folders::CODE))
                                         .unwrap_or("execution_failed_effects_unknown")
                                 };
                                 GrantReport::new(g, ReceiptState::Unknown, Value::Null, Some(code))
