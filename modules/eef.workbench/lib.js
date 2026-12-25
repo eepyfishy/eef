@@ -14,16 +14,16 @@ export function inherited(reply, target, section, key) {
   const every = groups?.network?.[section]?.[key];
   return target !== 'network' && every !== undefined ? {value: every, from: 'network'} : {value: reply?.defaults?.[section]?.[key], from: 'default'};
 }
-// The settings where one node differs from the levels above: set for it here,
-// or reported by it (`limits`).
+// What Sync covers, as on the coordinator: functions that are on or off. The
+// ones where one node differs from the levels above: set for it here, or
+// reported by it (`limits`).
+const SYNCED = [['notices', 'enabled'], ['busy', 'enabled'], ['busy', 'fullscreen']];
 export function differs(reply, node, limits) {
-  const own = reply?.groups?.nodes?.[node], out = new Set(), at = `node:${node}`;
-  for (const part of ['notices', 'busy']) for (const [id, v] of Object.entries(own?.[part] ?? {})) if (String(v) !== String(inherited(reply, at, part, id).value)) out.add(`${part}.${id}`);
-  for (const id of Object.keys(reply?.defaults?.busy ?? {})) {
-    const has = limitOf(limits, id), above = inherited(reply, at, 'busy', id).value;
-    if (own?.busy?.[id] === undefined && has !== undefined && String(has) !== String(above)) out.add(`busy.${id}`);
-  }
-  return [...out];
+  const own = reply?.groups?.nodes?.[node];
+  return SYNCED.filter(([part, id]) => {
+    const has = own?.[part]?.[id] ?? (part === 'busy' ? limitOf(limits, id) : undefined), above = inherited(reply, `node:${node}`, part, id).value;
+    return has !== undefined && above !== undefined && has !== above;
+  }).map(f => f.join('.'));
 }
 // A node reports its limits with the unit in the name.
 export const limitOf = (limits, id) => limits?.[id] ?? limits?.[`${id}_percent`];

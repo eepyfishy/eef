@@ -467,7 +467,8 @@ enum GroupsCommand {
         #[arg(long)]
         node: Option<String>,
     },
-    /// Drop what one eef node sets differently from its groups and every node.
+    /// Turn one eef node's functions on or off as its groups and every node
+    /// have them; its volume, position and limits stay.
     /// `eef groups apply --node <node>` then sends it.
     Sync {
         node: String,

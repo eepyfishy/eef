@@ -514,11 +514,11 @@ function settingRow(target, own, section_, [id, label, kind, range]) {
 }
 // Like a channel and its category: synced, or how many settings differ.
 function syncLine(target) {
-  const node = target.startsWith('node:') ? target.slice(5) : null, own = presetOf(target);
+  const node = target.startsWith('node:') ? target.slice(5) : null;
   if (!node || !state.groups?.defaults) return null;
   const mine = (state.groups.groups?.groups ?? []).filter(g => g.members?.includes(node)), above = mine.length > 1 ? 'its groups' : mine.length ? `the group ${mine[0].name}` : 'every node';
-  const n = differs(state.groups, node, device(node)?.telemetry?.local_usage?.limits).length, set = Object.keys({...own?.notices, ...own?.busy}).length;
-  return h('div', {class: 'panel between', 'data-key': 'sync'}, h('span', null, n ? `${n === 1 ? '1 setting differs' : `${n} settings differ`} from ${above}` : `Synced with ${above}`), n || set ? btn('Sync now', 'sync-node', {'data-id': node}, 'slim') : null);
+  const n = differs(state.groups, node, device(node)?.telemetry?.local_usage?.limits).length;
+  return h('div', {class: 'panel between', 'data-key': 'sync'}, h('span', null, n ? `${n === 1 ? '1 function differs' : `${n} functions differ`} from ${above}` : `Synced with ${above}`, h('small', null, 'What is on or off. Volume, position and limits are its own.')), n ? btn('Sync now', 'sync-node', {'data-id': node}, 'slim') : null);
 }
 function nodeSettings() {
   const groups = state.groups?.groups, target = state.settingsFor, own = presetOf(target);
@@ -539,7 +539,7 @@ ACT['setting-reset'] = async el => {
 };
 ACT['sync-node'] = async el => {
   const id = el.dataset.id;
-  if (!confirm(`Give ${nameOf(id)} the same settings as the levels above? What was set for it alone is dropped, also what was changed at that node. Quiet hours made there stay.`)) return;
+  if (!confirm(`Turn the functions of ${nameOf(id)} on or off as the levels above have them? This also counts for what was changed at that node. Its volume, position and limits stay.`)) return;
   await changeGroups({sync: {node: id}});
   await ACT['send-settings']();
 };

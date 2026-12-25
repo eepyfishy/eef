@@ -86,10 +86,13 @@ Group ids starting with `cap-` are eef's, so an owner cannot create one.
 
 ## Syncing one node
 
-`eef groups sync <node-id>` (`{"sync":{"node":…}}`) drops everything that eef
-node sets differently. Applying then sends it every setting as its groups,
-every node or eef's default have it, also where the difference was made at
-that PC. Quiet hours made there stay. The dashboard's Sync now does both.
+`eef groups sync <node-id>` (`{"sync":{"node":…}}`) covers the
+functions that are on or off: `notices.enabled`, `busy.enabled` and
+`busy.fullscreen`. What that eef node has differently there is dropped, and
+applying then sends them as its groups, every node or eef's default have
+them, also where the difference was made at that PC. Volume, position, limits
+and quiet hours fit one PC, so they stay its own. The dashboard's Sync now
+syncs and applies.
 
 ## Applying
 

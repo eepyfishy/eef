@@ -40,6 +40,10 @@ const BUSY_FIELDS: &[&str] = &[
     "fullscreen",
 ];
 
+/// What syncing a node covers: the functions that are on or off. Volume,
+/// position and limits fit one PC, so they stay that node's own.
+pub const SYNCED: &[&str] = &["notices.enabled", "busy.enabled", "busy.fullscreen"];
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Preset {
@@ -315,9 +319,9 @@ pub enum Change {
         target: String,
         preset: Preset,
     },
-    /// Drop everything one eef node sets differently: applying then sends it
-    /// every setting as its groups, every node or eef's default have it, also
-    /// where the difference was made at that PC. Quiet hours made there stay.
+    /// Drop the functions (`SYNCED`) one eef node has on or off by itself:
+    /// applying then sends them as its groups, every node or eef's default
+    /// have them, also where the difference was made at that PC.
     Sync {
         node: String,
     },
@@ -410,12 +414,17 @@ impl Store {
             }
             Change::Sync { node } => {
                 ensure!(!node.is_empty() && node.len() <= 128, "invalid eef node id");
-                let mut before = defaults().fields();
-                before.remove("notices.no_quiet");
-                if let Some(own) = groups.nodes.remove(node) {
-                    before.extend(own.fields());
+                let mut own = groups.nodes.remove(node).unwrap_or_default();
+                let synced = |part: &str, key: &str| {
+                    SYNCED.iter().any(|field| *field == format!("{part}.{key}"))
+                };
+                own.notices.retain(|key, _| !synced("notices", key));
+                own.busy.retain(|key, _| !synced("busy", key));
+                let before = SYNCED.iter().map(|field| field.to_string()).collect();
+                groups.note_reset(&format!("node:{node}"), before, &own);
+                if !own.is_empty() {
+                    groups.nodes.insert(node.clone(), own);
                 }
-                groups.note_reset(&format!("node:{node}"), before, &Preset::default());
             }
             Change::ApplyOnConnect { enabled } => groups.apply_on_connect = *enabled,
             Change::Preset { target, preset } => {
@@ -615,29 +624,46 @@ mod tests {
     }
 
     #[test]
-    fn a_synced_node_gets_every_setting_as_the_levels_above_have_it() {
+    fn syncing_a_node_covers_functions_and_leaves_its_own_values() {
+        let known = defaults().fields();
+        assert!(SYNCED.iter().all(|field| known.contains(*field)));
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().join("node-groups.json"));
-        for (target, busy) in [
-            ("network", json!({"cpu":70})),
-            ("node:pc-1", json!({"cpu":5,"gpu":5})),
+        for (target, notices, busy) in [
+            ("network", json!({}), json!({"fullscreen":true})),
+            (
+                "node:pc-1",
+                json!({"enabled":false,"sound_volume":20}),
+                json!({"fullscreen":false,"cpu":5}),
+            ),
         ] {
             let target = target.into();
-            let preset = preset(json!({}), busy);
+            let preset = preset(notices, busy);
             store.change(&Change::Preset { target, preset }).unwrap();
         }
         let node = "pc-1".to_owned();
         let groups = store.change(&Change::Sync { node }).unwrap();
-        assert!(!groups.nodes.contains_key("pc-1"));
-        let resolved = groups.resolve("pc-1");
-        assert_eq!(resolved.busy["cpu"], 70);
-        assert_eq!(resolved.busy["gpu"], 60);
-        assert_eq!(resolved.busy.len(), BUSY_FIELDS.len());
-        assert_eq!(resolved.notices["sound_volume"], 100);
-        // Quiet hours a person made at their PC stay.
-        assert!(!resolved.notices.contains_key("no_quiet"));
-        resolved.validate().unwrap();
-        assert!(!groups.resolve("pc-2").busy.contains_key("gpu"));
+        let own = preset(json!({"sound_volume":20}), json!({"cpu":5}));
+        assert_eq!(groups.nodes["pc-1"], own);
+        // The functions are sent, also if the person there changed them.
+        assert_eq!(
+            groups.resolve("pc-1"),
+            preset(
+                json!({"enabled":true,"sound_volume":20}),
+                json!({"enabled":true,"fullscreen":true,"cpu":5})
+            )
+        );
+        // A node with nothing of its own gets the functions and nothing else.
+        let node = "pc-2".to_owned();
+        let groups = store.change(&Change::Sync { node }).unwrap();
+        assert!(!groups.nodes.contains_key("pc-2"));
+        assert_eq!(
+            groups.resolve("pc-2"),
+            preset(
+                json!({"enabled":true}),
+                json!({"enabled":true,"fullscreen":true})
+            )
+        );
     }
 
     #[test]
