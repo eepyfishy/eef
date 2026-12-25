@@ -212,6 +212,9 @@ struct Open {
 /// The pages of the modules running here.
 pub struct Views {
     open: Mutex<BTreeMap<String, Open>>,
+    /// Pages someone has open: how many wait for news, and until when one
+    /// that just got some still counts.
+    watched: Mutex<BTreeMap<String, (usize, std::time::Instant)>>,
     changed: watch::Sender<u64>,
 }
 
@@ -221,6 +224,7 @@ impl Default for Views {
         // open in a browser sees that something is new.
         Self {
             open: Mutex::default(),
+            watched: Mutex::default(),
             changed: watch::Sender::new(crate::protocol::now_ms()),
         }
     }
@@ -245,7 +249,44 @@ impl Drop for Line {
     }
 }
 
+/// Between two questions of an open page.
+const STILL_OPEN: std::time::Duration = std::time::Duration::from_secs(4);
+
+struct Watching<'a>(&'a Views, String);
+
+impl Drop for Watching<'_> {
+    fn drop(&mut self) {
+        let mut watched = self.0.watched.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = watched.get_mut(&self.1) {
+            *entry = (
+                entry.0.saturating_sub(1),
+                std::time::Instant::now() + STILL_OPEN,
+            );
+        }
+    }
+}
+
 impl Views {
+    /// Whether the module's page is open in front of someone. A dashboard
+    /// asks for news only while its page is visible.
+    pub fn is_watched(&self, module: &str) -> bool {
+        let watched = self.watched.lock().unwrap_or_else(|p| p.into_inner());
+        let now = std::time::Instant::now();
+        watched
+            .get(module)
+            .is_some_and(|(waiting, until)| *waiting > 0 || now < *until)
+    }
+
+    /// Only for a module with a page, so the list cannot grow.
+    fn watching(&self, module: &str) -> Option<Watching<'_>> {
+        self.lock().contains_key(module).then(|| {
+            let mut watched = self.watched.lock().unwrap_or_else(|p| p.into_inner());
+            let now = std::time::Instant::now();
+            watched.entry(module.to_owned()).or_insert((0, now)).0 += 1;
+            Watching(self, module.to_owned())
+        })
+    }
+
     fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Open>> {
         self.open
             .lock()
@@ -319,6 +360,7 @@ impl Views {
                 Ok(json!({"schema_version": 1, "pages": pages.collect::<Vec<_>>()}))
             }
             Command::Show { module, after } => {
+                let _open = after.and_then(|_| self.watching(&module));
                 let mut changed = self.changed.subscribe();
                 let newer = async {
                     loop {
@@ -401,13 +443,17 @@ mod tests {
         assert_eq!(first["view"]["blocks"][0]["entries"][0]["text"], "first");
 
         // Someone who has seen it is told when there is something newer.
+        assert!(!views.is_watched("someone.one"), "one look is not open");
         let seen = first["revision"].as_u64();
         let (next, _) = tokio::join!(views.execute(show(seen)), async {
             tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(views.is_watched("someone.one"));
             views.show("someone.one", view("second")).unwrap();
         });
         let next = next.unwrap();
         assert_eq!(next["view"]["blocks"][0]["entries"][0]["text"], "second");
+        assert!(views.is_watched("someone.one"), "until it asks again");
+        assert!(!views.is_watched("someone.other"));
 
         views.execute(press("say")).await.unwrap();
         assert_eq!(

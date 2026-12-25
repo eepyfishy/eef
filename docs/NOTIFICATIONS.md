@@ -61,6 +61,11 @@ capability, and the owner can turn it off per eef node. A busy PC (a game using
 the GPU, a listed app, or full-screen when the owner turned that on) holds non-urgent notices until the user there is no longer busy,
 using the same busy signal job graphs use.
 
+Notices of one module come together: the first shows at once, those of the next
+20 seconds after it as one ("3 things from eve", with one sound). Notices that
+need an answer, and those of eef, chat and people, are not held. A module's
+notice is not shown while its page is open in front of someone.
+
 ## Command line
 
 `eef notify` mirrors the API one to one:
@@ -147,7 +152,10 @@ needs it, so each eef node will report its monitors:
 
 ## Settings
 
-`anchor` (bottom-centre, centre, top-centre; later chosen by a granted client),
+`anchor` (bottom-centre, centre, top-centre, or free-space: the tray measures
+how much there is to see in each 16-pixel square of the screen, on that PC and
+without keeping a picture, and shows the notice where it is emptiest: at the
+bottom when that is clear, not over the mouse, and a few in a row in one place),
 `box_opacity` (0 to 1, default 0.28), `hold_wpm` (default 250), `max_width`
 (default 45% of the screen), `media_max` (default 40% by 35% of the screen),
 `quiet_hours` (per weekday windows; empty and off by default, set by the

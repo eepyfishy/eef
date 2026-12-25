@@ -2071,7 +2071,7 @@ let settingsFor = 'network';
 const YES_NO = [['true', 'yes'], ['false', 'no']];
 const SETTINGS = [
   ['Notices', 'notices', [['enabled', 'Show notices', YES_NO], ['sound_volume', 'Sound volume', 'percent, 0 to 200', [0, 200]],
-    ['anchor', 'Where they show', [['bottom-centre', 'bottom'], ['centre', 'middle'], ['top-centre', 'top']]], ['box_opacity', 'Darkness behind the text', 'percent, 0 to 100', [0, 100]]]],
+    ['anchor', 'Where they show', [['bottom-centre', 'bottom'], ['centre', 'middle'], ['top-centre', 'top'], ['free-space', 'where there is room']]], ['box_opacity', 'Darkness behind the text', 'percent, 0 to 100', [0, 100]]]],
   ['When a PC counts as in use', 'busy', [['enabled', 'Notice it by itself', YES_NO], ['cpu', 'Other programs use this much CPU', 'percent, 0 is off', [0, 100]], ['gpu', 'Other programs use this much GPU', 'percent, 0 is off', [0, 100]],
     ['ram', 'Memory is this full', 'percent, 0 is off', [0, 100]], ['vram_mb', 'Other programs hold this much video memory', 'MB, 0 is off', [0, 1048576]], ['sustain_seconds', 'For at least this long', 'seconds', [1, 3600]], ['fullscreen', 'Full screen counts as in use', YES_NO]]],
 ];

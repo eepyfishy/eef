@@ -444,7 +444,7 @@ ACT.talk = async el => { state.talk = el.dataset.id; render(); await readChat();
 
 // ---- settings
 const YES = [['true', 'yes'], ['false', 'no']];
-const SETTINGS = [['Notices', 'notices', [['enabled', 'Show notices', YES], ['sound_volume', 'Sound volume', '0 to 200 percent', [0, 200]], ['anchor', 'Where they show', [['bottom-centre', 'bottom'], ['centre', 'middle'], ['top-centre', 'top']]]]],
+const SETTINGS = [['Notices', 'notices', [['enabled', 'Show notices', YES], ['sound_volume', 'Sound volume', '0 to 200 percent', [0, 200]], ['anchor', 'Where they show', [['bottom-centre', 'bottom'], ['centre', 'middle'], ['top-centre', 'top'], ['free-space', 'where there is room']]]]],
   ['When a node counts as in use', 'busy', [['enabled', 'Notice it by itself', YES], ['cpu', 'Other programs use this much CPU', 'percent, 0 is off', [0, 100]], ['gpu', 'Other programs use this much GPU', 'percent, 0 is off', [0, 100]], ['ram', 'Memory is this full', 'percent, 0 is off', [0, 100]], ['sustain_seconds', 'For at least this long', 'seconds', [1, 3600]], ['fullscreen', 'Full screen counts as in use', YES]]]];
 const kindOfWork = k => ({status_read: 'reading how a node is doing', text_inference: 'asking a model', capture: 'camera, microphone and screen', files: 'files', process_control: 'running programs', network: 'web requests', node_rating: 'rating nodes', module_api: 'what a module’s pages read'})[k] ?? words(k);
 const POLICIES = [['prompt', 'tell me'], ['auto', 'install by itself'], ['off', 'do not look']];

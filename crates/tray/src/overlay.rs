@@ -328,6 +328,124 @@ impl Timeline {
     }
 }
 
+/// Side of the squares the screen is measured in, in pixels.
+const CELL: usize = 16;
+/// Nearly nothing there: under this many percent of edges.
+const CLEAR: f32 = 1.0;
+
+/// How much there is to see in each small square of the screen: the share of
+/// pixels that differ from the one beside or under them. Only these numbers
+/// are kept, never the picture.
+pub struct Room {
+    columns: usize,
+    rows: usize,
+    /// Everything above and left of each corner, so that any rectangle is
+    /// four numbers.
+    sums: Vec<f32>,
+}
+
+impl Room {
+    /// From BGRA pixels, top-down.
+    pub fn new(pixels: &[u8], width: usize, height: usize) -> Self {
+        let (columns, rows) = (width / CELL, height / CELL);
+        let gray = |x: usize, y: usize| {
+            let at = (y * width + x) * 4;
+            let of = |i: usize| i32::from(pixels[at + i]);
+            (of(2) * 3 + of(1) * 6 + of(0)) / 10
+        };
+        let mut sums = vec![0.0; (columns + 1) * (rows + 1)];
+        for row in 0..rows {
+            let mut line = 0.0;
+            for column in 0..columns {
+                let mut edges = 0;
+                for y in row * CELL..((row + 1) * CELL).min(height - 1) {
+                    for x in column * CELL..((column + 1) * CELL).min(width - 1) {
+                        let here = gray(x, y);
+                        let differs = |other: i32| (here - other).abs() > 18;
+                        edges += u32::from(differs(gray(x + 1, y)) || differs(gray(x, y + 1)));
+                    }
+                }
+                line += edges as f32 * 100.0 / (CELL * CELL) as f32;
+                sums[(row + 1) * (columns + 1) + column + 1] =
+                    sums[row * (columns + 1) + column + 1] + line;
+            }
+        }
+        Self {
+            columns,
+            rows,
+            sums,
+        }
+    }
+
+    /// Percent of edges in a rectangle of squares.
+    fn busy(&self, x: usize, y: usize, width: usize, height: usize) -> f32 {
+        let sum = |x: usize, y: usize| self.sums[y * (self.columns + 1) + x];
+        let all = sum(x + width, y + height) - sum(x, y + height) - sum(x + width, y) + sum(x, y);
+        all / (width * height) as f32
+    }
+
+    /// The top left corner for a box of this size in pixels: where the last
+    /// one was or at the usual place when that is clear, else the clearest
+    /// place, rather a near one. Never over the mouse. None when the box does
+    /// not fit on the screen.
+    pub fn place(
+        &self,
+        size: (i32, i32),
+        usual: (i32, i32),
+        last: Option<(i32, i32)>,
+        mouse: Option<(i32, i32)>,
+    ) -> Option<(i32, i32)> {
+        let squares = |pixels: i32| (pixels.max(1) as usize).div_ceil(CELL);
+        let (width, height) = (squares(size.0), squares(size.1));
+        // One square stays free at every side.
+        let (right, bottom) = (
+            self.columns.checked_sub(width + 1)?,
+            self.rows.checked_sub(height + 1)?,
+        );
+        if right < 1 || bottom < 1 {
+            return None;
+        }
+        let near = |place: (i32, i32)| {
+            let square = |at: i32, most: usize| {
+                ((at.max(0) as f32 / CELL as f32).round() as usize).clamp(1, most)
+            };
+            (square(place.0, right), square(place.1, bottom))
+        };
+        let under_mouse = |x: usize, y: usize| {
+            mouse.is_some_and(|(mx, my)| {
+                let within = |at: i32, from: usize, squares: usize| {
+                    let from = (from * CELL) as i32;
+                    (from - 48..from + (squares * CELL) as i32 + 48).contains(&at)
+                };
+                within(mx, x, width) && within(my, y, height)
+            })
+        };
+        let pixels = |(x, y): (usize, usize)| ((x * CELL) as i32, (y * CELL) as i32);
+        for place in [last, Some(usual)].into_iter().flatten().map(near) {
+            if self.busy(place.0, place.1, width, height) < CLEAR && !under_mouse(place.0, place.1)
+            {
+                return Some(pixels(place));
+            }
+        }
+        let home = near(usual);
+        let mut best: Option<(f32, (usize, usize))> = None;
+        for y in 1..=bottom {
+            for x in 1..=right {
+                if under_mouse(x, y) {
+                    continue;
+                }
+                let far = |a: usize, b: usize, most: usize| a.abs_diff(b) as f32 / most as f32;
+                let away = far(x, home.0, self.columns) + far(y, home.1, self.rows);
+                let cost = self.busy(x, y, width, height) + away * 1.5;
+                if best.is_none_or(|(least, _)| cost < least) {
+                    best = Some((cost, (x, y)));
+                }
+            }
+        }
+        best.map(|(_, place)| pixels(place))
+    }
+}
+
 /// Premultiplied BGRA pixels, top-down, as UpdateLayeredWindow expects.
 pub struct Canvas {
     pub width: usize,
@@ -529,6 +647,46 @@ mod tests {
             let seen: &[usize] = if count == 2 { &[0, 1] } else { &[0] };
             assert_eq!(finished, seen, "arrived after {arrives} s");
         }
+    }
+
+    #[test]
+    fn a_notice_finds_the_empty_part_of_the_screen() {
+        let (width, height) = (960usize, 640usize);
+        // Stripes everywhere but in the given rectangle.
+        let screen = |clear: [usize; 4]| {
+            let [left, top, right, bottom] = clear;
+            let mut pixels = vec![0u8; width * height * 4];
+            for y in 0..height {
+                for x in 0..width {
+                    let inside = (left..right).contains(&x) && (top..bottom).contains(&y);
+                    if !inside && x / 2 % 2 == 0 {
+                        pixels[(y * width + x) * 4..][..3].fill(255);
+                    }
+                }
+            }
+            Room::new(&pixels, width, height)
+        };
+        let (size, usual) = ((300, 120), (330, 500));
+        let place = |room: &Room, last, mouse| room.place(size, usual, last, mouse).unwrap();
+        let inside = |at: (i32, i32), clear: [i32; 4]| {
+            at.0 >= clear[0] && at.1 >= clear[1] && at.0 + 300 <= clear[2] && at.1 + 120 <= clear[3]
+        };
+        let empty = screen([0, 0, width, height]);
+        let home = place(&empty, None, None);
+        assert!((home.0 - 330).abs() <= 8 && (home.1 - 500).abs() <= 16);
+        assert_ne!(place(&empty, None, Some((400, 540))), home, "not the mouse");
+        assert_eq!(place(&empty, Some((32, 32)), None), (32, 32), "stays there");
+        let corner = screen([560, 48, 944, 256]);
+        let found = place(&corner, None, None);
+        assert!(inside(found, [560, 48, 944, 256]), "{found:?}");
+        assert_eq!(
+            place(&corner, Some((32, 480)), None),
+            found,
+            "not clear now"
+        );
+        let full = screen([0, 0, 0, 0]);
+        assert_eq!(place(&full, None, None), home, "no better place");
+        assert_eq!(full.place((2000, 100), usual, None, None), None);
     }
 
     #[test]

@@ -172,7 +172,11 @@ pub fn on_notices(window: HWND) {
                 }
             }
             if let Some(overlay) = slot.as_mut() {
+                let first = overlay.pages.is_empty();
                 overlay.add(&delivery.notices);
+                if first && delivery.settings["anchor"] == "free-space" {
+                    overlay.find_room();
+                }
             }
         });
     }
@@ -578,6 +582,65 @@ fn primary_display() -> (RECT, f32) {
     }
 }
 
+/// How full the screen is in this area. The picture never leaves this
+/// function: only a number for each small square does.
+fn measure_screen(area: RECT) -> Option<overlay::Room> {
+    let (width, height) = (area.right - area.left, area.bottom - area.top);
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    // SAFETY: a temporary DIB of the size given, released before return.
+    unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let memory = CreateCompatibleDC(screen);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(
+            memory,
+            &info,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
+        let mut room = None;
+        if !bitmap.is_null() && !bits.is_null() {
+            let previous = SelectObject(memory, bitmap);
+            let copied = BitBlt(
+                memory, 0, 0, width, height, screen, area.left, area.top, SRCCOPY,
+            );
+            GdiFlush();
+            if copied != 0 {
+                let size = (width as usize, height as usize);
+                let pixels = std::slice::from_raw_parts(bits.cast::<u8>(), size.0 * size.1 * 4);
+                room = Some(overlay::Room::new(pixels, size.0, size.1));
+            }
+            SelectObject(memory, previous);
+        }
+        if !bitmap.is_null() {
+            DeleteObject(bitmap);
+        }
+        DeleteDC(memory);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        room
+    }
+}
+
+/// Where the last notice was, so that a few in a row stay in one place.
+static LAST_PLACE: Mutex<Option<(POINT, Instant)>> = Mutex::new(None);
+const SAME_PLACE: Duration = Duration::from_secs(60);
+
 /// The scaled copy being played; it must stay alive while it plays.
 static PLAYING: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
@@ -792,6 +855,49 @@ impl Overlay {
                 reported: 0,
             })
         }
+    }
+
+    /// Move to where the screen is emptiest, before anything is drawn. With
+    /// media, or when nothing fits, it stays at the bottom.
+    fn find_room(&mut self) {
+        let (work, scale) = primary_display();
+        let widest = self.sprites.iter().map(|s| s.width).max().unwrap_or(0) as f32;
+        let tallest = self.sprites.iter().map(Sprite::height).max().unwrap_or(0) as f32;
+        // The box around the text and the small logo, as `tick` draws it.
+        let size = (
+            (widest.max(130.0 * scale) + 46.0 * scale) as i32,
+            (tallest + 70.0 * scale) as i32,
+        );
+        let below = (14.0 * scale) as i32;
+        let (width, height) = (self.canvas.width as i32, self.canvas.height as i32);
+        // From the corner of the box in the work area to the window, and back.
+        let corner = |window: POINT| {
+            (
+                window.x + (width - size.0) / 2 - work.left,
+                window.y + height - below - size.1 - work.top,
+            )
+        };
+        if !self.media.is_empty() {
+            return;
+        }
+        let Some(room) = measure_screen(work) else {
+            return;
+        };
+        let mut mouse = POINT { x: 0, y: 0 };
+        // SAFETY: a plain query.
+        let mouse = (unsafe { GetCursorPos(&mut mouse) } != 0)
+            .then_some((mouse.x - work.left, mouse.y - work.top));
+        let mut last = LAST_PLACE.lock().unwrap_or_else(|p| p.into_inner());
+        let recent = last
+            .filter(|(_, at)| at.elapsed() < SAME_PLACE)
+            .map(|(window, _)| corner(window));
+        if let Some((x, y)) = room.place(size, corner(self.position), recent, mouse) {
+            self.position = POINT {
+                x: x + work.left - (width - size.0) / 2,
+                y: y + work.top + size.1 + below - height,
+            };
+        }
+        *last = Some((self.position, Instant::now()));
     }
 
     /// Pixel height of `text` in `font`, wrapped at the text width.

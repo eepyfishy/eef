@@ -423,6 +423,10 @@ impl Link {
 
     fn notice(&self, Notice { title, body }: Notice) -> Result<Value> {
         self.allowed(crate::module_uses::NOTICES)?;
+        // Whoever has its page open reads it there.
+        if self.host.views.is_watched(&self.module) {
+            return Ok(json!({"shown": false}));
+        }
         let mut shown = self.notices.lock().unwrap_or_else(|p| p.into_inner());
         shown.retain(|at| at.elapsed() < Duration::from_secs(3600));
         ensure!(
@@ -441,7 +445,7 @@ impl Link {
         let from = crate::modules::Origin::Local;
         crate::notifications::execute(&self.config, &action, &self.module, from)?;
         shown.push(std::time::Instant::now());
-        Ok(json!({}))
+        Ok(json!({"shown": true}))
     }
 
     /// Ask a model, when the person here let this module do that. Its answer

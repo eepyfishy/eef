@@ -19,6 +19,8 @@ const MAX_REPLY: usize = 2000;
 const SHOWING_LEASE_MS: u64 = 10 * 60 * 1000;
 /// At most this many notices go to a renderer at once.
 const MAX_DELIVERED: usize = 10;
+/// After a notice of a module, its next ones wait this long and come as one.
+const GROUP_MS: u64 = 20_000;
 
 /// One process changes the files at a time; another process (the command
 /// line while eefn is stopped) holds the eef node's instance lock instead.
@@ -158,6 +160,8 @@ pub enum Anchor {
     BottomCentre,
     Centre,
     TopCentre,
+    /// Where the screen is emptiest, near the bottom when that is clear too.
+    FreeSpace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -576,6 +580,41 @@ pub fn load_settings(config: &Path) -> Result<Settings> {
     }
 }
 
+/// Notices of modules come together; those of people, chat and eef do not.
+fn groups(notice: &Notice) -> bool {
+    notice.sender.contains('.') && !notice.needs_response && notice.media.is_none()
+}
+
+/// Several notices of one module as one: how many, then what they say.
+fn together(notices: &[Notice]) -> Notice {
+    let last = notices.last().expect("at least one notice");
+    if notices.len() == 1 {
+        return last.clone();
+    }
+    let name = last.sender.rsplit('.').next().unwrap_or(&last.sender);
+    let mut body = String::new();
+    for notice in notices {
+        for part in [&notice.title, &notice.body] {
+            let part = part.trim();
+            if part.is_empty() || body.chars().count() + part.chars().count() > MAX_BODY {
+                continue;
+            }
+            if !body.is_empty() {
+                body.push(' ');
+            }
+            body.push_str(part);
+            if !part.ends_with(['.', '!', '?']) {
+                body.push('.');
+            }
+        }
+    }
+    Notice {
+        title: format!("{} things from {name}", notices.len()),
+        body,
+        ..last.clone()
+    }
+}
+
 fn report(kind: &str, changed: bool, extra: serde_json::Value) -> serde_json::Value {
     let mut value =
         serde_json::json!({"schema_version":1,"report_type":kind,"success":true,"applied":changed});
@@ -919,9 +958,23 @@ pub fn deliver_while(
         }
     }
     let quiet = settings.quiet_at(local.0, local.1);
-    let mut delivered = vec![];
+    let mut delivered: Vec<Notice> = vec![];
     if settings.enabled {
+        // Modules that showed something just now.
+        let recent: std::collections::BTreeSet<String> = store
+            .notices
+            .iter()
+            .filter(|n| groups(n))
+            .filter(|n| {
+                n.shown_ms
+                    .is_some_and(|at| now.saturating_sub(at) < GROUP_MS)
+            })
+            .map(|n| n.sender.clone())
+            .collect();
         for notice in &mut store.notices {
+            if notice.state == State::Queued && groups(notice) && recent.contains(&notice.sender) {
+                continue;
+            }
             let due = match notice.state {
                 State::Queued => true,
                 State::Waiting => notice.next_reminder_ms.is_some_and(|due| due <= now),
@@ -949,6 +1002,25 @@ pub fn deliver_while(
             notice.held = false;
             changed = true;
             delivered.push(notice.clone());
+        }
+        // The last one stands for its group; the renderer reports that one.
+        let mut batches: Vec<Vec<Notice>> = vec![];
+        for notice in delivered.drain(..) {
+            match batches
+                .iter_mut()
+                .find(|g| groups(&notice) && groups(&g[0]) && g[0].sender == notice.sender)
+            {
+                Some(group) => group.push(notice),
+                None => batches.push(vec![notice]),
+            }
+        }
+        for group in &batches {
+            for earlier in &group[..group.len() - 1] {
+                if let Some(kept) = store.notices.iter_mut().find(|n| n.id == earlier.id) {
+                    kept.state = State::Shown;
+                }
+            }
+            delivered.push(together(group));
         }
     }
     if changed {
@@ -1032,6 +1104,57 @@ mod tests {
         assert_eq!(held["notice"]["held"], true);
         let free = deliver_while(&config, 2_000, (0, 600), BUILT_IN_RENDERER, false).unwrap();
         assert_eq!(ids(&free), vec![info]);
+    }
+
+    #[test]
+    fn notices_of_a_module_come_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let say = |sender: &str, title: &str, needs_response: bool| {
+            let action = Action::Send {
+                title: title.into(),
+                body: None,
+                needs_response,
+                remind_every: None,
+                max_reminders: None,
+                sound: None,
+                media: None,
+            };
+            let made = execute(&config, &action, sender, Origin::Local).unwrap();
+            made["notice"]["id"].as_str().unwrap().to_owned()
+        };
+        let at = |now: u64| deliver(&config, now, (0, 600)).unwrap()["notices"].clone();
+        say("someone.eve", "Read a file", false);
+        let first = at(1_000_000);
+        assert_eq!(first[0]["title"], "Read a file", "the first comes at once");
+        say("someone.eve", "Listed a folder", false);
+        say("someone.eve", "Read another file.", false);
+        assert_eq!(at(1_005_000), serde_json::json!([]), "the next ones wait");
+        // What others say, and what needs an answer, does not.
+        say("coordinator", "Hello", false);
+        say("someone.other", "Done", false);
+        say("someone.eve", "May I?", true);
+        let titles = |shown: serde_json::Value| -> Vec<String> {
+            let shown = shown.as_array().unwrap().clone();
+            let title = |n: &serde_json::Value| n["title"].as_str().unwrap().to_owned();
+            shown.iter().map(title).collect()
+        };
+        assert_eq!(titles(at(1_006_000)), ["Hello", "Done", "May I?"]);
+        let last = say("someone.eve", "Disk nearly full", false);
+        let one = at(1_020_000);
+        assert_eq!(titles(one.clone()), ["3 things from eve"]);
+        assert_eq!(one[0]["id"], last);
+        assert_eq!(
+            one[0]["body"],
+            "Listed a folder. Read another file. Disk nearly full."
+        );
+        shown(&config, &last, 1_025_000).unwrap();
+        assert_eq!(at(3_000_000)[0]["title"], "Read a file", "never reported");
+        let left = load_store(&config).unwrap().notices;
+        let eve = left
+            .iter()
+            .filter(|n| groups(n) && n.sender == "someone.eve");
+        assert_eq!(eve.filter(|n| n.state == State::Shown).count(), 3);
     }
 
     #[test]
