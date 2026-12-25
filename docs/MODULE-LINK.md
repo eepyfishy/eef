@@ -95,7 +95,8 @@ a second model. `thinking` as in [JOB-GRAPHS.md](JOB-GRAPHS.md).
 
 - With a JSON `schema`, `text` is JSON of that shape, unless it was cut off.
 - The module lists `models` under `permissions` in its manifest, and the person
-  at that PC allows it once: `eefn modules permit <module> models`, with `--off`
+  at that PC allows it once, on the eef node's Modules page
+  or with `eefn modules permit <module> models`, with `--off`
   to take it back. Uninstalling the module takes it back too. `notices`, `status` and `jobs` work the same way.
 - eefn picks the model: one that is in memory first, else the first one it can
   load. The module does not name one.
