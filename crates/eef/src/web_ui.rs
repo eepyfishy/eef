@@ -20,8 +20,47 @@ pub(crate) fn router() -> Router<Arc<Runtime>> {
         .route("/app/{id}/", get(module_index))
         .route("/app/{id}/{*path}", get(module_file))
 }
-async fn open_root() -> Response {
-    axum::response::Redirect::temporary("/app/").into_response()
+/// The chosen dashboard. One of eef's own is shown here directly, so the
+/// address stays `/`. Another may load things beside its page, so it is
+/// opened in its own folder.
+async fn open_root(State(runtime): State<Arc<Runtime>>) -> Response {
+    let Some(id) =
+        crate::ui_modules::active(&runtime.ui_modules).filter(|id| id.starts_with("eef."))
+    else {
+        return axum::response::Redirect::temporary("/app/").into_response();
+    };
+    let (parts, body) = serve_module(&runtime, &id, "").await.into_parts();
+    if parts.status != StatusCode::OK {
+        return axum::response::Redirect::temporary("/app/").into_response();
+    }
+    match axum::body::to_bytes(body, 1024 * 1024).await {
+        Ok(page) => {
+            let page = from_root(&String::from_utf8_lossy(&page), &id);
+            let mut parts = parts;
+            parts.headers.remove(header::CONTENT_LENGTH);
+            Response::from_parts(parts, page.into())
+        }
+        Err(_) => axum::response::Redirect::temporary("/app/").into_response(),
+    }
+}
+/// The page with the files beside it named by their whole address.
+fn from_root(page: &str, id: &str) -> String {
+    let mut out = page.to_owned();
+    for name in [" src=\"", " href=\""] {
+        let mut parts = out.split(name);
+        let mut next = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            next.push_str(name);
+            let link = part.split('"').next().unwrap_or_default();
+            // Not a place on the page, a whole address or another scheme.
+            if !link.is_empty() && !link.starts_with(['#', '/', '?']) && !link.contains(':') {
+                next.push_str(&format!("/app/{id}/"));
+            }
+            next.push_str(part);
+        }
+        out = next;
+    }
+    out
 }
 /// `/app/` opens the chosen dashboard, or the built-in page when none is set.
 async fn open_dashboard(State(runtime): State<Arc<Runtime>>) -> Response {
@@ -101,5 +140,21 @@ async fn serve_module(runtime: &Runtime, id: &str, path: &str) -> Response {
             response
         }
         Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_page_shown_at_the_root_still_finds_its_files() {
+        let page = include_str!("../../../modules/eef.workbench/index.html");
+        let shown = super::from_root(page, "eef.workbench");
+        for file in ["app.js", "app.css", "icon.svg"] {
+            assert!(shown.contains(&format!("=\"/app/eef.workbench/{file}\"")));
+            assert!(!shown.contains(&format!("=\"{file}\"")));
+        }
+        assert!(shown.contains("href=\"#home\""), "links on the page stay");
+        let other = r#"<a href="/x"> <a href="https://e.org/"> <img src="data:,">"#;
+        assert_eq!(super::from_root(other, "eef.workbench"), other);
     }
 }
