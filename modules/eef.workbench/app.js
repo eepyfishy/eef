@@ -392,8 +392,10 @@ ACT['apply-modules'] = async () => {
   }
   state.note = note;
 };
-const dashboards = () => section('Dashboards', h('p', {class: 'soft'}, 'A dashboard is a module too, so you can swap this one for another at any time.'), h('ul', {class: 'list'}, (state.ui?.dashboards ?? []).map(d => h('li', {'data-key': d.id}, h('div', null, h('strong', null, d.id), h('small', null, ` ${d.version ?? ''} ${d.description ?? ''}`)), d.id === state.ui.active ? h('span', {class: 'fixed'}, 'in use') : btn('Use this one', 'dashboard', {'data-id': d.id}, 'slim')))));
-ACT.dashboard = async el => { if (!confirm(`Switch to ${el.dataset.id}? You can switch back there or with: eef ui use eef.workbench`)) return; await post('/api/commands/ui', {schema_version: 1, active: el.dataset.id}); location.replace('/app/'); };
+// eef's own dashboards by a plain name; others by their id.
+const DASHBOARDS = {'eef.workbench': 'eef', 'eef.dashboard': 'eef, the earlier dashboard'};
+const dashboards = () => section('Dashboards', h('p', {class: 'soft'}, 'A dashboard is a module too, so you can swap this one for another at any time.'), h('ul', {class: 'list'}, (state.ui?.dashboards ?? []).map(d => h('li', {'data-key': d.id}, h('div', null, h('strong', null, DASHBOARDS[d.id] ?? d.id), h('small', null, ` ${d.version ?? ''} ${d.description ?? ''}`)), d.id === state.ui.active ? h('span', {class: 'fixed'}, 'in use') : btn('Use this one', 'dashboard', {'data-id': d.id}, 'slim')))));
+ACT.dashboard = async el => { if (!confirm(`Switch to ${DASHBOARDS[el.dataset.id] ?? el.dataset.id}? You can switch back there or with: eef ui use eef.workbench`)) return; await post('/api/commands/ui', {schema_version: 1, active: el.dataset.id}); location.replace('/'); };
 
 // ---- notices
 const canShow = () => online().filter(d => (d.capabilities ?? []).includes('notify.show'));

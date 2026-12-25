@@ -3,6 +3,6 @@
   "id": "eef.workbench",
   "version": "0.1.0",
   "kind": "ui.dashboard",
-  "description": "Workbench: an eef dashboard with a page for each eef node and a Home you arrange yourself",
+  "description": "A dashboard with a page for each eef node and a Home you arrange yourself",
   "min_engine": "0.5.0-alpha.12"
 }
