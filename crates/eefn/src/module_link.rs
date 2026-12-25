@@ -163,6 +163,9 @@ pub(crate) async fn unless<T>(
     blocked: impl Fn() -> bool,
     work: impl Future<Output = T>,
 ) -> Option<T> {
+    if blocked() {
+        return None;
+    }
     let mut look = tokio::time::interval(Duration::from_secs(1));
     tokio::pin!(work);
     loop {
