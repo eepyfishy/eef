@@ -101,6 +101,16 @@ function chatReply(body) {
     people: [person('node-a', talk.key), person('node-b'), person('node-c', 'needs_update', false)], conversations: [row({id: 'everyone', kind: 'everyone', name: 'Everyone'}), row({id: 'pc:node-a', kind: 'pc', name: 'Laptop'}), ...rooms.map(row)],
     settings: {notices: 'all', show_text: true, seen: true, keep_days: null}};
 }
+let memories = null;
+const memoryCalls = [];
+function memoryReply(call) {
+  if (!memories) return {error: 'an older eef node'};
+  memoryCalls.push(call);
+  if (call.key) return {schema_version: 1, recovery_key: 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789'};
+  if (call.save) { memories[0].saved_ms = Date.now(); return {schema_version: 1, saved: call.save.module, ...call.save}; }
+  if (call.restore) return {schema_version: 1, restored: 'someone.memory', new_records: 3};
+  return {schema_version: 1, modules: memories};
+}
 const replies = {
   '/api/chat': () => ({reply: 'Done.'}),
   '/api/commands/node-names': body => { names[body.node_id] = body.name; return {ok: true}; },
@@ -114,6 +124,8 @@ const replies = {
   '/api/commands/modules': moduleReply,
   '/api/v1/settings/dev-mode': ({enabled}) => dev = {...dev, enabled, takes: 'stable, test and nightly builds', note: 'No key yet.'},
   '/api/update/check': () => feedError ? {success: false, error: feedError} : ({update_available: true, latest_version: '0.5.1', test_build: true, test_feed_error: null}),
+  '/api/v1/memory': memoryReply,
+  '/api/pick': ({kind}) => ({path: kind === 'folder' ? 'D:\\' : 'D:\\old.eef'}),
   '/api/v1/settings/bypass': ({enabled}) => bypass = {...bypass, enabled, restart_needed: false},
   '/api/commands/chat/file': text => ({file: `upload-${text}`}),
   '/api/commands/invites': inviteReply,
@@ -568,6 +580,24 @@ try {
   await press('answer');
   await askedAccess();
   await press('cancel');
+  // What modules remember: saved with its name and day, the key only when asked.
+  memories = [{module: 'someone.memory', saved_ms: null}];
+  await run(`location.hash = '#pc'`);
+  await sleep(300);
+  await run(`location.hash = '#modules'`);
+  await until(() => run(`document.querySelector('#view').textContent.includes('never saved')`), 'what modules remember');
+  assert(!await run(`document.querySelector('#view').textContent.includes('ABCD-')`), 'the key is not shown by itself');
+  await press('show the recovery key');
+  await until(() => run(`document.querySelector('#view').textContent.includes('ABCD-EFGH')`), 'the recovery key');
+  await run(`document.querySelector('#view .mono').scrollIntoView({block: 'center'})`);
+  await picture('node-memory');
+  await press('save a copy');
+  await until(() => run(`document.querySelector('#view').textContent.includes('last saved')`), 'when it was saved');
+  assert.match(memoryCalls.find(call => call.save).save.file, /^D:\\someone\.memory-\d{4}-\d\d-\d\d\.eef$/);
+  await run(`(() => { const f = document.querySelector('#view input[placeholder^="only when it was saved"]'); f.value = ' ABCD '; f.dispatchEvent(new Event('input', {bubbles: true})); })()`);
+  await press('put a saved file back');
+  await until(() => memoryCalls.some(call => call.restore), 'the file to be put back');
+  assert.deepEqual(memoryCalls.at(-1), {restore: {file: 'D:\\old.eef', key: 'ABCD'}});
   // Joining a network with an invite.
   await run(`location.hash = '#network'`);
   await until(() => run(`Boolean(document.querySelector('#view textarea[placeholder="invite"]'))`), 'the invite box');
