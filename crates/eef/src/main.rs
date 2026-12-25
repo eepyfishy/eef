@@ -467,6 +467,11 @@ enum GroupsCommand {
         #[arg(long)]
         node: Option<String>,
     },
+    /// Drop what one eef node sets differently from its groups and every node.
+    /// `eef groups apply --node <node>` then sends it.
+    Sync {
+        node: String,
+    },
     /// Apply presets to each eef node when it connects (on), or stop (off).
     OnConnect {
         #[arg(value_parser = ["on", "off"])]
@@ -4756,6 +4761,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     let preset: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
                     Some(json!({"preset":{"target":target,"preset":preset}}))
                 }
+                GroupsCommand::Sync { node } => Some(json!({"sync":{"node":node}})),
                 GroupsCommand::Apply { .. } => None,
                 GroupsCommand::OnConnect { state } => {
                     Some(json!({"apply_on_connect":{"enabled":state == "on"}}))

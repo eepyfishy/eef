@@ -109,6 +109,10 @@ assert.deepEqual(v.inherited(levels, 'network', 'busy', 'cpu'), {value: 80, from
 assert.deepEqual(v.inherited(levels, 'node:n', 'busy', 'gpu'), {value: 60, from: 'default'});
 assert.equal(v.inherited({groups: {}}, 'network', 'busy', 'cpu').value, undefined, 'an older coordinator gives no defaults');
 assert.equal(v.limitOf({cpu_percent: 50}, 'cpu'), 50);
+levels.groups.nodes = {n: {busy: {cpu: 40}}, other: {busy: {cpu: 10}}};
+assert.deepEqual(v.differs(levels, 'n', {cpu_percent: 80, gpu_percent: 60}), [], 'the same value is not a difference');
+assert.deepEqual(v.differs(levels, 'other', {cpu_percent: 10, gpu_percent: 25}), ['busy.cpu', 'busy.gpu']);
+assert.deepEqual(v.differs(levels, 'new', undefined), []);
 const talks = v.chatList({node_id: 'me', people: [{node_id: 'me', name: 'Me'}, {node_id: 'b', name: 'B'}], conversations: [{id: 'room:1', kind: 'room', name: 'Old', left: true}, {id: 'room:2', kind: 'room', name: 'New'}]});
 assert.deepEqual(talks.map(t => t.id), ['everyone', 'room:2', 'pc:b']);
 assert.equal(v.answerText({data: {message: {content: 'hi'}}}), 'hi');

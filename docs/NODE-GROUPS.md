@@ -39,6 +39,7 @@ eef groups preset games games.json
 eef groups preset node:<node-id> mine.json
 eef groups list
 eef groups apply [--node <node-id>]
+eef groups sync <node-id>
 eef groups on-connect on|off
 eef notify --group games --title "Server restart at 9"
 ```
@@ -82,6 +83,13 @@ following the reports:
 They pick PCs like named groups (`eef notify --group cap-cuda`,
 `eef graphs propose --alternates-group cap-llm-infer`); they hold no presets.
 Group ids starting with `cap-` are eef's, so an owner cannot create one.
+
+## Syncing one node
+
+`eef groups sync <node-id>` (`{"sync":{"node":…}}`) drops everything that eef
+node sets differently. Applying then sends it every setting as its groups,
+every node or eef's default have it, also where the difference was made at
+that PC. Quiet hours made there stay. The dashboard's Sync now does both.
 
 ## Applying
 

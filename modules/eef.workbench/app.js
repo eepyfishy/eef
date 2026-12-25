@@ -1,7 +1,7 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, inherited, jobState, limitOf, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
+import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, differs, inherited, jobState, limitOf, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
   moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
@@ -512,10 +512,18 @@ function settingRow(target, own, section_, [id, label, kind, range]) {
     range ? h('input', {...props, type: 'number', min: range[0], max: range[1], placeholder: above.value === undefined ? '' : String(above.value), value: mine ?? ''})
       : h('select', props, options(counts === undefined ? [['', ''], ...kind] : kind, String(counts ?? ''))));
 }
+// Like a channel and its category: synced, or how many settings differ.
+function syncLine(target) {
+  const node = target.startsWith('node:') ? target.slice(5) : null, own = presetOf(target);
+  if (!node || !state.groups?.defaults) return null;
+  const mine = (state.groups.groups?.groups ?? []).filter(g => g.members?.includes(node)), above = mine.length > 1 ? 'its groups' : mine.length ? `the group ${mine[0].name}` : 'every node';
+  const n = differs(state.groups, node, device(node)?.telemetry?.local_usage?.limits).length, set = Object.keys({...own?.notices, ...own?.busy}).length;
+  return h('div', {class: 'panel between', 'data-key': 'sync'}, h('span', null, n ? `${n === 1 ? '1 setting differs' : `${n} settings differ`} from ${above}` : `Synced with ${above}`), n || set ? btn('Sync now', 'sync-node', {'data-id': node}, 'slim') : null);
+}
 function nodeSettings() {
   const groups = state.groups?.groups, target = state.settingsFor, own = presetOf(target);
   return [h('label', {class: 'field'}, 'Settings for', h('select', {'data-on': 'settings-for'}, options([['network', 'every node'], ...(groups?.groups ?? []).map(g => [g.id, `the group ${g.name}`]), ...devices().map(d => [`node:${d.node_id}`, d.name])], target))),
-    SETTINGS.map(([title, key, list]) => section(title, h('div', null, list.map(s => settingRow(target, own, key, s))))), h('div', {class: 'row'}, btn('Send to the connected nodes', 'send-settings', {}, 'main')), state.sent ? h('div', {class: 'panel'}, state.sent.map(t => h('p', null, t))) : null, h('p', {class: 'soft small'}, 'One node wins over its groups, and groups win over every node. Each node decides whether it takes settings from here. Its permissions are set only at that PC, in its eef node app.')];
+    syncLine(target), SETTINGS.map(([title, key, list]) => section(title, h('div', null, list.map(s => settingRow(target, own, key, s))))), h('div', {class: 'row'}, btn('Send to the connected nodes', 'send-settings', {}, 'main')), state.sent ? h('div', {class: 'panel'}, state.sent.map(t => h('p', null, t))) : null, h('p', {class: 'soft small'}, 'One node wins over its groups, and groups win over every node. Each node decides whether it takes settings from here. Its permissions are set only at that PC, in its eef node app.')];
 }
 ACT['settings-for'] = el => { state.settingsFor = el.value; state.sent = null; el.blur(); render(); };
 ACT.setting = async el => {
@@ -528,6 +536,12 @@ ACT.setting = async el => {
 ACT['setting-reset'] = async el => {
   await changeGroups({preset: {target: state.settingsFor, preset: presetWith(presetOf(state.settingsFor), el.dataset.section, el.dataset.id, undefined)}});
   toast('Reset. Send it to the nodes when you are ready.');
+};
+ACT['sync-node'] = async el => {
+  const id = el.dataset.id;
+  if (!confirm(`Give ${nameOf(id)} the same settings as the levels above? What was set for it alone is dropped, also what was changed at that node. Quiet hours made there stay.`)) return;
+  await changeGroups({sync: {node: id}});
+  await ACT['send-settings']();
 };
 ACT['send-settings'] = async () => {
   const r = await post('/api/commands/node-groups/apply', state.settingsFor.startsWith('node:') ? {node: state.settingsFor.slice(5)} : {});

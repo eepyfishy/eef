@@ -315,6 +315,12 @@ pub enum Change {
         target: String,
         preset: Preset,
     },
+    /// Drop everything one eef node sets differently: applying then sends it
+    /// every setting as its groups, every node or eef's default have it, also
+    /// where the difference was made at that PC. Quiet hours made there stay.
+    Sync {
+        node: String,
+    },
     /// Apply presets to each eef node when it connects, or stop.
     ApplyOnConnect {
         enabled: bool,
@@ -401,6 +407,15 @@ impl Store {
                     let group = groups.groups[i].clone();
                     groups.leaves(&group, node);
                 }
+            }
+            Change::Sync { node } => {
+                ensure!(!node.is_empty() && node.len() <= 128, "invalid eef node id");
+                let mut before = defaults().fields();
+                before.remove("notices.no_quiet");
+                if let Some(own) = groups.nodes.remove(node) {
+                    before.extend(own.fields());
+                }
+                groups.note_reset(&format!("node:{node}"), before, &Preset::default());
             }
             Change::ApplyOnConnect { enabled } => groups.apply_on_connect = *enabled,
             Change::Preset { target, preset } => {
@@ -597,6 +612,32 @@ mod tests {
         let groups = set("network", json!({"quiet":["22:00-07:00"]}), json!({}));
         assert!(!groups.resolve("pc-2").notices.contains_key("no_quiet"));
         assert!(!groups.reset["network"].contains("notices.quiet"));
+    }
+
+    #[test]
+    fn a_synced_node_gets_every_setting_as_the_levels_above_have_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("node-groups.json"));
+        for (target, busy) in [
+            ("network", json!({"cpu":70})),
+            ("node:pc-1", json!({"cpu":5,"gpu":5})),
+        ] {
+            let target = target.into();
+            let preset = preset(json!({}), busy);
+            store.change(&Change::Preset { target, preset }).unwrap();
+        }
+        let node = "pc-1".to_owned();
+        let groups = store.change(&Change::Sync { node }).unwrap();
+        assert!(!groups.nodes.contains_key("pc-1"));
+        let resolved = groups.resolve("pc-1");
+        assert_eq!(resolved.busy["cpu"], 70);
+        assert_eq!(resolved.busy["gpu"], 60);
+        assert_eq!(resolved.busy.len(), BUSY_FIELDS.len());
+        assert_eq!(resolved.notices["sound_volume"], 100);
+        // Quiet hours a person made at their PC stay.
+        assert!(!resolved.notices.contains_key("no_quiet"));
+        resolved.validate().unwrap();
+        assert!(!groups.resolve("pc-2").busy.contains_key("gpu"));
     }
 
     #[test]
