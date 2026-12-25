@@ -266,6 +266,11 @@ try {
     await until(async () => { const list = await cli('eef', eefConfig, ['commands', 'list']); return (list.nodes.find(n => n.node_id === desk.id)?.on_it?.modules?.[MODULE]?.[LOOK] ?? 'ask') === choice; }, `the coordinator hears that ${LOOK} is ${choice} there`);
   };
   const openTo = async node => Object.fromEntries((await call(node, 'job.commands', {})).nodes.map(n => [n.node, n.commands[LOOK]]));
+  // The coordinator knows by itself which nodes have a module that may ask.
+  await until(async () => {
+    const {modules} = await cli('eef', eefConfig, ['commands', 'list']);
+    return [mika, desk, lent].every(n => modules[MODULE]?.includes(n.id));
+  }, 'the coordinator hears which nodes have a module that may ask');
   assert.deepEqual(await openTo(mika), {[mika.id]: 'ask', [desk.id]: 'ask'});
   assert.deepEqual(await openTo(lent), {}, 'a borrowed node learns nothing');
   await rule('everyone', 'allow');

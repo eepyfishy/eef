@@ -2515,6 +2515,29 @@ impl NodeServer {
                             .expect("heartbeat object")
                             .remove("eefn_version");
                     }
+                    // What does not read as a list stays, as one that closes all.
+                    if let Some(list) = message.get("module_commands") {
+                        message["module_commands"] =
+                            json!(crate::module_commands::Report::from_value(list));
+                    }
+                    if message
+                        .get("adapters")
+                        .is_some_and(|v| crate::adapters::from_value(v).is_none())
+                    {
+                        message
+                            .as_object_mut()
+                            .expect("heartbeat object")
+                            .remove("adapters");
+                    }
+                    if message
+                        .get("module_offers")
+                        .is_some_and(|v| crate::module_offers::from_value(v).is_none())
+                    {
+                        message
+                            .as_object_mut()
+                            .expect("heartbeat object")
+                            .remove("module_offers");
+                    }
                     if let Some(connection) = self
                         .inner
                         .connections
@@ -2525,6 +2548,15 @@ impl NodeServer {
                     {
                         connection.last_seen = Instant::now();
                         if let Some(state) = &mut connection.state {
+                            // Told once and when they change, so they stay.
+                            if message.get("module_offers").is_none()
+                                && let Some(told) = state
+                                    .heartbeat
+                                    .as_ref()
+                                    .and_then(|last| last.get("module_offers"))
+                            {
+                                message["module_offers"] = told.clone();
+                            }
                             state.heartbeat = Some(state_fields(
                                 &message,
                                 &[
@@ -2540,10 +2572,13 @@ impl NodeServer {
                                     "disks",
                                     "local_usage",
                                     "gpus",
+                                    "adapters",
                                     "backends",
                                     "modules",
                                     "bypass",
                                     "eefn_version",
+                                    "module_commands",
+                                    "module_offers",
                                 ],
                                 received_at_ms,
                             ));
@@ -5048,11 +5083,16 @@ mod tests {
         let displays = json!([{"bounds":{"x":0,"y":0,"width":1920,"height":1080},
             "work_area":{"x":0,"y":0,"width":1920,"height":1032},
             "scale_percent":125,"refresh_hz":144,"primary":true}]);
+        let commands = json!({"closed":false,"modules":{"someone.helper":{"system.info":"allow"}}});
+        let adapters = json!([{"name":"AMD Radeon","vendor_id":4098,"vram_mb":8192}]);
+        let offers = json!([{"id":"someone.helper","version":"1.0.0","kind":"capabilities",
+            "description":"","capabilities":[],"permissions":["jobs"],"apis":[]}]);
         let mut wire = Vec::new();
         for value in [
             json!({"type":"register","node_id":"owner","capabilities":["system.info"],"name":"First","psk":"PRIVATE-PSK","gateway_received_ms":1,
                 "metadata":{"resources":[{"id":"info","capability":"system.info","parameters":{"password":"PRIVATE-BINDING"}}]}}),
-            json!({"type":"heartbeat","node_id":"owner","load":{"cpu":0.2},"latency_ms":8,"command":"PRIVATE-COMMAND","gateway_received_ms":u64::MAX,"memory_availability":memory,"local_activity":activity,"displays":displays,"bypass":true,"eefn_version":"0.5.0"}),
+            json!({"type":"heartbeat","node_id":"owner","load":{"cpu":0.1},"latency_ms":8,"module_offers":offers}),
+            json!({"type":"heartbeat","node_id":"owner","load":{"cpu":0.2},"latency_ms":8,"module_commands":commands,"adapters":adapters,"command":"PRIVATE-COMMAND","gateway_received_ms":u64::MAX,"memory_availability":memory,"local_activity":activity,"displays":displays,"bypass":true,"eefn_version":"0.5.0"}),
         ] {
             write_message(server.inner.crypto.as_ref().unwrap(), &mut wire, &value)
                 .await
@@ -5080,6 +5120,12 @@ mod tests {
         );
         assert_eq!(observed["bypass"], true);
         assert_eq!(observed["eefn_version"], "0.5.0");
+        assert_eq!(observed["module_commands"], commands);
+        assert_eq!(observed["adapters"], adapters);
+        assert_eq!(
+            observed["module_offers"], offers,
+            "told once, they stay for this session"
+        );
         let registration_time = old.registration["gateway_received_ms"].as_u64().unwrap();
         let heartbeat_time = old.heartbeat.as_ref().unwrap()["gateway_received_ms"]
             .as_u64()
@@ -5092,7 +5138,8 @@ mod tests {
             json!({"type":"register","node_id":"owner","capabilities":[],"name":"Second"}),
             json!({"type":"heartbeat","node_id":"owner","load":{"cpu":0.8},"latency_ms":3,"memory_availability":{"schema_version":1,"total_bytes":8192,"available_bytes":8193},
                 "local_activity":{"schema_version":1,"busy":true,"reasons":[],"app":"game.exe"},
-                "displays":[{"bounds":{"x":0,"y":0,"width":0,"height":0}}],"bypass":"yes","eefn_version":5}),
+                "displays":[{"bounds":{"x":0,"y":0,"width":0,"height":0}}],"bypass":"yes","eefn_version":5,
+                "module_commands":{"modules":{"someone.helper":{"system.info":"always"}}},"module_offers":"all","adapters":"none"}),
         ] {
             write_message(server.inner.crypto.as_ref().unwrap(), &mut wire, &value)
                 .await
@@ -5125,6 +5172,13 @@ mod tests {
         assert!(latest_heartbeat.get("displays").is_none());
         assert!(latest_heartbeat.get("bypass").is_none());
         assert!(latest_heartbeat.get("eefn_version").is_none());
+        assert_eq!(
+            latest_heartbeat["module_commands"],
+            json!({"closed":true,"modules":{}}),
+            "a list that cannot be read closes all"
+        );
+        assert!(latest_heartbeat.get("module_offers").is_none());
+        assert!(latest_heartbeat.get("adapters").is_none());
         assert_eq!(
             old.registration["name"], "First",
             "previous snapshots never mutate"
