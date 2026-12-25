@@ -1,0 +1,239 @@
+// A module's shared store with the real applications: one coordinator and
+// three eef nodes on this PC, each with a small sandboxed module that keeps
+// notes (tools/shared-store-helper.rs). Two nodes are the owner's own and end up
+// with the same notes; the borrowed one gets none.
+import {readLoopbackCoordinatorTemplate} from './local-test-network.mjs';
+import assert from 'node:assert/strict';
+import {mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile} from 'node:fs/promises';
+import {resolve, join} from 'node:path';
+import {execFileSync, spawn} from 'node:child_process';
+import {createServer} from 'node:net';
+import {createHash, randomUUID} from 'node:crypto';
+import {crc32} from 'node:zlib';
+
+const root = resolve(import.meta.dirname, '..');
+await mkdir(join(root, '.validation'), {recursive: true});
+const scratch = await mkdtemp(join(root, '.validation/store-'));
+const bin = resolve(process.env.EEF_TEST_BINARY_DIR || join(root, 'target/debug'));
+const suffix = process.platform === 'win32' ? '.exe' : '';
+const env = {...process.env, EEF_NODE_PSK: '', APPDATA: join(scratch, 'appdata'),
+  EEF_DISCOVERY_DIR: join(scratch, 'discovery')};
+const children = [];
+const SECRETS = ['likes tea', 'works at night', 'favourite-drink', 'only once', 'while away', 'after borrowing'];
+const MODULE = 'someone.memory';
+
+function launch(name, args, extra = {}) {
+  const child = spawn(join(bin, name + suffix), args, {cwd: scratch, windowsHide: true, env: {...env, ...extra}, stdio: ['ignore', 'pipe', 'pipe']});
+  child.output = '';
+  child.stdout.on('data', data => child.output += data);
+  let errors = '';
+  child.stderr.on('data', data => { child.output += data; errors += data; });
+  let out = '';
+  child.stdout.on('data', data => out += data);
+  child.result = new Promise((done, fail) => {
+    child.on('error', fail);
+    child.on('close', code => done({code, out, errors}));
+  });
+  children.push(child);
+  return child;
+}
+async function cli(name, config, args, code = 0) {
+  const child = launch(name, ['--config', config, '--json', ...args]);
+  const timer = setTimeout(() => child.kill(), 30000);
+  const result = await child.result;
+  clearTimeout(timer);
+  assert.equal(result.code, code, `${name} ${args.join(' ')}: ${result.errors}${result.out}`);
+  return result.out ? JSON.parse(result.out) : null;
+}
+async function until(check, label, describe, limit = 45000) {
+  const deadline = Date.now() + limit;
+  let last;
+  while (Date.now() < deadline) {
+    try { if (await check()) return; } catch (error) { last = error; }
+    await new Promise(done => setTimeout(done, 150));
+  }
+  throw Error(`Timeout: ${label} ${last ?? ''} ${await describe?.().catch(String) ?? ''}`);
+}
+async function port() {
+  const server = createServer();
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const {port} = server.address();
+  await new Promise(done => server.close(done));
+  return port;
+}
+// A failed fetch does not say which one it was.
+async function request(url, options) {
+  try { return await fetch(url, options); } catch (error) {
+    throw Error(`${url}: ${error.cause?.code ?? error}`, {cause: error});
+  }
+}
+const get = async url => (await request(url, {signal: AbortSignal.timeout(5000)})).json();
+async function files(directory) {
+  const found = [];
+  for (const entry of await readdir(directory, {withFileTypes: true, recursive: true}))
+    if (entry.isFile()) found.push(join(entry.parentPath, entry.name));
+  return found;
+}
+
+// A plain zip without compression.
+function zip(files) {
+  const parts = [], directory = [];
+  let offset = 0;
+  for (const [name, data] of files) {
+    const label = Buffer.from(name), common = Buffer.alloc(26);
+    common.writeUInt16LE(20, 0); common.writeUInt16LE(0x21, 8); common.writeUInt32LE(crc32(data), 10);
+    common.writeUInt32LE(data.length, 14); common.writeUInt32LE(data.length, 18); common.writeUInt16LE(label.length, 22);
+    const local = Buffer.concat([Buffer.from([0x50, 0x4b, 3, 4]), common, label, data]);
+    const tail = Buffer.alloc(14);
+    tail.writeUInt32LE((0o100755 << 16) >>> 0, 6); tail.writeUInt32LE(offset, 10);
+    directory.push(Buffer.concat([Buffer.from([0x50, 0x4b, 1, 2, 20, 3]), common, tail, label]));
+    parts.push(local);
+    offset += local.length;
+  }
+  const central = Buffer.concat(directory), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(central.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, central, end]);
+}
+
+try {
+  // The module, stated as sandboxed, with a line to eefn.
+  const program = join(scratch, 'helper' + suffix), command = 'bin/helper' + suffix;
+  execFileSync('rustc', ['--edition', '2024', '-C', 'target-feature=+crt-static', '-o', program,
+    join(root, 'tools/shared-store-helper.rs')], {stdio: 'inherit'});
+  const engine = (await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^version\s*=\s*"([^"]+)"/m)[1];
+  const manifest = {schema_version: 1, id: MODULE, version: '1.0.0', kind: 'runtime', description: 'Keeps notes for a test',
+    min_engine: engine, level: 'sandboxed', service: {command, args: ['{data}'], restart: 'always', link: true}};
+  const archive = join(scratch, 'memory.zip');
+  const packed = zip([['module.json', Buffer.from(JSON.stringify(manifest))], [command, await readFile(program)]]);
+  await writeFile(archive, packed);
+  const sha256 = createHash('sha256').update(packed).digest('hex');
+
+  const [webPort, gatewayPort] = [await port(), await port()];
+  const base = `http://127.0.0.1:${webPort}`, eefConfig = join(scratch, 'coordinator', 'eef.yaml');
+  await mkdir(join(scratch, 'coordinator'));
+  await writeFile(eefConfig, (await readLoopbackCoordinatorTemplate())
+    .replace('port: 51334', `port: ${webPort}`).replace('port: 51335', `port: ${gatewayPort}`)
+    .replace('policy: prompt', 'policy: off'));
+  launch('eef', ['--config', eefConfig, '--database', join(scratch, 'coordinator', 'eef.db'), '--no-brain', '--no-ui'],
+    {EEF_NODE_PSK: randomUUID()});
+  const diagnostics = () => get(base + '/api/diagnostics');
+  await until(async () => (await diagnostics()).initialized, 'coordinator startup');
+
+  const nodes = {};
+  for (const name of ['mika', 'desk', 'lent']) {
+    const folder = join(scratch, name), config = join(folder, 'config.json'), apiPort = await port();
+    await mkdir(folder);
+    const id = (await cli('eefn', config, ['network', 'set', '--name', name])).node_id;
+    await writeFile(config, JSON.stringify({node_id: id, name, psk: '', endpoints: [], auto_local: false, local_pairing: false,
+      dashboard: {enabled: true, host: '127.0.0.1', port: apiPort}, permissions: {remote_updates: false},
+      models: {provider: 'llamacpp', llamacpp: {slots: []}}, update: {policy: 'off'}}));
+    const invitation = await cli('eef', eefConfig, ['credentials', 'provision', '--node', id, '--address', `127.0.0.1:${gatewayPort}`]);
+    const code = join(folder, 'code.json');
+    await writeFile(code, JSON.stringify(invitation));
+    nodes[name] = {id, name, config, code, apiPort, api: `http://127.0.0.1:${apiPort}`,
+      files: join(folder, 'module-data', MODULE, 'files')};
+  }
+  const before = (await diagnostics()).runtime_id;
+  await cli('eef', eefConfig, ['restart']);
+  await until(async () => { const now = await diagnostics(); return now.initialized && now.runtime_id !== before; }, 'credentials applied');
+  const trust = (node, how) => cli('eef', eefConfig, ['nodes', 'trust', '--node', node.id, how]);
+  const {mika, desk, lent} = nodes;
+  await trust(mika, '--owned');
+  await trust(desk, '--owned');
+  await trust(lent, '--borrowed');
+  const start = async node => {
+    node.process = launch('eefn', ['--config', node.config, '--no-ui']);
+    await until(async () => (await get(node.api + '/api/status')).node_id === node.id, 'eef node startup');
+  };
+  const connected = node => until(async () => (await get(node.api + '/api/status')).connection?.state === 'connected', 'eef node connected');
+  for (const node of Object.values(nodes)) {
+    await cli('eefn', node.config, ['modules', 'install', archive, '--sha256', sha256]);
+    await start(node);
+    await cli('eefn', node.config, ['connection', 'pair', '--code-file', node.code]);
+    await connected(node);
+  }
+
+  // One line through the helper of a node: it answers from inside its sandbox.
+  const line = async (node, text) => {
+    const answer = join(node.files, 'answer');
+    await until(async () => { await writeFile(join(node.files, 'next'), text); return true; }, 'helper folder');
+    await rename(join(node.files, 'next'), join(node.files, 'ask'));
+    let reply;
+    await until(async () => { reply = await readFile(answer, 'utf8'); await rm(answer); return true; }, `helper of ${node.name} answers`,
+      async () => JSON.stringify(await cli('eefn', node.config, ['modules', 'services'])));
+    return reply;
+  };
+  let id = 0;
+  const call = async (node, name, params) => {
+    const reply = JSON.parse(await line(node, JSON.stringify({id: ++id, call: name, params})));
+    assert.equal(reply.id, id);
+    assert.equal(reply.error, undefined, `${name}: ${reply.error}`);
+    return reply.result;
+  };
+  const add = (node, text) => call(node, 'store.add', {kind: 'fact', data: text});
+  const notes = async node => (await call(node, 'store.notes', {limit: 100})).notes.map(note => note.change.data);
+  const same = (node, wanted, label, limit) => until(async () => {
+    const found = await notes(node);
+    assert.deepEqual(found.toSorted(), wanted.toSorted());
+    return true;
+  }, label, undefined, limit);
+
+  // Written on one, there on the other, both ways.
+  const once = (await add(mika, 'only once')).note;
+  await call(mika, 'store.set', {name: 'favourite-drink', data: 'likes tea'});
+  await same(desk, ['only once'], 'a note reaches the other node');
+  await until(async () => (await call(desk, 'store.get', {name: 'favourite-drink'})).data === 'likes tea', 'a value reaches the other node');
+  const started = Date.now();
+  await add(desk, 'works at night');
+  await same(mika, ['only once', 'works at night'], 'and the other way');
+  const took = Date.now() - started;
+  assert(took < 15000, `a change is announced, not only found by looking once a minute: ${took} ms`);
+
+  // Forgotten on one, gone on both.
+  await call(desk, 'store.forget', {note: once});
+  await same(mika, ['works at night'], 'forgetting reaches the other node');
+
+  // One is off meanwhile and catches up when it is back.
+  desk.process.kill();
+  await desk.process.result;
+  await add(mika, 'while away');
+  await start(desk);
+  await connected(desk);
+  await same(desk, ['works at night', 'while away'], 'it catches up');
+
+  // The borrowed node has the module, and none of it.
+  assert.deepEqual(await notes(lent), []);
+  // One that is no longer the owner's own hears nothing new.
+  await trust(desk, '--borrowed');
+  await add(mika, 'after borrowing');
+  await new Promise(done => setTimeout(done, 5000));
+  await same(desk, ['works at night', 'while away'], 'it keeps what it had');
+  await trust(desk, '--owned');
+  // It looks once a minute.
+  await same(desk, ['works at night', 'while away', 'after borrowing'], 'and hears it once it is the owner\'s own again', 90000);
+
+  // The sandbox: no way to this PC's ports, only the line.
+  if (process.platform === 'win32')
+    assert.equal(await line(mika, `connect 127.0.0.1:${mika.apiPort}`), 'refused');
+
+  // Nothing readable in any API, log or file outside the module's own folder.
+  const events = JSON.stringify([await get(base + '/api/events?limit=500'), await get(base + '/api/logs?limit=500'), await diagnostics()]);
+  const output = children.filter(c => c.spawnargs.includes('--no-ui')).map(c => c.output).join('\n');
+  for (const text of SECRETS) {
+    assert(!events.includes(text), `the coordinator's API shows "${text}"`);
+    assert(!output.includes(text), `a log shows "${text}"`);
+  }
+  for (const file of await files(scratch)) {
+    const bytes = await readFile(file).catch(() => Buffer.alloc(0));
+    for (const text of SECRETS) assert(!bytes.includes(text), `${file} holds "${text}"`);
+  }
+  console.log(JSON.stringify({passed: true, test: 'shared-store', change_seen_ms: took}));
+} catch (error) {
+  for (const child of children.filter(c => c.spawnargs.includes('--no-ui'))) console.error(child.output.slice(-3000));
+  throw error;
+} finally {
+  for (const child of children) child.kill();
+  await Promise.all(children.map(child => child.result.catch(() => {})));
+  await rm(scratch, {recursive: true, force: true, maxRetries: 10, retryDelay: 300});
+}
