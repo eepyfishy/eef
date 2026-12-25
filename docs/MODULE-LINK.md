@@ -48,9 +48,30 @@ send an `event` without an id, such as a new message from the person.
 - Lines are at most 1 MiB and are answered in order. A program that
   breaks the rules is stopped like one that crashed.
 
+## Events (not built)
+
+A module such as eve is there all the time, not only when someone writes to it.
+So eefn tells it what happens, and it does not have to keep asking:
+
+| Event | When |
+| --- | --- |
+| `time` | a moment it asked for with `wake.at` has come, also one that passed while the node was off |
+| `job` | work it proposed was approved, refused, finished or failed |
+| `node` | a node came or went, if it may see `status` |
+| `person` | someone wrote to it, came back to the PC or left it, if they allowed that |
+| `store` | another node added something to its store |
+
+- Between events the program waits and uses no processor time, and no model is
+  loaded for it. A model runs only when something needs thought.
+- Events missed while the node was off are summed up once, not replayed one by
+  one.
+- An event only informs. Whatever the module does about it goes through the
+  calls above, with the same approvals.
+
 ## One module on several nodes
 
 The same module may run on more than one node and share its store. What the
-person writes is answered by the node they write on. Work is proposed through
+person writes is answered by the node they write on. For things nobody asked for,
+such as a reminder, one node takes the turn, so they never happen twice. Work is proposed through
 the coordinator, which gives each proposal one name, so two copies cannot start
 the same job twice.
