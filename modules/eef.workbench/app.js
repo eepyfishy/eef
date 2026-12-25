@@ -128,7 +128,7 @@ function limits(d) {
 }
 // A job that waits for a yes: who asks, all it would do, and the two answers.
 const askedBy = g => g.asked ? `${g.asked.module_id} on ${nameOf(g.asked.node_id)} asks${g.asked.why ? `: ${g.asked.why}` : '.'}` : 'A job waits for your OK.';
-const wouldDo = g => h('ul', {class: 'list'}, (g.parts ?? []).map(p => h('li', {'data-key': p.part_id}, h('div', null, h('span', null, `${CAN[p.capability] ?? p.capability} (${words(p.action)}) on ${nameOf(p.node_id)}`), paramsText(p.params) ? h('pre', {class: 'answer'}, paramsText(p.params)) : null))));
+const wouldDo = g => h('div', {class: 'stack'}, (g.parts ?? []).map(p => h('div', {'data-key': p.part_id}, h('div', null, `${CAN[p.capability] ?? p.capability} (${words(p.action)}) on ${nameOf(p.node_id)}`), paramsText(p.params) ? h('pre', {class: 'answer'}, paramsText(p.params)) : null)));
 const yesOrNo = g => h('div', {class: 'row'}, btn('Allow once', 'job-yes', {'data-id': g.graph_id}, 'main'), btn('Don’t allow', 'job-no', {'data-id': g.graph_id}));
 ACT['job-yes'] = async el => { await graph({operation: 'approve', graph: el.dataset.id}); toast('Allowed. It starts now.'); };
 ACT['job-no'] = async el => { await graph({operation: 'withdraw', graph: el.dataset.id}); toast('Not allowed. Nothing was done.'); if (location.hash.includes(el.dataset.id)) location.hash = '#jobs'; };
@@ -626,7 +626,7 @@ const PAGES = [
   {id: 'nodes', title: 'Nodes', count: () => devices().length || '', build: ([id]) => id ? nodePage(id) : nodesPage(), actions: ([id]) => id ? nodeActions(id) : [btn('Add a node', 'add-node', {}, 'main')], heading: ([id]) => id && device(id) ? [nameOf(id), nodeState(device(id))] : null},
   {id: 'network', title: 'Network', build: networkPage, actions: () => [btn('Add a node', 'add-node', {}, 'main')]},
   {id: 'roles', title: 'Roles', when: () => state.roles, build: rolesPage, actions: () => state.roles ? [btn('New role', 'role-new', {}, 'main')] : []},
-  {id: 'jobs', title: 'Activity', count: () => jobs().filter(g => g.status === 'running').length || '', build: ([id]) => id ? jobPage(id) : jobsPage(), actions: ([id]) => id ? [state.graphs.find(g => g.graph_id === id)?.status === 'running' ? btn('Stop', 'stop', {'data-id': id}, 'main') : null] : [], heading: ([id]) => id ? [id, 'Job'] : null},
+  {id: 'jobs', title: 'Activity', count: () => jobs().filter(g => g.status === 'running').length || '', build: ([id]) => id ? jobPage(id) : jobsPage(), actions: ([id]) => id ? [state.graphs.find(g => g.graph_id === id)?.status === 'running' ? btn('Stop', 'stop', {'data-id': id}, 'main') : null] : [], heading: ([id]) => id ? [jobTitle(state.graphs.find(g => g.graph_id === id) ?? {graph_id: id}), 'Job'] : null},
   {id: 'models', title: 'Models', build: modelsPage, actions: () => [btn('Ask a model', 'new-job', {}, 'main')]},
   {id: 'chat', title: 'Chat', count: () => !state.chat?.enabled ? 'off' : chatList(state.chat).reduce((n, c) => n + (c.unread ?? 0), 0) || '', build: chatPage},
   {id: 'notices', title: 'Notices', build: noticesPage},
