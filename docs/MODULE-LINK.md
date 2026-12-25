@@ -76,7 +76,11 @@ a second model. `thinking` as in [JOB-GRAPHS.md](JOB-GRAPHS.md).
   through the coordinator and is in no job history, since it may hold what a
   person told the module. A node without a model cannot answer yet; asking
   another node's model is not built.
-- It does not wait yet for a game or other work on the same graphics card.
+- While the person needs the PC, such as for a game, the answer is only
+  `{"busy": true}`, also when that starts halfway. The module tries again later.
+  With `"waited_for": true` it is answered anyway: for when a person is waiting
+  for exactly this answer. What counts as needing the PC are the limits of
+  `eefn busy`; without a coordinator they are not measured.
 
 ## Events
 

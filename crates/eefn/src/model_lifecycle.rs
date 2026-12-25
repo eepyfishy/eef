@@ -207,6 +207,15 @@ impl crate::NodeService {
     /// Ask a model on this PC directly, for a module with the person's yes
     /// (crate::module_uses). Nothing of it leaves this PC or is kept.
     pub async fn think(&self, mut params: Value) -> Result<Value> {
+        let waited_for = params
+            .as_object_mut()
+            .and_then(|params| params.remove("waited_for"))
+            == Some(json!(true));
+        let busy =
+            || !waited_for && crate::local_activity::busy_now(crate::local_activity::now_ms());
+        if busy() {
+            return Ok(json!({"busy": true}));
+        }
         let engine = self
             .model_runtime
             .lock()
@@ -219,9 +228,11 @@ impl crate::NodeService {
             .context("no model on this PC can answer now")?;
         params["model"] = json!(model);
         params["backend"] = json!(backend);
-        let result = engine
-            .infer_with_schema("llm.infer", params, None, None)
-            .await?;
+        let answer = engine.infer_with_schema("llm.infer", params, None, None);
+        let Some(result) = crate::module_link::unless(busy, answer).await else {
+            return Ok(json!({"busy": true}));
+        };
+        let result = result?;
         Ok(
             json!({"text": result["content"], "complete": result["completion_complete"],
             "model": model}),
@@ -729,12 +740,25 @@ impl ModelRuntime {
         }
         Ok(())
     }
+    /// While the person here needs the PC, such as for a game, a model that
+    /// comes back by itself does not stay in memory for long after its use.
+    fn idle_timeout(&self, model: &str, busy: bool) -> Option<Duration> {
+        const WHILE_BUSY: Duration = Duration::from_secs(10);
+        let on_demand = self.policy.startup == crate::model_lifecycle_policy::StartupMode::OnDemand;
+        let usual = self.policy.idle_timeout(model)?;
+        Some(if busy && on_demand {
+            usual.min(WHILE_BUSY)
+        } else {
+            usual
+        })
+    }
     async fn unload_idle(&self) {
+        let busy = crate::local_activity::busy_now(crate::local_activity::now_ms());
         let Some(server) = &self.server else { return };
         let Some(service) = self.service.upgrade() else {
             return;
         };
-        let Ok(candidates) = server.idle_candidates(|model| self.policy.idle_timeout(model)) else {
+        let Ok(candidates) = server.idle_candidates(|model| self.idle_timeout(model, busy)) else {
             return;
         };
         for (model, generation, idle) in candidates {
@@ -1907,6 +1931,37 @@ mod tests {
         guard.runtime.close();
         task.await.unwrap().unwrap();
     }
+    #[test]
+    fn a_model_leaves_early_while_the_person_needs_the_pc() {
+        use crate::model_lifecycle_policy::StartupMode;
+        for (startup, idle, wanted) in [
+            (StartupMode::OnDemand, Some(1800), Some(10)),
+            (StartupMode::OnDemand, Some(5), Some(5)),
+            (StartupMode::OnDemand, None, None),
+            // It would not come back by itself.
+            (StartupMode::Manual, Some(1800), Some(1800)),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("node.json");
+            let policy = crate::model_lifecycle_policy::ModelLifecyclePolicy {
+                startup,
+                idle_unload_seconds: idle,
+                ..Default::default()
+            };
+            crate::setup::write_json(&path, &json!({"node_id":"owner","model_lifecycle":policy}))
+                .unwrap();
+            let service = crate::NodeService::new(path, "owner".into());
+            let engine =
+                Arc::new(crate::NodeEngine::new(false, vec![], directory.path().into()).unwrap());
+            let guard = service
+                .bind_model_runtime(&engine, uuid::Uuid::new_v4().to_string())
+                .unwrap();
+            let timeout = |busy| guard.runtime.idle_timeout("any", busy);
+            assert_eq!(timeout(true), wanted.map(Duration::from_secs));
+            assert_eq!(timeout(false), idle.map(Duration::from_secs));
+        }
+    }
+
     #[tokio::test]
     async fn default_disabled_or_saved_policy_mismatch_never_autonomously_unloads() {
         for idle_enabled in [false, true] {

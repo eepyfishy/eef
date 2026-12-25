@@ -207,6 +207,10 @@ native suite omitted the lifecycle-policy command fixture. The hosted suite now
 requires it. Command acceptance remains pending.
 [Workspace evidence](https://github.com/eepyfishy/eef/actions/runs/44482371651)
 
+With on-demand loading and an idle timeout, a model that is not in use leaves
+memory after at most 10 seconds while the person needs the PC, such as for a
+game (the limits of `eefn busy`). The next request loads it again.
+
 ### Interpreter sampling preferences (unreleased)
 
 ```text

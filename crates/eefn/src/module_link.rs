@@ -132,6 +132,9 @@ struct Think {
     /// Left out, the model does what it usually does.
     #[serde(default)]
     thinking: Option<bool>,
+    /// A person is waiting for this answer, so it does not wait for a game.
+    #[serde(default)]
+    waited_for: bool,
 }
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -149,6 +152,25 @@ enum Role {
 
 fn short() -> u32 {
     512
+}
+
+/// Do some work unless and until something stands in its way; then it is
+/// dropped, and there is no result.
+pub(crate) async fn unless<T>(
+    blocked: impl Fn() -> bool,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let mut look = tokio::time::interval(Duration::from_secs(1));
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            _ = look.tick() => if blocked() {
+                return None;
+            },
+            result = &mut work => return Some(result),
+        }
+    }
 }
 
 /// Asks a model on this PC.
@@ -295,7 +317,7 @@ impl Link {
             "an answer has 1 to {MAX_ANSWER_TOKENS} tokens"
         );
         let mut params = json!({"messages": think.messages, "max_tokens": think.max_tokens,
-            "timeout": THINK_WITHIN.as_secs()});
+            "timeout": THINK_WITHIN.as_secs(), "waited_for": think.waited_for});
         if let Some(thinking) = think.thinking {
             params["thinking"] = json!(thinking);
         }
@@ -650,6 +672,20 @@ mod tests {
         assert_eq!(answer["result"]["people"], json!([person]));
         asks.shutdown().await.unwrap();
         served.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn work_stops_when_the_person_needs_the_pc() {
+        let started = std::time::Instant::now();
+        let later = || started.elapsed() >= Duration::from_millis(500);
+        let work = |seconds| async move {
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+            "done"
+        };
+        assert_eq!(unless(later, work(60)).await, None);
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(unless(|| false, work(1)).await, Some("done"));
+        assert_eq!(unless(|| true, async { "too late" }).await, None);
     }
 
     #[tokio::test]
