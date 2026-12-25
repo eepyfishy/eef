@@ -232,7 +232,12 @@ try {
   await until(async () => { const s = await desk.status(); return s.connection.transport === 'pinned_tls13' && s.connection.state === 'connected'; }, 'the PC gets its own sign-in');
   assert.equal((await call(eef + '/api/commands/nodes')).nodes.find(n => n.node_id === deskFirst.node_id).trust, 'owner_controlled');
   const page = await open(eef + '/');
-  await until(() => page.run(() => location.pathname === '/app/eef.dashboard/'), 'the dashboard opens');
+  // Shown at / itself: no redirect, and the address stays when it reloads.
+  assert.equal((await fetch(eef + '/', {redirect: 'manual'})).status, 200);
+  const shown = () => page.run(() => !window.before && location.pathname === '/' && document.querySelector('nav a, nav button') !== null);
+  await until(shown, 'the dashboard opens');
+  await page.run(() => { window.before = true; location.reload(); });
+  await until(shown, 'the dashboard opens again at the same address');
 
   step('a second PC joins with an invite');
   await page.go('#pcs/add/pc');

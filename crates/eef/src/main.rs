@@ -5086,9 +5086,8 @@ mod command_response_tests {
 }
 
 /// What the tray and --open-dashboard open: the chosen dashboard module,
-/// which falls back to the built-in page when none is chosen. / leads there
-/// too.
-const DASHBOARD_PAGE: &str = "/app/";
+/// which falls back to the built-in page when none is chosen.
+const DASHBOARD_PAGE: &str = "/";
 
 /// The members of a named group, or of a group eef formed (`cap-…`), from
 /// `GET /api/commands/node-groups`.
