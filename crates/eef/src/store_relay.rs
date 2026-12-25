@@ -75,7 +75,7 @@ impl StoreRelay {
                 && request
                     .stores
                     .iter()
-                    .all(|id| eefn::modules::valid_module_id(id)),
+                    .all(|name| eefn::store_sync::valid_store(name)),
             "Invalid shared stores"
         );
         let mut keepers = lock(&self.keepers);

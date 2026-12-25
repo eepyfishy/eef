@@ -27,10 +27,12 @@ pub const GIVE: &str = "store.give";
 pub const WAKE: &str = "store_wake";
 pub const WANT: &str = "store_want";
 
-/// Modules with a shared store on one PC.
-pub const MAX_STORES: usize = 64;
+/// Shared stores on one PC, with those of single people.
+pub const MAX_STORES: usize = 256;
 /// What one module may keep in its shared store on this PC.
 const STORE_BYTES: u64 = 256 << 20;
+/// And for one person.
+const PERSON_BYTES: u64 = 64 << 20;
 /// Records in one answer. A single one may be a little larger.
 const ANSWER_BYTES: usize = 96 * 1024;
 const MAX_WANTS: usize = 32;
@@ -40,6 +42,19 @@ const EVERY: Duration = Duration::from_secs(60);
 const CHECK: Duration = Duration::from_secs(5);
 /// Several changes in a row are announced once.
 const GATHER: Duration = Duration::from_millis(300);
+
+/// A store's name: a module's id, or that and `/` and a person's id.
+pub fn valid_store(name: &str) -> bool {
+    let (module, person) = parts(name);
+    crate::modules::valid_module_id(module) && person.is_none_or(valid_id)
+}
+
+fn parts(name: &str) -> (&str, Option<&str>) {
+    match name.split_once('/') {
+        Some((module, person)) => (module, Some(person)),
+        None => (name, None),
+    }
+}
 
 /// Which stores this PC keeps. Without a card it keeps none any more.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -80,7 +95,7 @@ impl Passed {
     pub fn validate(&self) -> Result<()> {
         crate::network::validate_remote_node_id(&self.node)?;
         ensure!(
-            crate::modules::valid_module_id(&self.store) && valid_id(&self.id),
+            valid_store(&self.store) && valid_id(&self.id),
             "not a shared store request"
         );
         Ok(())
@@ -138,26 +153,80 @@ fn known(card: &Card, me: &str, network: &str) -> bool {
 }
 
 /// The enabled modules here that have a line to eefn, and so a store.
-fn kept(config: &Path) -> BTreeSet<String> {
+fn linked(config: &Path) -> BTreeSet<String> {
     crate::module_services::wanted(config)
         .into_iter()
         .filter(|(_, wanted)| wanted.service.link)
         .map(|(id, _)| id)
-        .take(MAX_STORES)
         .collect()
 }
 
 impl Stores {
-    /// The one open store of `module`; everything on this PC shares it.
-    pub fn open(&self, config: &Path, node: &str, module: &str) -> Result<Shared> {
+    /// The one open store of that name; everything on this PC shares it.
+    pub fn open(&self, config: &Path, node: &str, name: &str) -> Result<Shared> {
+        ensure!(valid_store(name), "not a shared store");
+        let (module, person) = parts(name);
+        if let Some(person) = person {
+            let main = self.open(config, node, module)?;
+            ensure!(lock(&main).person(person)?, "no such person");
+        }
         let mut open = lock(&self.open);
-        if let Some(store) = open.get(module) {
+        if let Some(store) = open.get(name) {
             return Ok(store.clone());
         }
-        let storage = ModuleStorage::open(config, module, STORE_BYTES)?;
+        let mut storage = ModuleStorage::open(config, module, STORE_BYTES)?;
+        if let Some(person) = person {
+            storage = storage.part(&format!("people/{person}"), PERSON_BYTES)?;
+        }
         let store = Arc::new(Mutex::new(SharedStore::open(storage, node)?));
-        open.insert(module.to_owned(), store.clone());
+        open.insert(name.to_owned(), store.clone());
         Ok(store)
+    }
+
+    /// Open the stores of these modules and of the people they know, close
+    /// all others, and delete those of removed people. Returns their names.
+    fn arrange(&self, config: &Path, node: &str, modules: BTreeSet<String>) -> BTreeSet<String> {
+        let mut kept = BTreeSet::new();
+        let mut removed = vec![];
+        for module in modules {
+            let people = self.open(config, node, &module).and_then(|store| {
+                let store = lock(&store);
+                Ok((store.people(false)?, store.people(true)?))
+            });
+            match people {
+                Ok((people, gone)) => {
+                    kept.extend(people.iter().map(|id| format!("{module}/{id}")));
+                    removed.extend(gone.into_iter().map(|id| (module.clone(), id)));
+                    kept.insert(module);
+                }
+                Err(error) => {
+                    tracing::warn!(%module, %error, "a shared store cannot be used");
+                }
+            }
+        }
+        while kept.len() > MAX_STORES {
+            kept.pop_last();
+        }
+        // A module that is off must not keep its files in use.
+        lock(&self.open).retain(|name, _| kept.contains(name));
+        for name in &kept {
+            // Open even while its program is not running, to answer others.
+            if let Err(error) = self.open(config, node, name) {
+                tracing::warn!(store = %name, %error, "a shared store cannot be used");
+            }
+        }
+        for (module, person) in removed {
+            // Refused while it is still in use here; then tried again.
+            let folder = crate::module_services::data_dir(config, &module)
+                .join("people")
+                .join(person);
+            if folder.exists()
+                && let Err(error) = std::fs::remove_dir_all(&folder)
+            {
+                tracing::debug!(%module, %error, "a removed person's store is still in use");
+            }
+        }
+        kept
     }
 
     /// A module here wrote something the others do not have yet.
@@ -295,15 +364,8 @@ impl Stores {
                 }
                 _ = tokio::time::sleep(CHECK) => {}
             }
-            let kept = kept(&service.config_path);
-            // A module that is off must not keep its files in use.
-            lock(&self.open).retain(|module, _| kept.contains(module));
-            // Open even while its program is not running, to answer others.
-            for module in &kept {
-                if let Err(error) = self.open(&service.config_path, &service.node_id, module) {
-                    tracing::warn!(%module, %error, "a shared store cannot be used");
-                }
-            }
+            let config = &service.config_path;
+            let kept = self.arrange(config, &service.node_id, linked(config));
             if (kept.is_empty() && !known) || (kept == tried && tokio::time::Instant::now() < next)
             {
                 continue;
@@ -538,6 +600,47 @@ mod tests {
         let config = a.folder.path().join("config.json");
         let again = a.stores.open(&config, "a", STORE).unwrap();
         assert!(Arc::ptr_eq(&again, &a.held));
-        assert!(kept(&config).is_empty(), "no module here has a line");
+        assert!(linked(&config).is_empty(), "no module here has a line");
+    }
+
+    #[test]
+    fn each_person_has_a_store_that_goes_as_a_whole() {
+        let a = pc("a");
+        let config = a.folder.path().join("config.json");
+        let module = || BTreeSet::from([STORE.to_owned()]);
+        let [one, two] = [(); 2].map(|()| lock(&a.held).person_add(1).unwrap());
+        let name = |id: &str| format!("{STORE}/{id}");
+        let kept = a.stores.arrange(&config, "a", module());
+        assert_eq!(
+            kept,
+            [STORE.to_owned(), name(&one), name(&two)].into(),
+            "opened without anyone asking"
+        );
+        let of = |id: &str| a.stores.open(&config, "a", &name(id));
+        lock(&of(&one).unwrap())
+            .add("said", json!("of one"), 1)
+            .unwrap();
+        assert!(lock(&of(&two).unwrap()).notes(10).unwrap().is_empty());
+        assert!(a.texts().is_empty(), "nor in the module's own");
+        assert!(of(&uuid::Uuid::new_v4().to_string()).is_err());
+        assert!(a.stores.open(&config, "a", "someone.memory/../x").is_err());
+
+        let folder = a
+            .folder
+            .path()
+            .join("module-data")
+            .join(STORE)
+            .join("people");
+        assert!(folder.join(&one).exists());
+        lock(&a.held).person_remove(&one, 2).unwrap();
+        assert!(of(&one).is_err());
+        let kept = a.stores.arrange(&config, "a", module());
+        assert_eq!(kept, [STORE.to_owned(), name(&two)].into());
+        assert!(!folder.join(&one).exists());
+        assert!(folder.join(&two).exists());
+        // A module that is off closes its stores and loses nothing.
+        assert!(a.stores.arrange(&config, "a", BTreeSet::new()).is_empty());
+        assert!(lock(&a.stores.open).is_empty());
+        assert!(folder.join(&two).exists());
     }
 }

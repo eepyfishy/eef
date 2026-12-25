@@ -28,12 +28,18 @@ send an `event` without an id, such as a new message from the person.
 | `store.get` | `name` | `data`, null when there is none |
 | `store.notes` | `limit` (1 to 1000) | `notes`: the newest that fit in a line, oldest first |
 | `store.forget` | `note`: its id | |
+| `people.add` | | `person`: a random id for someone new |
+| `people.list` | | `people`: their ids |
+| `people.remove` | `person` | deletes everything of theirs, on every node |
+
+Every `store.*` call takes a `person` too and then uses that person's own store
+([SHARED-STORE.md](SHARED-STORE.md)). Names that start with `eef:` are eefn's.
 
 ## Calls
 
 | Call | Does | Allowed |
 | --- | --- | --- |
-| `store.*` | its own [shared store](SHARED-STORE.md) | always, only its own |
+| `store.*`, `people.*` | its own [shared stores](SHARED-STORE.md) | always, only its own |
 | `person.*` | show an answer on its page and read what the person writes there | always, only its own page |
 | `status` | which nodes are on and how they are | the owner said yes once |
 | `model.run` | ask a model, by what it must be able to do, not by name | the owner said yes once |

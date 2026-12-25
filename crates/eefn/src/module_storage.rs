@@ -26,6 +26,14 @@ impl ModuleStorage {
         })
     }
 
+    /// A part of this module's folder with a quota of its own.
+    pub(crate) fn part(&self, folder: &str, quota_bytes: u64) -> Result<Self> {
+        Ok(Self {
+            root: self.file(folder)?,
+            quota_bytes,
+        })
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

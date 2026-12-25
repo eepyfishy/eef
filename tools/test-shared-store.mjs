@@ -19,7 +19,7 @@ const suffix = process.platform === 'win32' ? '.exe' : '';
 const env = {...process.env, EEF_NODE_PSK: '', APPDATA: join(scratch, 'appdata'),
   EEF_DISCOVERY_DIR: join(scratch, 'discovery')};
 const children = [];
-const SECRETS = ['likes tea', 'works at night', 'favourite-drink', 'only once', 'while away', 'after borrowing'];
+const SECRETS = ['likes tea', 'works at night', 'favourite-drink', 'only once', 'while away', 'after borrowing', 'someone private'];
 const MODULE = 'someone.memory';
 
 function launch(name, args, extra = {}) {
@@ -201,6 +201,19 @@ try {
   await start(desk);
   await connected(desk);
   await same(desk, ['works at night', 'while away'], 'it catches up');
+
+  // Someone's own store: known on both nodes, apart from the rest, and removed on both.
+  const {person} = await call(mika, 'people.add', {});
+  await call(mika, 'store.add', {person, kind: 'fact', data: 'someone private'});
+  const theirs = async node => (await call(node, 'store.notes', {person, limit: 10})).notes.map(note => note.change.data);
+  await until(async () => (await call(desk, 'people.list', {})).people.includes(person), 'the person is known on the other node');
+  await until(async () => (await theirs(desk)).includes('someone private'), 'with what belongs to them');
+  await same(desk, ['works at night', 'while away'], 'and only there');
+  const folder = node => files(join(node.files, '..', 'people')).catch(() => []);
+  assert((await folder(desk)).length > 0);
+  await call(desk, 'people.remove', {person});
+  for (const node of [mika, desk])
+    await until(async () => (await folder(node)).length === 0, `nothing of them is left on ${node.name}`);
 
   // The borrowed node has the module, and none of it.
   assert.deepEqual(await notes(lent), []);

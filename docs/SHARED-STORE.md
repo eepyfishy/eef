@@ -8,7 +8,7 @@ in it is made for eve only.
 **Status:** the store (`crates/eefn/src/shared_store.rs`), the way a module
 reaches it ([MODULE-LINK.md](MODULE-LINK.md)) and carrying it between PCs
 (`crates/eefn/src/store_sync.rs`, `crates/eef/src/store_relay.rs`) are built, but
-not yet tried between two real PCs. A store per person is not built.
+not yet tried between two real PCs.
 
 ## What it keeps
 
@@ -44,14 +44,20 @@ way. A copy of the files made before, such as a backup, still holds it.
 A node without a copy can still lend its graphics card. It then sees what it is
 asked to work on, and nothing else.
 
-## Several people (not built)
+## Several people
 
 A module that serves several people, as eve will, keeps a separate store for
-each person. Then nothing of one person can turn up in another's, one person's
-can be removed as a whole, and each person's can be kept on other nodes. What a
-module learns about a person belongs in that person's store. The owner of the
-nodes can still open every store on them, so this keeps people apart inside the
-module, not from the owner.
+each person: its own file, key and records. Then nothing of one person can turn
+up in another's. What a module learns about a person belongs in that person's
+store, also their name: the module's own store knows them only by a random id,
+and so does the coordinator.
+
+- Removing a person deletes their store on every node, also on one that was off,
+  once it is back. That id never comes back.
+- At most 32 people, 64 MiB each.
+- The owner of the nodes can still open every store on them, so this keeps
+  people apart inside the module, not from the owner.
+- For now every node that keeps the module's store keeps everyone's.
 
 A node keeps a module's store while that module is installed and turned on
 there and has a line to eefn, also when its program is not running.

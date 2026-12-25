@@ -3,7 +3,7 @@
 //! compare numbers to know what the other one lacks, and any of them can pass
 //! it on. Nothing is ever changed in place by two PCs, so nothing can clash.
 //! This file only keeps and merges records; carrying them is separate.
-use crate::chat::keys::{decrypt, encrypt, random};
+use crate::chat::keys::{decrypt, encrypt, random, valid_id};
 use crate::chat::protect;
 use crate::module_storage::ModuleStorage;
 use anyhow::{Context, Result, bail, ensure};
@@ -16,6 +16,10 @@ const KEY_FILE: &str = "shared.key";
 const DATABASE: &str = "shared.db";
 pub const MAX_DATA_BYTES: usize = 64 * 1024;
 const MAX_NAME_BYTES: usize = 128;
+/// Names a module cannot use: eefn keeps its own values under them.
+pub const RESERVED: &str = "eef:";
+const PERSON: &str = "eef:person/";
+pub const MAX_PEOPLE: usize = 32;
 /// Far beyond any real use, and still exact in every JSON reader.
 const MAX_CLOCK: u64 = 1 << 52;
 
@@ -136,6 +140,7 @@ impl SharedStore {
                clock INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS forgotten(
                author TEXT NOT NULL, number INTEGER NOT NULL, PRIMARY KEY(author, number));
+             CREATE TABLE IF NOT EXISTS people(id TEXT PRIMARY KEY, gone INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS me(one INTEGER PRIMARY KEY CHECK(one=1), life TEXT NOT NULL);",
         )?;
         let store = Self {
@@ -259,7 +264,17 @@ impl SharedStore {
                     self.empty(id)?;
                 }
             }
-            Change::Set { name, .. } => {
+            Change::Set { name, data } => {
+                if let Some(person) = name.strip_prefix(PERSON)
+                    && valid_id(person)
+                {
+                    // Once removed, a person never comes back under that id.
+                    self.db.execute(
+                        "INSERT INTO people(id,gone) VALUES(?1,?2)
+                         ON CONFLICT(id) DO UPDATE SET gone=MAX(gone,excluded.gone)",
+                        params![person, data.is_null()],
+                    )?;
+                }
                 let name = self.blind(name);
                 let before: Option<(String, i64, i64)> = self
                     .db
@@ -376,6 +391,44 @@ impl SharedStore {
             }) if !data.is_null() => Some(data),
             _ => None,
         })
+    }
+
+    /// Someone this module keeps a store of their own for, under a random id.
+    pub fn person_add(&self, now_ms: u64) -> Result<String> {
+        ensure!(
+            self.people(false)?.len() < MAX_PEOPLE,
+            "at most {MAX_PEOPLE} people"
+        );
+        let id = uuid::Uuid::new_v4().to_string();
+        self.set(&format!("{PERSON}{id}"), Value::Bool(true), now_ms)?;
+        Ok(id)
+    }
+
+    /// Every PC that keeps this store deletes theirs.
+    pub fn person_remove(&self, id: &str, now_ms: u64) -> Result<()> {
+        ensure!(self.person(id)?, "no such person");
+        self.set(&format!("{PERSON}{id}"), Value::Null, now_ms)?;
+        Ok(())
+    }
+
+    pub fn person(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row("SELECT 1 FROM people WHERE id=?1 AND gone=0", [id], |_| {
+                Ok(())
+            })
+            .optional()?
+            .is_some())
+    }
+
+    /// Those with a store, or those whose store was removed.
+    pub fn people(&self, gone: bool) -> Result<Vec<String>> {
+        let mut query = self
+            .db
+            .prepare("SELECT id FROM people WHERE gone=?1 ORDER BY id")?;
+        Ok(query
+            .query_map([gone], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// The newest `limit` notes, oldest first.
@@ -620,6 +673,31 @@ mod tests {
             assert_eq!(found, ["after the copy", "before", "in the new life"]);
         }
         assert_eq!(store.have().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_removed_person_stays_removed_everywhere() {
+        let (a, b) = (pc("a"), pc("b"));
+        let one = a.1.person_add(1).unwrap();
+        let two = a.1.person_add(1).unwrap();
+        pull(&b.1, &a.1);
+        assert!(b.1.person(&one).unwrap());
+        b.1.person_remove(&one, 2).unwrap();
+        // Not even a later record brings the same id back.
+        for _ in 0..3 {
+            a.1.set(&format!("{PERSON}{one}"), json!(true), 3).unwrap();
+        }
+        pull(&a.1, &b.1);
+        pull(&b.1, &a.1);
+        for store in [&a.1, &b.1] {
+            assert_eq!(store.people(false).unwrap(), [two.clone()]);
+            assert_eq!(store.people(true).unwrap(), [one.clone()]);
+            assert!(store.person_remove(&one, 4).is_err());
+        }
+        for _ in 1..MAX_PEOPLE {
+            a.1.person_add(5).unwrap();
+        }
+        assert!(a.1.person_add(5).is_err());
     }
 
     #[test]
