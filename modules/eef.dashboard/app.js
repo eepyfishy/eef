@@ -2825,10 +2825,12 @@ async function saveMemory(module) {
   NODE.memory = await askMemory({list: {}});
   rebuild();
 }
+// Another node of yours that had all of it within the last days counts.
+const copiesOf = m => Object.entries(m.copies ?? {}).filter(([, at]) => Date.now() - at < 7 * 864e5).map(([id]) => NODE.chat?.people?.find(p => p.node_id === id)?.name ?? id);
 function memoryBox() {
   const key = element('p', 'mono'), typed = entry({autocomplete: 'off', placeholder: 'only when it was saved on another PC'});
-  return box('what modules remember', 'Only this Windows account can open it on this disk. Save a locked file on another disk, so it survives when this PC doesn’t. Opening that file elsewhere takes the recovery key.', [
-    NODE.memory.modules.length ? h('div', {class: 'table'}, NODE.memory.modules.map(m => keyRow(m.module, titled(m.module), dim(m.saved_ms ? `last saved ${new Date(m.saved_ms).toLocaleString()}` : 'never saved'), button('save a copy…', () => saveMemory(m.module))))) : empty('No module remembers anything here yet.'),
+  return box('what modules remember', 'Only this Windows account can open it on this disk. Save a locked file on another disk, so it survives when this PC doesn’t. Opening that file elsewhere takes the recovery key. Another node of yours with the same module turned on keeps a copy by itself.', [
+    NODE.memory.modules.length ? h('div', {class: 'table'}, NODE.memory.modules.map(m => keyRow(m.module, titled(m.module), dim(m.saved_ms ? `last saved ${new Date(m.saved_ms).toLocaleString()}` : 'never saved'), copiesOf(m).length ? dim(`also on ${copiesOf(m).join(', ')}`) : danger('only on this PC'), button('save a copy…', () => saveMemory(m.module))))) : empty('No module remembers anything here yet.'),
     button('show the recovery key', async () => { key.textContent = (await askMemory({key: {}})).recovery_key; }), key,
     smallP('Write the key down and keep it away from this PC. Anyone with the key and a saved file can read everything in it; without the key nobody can.'),
     field('recovery key', typed),

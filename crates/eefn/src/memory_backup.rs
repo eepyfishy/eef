@@ -133,7 +133,7 @@ fn own_key(config: &Path) -> Result<Raw> {
 }
 
 /// All of it or nothing: written beside its place, then moved there.
-fn put(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn put(path: &Path, bytes: &[u8]) -> Result<()> {
     let folder = match path.parent() {
         Some(folder) if !folder.as_os_str().is_empty() => folder,
         _ => Path::new("."),
@@ -162,7 +162,7 @@ fn saved_at(config: &Path) -> SavedAt {
 }
 
 fn list(config: &Path) -> Result<Value> {
-    let saved = saved_at(config);
+    let (saved, copies) = (saved_at(config), crate::store_sync::copies(config));
     let folder = config.with_file_name("module-data");
     let mut modules = vec![];
     if folder.exists() {
@@ -175,9 +175,10 @@ fn list(config: &Path) -> Result<Value> {
         }
     }
     modules.sort();
-    let modules = modules
-        .iter()
-        .map(|module| json!({"module": module, "saved_ms": saved.get(module)}));
+    let modules = modules.iter().map(|module| {
+        json!({"module": module, "saved_ms": saved.get(module),
+            "copies": copies.get(module).cloned().unwrap_or_default()})
+    });
     Ok(json!({"schema_version": 1, "modules": modules.collect::<Vec<_>>()}))
 }
 
@@ -375,9 +376,15 @@ mod tests {
         });
         with(&one, &of(&gone), |s| s.add("fact", json!("x"), 1).unwrap());
         let list = || run(&one, &Action::List {}, 2).unwrap()["modules"].clone();
-        assert_eq!(list(), json!([{"module": EVE, "saved_ms": null}]));
+        assert_eq!(
+            list(),
+            json!([{"module": EVE, "saved_ms": null, "copies": {}}])
+        );
         assert_eq!(run(&one, &save, 2).unwrap()["people"], 2);
-        assert_eq!(list(), json!([{"module": EVE, "saved_ms": 2}]));
+        assert_eq!(
+            list(),
+            json!([{"module": EVE, "saved_ms": 2, "copies": {}}])
+        );
         let bytes = std::fs::read(&file).unwrap();
         assert!(!String::from_utf8_lossy(&bytes).contains("secret"));
         let key = run(&one, &Action::Key {}, 2).unwrap()["recovery_key"].clone();

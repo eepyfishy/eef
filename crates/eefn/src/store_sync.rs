@@ -193,6 +193,29 @@ impl Turns {
     }
 }
 
+/// When each other PC last held all of a store that this one does, by store
+/// and node, and what of it was last written down for the person to see.
+#[derive(Default)]
+struct Copies {
+    held: BTreeMap<String, BTreeMap<String, u64>>,
+    written: Option<CopiesOf>,
+}
+
+/// The nodes that hold everything of a module, and when that was last sure.
+pub type CopiesOf = BTreeMap<String, BTreeMap<String, u64>>;
+
+const COPIES_FILE: &str = "memory-copies.json";
+/// A newer time alone is written down this often.
+const COPIES_EVERY_MS: u64 = 3_600_000;
+
+/// What was last known, also while eefn does not run.
+pub fn copies(config: &Path) -> CopiesOf {
+    std::fs::read(config.with_file_name(COPIES_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
 /// Names of stores that got something from another PC.
 struct News(tokio::sync::broadcast::Sender<String>);
 
@@ -214,6 +237,7 @@ pub struct Stores {
     news: News,
     wants: Mutex<VecDeque<Want>>,
     wanted: tokio::sync::Notify,
+    copies: Mutex<Copies>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -390,9 +414,46 @@ impl Stores {
         })
     }
 
+    /// `node` holds all that this PC has of `store`. A module counts as
+    /// copied there once that is so for its own store and everyone's.
+    fn copied(&self, config: &Path, node: &str, store: &str, at_ms: u64) -> Result<()> {
+        let module = parts(store).0;
+        let all = lock(&self.open)
+            .keys()
+            .filter(|name| parts(name).0 == module)
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut copies = lock(&self.copies);
+        let held = copies.held.entry(store.to_owned()).or_default();
+        held.insert(node.to_owned(), at_ms);
+        let since = all
+            .iter()
+            .map(|name| copies.held.get(name)?.get(node).copied())
+            .min()
+            .flatten();
+        let Some(since) = since else { return Ok(()) };
+        let mut written = match copies.written.take() {
+            Some(written) => written,
+            None => self::copies(config),
+        };
+        let known = written.entry(module.to_owned()).or_default();
+        let old = known.get(node).copied().unwrap_or_default();
+        let done = if since >= old.saturating_add(COPIES_EVERY_MS) || old > at_ms {
+            known.insert(node.to_owned(), since);
+            crate::memory_backup::put(
+                &config.with_file_name(COPIES_FILE),
+                &serde_json::to_vec(&written)?,
+            )
+        } else {
+            Ok(())
+        };
+        copies.written = done.is_ok().then_some(written);
+        done
+    }
+
     /// Answer a question. The coordinator passes on only those of the owner's
     /// own PCs that keep the same store.
-    fn answer(&self, me: &str, network: &str, want: &Want) -> Result<Passed> {
+    fn answer(&self, config: &Path, me: &str, network: &str, want: &Want) -> Result<Passed> {
         let Want {
             card,
             question: want,
@@ -415,6 +476,11 @@ impl Stores {
                 records: held.missing(&question.have, ANSWER_BYTES)?,
             }
         };
+        if answer.records.is_empty()
+            && let Err(error) = self.copied(config, &want.node, &want.store, now_ms())
+        {
+            tracing::debug!(%error, "it was not noted where a shared store has copies");
+        }
         let answered = place("answer", me, &want.node, &want.store, &want.id);
         Ok(Passed {
             node: want.node.clone(),
@@ -563,7 +629,9 @@ impl Stores {
                 let Some(want) = want else { break };
                 let answer = network(service)
                     .context("this eef node has no credential of its own")
-                    .and_then(|network| self.answer(&service.node_id, &network, &want));
+                    .and_then(|network| {
+                        self.answer(&service.config_path, &service.node_id, &network, &want)
+                    });
                 let answer = match answer {
                     Ok(answer) => answer,
                     Err(error) => {
@@ -582,6 +650,7 @@ impl Stores {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     const STORE: &str = "someone.memory";
     const NETWORK: &str = "network";
@@ -613,6 +682,18 @@ mod tests {
                 stores: [STORE.to_owned()].into(),
             }
         }
+        fn config(&self) -> PathBuf {
+            self.folder.path().join("config.json")
+        }
+        fn answers(&self, want: &Want) -> Result<Passed> {
+            let config = self.config();
+            self.stores.answer(&config, &self.node, NETWORK, want)
+        }
+        /// The PCs known to hold everything this one does.
+        fn copies(&self) -> Vec<String> {
+            let mut all = copies(&self.config());
+            all.remove(STORE).unwrap_or_default().into_keys().collect()
+        }
         fn add(&self, text: &str) {
             lock(&self.held).add("said", json!(text), 1).unwrap();
         }
@@ -639,7 +720,7 @@ mod tests {
             let mut rounds = 0;
             loop {
                 let (asked, passed) = self.ask(other);
-                let answer = other.stores.answer(&other.node, NETWORK, &passed).unwrap();
+                let answer = other.answers(&passed).unwrap();
                 assert_eq!(answer.node, self.node);
                 let size = serde_json::to_vec(&answer).unwrap().len();
                 assert!(size < 256 * 1024, "{size}");
@@ -687,7 +768,7 @@ mod tests {
     fn questions_and_answers_fit_only_each_other() {
         let (a, b, stranger) = (pc("a"), pc("b"), pc("c"));
         a.add("private");
-        let answer = |want: &Want| a.stores.answer("a", NETWORK, want);
+        let answer = |want: &Want| a.answers(want);
         let (asked, passed) = b.ask(&a);
         let mut other = passed.clone();
         other.question.store = "someone.else".into();
@@ -790,5 +871,28 @@ mod tests {
         assert!(a.stores.arrange(&config, "a", BTreeSet::new()).is_empty());
         assert!(lock(&a.stores.open).is_empty());
         assert!(folder.join(&two).exists());
+    }
+
+    #[test]
+    fn it_is_known_which_pcs_hold_everything() {
+        let (a, b) = (pc("a"), pc("b"));
+        a.add("one");
+        assert!(a.copies().is_empty());
+        b.pull(&a);
+        assert_eq!(a.copies(), ["b"]);
+        assert!(b.copies().is_empty(), "a has not asked b yet");
+        a.pull(&b);
+        assert_eq!(b.copies(), ["a"]);
+
+        // With a person in it, only once theirs is there too.
+        let c = pc("c");
+        let mika = lock(&c.held).person_add(1).unwrap();
+        let name = format!("{STORE}/{mika}");
+        let theirs = c.stores.open(&c.config(), "c", &name).unwrap();
+        lock(&theirs).add("said", json!("hi"), 1).unwrap();
+        a.pull(&c);
+        assert!(c.copies().is_empty());
+        c.stores.copied(&c.config(), "a", &name, now_ms()).unwrap();
+        assert_eq!(c.copies(), ["a"]);
     }
 }

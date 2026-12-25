@@ -107,7 +107,7 @@ function memoryReply(call) {
   if (!memories) return {error: 'an older eef node'};
   memoryCalls.push(call);
   if (call.key) return {schema_version: 1, recovery_key: 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789'};
-  if (call.save) { memories[0].saved_ms = Date.now(); return {schema_version: 1, saved: call.save.module, ...call.save}; }
+  if (call.save) { memories[0].saved_ms = Date.now(); memories[0].copies = {'node-b': Date.now(), 'node-c': 1}; return {schema_version: 1, saved: call.save.module, ...call.save}; }
   if (call.restore) return {schema_version: 1, restored: 'someone.memory', new_records: 3};
   return {schema_version: 1, modules: memories};
 }
@@ -586,6 +586,7 @@ try {
   await sleep(300);
   await run(`location.hash = '#modules'`);
   await until(() => run(`document.querySelector('#view').textContent.includes('never saved')`), 'what modules remember');
+  assert(await run(`document.querySelector('#view').textContent.includes('only on this PC')`), 'one copy is a risk');
   assert(!await run(`document.querySelector('#view').textContent.includes('ABCD-')`), 'the key is not shown by itself');
   await press('show the recovery key');
   await until(() => run(`document.querySelector('#view').textContent.includes('ABCD-EFGH')`), 'the recovery key');
@@ -593,6 +594,7 @@ try {
   await picture('node-memory');
   await press('save a copy');
   await until(() => run(`document.querySelector('#view').textContent.includes('last saved')`), 'when it was saved');
+  assert(await run(`(t => t.includes('also on') && !t.includes('only on this PC'))(document.querySelector('#view').textContent)`), 'where else it is');
   assert.match(memoryCalls.find(call => call.save).save.file, /^D:\\someone\.memory-\d{4}-\d\d-\d\d\.eef$/);
   await run(`(() => { const f = document.querySelector('#view input[placeholder^="only when it was saved"]'); f.value = ' ABCD '; f.dispatchEvent(new Event('input', {bubbles: true})); })()`);
   await press('put a saved file back');

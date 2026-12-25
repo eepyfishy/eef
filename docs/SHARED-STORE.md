@@ -104,6 +104,9 @@ never heard of it, it comes back with the rest. The node's dashboard has the
 same under Modules, and says when each was last saved. These commands, and
 `POST /api/v1/memory`, work only for the person at the PC.
 
+The same list says which other nodes hold all of it, and when that was last sure: when such a node asked
+for news and lacked nothing. Without one in the last week the dashboard says that it is only on this PC.
+
 ## On disk
 
 One SQLite file in the module's data folder, encrypted with a random key that
