@@ -32,7 +32,7 @@ const displayText = displays => {
     .join('; ');
 };
 
-// The coordinator's recent pings to an eef node (eef nodes show `link`).
+// The coordinator's recent pings to an eef node.
 const linkText = link => {
   if (!link) return null;
   const parts = [];
@@ -110,7 +110,7 @@ function trimHistory(history, now, span = HISTORY_SPAN_MS) {
   return out;
 }
 
-// The coordinator's history first; this browser's samples fill its gaps.
+// The coordinator's history; this browser fills its gaps.
 function mergeSeries(server, local, step = 5000) {
   const kept = [...(server ?? [])];
   const near = ms => kept.some(([at]) => Math.abs(at - ms) < step);
@@ -312,7 +312,7 @@ function nearestSample(samples, t, within = 20000) {
 function chartRange(view, now, span) {
   return view?.from && view?.to && view.to > view.from ? [view.from, view.to] : [now - span, now];
 }
-// A legend click cycles a series: highlighted, then the only one shown, then back.
+// A legend click cycles a series: highlighted, shown alone, back.
 function legendStep(view, key) {
   if (view.focus !== key) return {...view, focus: key, only: false};
   if (!view.only) return {...view, only: true};
@@ -542,13 +542,13 @@ function deliveryText(m, name) {
     waiting.length ? `waiting for ${listed(waiting.map(name))}` : '', skipped.length ? `not sent to ${listed(skipped.map(name))}` : ''].filter(Boolean).join(', ') || 'Sending…';
   return text[0].toUpperCase() + text.slice(1);
 }
-// A preset with one value set, or cleared when `value` is undefined.
+// A preset with one value set, or cleared.
 function presetWith(preset, section, key, value) {
   const next = {notices: {...preset?.notices}, busy: {...preset?.busy}};
   if (value === undefined) delete next[section][key]; else next[section][key] = value;
   return next;
 }
-// What a PC or group gets for one setting when it sets nothing itself.
+// What a PC or group gets when it sets nothing itself.
 function usualValue(groups, target, section, key) {
   if (target === 'network') return undefined;
   let value = groups?.network?.[section]?.[key];
@@ -558,7 +558,7 @@ function usualValue(groups, target, section, key) {
   }
   return value;
 }
-// Search: names that start with the text come first, then names that hold it.
+// Search: names that start with the text come first.
 function matchItems(items, text, limit = 7) {
   const q = String(text ?? '').trim().toLowerCase();
   if (!q) return [];
@@ -1413,7 +1413,13 @@ ACT['delete-group'] = async el => {
   if (!g || !confirm(`Delete the group ${g.name}? Its PCs stay; its settings go.`)) return;
   await changeGroups({delete: {id: g.id}});
 };
-ACT.member = el => changeGroups({[el.checked ? 'add' : 'remove']: {id: el.dataset.id, node: el.dataset.node}});
+// A group can let its PCs work without asking.
+const joins = async to => (await get('/api/commands/roles').catch(() => 0))?.group_permissions?.[to]?.work !== 'allow' || confirm('PCs in this group run work without asking you. Go on?');
+ACT.member = async el => {
+  const {id, node} = el.dataset, on = el.checked;
+  if (on && !await joins(id)) el.checked = false;
+  else await changeGroups({[on ? 'add' : 'remove']: {id, node}});
+};
 function pcsPage() {
   const devices = devicesNow(), heads = ['Name', 'State', 'CPU', 'GPU', 'GPU temp', 'Memory', 'Disk free', 'Strength'];
   const row = (d, section) => {
@@ -1456,6 +1462,7 @@ addEventListener('drop', async e => {
   const {node, from} = dragged, to = over.dataset.drop;
   if (to === from) return;
   try {
+    if (!await joins(to)) return;
     if (to !== '-') await changeGroups({add: {id: to, node}});
     if (from) await changeGroups({remove: {id: from, node}});
   } catch (error) { toast(error.message, 'bad'); }
