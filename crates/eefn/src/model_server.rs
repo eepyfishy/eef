@@ -1179,6 +1179,10 @@ impl Drop for PendingProcess<'_> {
         }
     }
 }
+/// 10 seconds after the first failure, doubling up to 5 minutes.
+fn retry_wait(failures: u32) -> Duration {
+    Duration::from_secs((10 << failures.min(5)).min(300))
+}
 #[derive(Clone)]
 struct SlotResidency {
     state: ModelLifecycle,
@@ -1186,6 +1190,9 @@ struct SlotResidency {
     active: u32,
     control: Option<String>,
     idle_since: Option<tokio::time::Instant>,
+    /// Failed loads in a row, and when the next request may try again.
+    failures: u32,
+    retry_at: Option<tokio::time::Instant>,
     last_successful_owned_load: Option<OwnedModelLoad>,
     last_successful_owned_decode: Option<OwnedModelDecode>,
 }
@@ -1283,12 +1290,57 @@ impl ModelServer {
             && slot.model_path.is_file()
             && slot.mmproj_path.as_ref().is_none_or(|path| path.is_file())
     }
+    /// With on-demand loading, a model whose program failed is offered again
+    /// after a wait that grows with each failure. Nothing is loaded here and no
+    /// request is repeated: the next one simply gets a new try. A program whose
+    /// end was not confirmed stays fenced.
+    pub(crate) fn offer_failed_again(&self) {
+        if !self.demand_authorized() {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        let mut offered = false;
+        {
+            let mut gate = self.residency.lock().unwrap();
+            if gate.closed {
+                return;
+            }
+            let retired = self.retired.lock().unwrap();
+            for (model, slot) in &mut gate.slots {
+                if slot.state != ModelLifecycle::Error || slot.control.is_some() {
+                    slot.retry_at = None;
+                    continue;
+                }
+                let at = *slot.retry_at.get_or_insert_with(|| {
+                    let wait = retry_wait(slot.failures);
+                    slot.failures = slot.failures.saturating_add(1);
+                    now + wait
+                });
+                if at <= now && !retired.iter().any(|(retired, _)| retired == model) {
+                    slot.state = ModelLifecycle::Unloaded;
+                    slot.generation = slot.generation.saturating_add(1);
+                    slot.retry_at = None;
+                    offered = true;
+                }
+            }
+        }
+        if offered {
+            self.changed();
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn test_end_retry_wait(&self) {
+        for slot in self.residency.lock().unwrap().slots.values_mut() {
+            slot.retry_at = slot.retry_at.map(|_| tokio::time::Instant::now());
+        }
+    }
     /// Cold availability is distinct from resident readiness. Only opt-in,
     /// current runtime-owned demand loads can keep admitted requests waiting.
     pub fn can_infer(&self, model: Option<&str>) -> bool {
         if self.model_ready(model) {
             return true;
         }
+        self.offer_failed_again();
         if !self.demand_authorized() {
             return false;
         }
@@ -1416,6 +1468,8 @@ impl ModelServer {
                             active: 0,
                             control: None,
                             idle_since: None,
+                            failures: 0,
+                            retry_at: None,
                             last_successful_owned_load: None,
                             last_successful_owned_decode: None,
                         },
@@ -2145,6 +2199,8 @@ impl ModelServer {
             };
             s.active = if pin { 1 } else { 0 };
             s.idle_since = (!pin).then(tokio::time::Instant::now);
+            s.failures = 0;
+            s.retry_at = None;
             s.control = None;
             let generation = s.generation;
             s.last_successful_owned_load = OwnedModelLoad::observed(
@@ -2172,7 +2228,7 @@ impl ModelServer {
         authorize: impl Fn() -> Result<G>,
     ) -> Result<ModelUse<'_>> {
         if !self.can_infer(Some(model)) {
-            bail!("model unavailable; no demand retry or fallback")
+            bail!("model unavailable; its last load failed or it cannot be loaded now")
         }
         let _operation = self.operation.lock().await;
         {
@@ -2180,7 +2236,7 @@ impl ModelServer {
             if self.model_ready(Some(model)) {
                 return self.pin(Some(model));
             }
-            // An earlier cancelled/failed load is Error, not a fresh cold start.
+            // An earlier cancelled/failed load waits before it may be tried again.
             if !self.can_infer(Some(model)) {
                 bail!("demand model state changed; no retry")
             }
@@ -2439,6 +2495,7 @@ impl ModelServer {
         // Invalid selections remain unroutable; do not poison node control.
         let _ = self.initialize_residency();
         self.release_observed_errors();
+        self.offer_failed_again();
         let demand = self.demand_authorized();
         let gate = self.residency.lock().unwrap();
         self.slots

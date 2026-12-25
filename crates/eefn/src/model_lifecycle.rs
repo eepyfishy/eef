@@ -590,13 +590,19 @@ impl ModelRuntime {
             .context("Model lifecycle worker already owned")?;
         let mut idle_tick = tokio::time::interval(Duration::from_secs(1));
         idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let idle_enabled = self.server.is_some() && self.policy.has_idle_timer();
+        let on_demand = self.policy.startup == crate::model_lifecycle_policy::StartupMode::OnDemand;
+        let tick_enabled = self.server.is_some() && (on_demand || self.policy.has_idle_timer());
         loop {
             let id = tokio::select! {biased;
                 next=receiver.recv()=>{let Some(id)=next else {break};id},
-                _=idle_tick.tick(),if idle_enabled=>{
+                _=idle_tick.tick(),if tick_enabled=>{
                     if self.closed.load(Ordering::SeqCst) {break;}
-                    self.unload_idle().await;
+                    if let Some(server) = self.server.as_ref().filter(|_| on_demand) {
+                        server.offer_failed_again();
+                    }
+                    if self.policy.has_idle_timer() {
+                        self.unload_idle().await;
+                    }
                     continue;
                 },
             };
@@ -2128,7 +2134,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn demand_cold_availability_never_spawns_on_read_and_failed_load_never_retries() {
+    async fn demand_cold_availability_never_spawns_on_read_and_failed_load_waits() {
         let (_directory, service, engine, old_guard) = fixture();
         drop(old_guard);
         let policy = crate::model_lifecycle_policy::ModelLifecyclePolicy {
@@ -2193,6 +2199,19 @@ mod tests {
                 .is_err()
         );
         assert_eq!(server.snapshot().unwrap(), failed);
+        // After the wait it is offered again, still without loading anything.
+        server.test_end_retry_wait();
+        assert!(server.can_infer(Some("selected")));
+        let offered = server.snapshot().unwrap();
+        assert_eq!(offered[0]["state"], "unloaded");
+        assert!(offered[0]["owned_pid"].is_null());
+        assert!(
+            service
+                .acquire_demand_model(&server, "selected")
+                .await
+                .is_err()
+        );
+        assert!(!server.can_infer(Some("selected")), "it waits again");
         assert!(guard.runtime.records.lock().unwrap().is_empty());
     }
     #[tokio::test]

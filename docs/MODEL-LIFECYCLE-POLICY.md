@@ -168,8 +168,11 @@ health readiness transfers atomically to an active inference pin before idle
 withdrawal can race it. Already-admitted concurrent requests can share that load
 and receive separate pins; ordinary node work/preview admission still bounds
 their lifetimes. Long loads consume the existing request/grant deadline, never
-extend it. Cancelled/failed partial loads are cleaned and become error, not
-eligible for implicit retry. Explicit owner repair/load/restart is required.
+extend it. Cancelled/failed partial loads are cleaned and become error.
+The request that failed is not repeated, but after a wait (10 seconds, doubling
+with each failure in a row up to 5 minutes) the model is offered again and the
+next request gets a new try. An explicit load works at once. A program whose end
+could not be confirmed stays blocked until a restart.
 No provider switch, download, selection or grant authorization is added.
 Default behavior is unchanged; this is an optional resource preference, not
 completed bootstrap or measured startup-cost/resource optimization.
@@ -332,7 +335,7 @@ The existing model worker owns the conditional one-second idle poll. It
 prioritizes queued manual operations, skips missed ticks, and never catches up
 or loads a model automatically. A long model operation can delay idle cleanup;
 the timeout is a minimum inactive interval, not an exact OS exit deadline.
-No idle polling branch runs when idle unloading is disabled.
+No polling branch runs when both idle unloading and on-demand loading are off.
 
 Candidates are rechecked against generation, elapsed inactivity, active pins
 and pending control under the same gate that admits inference. A recently used
