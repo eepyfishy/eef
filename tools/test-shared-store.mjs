@@ -190,6 +190,20 @@ try {
   const took = Date.now() - started;
   assert(took < 15000, `a change is announced, not only found by looking once a minute: ${took} ms`);
 
+  // Each program hears that the other node wrote something, and a moment one of
+  // them asked for comes to exactly one of them.
+  const events = async node => (await readFile(join(node.files, 'events'), 'utf8').catch(() => ''))
+    .split('\n').filter(Boolean).map(text => JSON.parse(text));
+  for (const node of [mika, desk])
+    await until(async () => (await events(node)).some(e => e.event === 'store' && e.person === null), `${node.name} hears of news`);
+  const at = Date.now() + 4000;
+  await call(desk, 'wake.at', {name: 'reminder', at_ms: at});
+  const reminders = async () => [...await events(mika), ...await events(desk)].filter(e => e.event === 'time');
+  await until(async () => (await reminders()).length > 0, 'the moment comes');
+  assert(Date.now() >= at, 'not before its time');
+  await new Promise(done => setTimeout(done, 4000));
+  assert.deepEqual(await reminders(), [{event: 'time', person: null, name: 'reminder', at_ms: at}]);
+
   // Forgotten on one, gone on both.
   await call(desk, 'store.forget', {note: once});
   await same(mika, ['works at night'], 'forgetting reaches the other node');
@@ -231,10 +245,10 @@ try {
     assert.equal(await line(mika, `connect 127.0.0.1:${mika.apiPort}`), 'refused');
 
   // Nothing readable in any API, log or file outside the module's own folder.
-  const events = JSON.stringify([await get(base + '/api/events?limit=500'), await get(base + '/api/logs?limit=500'), await diagnostics()]);
+  const shown = JSON.stringify([await get(base + '/api/events?limit=500'), await get(base + '/api/logs?limit=500'), await diagnostics()]);
   const output = children.filter(c => c.spawnargs.includes('--no-ui')).map(c => c.output).join('\n');
   for (const text of SECRETS) {
-    assert(!events.includes(text), `the coordinator's API shows "${text}"`);
+    assert(!shown.includes(text), `the coordinator's API shows "${text}"`);
     assert(!output.includes(text), `a log shows "${text}"`);
   }
   for (const file of await files(scratch)) {

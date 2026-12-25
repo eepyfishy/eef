@@ -1,8 +1,10 @@
 # Module link
 
-**Status:** the line itself and the `store.*` calls are built
-(`crates/eefn/src/module_link.rs`). What a module writes reaches the owner's
-other nodes that have it ([SHARED-STORE.md](SHARED-STORE.md)). The other calls and events are designed here and refused until they exist.
+**Status:** the line itself, the `store.*`, `people.*` and `wake.at` calls and
+the `time` and `store` events are built (`crates/eefn/src/module_link.rs`). What
+a module writes reaches the owner's other nodes that have it
+([SHARED-STORE.md](SHARED-STORE.md)). The other calls and events are designed
+here and refused until they exist.
 
 A sandboxed module has no network and cannot open eefn
 ([MODULE-SANDBOX.md](MODULE-SANDBOX.md)), so it cannot ask eef for
@@ -31,6 +33,7 @@ send an `event` without an id, such as a new message from the person.
 | `people.add` | | `person`: a random id for someone new |
 | `people.list` | | `people`: their ids |
 | `people.remove` | `person` | deletes everything of theirs, on every node |
+| `wake.at` | `name`, `at_ms` | tells it when that moment has come, see below |
 
 Every `store.*` call takes a `person` too and then uses that person's own store
 ([SHARED-STORE.md](SHARED-STORE.md)). Names that start with `eef:` are eefn's.
@@ -54,23 +57,31 @@ Every `store.*` call takes a `person` too and then uses that person's own store
 - Lines are at most 1 MiB and are answered in order. A program that
   breaks the rules is stopped like one that crashed.
 
-## Events (not built)
+## Events
 
 A module such as eve is there all the time, not only when someone writes to it.
-So eefn tells it what happens, and it does not have to keep asking:
+So eefn tells it what happens, and it does not have to keep asking. An event is
+a line without an `id`; it can come between a question and its answer.
 
-| Event | When |
-| --- | --- |
-| `time` | a moment it asked for with `wake.at` has come, also one that passed while the node was off |
-| `job` | work it proposed was approved, refused, finished or failed |
-| `node` | a node came or went, if it may see `status` |
-| `person` | someone wrote to it, came back to the PC or left it, if they allowed that |
-| `store` | another node added something to its store |
+| Event | When | Fields |
+| --- | --- | --- |
+| `time` | a moment it asked for with `wake.at` has come | `person`, `name`, `at_ms` |
+| `store` | another node added something to one of its stores | `person`, null for its own; without the field, look at all of them |
+| `job` (not built) | work it proposed was approved, refused, finished or failed | |
+| `node` (not built) | a node came or went, if it may see `status` | |
+| `person` (not built) | someone wrote to it, came back to the PC or left it, if they allowed that | |
 
-- Between events the program waits and uses no processor time, and no model is
-  loaded for it. A model runs only when something needs thought.
-- Events missed while the node was off are summed up once, not replayed one by
-  one.
+`wake.at` takes `name`, `at_ms` and optionally `person`. The same name again
+moves it, null cancels it. The moment is kept in the store, so it survives a
+restart and every node with that store knows it.
+
+- Between events the program waits, and no model is loaded for it. A model runs
+  only when something needs thought.
+- A moment that passed while everything was off is told late, once.
+- One node takes the turn: the first by id of those that are connected. When
+  its program does not take it within two minutes, another one does. Nodes that
+  cannot reach each other each count as alone after two minutes, so then it can
+  be told on both.
 - An event only informs. Whatever the module does about it goes through the
   calls above, with the same approvals.
 
@@ -78,6 +89,6 @@ So eefn tells it what happens, and it does not have to keep asking:
 
 The same module may run on more than one node and share its store. What the
 person writes is answered by the node they write on. For things nobody asked for,
-such as a reminder, one node takes the turn, so they never happen twice. Work is proposed through
+such as a reminder, one node takes the turn, as above. Work is proposed through
 the coordinator, which gives each proposal one name, so two copies cannot start
 the same job twice.

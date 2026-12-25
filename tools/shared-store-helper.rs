@@ -1,12 +1,30 @@
 //! A module's helper for tools/test-shared-store.mjs, built with plain rustc:
-//! it passes lines between two files in its folder and its line to eefn.
+//! it passes lines between two files in its folder and its line to eefn, and
+//! writes down the events eefn sends.
 use std::io::{BufRead, Write};
-use std::{fs, path::Path, thread::sleep, time::Duration};
+use std::{fs, path::Path, sync::mpsc, thread::sleep, time::Duration};
 
 fn main() {
     let folder = std::env::args().nth(1).expect("the data folder");
     let file = |name: &str| Path::new(&folder).join(name);
-    let mut answers = std::io::stdin().lock().lines();
+    let (sender, answers) = mpsc::channel();
+    let events = file("events");
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if line.contains("\"event\":") && !line.contains("\"id\":") {
+                let mut events = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&events)
+                    .expect("the list of events");
+                writeln!(events, "{line}").expect("an event");
+            } else if sender.send(line).is_err() {
+                return;
+            }
+        }
+        // eefn closed the line: this program is no longer wanted.
+        std::process::exit(0);
+    });
     loop {
         sleep(Duration::from_millis(50));
         let Ok(ask) = fs::read_to_string(file("ask")) else {
@@ -25,11 +43,7 @@ fn main() {
         } else {
             println!("{}", ask.trim());
             std::io::stdout().flush().expect("the line to eefn");
-            match answers.next() {
-                Some(Ok(answer)) => answer,
-                // eefn closed the line: this program is no longer wanted.
-                _ => return,
-            }
+            answers.recv().expect("an answer")
         };
         fs::write(file("draft"), answer).expect("an answer");
         fs::rename(file("draft"), file("answer")).expect("an answer");

@@ -19,6 +19,7 @@ const MAX_NAME_BYTES: usize = 128;
 /// Names a module cannot use: eefn keeps its own values under them.
 pub const RESERVED: &str = "eef:";
 const PERSON: &str = "eef:person/";
+const WAKE: &str = "eef:wake/";
 pub const MAX_PEOPLE: usize = 32;
 /// Far beyond any real use, and still exact in every JSON reader.
 const MAX_CLOCK: u64 = 1 << 52;
@@ -141,6 +142,10 @@ impl SharedStore {
              CREATE TABLE IF NOT EXISTS forgotten(
                author TEXT NOT NULL, number INTEGER NOT NULL, PRIMARY KEY(author, number));
              CREATE TABLE IF NOT EXISTS people(id TEXT PRIMARY KEY, gone INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS wakes(
+               name TEXT PRIMARY KEY, author TEXT NOT NULL, number INTEGER NOT NULL,
+               at_ms INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS by_time ON wakes(at_ms);
              CREATE TABLE IF NOT EXISTS me(one INTEGER PRIMARY KEY CHECK(one=1), life TEXT NOT NULL);",
         )?;
         let store = Self {
@@ -265,6 +270,7 @@ impl SharedStore {
                 }
             }
             Change::Set { name, data } => {
+                let wake = name.starts_with(WAKE);
                 if let Some(person) = name.strip_prefix(PERSON)
                     && valid_id(person)
                 {
@@ -295,6 +301,16 @@ impl SharedStore {
                            number=excluded.number, clock=excluded.clock",
                         params![name, id.author, id.number as i64, record.clock as i64],
                     )?;
+                    if wake {
+                        self.db
+                            .execute("DELETE FROM wakes WHERE name=?1", [&name])?;
+                        if let Some(at) = data.as_u64().filter(|at| *at <= MAX_CLOCK) {
+                            self.db.execute(
+                                "INSERT INTO wakes(name,author,number,at_ms) VALUES(?1,?2,?3,?4)",
+                                params![name, id.author, id.number as i64, at as i64],
+                            )?;
+                        }
+                    }
                     if let Some((author, number, _)) = before {
                         self.empty(&Id {
                             author,
@@ -391,6 +407,52 @@ impl SharedStore {
             }) if !data.is_null() => Some(data),
             _ => None,
         })
+    }
+
+    /// Remember a moment under a name, or none any more.
+    pub fn wake_at(&self, name: &str, at_ms: Option<u64>, now_ms: u64) -> Result<()> {
+        ensure!(!name.is_empty(), "a moment needs a name");
+        ensure!(
+            at_ms.is_none_or(|at| at <= MAX_CLOCK),
+            "that moment is out of range"
+        );
+        self.set(&format!("{WAKE}{name}"), serde_json::json!(at_ms), now_ms)?;
+        Ok(())
+    }
+
+    pub fn next_wake(&self) -> Result<Option<u64>> {
+        let next: Option<i64> = self
+            .db
+            .query_row("SELECT MIN(at_ms) FROM wakes", [], |row| row.get(0))?;
+        Ok(next.map(|at| at as u64))
+    }
+
+    /// The moments up to `until_ms`, earliest first.
+    pub fn wakes(&self, until_ms: u64) -> Result<Vec<(String, u64)>> {
+        let mut query = self.db.prepare(
+            "SELECT author,number,at_ms FROM wakes WHERE at_ms<=?1 ORDER BY at_ms LIMIT 100",
+        )?;
+        let rows = query
+            .query_map([until_ms.min(MAX_CLOCK) as i64], |row| {
+                let id = Id {
+                    author: row.get(0)?,
+                    number: row.get::<_, i64>(1)? as u64,
+                };
+                Ok((id, row.get::<_, i64>(2)? as u64))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut wakes = vec![];
+        for (id, at) in rows {
+            if let Some(Record {
+                change: Change::Set { name, .. },
+                ..
+            }) = self.read(&id)?
+                && let Some(name) = name.strip_prefix(WAKE)
+            {
+                wakes.push((name.to_owned(), at));
+            }
+        }
+        Ok(wakes)
     }
 
     /// Someone this module keeps a store of their own for, under a random id.
@@ -673,6 +735,28 @@ mod tests {
             assert_eq!(found, ["after the copy", "before", "in the new life"]);
         }
         assert_eq!(store.have().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_moment_is_known_everywhere_until_it_is_done() {
+        let (a, b) = (pc("a"), pc("b"));
+        a.1.wake_at("tea", Some(500), 1).unwrap();
+        a.1.wake_at("call", Some(300), 1).unwrap();
+        a.1.wake_at("never", Some(400), 1).unwrap();
+        a.1.wake_at("never", None, 1).unwrap();
+        pull(&b.1, &a.1);
+        assert_eq!(b.1.next_wake().unwrap(), Some(300));
+        assert!(b.1.wakes(299).unwrap().is_empty());
+        assert_eq!(
+            b.1.wakes(1000).unwrap(),
+            [("call".to_owned(), 300), ("tea".to_owned(), 500)]
+        );
+        b.1.wake_at("tea", Some(900), 2).unwrap();
+        b.1.wake_at("call", None, 2).unwrap();
+        pull(&a.1, &b.1);
+        assert_eq!(a.1.wakes(1000).unwrap(), [("tea".to_owned(), 900)]);
+        assert!(a.1.wake_at("tea", Some(u64::MAX), 3).is_err());
+        assert!(a.1.wake_at("", Some(1), 3).is_err());
     }
 
     #[test]

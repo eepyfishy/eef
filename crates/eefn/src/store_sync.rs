@@ -2,14 +2,14 @@
 //! PC's modules the same as on the owner's other PCs. Each PC asks the others
 //! for what it lacks. Questions and answers are sealed from PC to PC and pass
 //! through the coordinator's memory, which cannot read them and keeps nothing.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::NodeService;
 use crate::chat::driver::{network, submit};
@@ -36,6 +36,9 @@ const PERSON_BYTES: u64 = 64 << 20;
 /// Records in one answer. A single one may be a little larger.
 const ANSWER_BYTES: usize = 96 * 1024;
 const MAX_WANTS: usize = 32;
+/// How long to wait for another PC to do what is its turn, and how long
+/// without the others until this one counts itself as alone.
+pub const PATIENCE: Duration = Duration::from_secs(120);
 /// How often to look without being woken, in case a wake was lost.
 const EVERY: Duration = Duration::from_secs(60);
 /// How soon a module that was turned on or off is noticed.
@@ -126,6 +129,79 @@ struct Answer {
 
 pub type Shared = Arc<Mutex<SharedStore>>;
 
+/// Which of the PCs that keep a store does what must happen once, such as a
+/// reminder: the first by id of those that are connected.
+struct Turns {
+    /// Without the others since then; at first since eefn started.
+    apart: Option<Instant>,
+    /// In touch with them without a longer gap since then.
+    together: Option<Instant>,
+    others: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Default for Turns {
+    fn default() -> Self {
+        Self {
+            apart: Some(Instant::now()),
+            together: None,
+            others: BTreeMap::new(),
+        }
+    }
+}
+
+impl Turns {
+    fn met(&mut self, peers: &[Peer], now: Instant) {
+        if self
+            .apart
+            .take()
+            .is_some_and(|at| now.duration_since(at) > PATIENCE)
+            || self.together.is_none()
+        {
+            self.together = Some(now);
+        }
+        self.others.clear();
+        for peer in peers {
+            for store in &peer.stores {
+                let others = self.others.entry(store.clone()).or_default();
+                others.insert(peer.card.node_id.clone());
+            }
+        }
+    }
+
+    fn missed(&mut self, now: Instant) {
+        self.apart.get_or_insert(now);
+    }
+
+    /// How long this PC leaves something that is due to another one; None
+    /// while it cannot tell whether it was already done elsewhere.
+    fn wait(&self, me: &str, store: &str, now: Instant) -> Option<Duration> {
+        if let Some(apart) = self.apart {
+            // Perhaps one of the others is doing it right now.
+            return (now.duration_since(apart) > PATIENCE).then_some(Duration::ZERO);
+        }
+        let first = self
+            .others
+            .get(store)
+            .and_then(|others| others.first())
+            .is_none_or(|other| me < other.as_str());
+        if first {
+            return Some(Duration::ZERO);
+        }
+        self.together
+            .is_some_and(|since| now.duration_since(since) > PATIENCE)
+            .then_some(PATIENCE)
+    }
+}
+
+/// Names of stores that got something from another PC.
+struct News(tokio::sync::broadcast::Sender<String>);
+
+impl Default for News {
+    fn default() -> Self {
+        Self(tokio::sync::broadcast::channel(64).0)
+    }
+}
+
 #[derive(Default)]
 pub struct Stores {
     open: Mutex<BTreeMap<String, Shared>>,
@@ -134,6 +210,8 @@ pub struct Stores {
     ring: Mutex<Option<Keyring>>,
     changed: AtomicBool,
     wake: tokio::sync::Notify,
+    turns: Mutex<Turns>,
+    news: News,
     wants: Mutex<VecDeque<Want>>,
     wanted: tokio::sync::Notify,
 }
@@ -233,6 +311,22 @@ impl Stores {
     pub fn changed(&self) {
         self.changed.store(true, Ordering::SeqCst);
         self.wake.notify_one();
+    }
+
+    /// As if compared with the others, of whom there are none.
+    #[cfg(test)]
+    pub(crate) fn test_alone(&self) {
+        lock(&self.turns).met(&[], Instant::now());
+    }
+
+    pub fn news(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.news.0.subscribe()
+    }
+
+    /// How long this PC leaves something due in `store` to another one that
+    /// keeps it; None while it cannot tell.
+    pub fn wait(&self, me: &str, store: &str) -> Option<Duration> {
+        lock(&self.turns).wait(me, store, Instant::now())
     }
 
     /// Something may have changed on another PC.
@@ -389,7 +483,10 @@ impl Stores {
 
     /// Say what this PC keeps and fetch what it lacks from each other one.
     async fn exchange(&self, service: &NodeService, kept: &BTreeSet<String>) -> Result<()> {
-        let network = network(service).context("this eef node has no credential of its own")?;
+        let Some(network) = network(service) else {
+            lock(&self.turns).missed(Instant::now());
+            bail!("this eef node has no credential of its own")
+        };
         let me = &service.node_id;
         // Read before asking: a change made meanwhile is announced again.
         let changed = self.changed.swap(false, Ordering::SeqCst);
@@ -404,37 +501,57 @@ impl Stores {
             Ok(reply) => reply,
             Err(error) => {
                 self.changed.fetch_or(changed, Ordering::SeqCst);
+                lock(&self.turns).missed(Instant::now());
                 return Err(error);
             }
         };
         let reply: SyncReply = serde_json::from_value(reply)
             .map_err(|_| anyhow::anyhow!("the coordinator's answer is malformed"))?;
-        for peer in reply.peers {
-            if !known(&peer.card, me, &network) {
-                continue;
-            }
+        let mut peers = reply.peers;
+        peers.retain(|peer| known(&peer.card, me, &network));
+        for peer in &peers {
             for store in peer.stores.intersection(kept) {
                 // One PC that does not answer must not hold up the others.
-                if let Err(error) = self.pull(service, &peer, store).await {
+                if let Err(error) = self.pull(service, peer, store).await {
                     tracing::debug!(%error, module = %store, "a shared store was not compared");
                 }
             }
         }
+        // Only now: what they had already done is known here.
+        lock(&self.turns).met(&peers, Instant::now());
         Ok(())
     }
 
     async fn pull(&self, service: &NodeService, peer: &Peer, store: &str) -> Result<()> {
         let me = &service.node_id;
         let held = self.open(&service.config_path, me, store)?;
+        let mut news = false;
+        let result = self.fetch(service, peer, store, &held, &mut news).await;
+        if news {
+            let _ = self.news.0.send(store.to_owned());
+        }
+        result
+    }
+
+    async fn fetch(
+        &self,
+        service: &NodeService,
+        peer: &Peer,
+        store: &str,
+        held: &Shared,
+        news: &mut bool,
+    ) -> Result<()> {
+        let me = &service.node_id;
         loop {
-            let asked = self.question(me, peer, store, &held)?;
+            let asked = self.question(me, peer, store, held)?;
             let reply = submit(service, ASK, json!(asked)).await?;
             let sealed: Option<Sealed> = serde_json::from_value(reply)
                 .map_err(|_| anyhow::anyhow!("the coordinator's answer is malformed"))?;
             let sealed = sealed.context("the other PC did not answer")?;
-            if self.take(me, peer, &asked, &sealed, &held)? == 0 {
+            if self.take(me, peer, &asked, &sealed, held)? == 0 {
                 return Ok(());
             }
+            *news = true;
         }
     }
 
@@ -592,6 +709,37 @@ mod tests {
         assert!(take(&newer).is_err());
         assert_eq!(take(&asked).unwrap(), 1);
         assert_eq!(b.texts(), a.texts());
+    }
+
+    #[test]
+    fn one_pc_takes_the_turn() {
+        let b = pc("b");
+        let peers = [b.peer()];
+        let start = Instant::now();
+        let later = |seconds| start + Duration::from_secs(seconds);
+        let now = Some(Duration::ZERO);
+        let mut turns = Turns {
+            apart: Some(start),
+            ..Default::default()
+        };
+        // Just started: another one may have done it already.
+        assert_eq!(turns.wait("a", STORE, later(5)), None);
+        assert_eq!(turns.wait("a", STORE, later(130)), now, "alone");
+        turns.met(&peers, later(130));
+        assert_eq!(turns.wait("a", STORE, later(131)), now, "first by id");
+        assert_eq!(turns.wait("c", STORE, later(131)), None);
+        assert_eq!(turns.wait("c", STORE, later(300)), Some(PATIENCE));
+        assert_eq!(turns.wait("c", "someone.else", later(131)), now);
+        // A short gap changes nothing for long.
+        turns.missed(later(301));
+        assert_eq!(turns.wait("a", STORE, later(310)), None);
+        turns.met(&peers, later(311));
+        assert_eq!(turns.wait("c", STORE, later(312)), Some(PATIENCE));
+        turns.missed(later(320));
+        turns.missed(later(400));
+        assert_eq!(turns.wait("c", STORE, later(450)), now);
+        turns.met(&peers, later(451));
+        assert_eq!(turns.wait("c", STORE, later(452)), None);
     }
 
     #[test]

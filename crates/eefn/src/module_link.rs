@@ -9,13 +9,18 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::broadcast::error::RecvError;
 
 /// The longest line either side sends.
 pub const MAX_LINE_BYTES: usize = 1 << 20;
 /// Room for the parts of an answer around its notes.
 const MAX_NOTES_BYTES: usize = MAX_LINE_BYTES - 64 * 1024;
 const MAX_NOTES: u32 = 1000;
+/// How long at most until it looks again for moments that have come: whose
+/// turn it is and the PC's clock can change without anyone saying so.
+const LOOK: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +54,8 @@ enum Call {
     People(Nothing),
     #[serde(rename = "people.remove")]
     PersonRemove(Person),
+    #[serde(rename = "wake.at")]
+    WakeAt(WakeAt),
 }
 
 #[derive(Deserialize)]
@@ -97,6 +104,19 @@ struct Forget {
     person: Option<String>,
     note: Id,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WakeAt {
+    #[serde(default)]
+    person: Option<String>,
+    name: String,
+    /// Null when it should not happen any more.
+    at_ms: Option<u64>,
+}
+
+/// A moment that has come: whose, its name and when it was.
+type Due = (Option<String>, String, u64);
 
 /// The newest notes that fit in one line, oldest first.
 fn newest(store: &SharedStore, limit: u32) -> Result<Value> {
@@ -188,6 +208,14 @@ impl Link {
                 store.person_remove(&person, now_ms)?;
                 Ok(json!({}))
             }),
+            Call::WakeAt(WakeAt {
+                person,
+                name,
+                at_ms,
+            }) => self.with(person.as_deref(), |store| {
+                store.wake_at(&name, at_ms, now_ms)?;
+                Ok(json!({}))
+            }),
         }?;
         if writes {
             self.stores.changed();
@@ -208,6 +236,47 @@ impl Link {
         })
     }
 
+    /// The moments that have come and are this PC's to tell, and how long
+    /// until the next one.
+    fn moments(&self, now_ms: u64) -> Result<(Vec<Due>, Duration)> {
+        let mut people = vec![None];
+        people.extend(self.with(None, |s| s.people(false))?.into_iter().map(Some));
+        let (mut due, mut next) = (vec![], LOOK);
+        for person in people {
+            let name = match &person {
+                Some(person) => format!("{}/{person}", self.module),
+                None => self.module.clone(),
+            };
+            let Some(wait) = self.stores.wait(&self.node, &name) else {
+                continue;
+            };
+            let until = now_ms.saturating_sub(wait.as_millis() as u64);
+            self.with(person.as_deref(), |store| {
+                for (name, at) in store.wakes(until)? {
+                    due.push((person.clone(), name, at));
+                }
+                if let Some(at) = store.next_wake()? {
+                    next = next.min(Duration::from_millis(at.saturating_sub(until)));
+                }
+                Ok(())
+            })?;
+        }
+        Ok((due, next.max(Duration::from_millis(100))))
+    }
+
+    /// The program was told; it must not be told again, here or elsewhere.
+    fn told(&self, (person, name, at): &Due, now_ms: u64) -> Result<()> {
+        self.with(person.as_deref(), |store| {
+            // Unless it has set another moment under that name meanwhile.
+            if store.wakes(*at)?.contains(&(name.clone(), *at)) {
+                store.wake_at(name, None, now_ms)?;
+            }
+            Ok(())
+        })?;
+        self.stores.changed();
+        Ok(())
+    }
+
     /// Answer the program until it closes its output. An error means that it
     /// broke the rules and has to be stopped.
     pub async fn serve(
@@ -217,25 +286,63 @@ impl Link {
     ) -> Result<()> {
         let mut from = BufReader::new(from);
         let mut line = Vec::new();
+        let mut news = self.stores.news();
         loop {
-            line.clear();
-            let read = (&mut from)
-                .take(MAX_LINE_BYTES as u64 + 1)
-                .read_until(b'\n', &mut line)
-                .await?;
-            if read == 0 {
+            let (due, next) = self.moments(crate::protocol::now_ms())?;
+            for due in due {
+                let (person, name, at) = &due;
+                let event = json!({"event": "time", "person": person, "name": name, "at_ms": at});
+                send(&mut to, &event).await?;
+                self.told(&due, crate::protocol::now_ms())?;
+            }
+            // A line may arrive in parts, with something else in between; what
+            // was read of it stays in `line`.
+            let room = (MAX_LINE_BYTES + 1 - line.len()) as u64;
+            let mut rest = (&mut from).take(room);
+            let read = tokio::select! {
+                read = rest.read_until(b'\n', &mut line) => read?,
+                _ = tokio::time::sleep(next) => continue,
+                name = news.recv() => {
+                    if let Some(event) = self.news_event(name) {
+                        send(&mut to, &event).await?;
+                    }
+                    continue;
+                }
+            };
+            if read == 0 && line.is_empty() {
                 return Ok(());
             }
             ensure!(line.len() <= MAX_LINE_BYTES, "a line was too long");
-            if line.trim_ascii().is_empty() {
-                continue;
+            if !line.trim_ascii().is_empty() {
+                let answer = self.answer(&line, crate::protocol::now_ms())?;
+                send(&mut to, &answer).await?;
             }
-            let mut answer = serde_json::to_vec(&self.answer(&line, crate::protocol::now_ms())?)?;
-            answer.push(b'\n');
-            to.write_all(&answer).await?;
-            to.flush().await?;
+            line.clear();
         }
     }
+
+    /// What to tell the program when a store got something from another PC.
+    fn news_event(&self, name: Result<String, RecvError>) -> Option<Value> {
+        let person = match name {
+            Ok(name) if name == self.module => None,
+            Ok(name) => Some(
+                name.strip_prefix(&self.module)?
+                    .strip_prefix('/')?
+                    .to_owned(),
+            ),
+            // Too many at once to say which: look at all of them.
+            Err(_) => return Some(json!({"event": "store"})),
+        };
+        Some(json!({"event": "store", "person": person}))
+    }
+}
+
+async fn send(to: &mut (impl AsyncWrite + Unpin), message: &Value) -> Result<()> {
+    let mut line = serde_json::to_vec(message)?;
+    line.push(b'\n');
+    to.write_all(&line).await?;
+    to.flush().await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -371,6 +478,48 @@ mod tests {
             let line = answers.next_line().await.unwrap().unwrap();
             assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), expected);
         }
+        asks.shutdown().await.unwrap();
+        served.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_moment_is_told_once_and_only_when_it_is_known_to_be_due_here() {
+        let folder = tempfile::tempdir().unwrap();
+        let link = link(folder.path(), "someone.one");
+        let person = ask(&link, "people.add", json!({}))["result"]["person"].clone();
+        for (person, name, at) in [
+            (&Value::Null, "past", json!(5)),
+            (&person, "theirs", json!(6)),
+            (&Value::Null, "cancelled", json!(7)),
+            (&Value::Null, "cancelled", Value::Null),
+            (&Value::Null, "far", json!(1_u64 << 50)),
+        ] {
+            let params = json!({"person": person, "name": name, "at_ms": at});
+            assert!(ask(&link, "wake.at", params)["error"].is_null());
+        }
+        // Another PC may have told it while this one was off.
+        assert_eq!(link.moments(100).unwrap(), (vec![], LOOK));
+        let stores = link.stores.clone();
+        stores.test_alone();
+        let (program, here) = tokio::io::duplex(4096);
+        let (from, to) = tokio::io::split(here);
+        let served = tokio::spawn(link.serve(from, to));
+        let (events, mut asks) = tokio::io::split(program);
+        let mut events = BufReader::new(events).lines();
+        for expected in [
+            json!({"event": "time", "person": null, "name": "past", "at_ms": 5}),
+            json!({"event": "time", "person": person, "name": "theirs", "at_ms": 6}),
+        ] {
+            let line = events.next_line().await.unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), expected);
+        }
+        // Nothing else comes, and a line in two parts is still one.
+        asks.write_all(b"{\"id\":1,\"call\":").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        asks.write_all(b"\"people.list\"}\n").await.unwrap();
+        let line = events.next_line().await.unwrap().unwrap();
+        let answer: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(answer["result"]["people"], json!([person]));
         asks.shutdown().await.unwrap();
         served.await.unwrap().unwrap();
     }
