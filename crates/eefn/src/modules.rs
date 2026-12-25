@@ -572,6 +572,16 @@ pub enum Action {
     /// Take full access away again. A module that needs it stops; a plugin
     /// goes back to the sandbox.
     Disallow { module: String },
+    /// Let a module's program use something of this PC that its manifest asks
+    /// for, such as `models` (docs/MODULE-LINK.md). Only on this PC.
+    Permit {
+        module: String,
+        what: String,
+        /// Take it away again.
+        #[arg(long)]
+        #[serde(default)]
+        off: bool,
+    },
     /// List the modules the added module indexes offer (docs/MODULE-INDEX.md).
     Available {},
     /// Which llama.cpp build suits this PC's graphics card. Downloads nothing.
@@ -1106,6 +1116,7 @@ fn uninstall(
     }
     // Installed again, it asks again.
     module_access::take(config, id)?;
+    crate::module_uses::forget(config, id)?;
     // A running helper or model keeps the files until it has ended.
     let _ = remove_files(config, id);
     Ok(())
@@ -1183,6 +1194,19 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
             return Ok(report);
         }
         Action::Services {} => return Ok(crate::module_services::report(config)),
+        Action::Permit { module, what, off } => {
+            if origin != Origin::Local {
+                bail!("what a module may use is decided only by the person at this PC")
+            }
+            ensure!(
+                *off || manifests
+                    .get(module)
+                    .is_some_and(|m| m.permissions.contains(what)),
+                "{module} is not installed or does not ask for {what}"
+            );
+            let changed = crate::module_uses::set(config, module, what, !off)?;
+            return Ok(access_changed(module, changed));
+        }
         Action::ServiceSettings { id, file } => {
             if origin != Origin::Local {
                 bail!("a module helper's settings are given only at this PC")
@@ -1383,7 +1407,8 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
             serde_json::json!({"level":manifest.level(),"needs_full_access":waiting,
                 "id":manifest.id,"kind":manifest.kind,"description":manifest.description,
                 "requires":manifest.requires,"capabilities":manifest.capabilities,
-                "permissions":manifest.permissions,"installed":installed.is_some(),
+                "permissions":manifest.permissions,
+                "permitted":crate::module_uses::given(config, &manifest.id),"installed":installed.is_some(),
                 "removable":installed.is_some_and(|m| m.location.is_none())
                     && files_dir(config).join(&manifest.id).is_dir(),
                 "enabled":!waiting && installed.is_some_and(|m| m.enabled)})
@@ -2237,6 +2262,51 @@ mod tests {
                 .cloned()
                 .unwrap_or_default()
         }
+    }
+
+    #[test]
+    fn a_module_uses_models_only_after_a_yes_at_this_pc() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let manifest = json!({"schema_version":1,"id":"someone.helper","version":"1.0.0",
+            "kind":"capabilities","min_engine":"0.4.0","level":"sandboxed",
+            "permissions":["models"],"service":{"command":"bin/helper","link":true}});
+        let (bytes, sha) = archive(manifest, &[("bin/helper", "x")]);
+        let file = dir.path().join("helper.zip");
+        std::fs::write(&file, &bytes).unwrap();
+        let install = Action::Install {
+            archive: file,
+            sha256: Some(sha),
+            full_access: None,
+        };
+        let permit = |what: &str, off: bool| Action::Permit {
+            module: "someone.helper".into(),
+            what: what.into(),
+            off,
+        };
+        let given = || crate::module_uses::given(&config, "someone.helper").len();
+        assert!(execute(&config, &permit("models", false), Origin::Local).is_err());
+        execute(&config, &install, Origin::Local).unwrap();
+        assert_eq!(given(), 0, "installing it gives nothing");
+        assert!(execute(&config, &permit("camera", false), Origin::Local).is_err());
+        assert!(
+            execute(
+                &config,
+                &permit("models", false),
+                Origin::Remote(RemoteMode::default())
+            )
+            .is_err()
+        );
+        execute(&config, &permit("models", false), Origin::Local).unwrap();
+        assert_eq!(given(), 1);
+        execute(&config, &permit("models", true), Origin::Local).unwrap();
+        assert_eq!(given(), 0);
+        execute(&config, &permit("models", false), Origin::Local).unwrap();
+        let uninstall = Action::Uninstall {
+            id: "someone.helper".into(),
+        };
+        execute(&config, &uninstall, Origin::Local).unwrap();
+        assert_eq!(given(), 0, "installed again, it asks again");
     }
 
     #[test]

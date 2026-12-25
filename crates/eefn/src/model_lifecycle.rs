@@ -204,6 +204,29 @@ impl Drop for ModelRuntimeGuard {
     }
 }
 impl crate::NodeService {
+    /// Ask a model on this PC directly, for a module with the person's yes
+    /// (crate::module_uses). Nothing of it leaves this PC or is kept.
+    pub async fn think(&self, mut params: Value) -> Result<Value> {
+        let engine = self
+            .model_runtime
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|runtime| runtime.engine.upgrade())
+            .context("models are not ready on this PC yet")?;
+        let (model, backend) = engine
+            .text_model()
+            .context("no model on this PC can answer now")?;
+        params["model"] = json!(model);
+        params["backend"] = json!(backend);
+        let result = engine
+            .infer_with_schema("llm.infer", params, None, None)
+            .await?;
+        Ok(
+            json!({"text": result["content"], "complete": result["completion_complete"],
+            "model": model}),
+        )
+    }
     pub(crate) async fn acquire_demand_model<'a>(
         &self,
         server: &'a crate::ModelServer,

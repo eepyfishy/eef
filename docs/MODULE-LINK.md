@@ -1,6 +1,7 @@
 # Module link
 
-**Status:** the line itself, the `store.*`, `people.*` and `wake.at` calls and
+**Status:** the line itself, the `store.*`, `people.*`, `wake.at` and
+`model.run` calls, and
 the `time` and `store` events are built (`crates/eefn/src/module_link.rs`). What
 a module writes reaches the owner's other nodes that have it
 ([SHARED-STORE.md](SHARED-STORE.md)). The other calls and events are designed
@@ -45,17 +46,37 @@ Every `store.*` call takes a `person` too and then uses that person's own store
 | `store.*`, `people.*` | its own [shared stores](SHARED-STORE.md) | always, only its own |
 | `person.*` | show an answer on its page and read what the person writes there | always, only its own page |
 | `status` | which nodes are on and how they are | the owner said yes once |
-| `model.run` | ask a model, by what it must be able to do, not by name | the owner said yes once |
+| `model.run` | ask a model on this node | the person at this PC said yes once |
 | `job.propose` | ask for any other work | every time, unless a standing grant or role covers it |
 
-- `model.run` and `job.propose` become ordinary job graphs, signed as the
-  module's principal, with the same approval, history and Stop as any other.
+- `job.propose` becomes an ordinary job graph, signed as the module's principal,
+  with the same approval, history and Stop as any other.
 - A module can never approve its own work, change permissions, grants or roles,
   or read another module's data.
 - A refused call says why, so the module can tell the person instead of
   pretending the work was done.
-- Lines are at most 1 MiB and are answered in order. A program that
+- Lines are at most 1 MiB and are answered in order, except `model.run`. A program that
   breaks the rules is stopped like one that crashed.
+
+## Asking a model
+
+    {"id": 8, "call": "model.run", "params": {"messages": [{"role": "user",
+      "content": "…"}], "max_tokens": 512, "thinking": false}}
+
+The answer has `text`, `complete` (false when it was cut off) and `model`. It
+comes when it is ready; meanwhile the module can ask for other things, but not
+a second model. `thinking` as in [JOB-GRAPHS.md](JOB-GRAPHS.md).
+
+- The module lists `models` under `permissions` in its manifest, and the person
+  at that PC allows it once: `eefn modules permit <module> models`, with `--off`
+  to take it back. Uninstalling the module takes it back too.
+- eefn picks the model: one that is in memory first, else the first one it can
+  load. The module does not name one.
+- The question goes straight to the model on the same node. It does not pass
+  through the coordinator and is in no job history, since it may hold what a
+  person told the module. A node without a model cannot answer yet; asking
+  another node's model is not built.
+- It does not wait yet for a game or other work on the same graphics card.
 
 ## Events
 

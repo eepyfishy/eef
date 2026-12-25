@@ -5,6 +5,7 @@
 use crate::shared_store::{Id, RESERVED, SharedStore};
 use crate::store_sync::Stores;
 use anyhow::{Context, Result, ensure};
+use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -18,6 +19,10 @@ pub const MAX_LINE_BYTES: usize = 1 << 20;
 /// Room for the parts of an answer around its notes.
 const MAX_NOTES_BYTES: usize = MAX_LINE_BYTES - 64 * 1024;
 const MAX_NOTES: u32 = 1000;
+/// The longest an answer of a model may take, loading it included.
+const THINK_WITHIN: Duration = Duration::from_secs(600);
+const MAX_MESSAGES: usize = 200;
+const MAX_ANSWER_TOKENS: u32 = 8192;
 /// How long at most until it looks again for moments that have come: whose
 /// turn it is and the PC's clock can change without anyone saying so.
 const LOOK: Duration = Duration::from_secs(30);
@@ -118,6 +123,46 @@ struct WakeAt {
 /// A moment that has come: whose, its name and when it was.
 type Due = (Option<String>, String, u64);
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Think {
+    messages: Vec<Message>,
+    #[serde(default = "short")]
+    max_tokens: u32,
+    /// Left out, the model does what it usually does.
+    #[serde(default)]
+    thinking: Option<bool>,
+}
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Message {
+    role: Role,
+    content: String,
+}
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Role {
+    System,
+    User,
+    Assistant,
+}
+
+fn short() -> u32 {
+    512
+}
+
+/// Asks a model on this PC.
+pub type Thinks = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Value>> + Send + Sync>;
+
+/// The models of this eef node.
+pub fn thinks(service: &Arc<crate::NodeService>) -> Thinks {
+    let service = service.clone();
+    Arc::new(move |params| {
+        let service = service.clone();
+        Box::pin(async move { service.think(params).await })
+    })
+}
+
 /// The newest notes that fit in one line, oldest first.
 fn newest(store: &SharedStore, limit: u32) -> Result<Value> {
     ensure!(
@@ -139,13 +184,14 @@ fn newest(store: &SharedStore, limit: u32) -> Result<Value> {
 /// What a module can reach: only its own things.
 pub struct Link {
     stores: Arc<Stores>,
+    thinks: Thinks,
     config: PathBuf,
     node: String,
     module: String,
 }
 
 impl Link {
-    pub fn open(config: &Path, stores: Arc<Stores>, module: &str) -> Result<Self> {
+    pub fn open(config: &Path, stores: Arc<Stores>, thinks: Thinks, module: &str) -> Result<Self> {
         let settings: Value = serde_json::from_slice(&std::fs::read(config)?)
             .context("this eef node's settings cannot be read")?;
         let node = settings["node_id"]
@@ -155,6 +201,7 @@ impl Link {
         stores.open(config, node, module)?;
         Ok(Self {
             stores,
+            thinks,
             config: config.to_owned(),
             node: node.to_owned(),
             module: module.to_owned(),
@@ -224,16 +271,48 @@ impl Link {
     }
 
     /// The answer to one line, or an error when it is not a request at all.
+    #[cfg(test)]
     fn answer(&self, line: &[u8], now_ms: u64) -> Result<Value> {
-        let Request { id, call, params } =
-            serde_json::from_slice(line).context("a line was not a request")?;
+        Ok(self.reply(request(line)?, now_ms))
+    }
+
+    /// Ask a model, when the person here let this module do that. Its answer
+    /// comes later; the program can go on with other things.
+    fn think(&self, params: Value) -> Result<BoxFuture<'static, Result<Value>>> {
+        ensure!(
+            crate::module_uses::given(&self.config, &self.module)
+                .contains(crate::module_uses::MODELS),
+            "not allowed yet: the person at this PC can run eefn modules permit {} models",
+            self.module
+        );
+        let think: Think = serde_json::from_value(params)?;
+        ensure!(
+            (1..=MAX_MESSAGES).contains(&think.messages.len()),
+            "ask with 1 to {MAX_MESSAGES} messages"
+        );
+        ensure!(
+            (1..=MAX_ANSWER_TOKENS).contains(&think.max_tokens),
+            "an answer has 1 to {MAX_ANSWER_TOKENS} tokens"
+        );
+        let mut params = json!({"messages": think.messages, "max_tokens": think.max_tokens,
+            "timeout": THINK_WITHIN.as_secs()});
+        if let Some(thinking) = think.thinking {
+            params["thinking"] = json!(thinking);
+        }
+        let answer = (self.thinks)(params);
+        Ok(Box::pin(async move {
+            tokio::time::timeout(THINK_WITHIN, answer)
+                .await
+                .context("the model took too long")?
+        }))
+    }
+
+    fn reply(&self, request: Request, now_ms: u64) -> Value {
+        let Request { id, call, params } = request;
         let outcome = serde_json::from_value(json!({"call": call, "params": params}))
             .map_err(anyhow::Error::from)
             .and_then(|call| self.call(call, now_ms));
-        Ok(match outcome {
-            Ok(result) => json!({"id": id, "result": result}),
-            Err(error) => json!({"id": id, "error": format!("{error:#}")}),
-        })
+        answered(id, outcome)
     }
 
     /// The moments that have come and are this PC's to tell, and how long
@@ -287,6 +366,7 @@ impl Link {
         let mut from = BufReader::new(from);
         let mut line = Vec::new();
         let mut news = self.stores.news();
+        let mut thinking: Option<(u64, BoxFuture<'static, Result<Value>>)> = None;
         loop {
             let (due, next) = self.moments(crate::protocol::now_ms())?;
             for due in due {
@@ -302,6 +382,16 @@ impl Link {
             let read = tokio::select! {
                 read = rest.read_until(b'\n', &mut line) => read?,
                 _ = tokio::time::sleep(next) => continue,
+                answer = async {
+                    match &mut thinking {
+                        Some((id, answer)) => answered(*id, answer.await),
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    thinking = None;
+                    send(&mut to, &answer).await?;
+                    continue;
+                }
                 name = news.recv() => {
                     if let Some(event) = self.news_event(name) {
                         send(&mut to, &event).await?;
@@ -314,8 +404,24 @@ impl Link {
             }
             ensure!(line.len() <= MAX_LINE_BYTES, "a line was too long");
             if !line.trim_ascii().is_empty() {
-                let answer = self.answer(&line, crate::protocol::now_ms())?;
-                send(&mut to, &answer).await?;
+                let request = request(&line)?;
+                let answer = if request.call != "model.run" {
+                    Some(self.reply(request, crate::protocol::now_ms()))
+                } else if thinking.is_some() {
+                    let busy = anyhow::anyhow!("one question to a model at a time");
+                    Some(answered(request.id, Err(busy)))
+                } else {
+                    match self.think(request.params) {
+                        Ok(answer) => {
+                            thinking = Some((request.id, answer));
+                            None
+                        }
+                        Err(error) => Some(answered(request.id, Err(error))),
+                    }
+                };
+                if let Some(answer) = answer {
+                    send(&mut to, &answer).await?;
+                }
             }
             line.clear();
         }
@@ -337,6 +443,17 @@ impl Link {
     }
 }
 
+fn request(line: &[u8]) -> Result<Request> {
+    serde_json::from_slice(line).context("a line was not a request")
+}
+
+fn answered(id: u64, outcome: Result<Value>) -> Value {
+    match outcome {
+        Ok(result) => json!({"id": id, "result": result}),
+        Err(error) => json!({"id": id, "error": format!("{error:#}")}),
+    }
+}
+
 async fn send(to: &mut (impl AsyncWrite + Unpin), message: &Value) -> Result<()> {
     let mut line = serde_json::to_vec(message)?;
     line.push(b'\n');
@@ -352,7 +469,18 @@ mod tests {
     fn link(folder: &Path, module: &str) -> Link {
         let config = folder.join("config.json");
         std::fs::write(&config, br#"{"node_id":"here"}"#).unwrap();
-        Link::open(&config, Arc::default(), module).unwrap()
+        Link::open(&config, Arc::default(), echo(), module).unwrap()
+    }
+
+    /// A model that takes a while to repeat the last message.
+    fn echo() -> Thinks {
+        Arc::new(|params| {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let messages = params["messages"].as_array().unwrap();
+                Ok(json!({"text": messages.last().unwrap()["content"]}))
+            })
+        })
     }
 
     fn ask(link: &Link, call: &str, params: Value) -> Value {
@@ -520,6 +648,69 @@ mod tests {
         let line = events.next_line().await.unwrap().unwrap();
         let answer: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(answer["result"]["people"], json!([person]));
+        asks.shutdown().await.unwrap();
+        served.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_model_answers_later_and_only_after_a_yes() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.json");
+        let link = link(folder.path(), "someone.one");
+        let (program, here) = tokio::io::duplex(1 << 16);
+        let (from, to) = tokio::io::split(here);
+        let served = tokio::spawn(link.serve(from, to));
+        let (answers, mut asks) = tokio::io::split(program);
+        let mut answers = BufReader::new(answers).lines();
+        let run = |id: u64, params: Value| {
+            format!(
+                "{}\n",
+                json!({"id": id, "call": "model.run", "params": params})
+            )
+        };
+        let hello = json!({"messages": [{"role": "user", "content": "hello"}]});
+        asks.write_all(run(1, hello.clone()).as_bytes())
+            .await
+            .unwrap();
+        let line = answers.next_line().await.unwrap().unwrap();
+        assert!(
+            line.contains("eefn modules permit someone.one models"),
+            "{line}"
+        );
+
+        crate::module_uses::set(&config, "someone.one", "models", true).unwrap();
+        for wrong in [
+            json!({"messages": []}),
+            json!({"messages": [{"role": "root", "content": "x"}]}),
+            json!({"messages": hello["messages"], "model": "any"}),
+            json!({"messages": hello["messages"], "max_tokens": 0}),
+        ] {
+            asks.write_all(run(2, wrong).as_bytes()).await.unwrap();
+            let line = answers.next_line().await.unwrap().unwrap();
+            assert!(line.contains("\"error\""), "{line}");
+        }
+        // Other calls are answered while it thinks; a second question is not.
+        asks.write_all(run(3, hello.clone()).as_bytes())
+            .await
+            .unwrap();
+        asks.write_all(run(4, hello).as_bytes()).await.unwrap();
+        asks.write_all(b"{\"id\":5,\"call\":\"people.list\"}\n")
+            .await
+            .unwrap();
+        let mut seen = vec![];
+        for _ in 0..3 {
+            let line = answers.next_line().await.unwrap().unwrap();
+            let answer: Value = serde_json::from_str(&line).unwrap();
+            seen.push((answer["id"].clone(), answer["result"]["text"].clone()));
+        }
+        assert_eq!(
+            seen,
+            [
+                (json!(4), Value::Null),
+                (json!(5), Value::Null),
+                (json!(3), json!("hello"))
+            ]
+        );
         asks.shutdown().await.unwrap();
         served.await.unwrap().unwrap();
     }

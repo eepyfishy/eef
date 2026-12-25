@@ -98,6 +98,7 @@ pub mod module_pages;
 pub mod module_sandbox;
 pub mod module_services;
 pub mod module_storage;
+pub mod module_uses;
 pub mod modules;
 pub mod network;
 mod network_interpretation;

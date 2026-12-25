@@ -1886,6 +1886,29 @@ impl NodeEngine {
         }))
     }
 
+    /// A model on this PC that can answer text now, one in memory first.
+    pub(crate) fn text_model(&self) -> Option<(String, &'static str)> {
+        if let Some(server) = &self.model_server {
+            let can = |slot: &&crate::ModelSlot| {
+                server.can_infer(Some(&slot.model_id))
+                    && slot
+                        .selection_metadata()
+                        .is_ok_and(|m| m.supports("llm.infer"))
+            };
+            let ready = |slot: &&crate::ModelSlot| server.model_ready(Some(&slot.model_id));
+            let slots = || server.slots.iter().filter(can);
+            if let Some(slot) = slots().find(ready).or_else(|| slots().next()) {
+                return Some((slot.model_id.clone(), "llamacpp"));
+            }
+        }
+        self.ollama_models
+            .iter()
+            .filter(|(_, metadata)| metadata.supports("llm.infer"))
+            .map(|(model, _)| model)
+            .min()
+            .map(|model| (model.clone(), "ollama"))
+    }
+
     async fn infer(&self, capability: &str, params: Value) -> Result<Value> {
         if params.get("interpreter_task").is_some() {
             return Err(crate::execution_boundary::ExecutionGrantRequired.into());

@@ -5,6 +5,7 @@
 //! its restart policy says, with a limit, and its output kept in a log in
 //! the module's data folder. Settings the owner gives it are written to a
 //! file it is told about; nothing else is passed.
+use crate::module_link::{Link, Thinks};
 use crate::store_sync::Stores;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -320,14 +321,16 @@ struct Record {
 pub struct Supervisor {
     config: PathBuf,
     stores: Arc<Stores>,
+    thinks: Thinks,
     records: BTreeMap<String, Record>,
 }
 
 impl Supervisor {
-    pub fn new(config: &Path, stores: Arc<Stores>) -> Self {
+    pub fn new(config: &Path, stores: Arc<Stores>, thinks: Thinks) -> Self {
         Self {
             config: config.to_owned(),
             stores,
+            thinks,
             records: BTreeMap::new(),
         }
     }
@@ -409,7 +412,12 @@ impl Supervisor {
             {
                 continue;
             }
-            match start(&self.config, &self.stores, &id, &wanted, &settings) {
+            let link = match service.link {
+                true => Link::open(&self.config, self.stores.clone(), self.thinks.clone(), &id)
+                    .map(Some),
+                false => Ok(None),
+            };
+            match link.and_then(|link| start(&self.config, &id, &wanted, &settings, link)) {
                 Ok((child, tree, link)) => {
                     tracing::info!(module = %id, "module helper started");
                     record.running = Some(Running {
@@ -464,10 +472,10 @@ impl Drop for Supervisor {
 
 fn start(
     config: &Path,
-    stores: &Arc<Stores>,
     id: &str,
     wanted: &Wanted,
     settings: &Path,
+    link: Option<Link>,
 ) -> Result<(
     tokio::process::Child,
     crate::process_lifetime::ProcessTree,
@@ -492,10 +500,6 @@ fn start(
         .append(true)
         .open(&log)?;
     let err = out.try_clone()?;
-    let link = match service.link {
-        true => Some(crate::module_link::Link::open(config, stores.clone(), id)?),
-        false => None,
-    };
     // A sandboxed helper reads its settings but changes only its own folder
     // in there, where eefn itself opens nothing.
     let (mut command, data) = if wanted.sandboxed {
@@ -568,8 +572,8 @@ pub fn status_path(config: &Path) -> PathBuf {
 }
 
 /// Run the supervisor until eefn stops; its helpers stop with it.
-pub async fn run(config: PathBuf, stores: Arc<Stores>) {
-    let mut supervisor = Supervisor::new(&config, stores);
+pub async fn run(config: PathBuf, stores: Arc<Stores>, thinks: Thinks) {
+    let mut supervisor = Supervisor::new(&config, stores, thinks);
     loop {
         supervisor.check();
         crate::modules::finish_removals(&config);

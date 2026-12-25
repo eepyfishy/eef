@@ -4858,6 +4858,7 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
     let _module_services = tokio::spawn(eefn::module_services::run(
         args.config.clone(),
         dashboard.stores.clone(),
+        eefn::module_link::thinks(&dashboard),
     ));
     if dashboard_task.is_some()
         && let Some(path) = eefn::local_commands::node_advertisement_path()
