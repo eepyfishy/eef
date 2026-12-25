@@ -119,6 +119,13 @@ assert.deepEqual(v.mayInherit(may, in_, 'network', 'chat'), {value: 'allow', fro
 assert.equal(v.mayInherit(may, in_, 'a', 'chat').value, undefined);
 assert.deepEqual(v.mayDiffers(may, in_, 'n'), ['work']);
 assert.deepEqual(v.mayDiffers(null, in_, 'n'), []);
+const lists = {everyone: {eve: {look: 'allow'}}, groups: {b: {eve: {read: 'off'}}}, node_lists: {n: {eve: {read: 'ask', look: 'allow'}}}, nodes: [{commands: ['look', 'say']}]};
+assert.deepEqual(v.commandInherit(lists, in_, 'node:n', true, 'eve', 'read'), {value: 'off', from: 'group', name: 'B'});
+assert.deepEqual(v.commandInherit(lists, in_, 'node:x', true, 'eve', 'look'), {value: 'allow', from: 'everyone'});
+assert.deepEqual(v.commandInherit(lists, in_, 'node:x', false, 'eve', 'look'), {value: 'off', from: 'borrowed'}, 'a yes for every node is not one for a borrowed node');
+assert.deepEqual(v.commandDiffers(lists, in_, 'n', true), ['eve read']);
+assert.deepEqual(v.commandDiffers(null, in_, 'n', true), []);
+assert.deepEqual(v.commandsOf(lists, 'eve'), ['look', 'read', 'say']);
 levels.defaults = {notices: {enabled: true, sound_volume: 100}, busy: {enabled: true, cpu: 80, fullscreen: false}};
 levels.groups.nodes = {n: {notices: {enabled: true}, busy: {cpu: 1}}, other: {notices: {enabled: false, sound_volume: 5}}};
 assert.deepEqual(v.differs(levels, 'n', {enabled: true, cpu_percent: 1, fullscreen: false}), [], 'the same function and its own limits are no difference');

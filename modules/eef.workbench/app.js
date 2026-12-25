@@ -2,7 +2,7 @@
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
 import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, jobTitle, paramsText, differs, inherited, jobState, limitOf, linePath, mayDiffers, mayInherit, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
-  moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
+  moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, store, stored, svg, toast, tookText, useOf, words, commandDiffers, commandInherit, commandsOf} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
 const state = {status: null, nodes: null, graphs: [], ui: null, groups: null, ratings: null, catalogue: null, feed: [], eventSeq: null, updates: null,
@@ -127,7 +127,9 @@ function limits(d) {
   return h('div', {class: 'stack'}, row('CPU', u.cpu_percent, l.cpu_percent), row('GPU', u.gpu_percent, l.gpu_percent), row('Memory', u.ram_percent, l.ram_percent), h('p', {class: 'soft small'}, 'The line marks where other programs’ use makes eef leave this PC alone.'));
 }
 // A job that waits for a yes: who asks, all it would do, and the two answers.
-const askedBy = g => g.asked ? `${g.asked.module_id} on ${nameOf(g.asked.node_id)} asks${g.asked.why ? `: ${g.asked.why}` : '.'}` : 'A job waits for your OK.';
+// A module by the title of its page, as people know it.
+const called = module => (state.shows ?? []).find(p => p.module === module)?.title || module;
+const askedBy = g => g.asked ? `${called(g.asked.module_id)} on ${nameOf(g.asked.node_id)} asks${g.asked.why ? `: ${g.asked.why}` : '.'}` : 'A job waits for your OK.';
 const wouldDo = g => h('div', {class: 'stack'}, (g.parts ?? []).map(p => h('div', {'data-key': p.part_id}, h('div', null, `${CAN[p.capability] ?? p.capability} (${words(p.action)}) on ${nameOf(p.node_id)}`), paramsText(p.params) ? h('pre', {class: 'answer'}, paramsText(p.params)) : null)));
 const yesOrNo = g => h('div', {class: 'row'}, btn('Allow once', 'job-yes', {'data-id': g.graph_id}, 'main'), btn('Don’t allow', 'job-no', {'data-id': g.graph_id}));
 ACT['job-yes'] = async el => { await graph({operation: 'approve', graph: el.dataset.id}); toast('Allowed. It starts now.'); };
@@ -277,14 +279,15 @@ ACT.copy = async el => { await navigator.clipboard.writeText($('code').value); t
 // ---- jobs
 const FILTERS = {all: ['All', () => true], running: ['Running', g => ['running', 'approved'].includes(g.status)], waiting: ['Waiting for you', g => g.status === 'proposed'], bad: ['Did not finish', g => jobBad(g.status)], done: ['Finished', g => g.status === 'succeeded']};
 const jobsPage = () => h('div', {class: 'page'}, h('div', {class: 'tabs', role: 'group', 'aria-label': 'Show'}, Object.entries(FILTERS).map(([k, [t, f]]) => h('button', {type: 'button', 'data-do': 'jobs', 'data-id': k, 'aria-pressed': String(k === state.jobFilter)}, `${t} (${jobs().filter(f).length})`))),
-  table(JOB_HEADS, jobRows(jobs().filter(FILTERS[state.jobFilter][1]).slice(0, 200)), jobs().length ? 'Nothing here.' : 'Nothing yet. What eve and your apps do on your PCs shows here.'));
+  table(JOB_HEADS, jobRows(jobs().filter(FILTERS[state.jobFilter][1]).slice(0, 200)), jobs().length ? 'Nothing here.' : 'Nothing yet. What eve and your apps do on your PCs shows here.'),
+  refused().length ? section('Refused', feed(refused().reverse())) : null);
 ACT.jobs = el => { state.jobFilter = el.dataset.id; render(); };
 function jobPage(id) {
   const g = state.graphs.find(x => x.graph_id === id);
   if (!g) return none(state.status ? 'This job is no longer listed.' : 'Reading…');
   const moves = (g.parts ?? []).flatMap(p => (p.timeline?.moves ?? []).map(m => [m.at_ms, `${p.part_id} moved from ${nameOf(m.from_node)} to ${nameOf(m.to_node)}: ${words(m.reason)}`]));
   return h('div', {class: 'page'}, h('div', {class: 'figures big panel'}, figure(jobState(g.status), 'State'), figure(`${(g.parts ?? []).filter(p => p.status === 'succeeded').length} of ${(g.parts ?? []).length}`, 'Parts done'), figure(tookText(g, Date.now()), 'Took')),
-    g.status === 'proposed' ? section('Waiting for your OK', h('p', null, askedBy(g)), wouldDo(g), yesOrNo(g)) : g.asked ? h('p', {class: 'soft'}, askedBy(g)) : null,
+    g.status === 'proposed' ? section('Waiting for your OK', h('p', null, askedBy(g)), wouldDo(g), yesOrNo(g)) : g.asked ? h('p', {class: 'soft'}, askedBy(g), g.asked.by_list ? ' Your lists allow it, so nobody was asked.' : '') : null,
     section('Parts', table(['Part', 'Does', 'Node', 'State', 'After', ''], (g.parts ?? []).map(p => h('tr', {'data-key': p.part_id}, h('th', {scope: 'row'}, p.part_id), h('td', null, CAN[p.capability] ?? p.capability), h('td', null, h('a', {href: nodeLink(placedOn(p))}, nameOf(placedOn(p)))),
       h('td', {class: `wrap${jobBad(p.status) ? ' warn' : ''}`}, jobState(p.status), p.refusal || p.pause_reason ? h('small', null, ` ${words(p.refusal || p.pause_reason)}`) : null), h('td', null, listed(p.depends_on ?? []) || '–'), h('td', null, p.attempts ? btn('Show result', 'output', {'data-id': id, 'data-part': p.part_id}, 'slim') : null))), 'It has no parts.')),
     state.output?.graph === id ? section(`Result of ${state.output.part}`, h('pre', {class: 'answer'}, state.output.text)) : null, moves.length ? section('Moved', feed(moves)) : null,
@@ -534,6 +537,42 @@ function maySection(target) {
       h('select', {'data-on': 'role-set', 'data-id': id, 'data-permission': p.id, 'data-key': `may-set-${at}`, 'aria-label': MAY[p.id][0]}, options([...(value === undefined ? [['', '']] : []), ...p.choices.map(c => [c, SAYS[c]])], value ?? '')));
   })), h('p', {class: 'soft small'}, 'This counts at once. What may happen on a node itself, such as its camera, files and programs, is set only at that node.'));
 }
+// What modules may ask of other nodes from here, and what may be done here.
+const DOES = {'system.info': 'See how a node is', 'system.ping': 'Check that a node answers', 'notify.show': 'Show a notice', 'node.busy': 'Mark a node as in use', 'filesystem.read': 'Read files', 'filesystem.write': 'Write files', 'process.exec': 'Run programs', 'application.control': 'Open and close apps', launch_application: 'Open apps', 'http.request': 'Use the internet', 'network.wol': 'Wake a PC', 'llm.infer': 'Use your models', 'vlm.analyze': 'Let your models look at pictures', 'stt.transcribe': 'Turn speech into text', 'tts.speak': 'Speak out loud', 'audio.capture': 'Listen with the microphone', 'audio.play': 'Play sound', 'camera.capture': 'Use the camera', 'screen.capture': 'Look at the screen', 'input.control': 'Use mouse and keyboard'};
+const can = command => DOES[command] ?? words(command), LETS = {allow: 'Allow', ask: 'Ask me', off: 'Off'};
+const ownNode = id => state.lists?.nodes?.find(n => n.node_id === id)?.own ?? about(id).trust !== 'borrowed';
+function commandSections(target) {
+  const l = state.lists;
+  if (!l?.nodes) return null;
+  const node = target.startsWith('node:') ? target.slice(5) : null, set = target === 'network' ? l.everyone : node ? l.node_lists[node] : l.groups[target], id = mayKey(target);
+  const from = {default: () => 'Default', nodes: () => 'Not set: each node keeps what it has', group: a => `From the group ${a.name}`, everyone: () => 'From every node', borrowed: () => 'Borrowed: off until you open it'};
+  const modules = [...new Set([...Object.keys(l.modules ?? {}), ...Object.keys(set ?? {})])].sort();
+  if (!modules.length) return null;
+  const row = (module, command) => {
+    const mine = set?.[module]?.[command], above = commandInherit(l, state.groups?.groups?.groups, target, ownNode(node), module, command), at = `${id}/${module}/${command}`, value = mine ?? above.value;
+    const data = {'data-id': id, 'data-module': module, 'data-command': command};
+    return h('div', {class: 'option', 'data-key': `can-${at}`}, h('span', null, can(command), h('small', null, mine === undefined ? from[above.from](above) : h('span', null, 'Set here ', h('button', {type: 'button', class: 'link', 'data-do': 'can-reset', ...data, 'data-key': `can-reset-${at}`, 'aria-label': `Reset ${can(command)}`}, 'Reset')))),
+      h('select', {'data-on': 'can-set', ...data, 'data-key': `can-set-${at}`, 'aria-label': `${can(command)}, for ${called(module)}`}, options([...(value === undefined ? [['', '']] : []), ...Object.entries(LETS)], value ?? '')));
+  };
+  const there = l.nodes.find(n => n.node_id === node), said = Object.entries(there?.on_it?.modules ?? {}).flatMap(([module, list]) => Object.entries(list).map(([c, v]) => `${can(c)}: ${LETS[v]} (${called(module)})`));
+  return [section(node ? 'What its modules may do on your other nodes' : 'What modules may do on other nodes', modules.map(module => h('details', {'data-key': `can-${id}-${module}`}, h('summary', null, h('strong', null, called(module)), h('small', {class: 'soft'}, ` ${Object.keys(set?.[module] ?? {}).length || 'nothing'} set here`)), h('div', null, commandsOf(l, module).map(c => row(module, c))))), h('p', {class: 'soft small'}, 'Ask me: each job waits for your yes. The other node has a list too, and the stricter answer counts.')),
+    there ? section('What modules may do on this node', h('p', {class: 'small'}, there.on_it?.closed ? 'Its list cannot be read, so nothing is open.' : !there.on_it ? 'Its version does not have a list yet, so you are asked each time.' : said.length ? said.join(' · ') : 'You are asked each time.'), h('p', {class: 'soft small'}, 'Only the person at that node changes this.')) : null];
+}
+const changeLists = async change => { state.lists = await post('/api/commands/module-commands', change); toast('Saved.'); };
+const freely = (id, module, command) => confirm(`${called(module)} on ${id === 'everyone' ? 'every node of yours' : id.startsWith('node:') ? nameOf(id.slice(5)) : 'the nodes in this group'} will do this on other nodes that allow it too, without asking you: ${can(command)}. Go on?`);
+ACT['can-set'] = async el => {
+  const {id, module, command} = el.dataset, choice = el.value || null;
+  el.blur();
+  if (choice !== 'allow' || freely(id, module, command)) await changeLists({set: {id, module, command, choice}});
+  forget(el);
+};
+ACT['can-reset'] = async el => {
+  const {id, module, command} = el.dataset, node = id.startsWith('node:') ? id.slice(5) : null;
+  if (node && commandInherit(state.lists, state.groups?.groups?.groups, id, ownNode(node), module, command).value === 'allow' && !freely(id, module, command)) return;
+  await changeLists({set: {id, module, command}});
+};
+// What eef refused, the last one last and repeats on one line.
+const refused = () => (state.lists?.refused ?? []).map(t => [t.last_ms, `${called(t.module)} on ${nameOf(t.node_id)}: ${t.command ? can(t.command) : 'something no module may do'}${t.count > 1 ? ` (${t.count} times)` : ''}`]).sort((a, b) => a[0] - b[0]);
 // Anything that would let a node work without asking says so first. `node`
 // gets what its groups and roles say, or `groups` when that is about to change.
 const worksAlone = (node, groups = state.groups?.groups?.groups) => state.roles?.group_permissions && mayInherit(state.roles, groups, `node:${node}`, 'work').value === 'allow';
@@ -548,13 +587,13 @@ function syncLine(target) {
   const node = target.startsWith('node:') ? target.slice(5) : null;
   if (!node || !state.groups?.defaults) return null;
   const mine = (state.groups.groups?.groups ?? []).filter(g => g.members?.includes(node)), above = mine.length > 1 ? 'its groups' : mine.length ? `the group ${mine[0].name}` : 'every node';
-  const n = differs(state.groups, node, device(node)?.telemetry?.local_usage?.limits).length + mayDiffers(state.roles, state.groups.groups?.groups, node).length;
+  const n = differs(state.groups, node, device(node)?.telemetry?.local_usage?.limits).length + mayDiffers(state.roles, state.groups.groups?.groups, node).length + commandDiffers(state.lists || null, state.groups.groups?.groups, node, ownNode(node)).length;
   return h('div', {class: 'panel between', 'data-key': 'sync'}, h('span', null, n ? `${n === 1 ? '1 thing differs' : `${n} things differ`} from ${above}` : `Synced with ${above}`, h('small', null, 'Permissions, and functions that are on or off. Volume, position and limits are its own.')), n ? btn('Sync now', 'sync-node', {'data-id': node}, 'slim') : null);
 }
 function nodeSettings() {
   const groups = state.groups?.groups, target = state.settingsFor, own = presetOf(target);
   return [h('label', {class: 'field'}, 'Settings for', h('select', {'data-on': 'settings-for'}, options([['network', 'every node'], ...(groups?.groups ?? []).map(g => [g.id, `the group ${g.name}`]), ...devices().map(d => [`node:${d.node_id}`, d.name])], target))),
-    syncLine(target), maySection(target), SETTINGS.map(([title, key, list]) => section(title, h('div', null, list.map(s => settingRow(target, own, key, s))))), h('div', {class: 'row'}, btn('Send to the connected nodes', 'send-settings', {}, 'main')), state.sent ? h('div', {class: 'panel'}, state.sent.map(t => h('p', null, t))) : null, h('p', {class: 'soft small'}, 'One node wins over its groups, and groups win over every node. Each node decides whether it takes settings from here.')];
+    syncLine(target), maySection(target), commandSections(target), SETTINGS.map(([title, key, list]) => section(title, h('div', null, list.map(s => settingRow(target, own, key, s))))), h('div', {class: 'row'}, btn('Send to the connected nodes', 'send-settings', {}, 'main')), state.sent ? h('div', {class: 'panel'}, state.sent.map(t => h('p', null, t))) : null, h('p', {class: 'soft small'}, 'One node wins over its groups, and groups win over every node. Each node decides whether it takes settings from here.')];
 }
 ACT['settings-for'] = el => { state.settingsFor = el.value; state.sent = null; el.blur(); render(); };
 ACT.setting = async el => {
@@ -570,8 +609,9 @@ ACT['setting-reset'] = async el => {
 };
 ACT['sync-node'] = async el => {
   const id = el.dataset.id;
-  if (!confirm(`Give ${nameOf(id)} the permissions and functions of the levels above? This also counts for functions changed at that node. Its volume, position and limits stay.${(state.roles?.node_permissions?.[id]?.work ?? 'allow') !== 'allow' && worksAlone(id) ? ' It will run work on your nodes without asking you.' : ''}`)) return;
+  if (!confirm(`Give ${nameOf(id)} the permissions and functions of the levels above? This also counts for functions changed at that node. Its volume, position and limits stay.${(state.roles?.node_permissions?.[id]?.work ?? 'allow') !== 'allow' && worksAlone(id) ? ' It will run work on your nodes without asking you.' : ''}${commandDiffers(state.lists || null, state.groups?.groups?.groups, id, ownNode(id)).length ? ' What its modules may do on other nodes changes too.' : ''}`)) return;
   if (state.roles?.node_permissions?.[id]) await changeRoles({sync: {node: id}});
+  if (state.lists?.node_lists?.[id]) await changeLists({sync: {node: id}});
   await changeGroups({sync: {node: id}});
   await ACT['send-settings']();
 };
@@ -833,9 +873,9 @@ async function refresh() {
   const slow = tick % 5 === 0, quiet = p => p.catch(() => null);
   tick += 1;
   try {
-    const [status, nodes, graphs, ui, groups, ratings, catalogue, roles] = await Promise.all([get('/api/status'), get('/api/commands/nodes'), get('/api/commands/graphs'), slow || !state.ui ? quiet(get('/api/commands/ui')) : null, slow || state.route.page === 'settings' ? quiet(get('/api/commands/node-groups')) : null,
-      slow ? quiet(get('/api/commands/node-ratings')) : null, state.catalogue ? null : quiet(get('/api/commands/modules/catalogue')), state.roles === false || !slow && state.route.page !== 'roles' ? null : get('/api/commands/roles').catch(() => state.roles || false)]);
-    Object.assign(state, {status, nodes, graphs: graphs.graphs ?? [], ui: ui ?? state.ui, groups: groups ?? state.groups, ratings: ratings ?? state.ratings, catalogue: catalogue?.modules ?? state.catalogue, roles: roles ?? state.roles, failures: 0, lastOk: Date.now()});
+    const [status, nodes, graphs, ui, groups, ratings, catalogue, roles, lists] = await Promise.all([get('/api/status'), get('/api/commands/nodes'), get('/api/commands/graphs'), slow || !state.ui ? quiet(get('/api/commands/ui')) : null, slow || state.route.page === 'settings' ? quiet(get('/api/commands/node-groups')) : null,
+      slow ? quiet(get('/api/commands/node-ratings')) : null, state.catalogue ? null : quiet(get('/api/commands/modules/catalogue')), state.roles === false || !slow && state.route.page !== 'roles' ? null : get('/api/commands/roles').catch(() => state.roles || false), state.lists === false || !slow && !['settings', 'jobs'].includes(state.route.page) ? null : get('/api/commands/module-commands').catch(() => state.lists || false)]);
+    Object.assign(state, {status, nodes, graphs: graphs.graphs ?? [], ui: ui ?? state.ui, groups: groups ?? state.groups, ratings: ratings ?? state.ratings, catalogue: catalogue?.modules ?? state.catalogue, roles: roles ?? state.roles, lists: lists ?? state.lists, failures: 0, lastOk: Date.now()});
     notePings();
     if (state.route.page === 'settings') await quiet(readSettings());
     await Promise.all([quiet(readEvents()), slow || state.route.page === 'chat' ? quiet(readChat()) : null, slow || showing() ? ask('list').then(r => { state.shows = r.pages ?? []; }, () => { state.shows = []; }) : null]);

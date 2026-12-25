@@ -40,6 +40,22 @@ export function mayInherit(roles, groups, target, permission) {
 }
 // The permissions set for one node alone that are not what it would get.
 export const mayDiffers = (roles, groups, node) => Object.entries(roles?.node_permissions?.[node] ?? {}).filter(([p, v]) => mayInherit(roles, groups, `node:${node}`, p).value !== v).map(([p]) => p);
+// The same for a command of a module (docs/MODULE-COMMANDS.md). A borrowed node
+// starts with nothing, and what is set for every node is not for it.
+export function commandInherit(lists, groups, target, own, module, command) {
+  if (target === 'network') return {value: 'ask', from: 'default'};
+  if (!target.startsWith('node:')) return {value: undefined, from: 'nodes'};
+  const node = target.slice(5), said = list => list?.[module]?.[command];
+  const group = [...(groups ?? [])].sort((a, b) => a.id < b.id ? 1 : -1).find(g => g.members?.includes(node) && said(lists.groups?.[g.id]));
+  if (group) return {value: said(lists.groups[group.id]), from: 'group', name: group.name};
+  return own ? {value: said(lists.everyone) ?? 'ask', from: 'everyone'} : {value: 'off', from: 'borrowed'};
+}
+export const commandDiffers = (lists, groups, node, own) => Object.entries(lists?.node_lists?.[node] ?? {}).flatMap(([module, set]) => Object.entries(set).filter(([c, v]) => commandInherit(lists, groups, `node:${node}`, own, module, c).value !== v).map(([c]) => `${module} ${c}`));
+// Every command there is now or that something is set for.
+export function commandsOf(lists, module) {
+  const set = [lists.everyone, ...Object.values(lists.groups ?? {}), ...Object.values(lists.node_lists ?? {})].flatMap(l => Object.keys(l?.[module] ?? {}));
+  return [...new Set([...(lists.nodes ?? []).flatMap(n => n.commands ?? []), ...set])].sort();
+}
 // A node reports its limits with the unit in the name.
 export const limitOf = (limits, id) => limits?.[id] ?? limits?.[`${id}_percent`];
 // Free room on each drive; older nodes only send one total.

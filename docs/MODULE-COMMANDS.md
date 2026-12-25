@@ -47,7 +47,7 @@ The lists are about nodes, not about who sits in front of one.
   `module_command_off`. An eef node from before these lists cannot, so there the
   owner is always asked.
 - A list that cannot be read closes everything it is for.
-- What was refused is in `eef commands list`, repeats on one line with a count,
+- What was refused is in `eef commands list` and on the dashboard's Activity page, repeats on one line with a count,
   until the coordinator starts again. It shows no notice.
 - [Roles](ROLES.md) count too: a node whose role says `no` to work gets none.
 
@@ -56,7 +56,7 @@ was `off` stays off, because it may still ask from another node.
 
 ## Commands
 
-At the coordinator:
+At the coordinator, also in the dashboard under Settings, Nodes:
 
     eef commands list
     eef commands set <everyone|group:<id>|node:<id>> <module> <command> <allow|ask|off|unset>
