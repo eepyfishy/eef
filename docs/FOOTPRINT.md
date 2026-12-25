@@ -110,11 +110,15 @@ lifetime) three times each against release builds with and without it: all
 passed, and none was slower. `opt-level = "z"` would save about 2.3 MB more
 on each, at more cost in speed, so it is not used.
 
-`eefn.exe` came to 26,176,000 bytes in run 51780675765, over its budget of
-26,000,000; the test build before it was already at 25,981,440. The budget
-stays. Dependencies that run only now and then (command lines, settings, logs,
-certificates, archives, downloads) are built for size as well. `ring`,
-`rustls`, `aes-gcm`, `hyper` and `tokio` keep full optimization.
+### eefn.exe over its budget in 0.5 test.19 (open)
+
+`eefn.exe` reached 26,176,000 bytes in run 51780675765, 176,000 past its
+budget; test.18 had already come to 25,981,440. Building 17 more dependencies
+for size (command lines, settings, logs, certificates, archives, downloads)
+made it larger instead: 26,475,008 bytes in run 51784476152, and `eef.exe`
+27,787,776. That change was taken back. The budget stays at 26 MB; test.19
+ships as a test build with a raise in its own commit only. Keeping the
+dashboard compressed inside `eefn.exe` would save about 168,000 bytes.
 
 ## Model backends
 
