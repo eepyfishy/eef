@@ -31,8 +31,16 @@ const MAX_NOTICES: usize = 20;
 pub const NODES: &str = "nodes.status";
 /// How often a module that may know it hears how the nodes are, and how soon
 /// after the person's yes the first time.
-const TELL_NODES: Duration = Duration::from_secs(60);
-const LOOK_FOR_YES: Duration = Duration::from_secs(5);
+const TELL_NODES: Duration = if cfg!(test) {
+    Duration::from_millis(600)
+} else {
+    Duration::from_secs(60)
+};
+const LOOK_FOR_YES: Duration = if cfg!(test) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(5)
+};
 /// How long at most until it looks again for moments that have come: whose
 /// turn it is and the PC's clock can change without anyone saying so.
 const LOOK: Duration = Duration::from_secs(30);
@@ -930,7 +938,7 @@ mod tests {
         served.await.unwrap().unwrap();
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn how_the_nodes_are_is_told_only_after_a_yes() {
         let folder = tempfile::tempdir().unwrap();
         let config = folder.path().join("config.json");
