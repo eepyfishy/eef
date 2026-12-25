@@ -1,7 +1,7 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, jobState, limitOf, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
+import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, inherited, jobState, limitOf, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
   moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
@@ -499,21 +499,23 @@ ACT.legacy = async el => {
 ACT['auto-grant'] = async el => { const on = el.value === 'true'; await command('/api/commands/standing-grants', {operation: 'auto', enable: on, disable: !on}); await after(el); };
 ACT['grant-revoke'] = async el => { await command('/api/commands/standing-grants', {operation: 'revoke', id: el.dataset.id}); await after(el); };
 ACT['principal-revoke'] = async el => { if (confirm('Remove this identity? Its requests are refused from now on.')) { await command('/api/commands/principals', {operation: 'revoke', id: el.dataset.id}); await after(el); } };
-// What counts while a setting is empty here: what the groups or every node say,
-// else what the node has by itself, where it reports it.
-function unset(target, section_, id, kind) {
-  const groups = state.groups?.groups, node = target.startsWith('node:') ? target.slice(5) : null, say = v => Array.isArray(kind) ? kind.find(([k]) => k === String(v))?.[1] ?? v : v;
-  const above = node ? (groups?.groups ?? []).filter(g => g.members?.includes(node)).sort((a, b) => a.id < b.id ? 1 : -1).map(g => [`the group ${g.name}`, g.preset]) : [];
-  if (target !== 'network') above.push(['every node', groups?.network]);
-  for (const [name, preset] of above) if (preset?.[section_]?.[id] !== undefined) return `Same as ${name}: ${say(preset[section_][id])}`;
-  const has = node && section_ === 'busy' ? limitOf(device(node)?.telemetry?.local_usage?.limits, id) : undefined;
-  return has === undefined ? `${node ? 'It' : 'Each node'} keeps what it has` : `It has: ${say(has)}`;
+// Every setting has a value: the one set here, or the one it gets from the
+// level above, like a channel in its category. Reset follows the level above.
+function settingRow(target, own, section_, [id, label, kind, range]) {
+  const at = `${target}/${section_}/${id}`, mine = own?.[section_]?.[id], above = inherited(state.groups, target, section_, id);
+  const say = v => (Array.isArray(kind) ? kind.find(([k]) => k === String(v))?.[1] : null) ?? String(v), from = above.group ? `From the group ${above.group}` : above.from === 'network' ? 'From every node' : 'Default';
+  const has = target.startsWith('node:') && section_ === 'busy' ? limitOf(device(target.slice(5))?.telemetry?.local_usage?.limits, id) : undefined, counts = mine ?? above.value;
+  const props = {'data-on': 'setting', 'data-section': section_, 'data-id': id, 'data-key': at, 'aria-label': label};
+  return h('div', {class: 'option', 'data-key': `row-${at}`}, h('span', null, label, range ? h('small', null, kind) : null,
+    h('small', null, mine === undefined ? from : h('span', null, 'Set here ', h('button', {type: 'button', class: 'link', 'data-do': 'setting-reset', 'data-section': section_, 'data-id': id, 'data-key': `reset-${at}`, 'aria-label': `Reset ${label}`}, 'Reset'))),
+    has !== undefined && counts !== undefined && String(has) !== String(counts) ? h('small', {class: 'warn'}, `This node has ${say(has)} now`) : null),
+    range ? h('input', {...props, type: 'number', min: range[0], max: range[1], placeholder: above.value === undefined ? '' : String(above.value), value: mine ?? ''})
+      : h('select', props, options([['', above.value === undefined ? 'default' : `${say(above.value)} (${from === 'Default' ? 'default' : 'from above'})`], ...kind], mine ?? '')));
 }
 function nodeSettings() {
   const groups = state.groups?.groups, target = state.settingsFor, own = presetOf(target);
-  const row = (part_, [id, label, kind, range]) => { const props = {'data-on': 'setting', 'data-section': part_, 'data-id': id, 'data-key': `${target}/${part_}/${id}`}, v = own?.[part_]?.[id] ?? ''; return h('label', {class: 'option', 'data-key': `row-${target}/${part_}/${id}`}, h('span', null, label, range ? h('small', null, kind) : null, v === '' ? h('small', null, unset(target, part_, id, kind)) : null), range ? h('input', {...props, type: 'number', min: range[0], max: range[1], placeholder: 'not set', value: v}) : h('select', props, options([['', 'not set'], ...kind], v))); };
   return [h('label', {class: 'field'}, 'Settings for', h('select', {'data-on': 'settings-for'}, options([['network', 'every node'], ...(groups?.groups ?? []).map(g => [g.id, `the group ${g.name}`]), ...devices().map(d => [`node:${d.node_id}`, d.name])], target))),
-    SETTINGS.map(([title, key, list]) => section(title, h('div', null, list.map(s => row(key, s))))), h('div', {class: 'row'}, btn('Send to the connected nodes', 'send-settings', {}, 'main')), state.sent ? h('div', {class: 'panel'}, state.sent.map(t => h('p', null, t))) : null, h('p', {class: 'soft small'}, 'Emptying a setting here does not bring an older value back: the node keeps the last one it got. Each node decides whether it takes settings from here. Its permissions are set only at that PC, in its eef node app.')];
+    SETTINGS.map(([title, key, list]) => section(title, h('div', null, list.map(s => settingRow(target, own, key, s))))), h('div', {class: 'row'}, btn('Send to the connected nodes', 'send-settings', {}, 'main')), state.sent ? h('div', {class: 'panel'}, state.sent.map(t => h('p', null, t))) : null, h('p', {class: 'soft small'}, 'One node wins over its groups, and groups win over every node. Each node decides whether it takes settings from here. Its permissions are set only at that PC, in its eef node app.')];
 }
 ACT['settings-for'] = el => { state.settingsFor = el.value; state.sent = null; el.blur(); render(); };
 ACT.setting = async el => {
@@ -522,6 +524,10 @@ ACT.setting = async el => {
   await changeGroups({preset: {target: state.settingsFor, preset: presetWith(presetOf(state.settingsFor), el.dataset.section, el.dataset.id, v)}});
   forget(el);
   toast('Saved. Send it to the nodes when you are ready.');
+};
+ACT['setting-reset'] = async el => {
+  await changeGroups({preset: {target: state.settingsFor, preset: presetWith(presetOf(state.settingsFor), el.dataset.section, el.dataset.id, undefined)}});
+  toast('Reset. Send it to the nodes when you are ready.');
 };
 ACT['send-settings'] = async () => {
   const r = await post('/api/commands/node-groups/apply', state.settingsFor.startsWith('node:') ? {node: state.settingsFor.slice(5)} : {});

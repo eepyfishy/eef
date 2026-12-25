@@ -1997,6 +1997,7 @@ async fn node_groups_list(State(runtime): State<Arc<Runtime>>) -> ApiResult<Valu
     formed.extend(crate::node_ratings::tier_groups(&tiers));
     Ok(Json(
         json!({"schema_version":1,"groups":groups,"capability_groups":formed,"nodes":plans,
+        "defaults":crate::node_groups::defaults(),
         "note":"Presets hold notice settings and busy limits only; they never grant permissions. Applying follows each PC's remote settings mode."}),
     ))
 }

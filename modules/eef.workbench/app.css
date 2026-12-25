@@ -176,6 +176,7 @@ code{font-family:'Cascadia Mono',Consolas,monospace;font-size:14px;background:va
 .field{display:flex;flex-direction:column;gap:6px}
 .option{display:grid;grid-template-columns:minmax(0,1fr) minmax(130px,230px);gap:16px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
 .option small{display:block}
+.link{border:0;background:none;padding:4px 6px;margin:-4px 0;color:var(--text,inherit);font:inherit;text-decoration:underline;cursor:pointer}
 .tick{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer}
 .tabs{display:flex;flex-wrap:wrap;gap:4px}
 .tabs button{min-height:40px;padding:0 14px;border:0;border-radius:6px;background:transparent;cursor:pointer}

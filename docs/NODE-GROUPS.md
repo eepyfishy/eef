@@ -7,7 +7,13 @@ presets at three levels:
 2. each group the eef node is in, in group-id order,
 3. that eef node's own override.
 
-Later levels win field by field. Areas (sites) stay a separate field used in
+Under them is eef's own default, what a new eef node starts with
+(`defaults` in `GET /api/commands/node-groups`). Later levels win field by
+field. Resetting a value at one level makes the level above count again; when
+no level sets it any more, applying sends eef's default. The same happens to
+what a group gave when an eef node leaves it or the group is deleted. A field
+the network never set is never sent, so what a person set at their own PC
+stays. Areas (sites) stay a separate field used in
 placement; a group is a named set of eef nodes that any PC can be in more
 than once.
 

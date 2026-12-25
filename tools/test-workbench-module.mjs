@@ -101,6 +101,14 @@ assert.deepEqual(v.modulePlan([{node: 'n', id: 'input', on: true}], list, () => 
 assert.equal(v.moduleOn({telemetry: {backends: {llamacpp: {installed: true}}}}, {id: 'eef.llamacpp'}), true);
 assert.equal(v.moduleOn({telemetry: {modules: ['eef.llamacpp-cuda'], backends: {llamacpp: {installed: true}}}}, {id: 'eef.llamacpp'}), false);
 assert.deepEqual(v.presetWith({busy: {cpu: 5}}, 'busy', 'cpu', undefined), {notices: {}, busy: {}});
+const levels = {defaults: {busy: {cpu: 80, gpu: 60}}, groups: {network: {busy: {cpu: 70}}, groups: [{id: 'a', name: 'A', members: ['n'], preset: {busy: {cpu: 30}}}, {id: 'b', name: 'B', members: ['n'], preset: {busy: {cpu: 40}}}]}};
+assert.deepEqual(v.inherited(levels, 'node:n', 'busy', 'cpu'), {value: 40, from: 'group', group: 'B'});
+assert.deepEqual(v.inherited(levels, 'node:other', 'busy', 'cpu'), {value: 70, from: 'network'});
+assert.deepEqual(v.inherited(levels, 'a', 'busy', 'cpu'), {value: 70, from: 'network'});
+assert.deepEqual(v.inherited(levels, 'network', 'busy', 'cpu'), {value: 80, from: 'default'});
+assert.deepEqual(v.inherited(levels, 'node:n', 'busy', 'gpu'), {value: 60, from: 'default'});
+assert.equal(v.inherited({groups: {}}, 'network', 'busy', 'cpu').value, undefined, 'an older coordinator gives no defaults');
+assert.equal(v.limitOf({cpu_percent: 50}, 'cpu'), 50);
 const talks = v.chatList({node_id: 'me', people: [{node_id: 'me', name: 'Me'}, {node_id: 'b', name: 'B'}], conversations: [{id: 'room:1', kind: 'room', name: 'Old', left: true}, {id: 'room:2', kind: 'room', name: 'New'}]});
 assert.deepEqual(talks.map(t => t.id), ['everyone', 'room:2', 'pc:b']);
 assert.equal(v.answerText({data: {message: {content: 'hi'}}}), 'hi');

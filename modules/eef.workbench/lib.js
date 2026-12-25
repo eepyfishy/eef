@@ -5,6 +5,15 @@
 // view:begin
 export const percent = v => Number.isFinite(v) ? `${Math.round(v)}%` : '–';
 export const gib = b => `${(b / 1024 ** 3).toFixed(1)} GB`;
+// What a setting gets when `target` sets nothing itself: from its groups (the
+// last id wins, as on the coordinator), every node, or eef's own default.
+export function inherited(reply, target, section, key) {
+  const groups = reply?.groups, node = target.startsWith('node:') ? target.slice(5) : null;
+  const group = node && [...(groups?.groups ?? [])].sort((a, b) => a.id < b.id ? 1 : -1).find(g => g.members?.includes(node) && g.preset?.[section]?.[key] !== undefined);
+  if (group) return {value: group.preset[section][key], from: 'group', group: group.name};
+  const every = groups?.network?.[section]?.[key];
+  return target !== 'network' && every !== undefined ? {value: every, from: 'network'} : {value: reply?.defaults?.[section]?.[key], from: 'default'};
+}
 // A node reports its limits with the unit in the name.
 export const limitOf = (limits, id) => limits?.[id] ?? limits?.[`${id}_percent`];
 // Free room on each drive; older nodes only send one total.

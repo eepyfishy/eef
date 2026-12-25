@@ -3,7 +3,8 @@
 //! per-node overrides. A preset holds notice settings and busy limits only;
 //! it never grants a permission, names a file, or changes a remote-settings
 //! mode. Applying sends each eef node the merged result (network defaults,
-//! then its groups in id order, then its own override) as ordinary
+//! then its groups in id order, then its own override; eef's own default for
+//! what was set once and reset since) as ordinary
 //! `node.configure` requests, so each PC's remote settings mode still decides.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,8 +69,20 @@ impl Preset {
         self.commands()?;
         Ok(())
     }
-    /// Later values win, field by field.
+    /// The fields it sets, as `busy.cpu`.
+    fn fields(&self) -> BTreeSet<String> {
+        let notices = self.notices.keys().map(|key| format!("notices.{key}"));
+        let busy = self.busy.keys().map(|key| format!("busy.{key}"));
+        notices.chain(busy).collect()
+    }
+    /// Later values win, field by field. `quiet` and `no_quiet` are one
+    /// setting, so the later one replaces the other.
     fn over(&mut self, other: &Preset) {
+        for (one, two) in [("quiet", "no_quiet"), ("no_quiet", "quiet")] {
+            if other.notices.contains_key(one) && !other.notices.contains_key(two) {
+                self.notices.remove(two);
+            }
+        }
         for (key, value) in &other.notices {
             self.notices.insert(key.clone(), value.clone());
         }
@@ -94,6 +107,25 @@ impl Preset {
             out.push(("busy", params));
         }
         Ok(out)
+    }
+}
+
+/// eef's own value for each setting, under every level: what a new eef node
+/// starts with.
+pub fn defaults() -> Preset {
+    let notices = eefn::notifications::Settings::default();
+    let busy = eefn::local_activity::Policy::default().limits();
+    let map = |value: Value| value.as_object().cloned().unwrap_or_default();
+    Preset {
+        notices: map(json!({"enabled":notices.enabled,"anchor":notices.anchor,
+            "box_opacity":notices.box_opacity.to_string(),"hold_wpm":notices.hold_wpm,
+            "max_width_percent":notices.max_width_percent,
+            "sound_volume":notices.sound_volume_percent,"no_quiet":true})),
+        busy: map(
+            json!({"enabled":busy.enabled,"cpu":busy.cpu_percent,"ram":busy.ram_percent,
+            "gpu":busy.gpu_percent,"vram_mb":busy.vram_mb,"sustain_seconds":busy.sustain_seconds,
+            "release_seconds":busy.release_seconds,"fullscreen":busy.fullscreen}),
+        ),
     }
 }
 
@@ -124,6 +156,12 @@ pub struct Groups {
     /// Per-node overrides, over every group.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub nodes: BTreeMap<String, Preset>,
+    /// Fields each target set once and does not set any more. Applying sends
+    /// eef's default for them unless another level sets them, so a reset
+    /// reaches the node. A field never set here is never sent, so what a
+    /// person set at their own PC stays.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reset: BTreeMap<String, BTreeSet<String>>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -164,7 +202,37 @@ impl Groups {
         for preset in self.nodes.values() {
             preset.validate()?;
         }
+        let known = |field: &String| match field.split_once('.') {
+            Some(("notices", key)) => NOTICE_FIELDS.contains(&key),
+            Some(("busy", key)) => BUSY_FIELDS.contains(&key),
+            _ => false,
+        };
+        ensure!(
+            self.reset.values().flatten().all(known),
+            "unknown setting in the node groups file"
+        );
         Ok(())
+    }
+
+    /// Remember what `target` sets no more, given what it set before.
+    fn note_reset(&mut self, target: &str, before: BTreeSet<String>, now: &Preset) {
+        let mut fields = self.reset.remove(target).unwrap_or_default();
+        fields.extend(before);
+        for field in now.fields() {
+            fields.remove(&field);
+        }
+        if !fields.is_empty() {
+            self.reset.insert(target.to_owned(), fields);
+        }
+    }
+
+    /// An eef node leaves a group: what the group gave it is reset for it.
+    fn leaves(&mut self, group: &Group, node: &str) {
+        let mut before = group.preset.fields();
+        before.extend(self.reset.get(&group.id).into_iter().flatten().cloned());
+        let target = format!("node:{node}");
+        let own = self.nodes.get(node).cloned().unwrap_or_default();
+        self.note_reset(&target, before, &own);
     }
 
     /// The groups an eef node is in, in id order.
@@ -178,9 +246,25 @@ impl Groups {
         groups
     }
 
-    /// Network defaults, then the node's groups, then its own override.
+    /// eef's default for what was reset, network defaults, then the node's
+    /// groups, then its own override.
     pub fn resolve(&self, node: &str) -> Preset {
-        let mut preset = self.network.clone();
+        let mut targets = vec!["network".to_owned(), format!("node:{node}")];
+        targets.extend(self.of(node).iter().map(|g| g.id.clone()));
+        let reset: BTreeSet<&String> = targets
+            .iter()
+            .filter_map(|target| self.reset.get(target))
+            .flatten()
+            .collect();
+        let mut preset = defaults();
+        let quiet = reset.contains(&"notices.quiet".to_owned());
+        preset.notices.retain(|key, _| {
+            reset.contains(&format!("notices.{key}")) || (quiet && key == "no_quiet")
+        });
+        preset
+            .busy
+            .retain(|key, _| reset.contains(&format!("busy.{key}")));
+        preset.over(&self.network);
         for group in self.of(node) {
             preset.over(&group.preset);
         }
@@ -193,6 +277,8 @@ impl Groups {
     /// Every eef node named anywhere: group members and overrides.
     pub fn named_nodes(&self) -> BTreeSet<String> {
         let mut nodes: BTreeSet<String> = self.nodes.keys().cloned().collect();
+        let reset = self.reset.keys().filter_map(|t| t.strip_prefix("node:"));
+        nodes.extend(reset.map(str::to_owned));
         for group in &self.groups {
             nodes.extend(group.members.iter().cloned());
         }
@@ -300,19 +386,37 @@ impl Store {
             }
             Change::Delete { id } => {
                 let i = find(&mut groups, id)?;
-                groups.groups.remove(i);
+                let group = groups.groups.remove(i);
+                for node in &group.members {
+                    groups.leaves(&group, node);
+                }
+                groups.reset.remove(id);
             }
             Change::Add { id, node } | Change::Remove { id, node } => {
                 ensure!(!node.is_empty() && node.len() <= 128, "invalid eef node id");
                 let i = find(&mut groups, id)?;
                 if matches!(change, Change::Add { .. }) {
                     groups.groups[i].members.insert(node.clone());
-                } else {
-                    groups.groups[i].members.remove(node);
+                } else if groups.groups[i].members.remove(node) {
+                    let group = groups.groups[i].clone();
+                    groups.leaves(&group, node);
                 }
             }
             Change::ApplyOnConnect { enabled } => groups.apply_on_connect = *enabled,
             Change::Preset { target, preset } => {
+                let before = if target == "network" {
+                    groups.network.fields()
+                } else if let Some(node) = target.strip_prefix("node:") {
+                    groups
+                        .nodes
+                        .get(node)
+                        .map(Preset::fields)
+                        .unwrap_or_default()
+                } else {
+                    let i = find(&mut groups, target)?;
+                    groups.groups[i].preset.fields()
+                };
+                groups.note_reset(target, before, preset);
                 if target == "network" {
                     groups.network = preset.clone();
                 } else if let Some(node) = target.strip_prefix("node:") {
@@ -448,6 +552,88 @@ mod tests {
         let plan = plan(&groups, "pc-1").unwrap();
         assert_eq!(plan["requests"][0]["action"], "notification_settings");
         assert_eq!(plan["requests"][1]["params"]["limits"]["gpu"], 50);
+    }
+
+    #[test]
+    fn a_reset_setting_goes_back_to_the_level_above_and_then_to_eefs_default() {
+        // The default is one the eef node's own commands accept.
+        defaults().validate().unwrap();
+        assert_eq!(defaults().busy["cpu"], 80);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("node-groups.json"));
+        let set = |target: &str, notices: Value, busy: Value| {
+            store
+                .change(&Change::Preset {
+                    target: target.into(),
+                    preset: preset(notices, busy),
+                })
+                .unwrap()
+        };
+        // Nothing was ever set here: nothing is sent.
+        assert!(store.load().unwrap().resolve("pc-1").is_empty());
+        set(
+            "network",
+            json!({"quiet":["23:00-07:00"]}),
+            json!({"cpu":70}),
+        );
+        let groups = set("node:pc-1", json!({}), json!({"cpu":50,"gpu":20}));
+        assert_eq!(groups.resolve("pc-1").busy["cpu"], 50);
+        // Reset on the node: the level above counts, then eef's default.
+        let groups = set("node:pc-1", json!({}), json!({}));
+        let resolved = groups.resolve("pc-1");
+        assert_eq!(resolved.busy["cpu"], 70);
+        assert_eq!(resolved.busy["gpu"], 60);
+        assert!(!resolved.busy.contains_key("ram"), "never set, never sent");
+        assert!(!groups.resolve("pc-2").busy.contains_key("gpu"));
+        assert!(groups.named_nodes().contains("pc-1"));
+        // Reset for every node, quiet hours too.
+        let groups = set("network", json!({}), json!({}));
+        let resolved = groups.resolve("pc-2");
+        assert_eq!(resolved.busy["cpu"], 80);
+        assert_eq!(resolved.notices["no_quiet"], true);
+        assert!(!resolved.notices.contains_key("quiet"));
+        resolved.validate().unwrap();
+        // Setting it again wins over the default, one form of quiet at a time.
+        let groups = set("network", json!({"quiet":["22:00-07:00"]}), json!({}));
+        assert!(!groups.resolve("pc-2").notices.contains_key("no_quiet"));
+        assert!(!groups.reset["network"].contains("notices.quiet"));
+    }
+
+    #[test]
+    fn leaving_a_group_or_deleting_it_resets_what_the_group_gave() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("node-groups.json"));
+        let id = || "games".to_owned();
+        store
+            .change(&Change::Create {
+                id: id(),
+                name: "Games".into(),
+            })
+            .unwrap();
+        for node in ["pc-1", "pc-2"] {
+            store
+                .change(&Change::Add {
+                    id: id(),
+                    node: node.into(),
+                })
+                .unwrap();
+        }
+        store
+            .change(&Change::Preset {
+                target: id(),
+                preset: preset(json!({"sound_volume":20}), json!({})),
+            })
+            .unwrap();
+        let remove = Change::Remove {
+            id: id(),
+            node: "pc-1".into(),
+        };
+        let groups = store.change(&remove).unwrap();
+        assert_eq!(groups.resolve("pc-1").notices["sound_volume"], 100);
+        assert_eq!(groups.resolve("pc-2").notices["sound_volume"], 20);
+        let groups = store.change(&Change::Delete { id: id() }).unwrap();
+        assert_eq!(groups.resolve("pc-2").notices["sound_volume"], 100);
+        assert_eq!(store.load().unwrap(), groups);
     }
 
     #[test]
