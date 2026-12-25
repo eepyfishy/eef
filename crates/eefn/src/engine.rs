@@ -2477,17 +2477,23 @@ impl NodeEngine {
             Self::apply_interpreter_sampling(&mut payload, sampling, false);
         }
         let started = std::time::Instant::now();
-        let response = self
-            .http
-            .post(format!("{base}/v1/chat/completions"))
-            .timeout(Duration::from_secs(
-                params.get("timeout").and_then(Value::as_u64).unwrap_or(60),
-            ))
-            .json(&crate::generation_payload::Payload(&payload))
-            .send()
-            .await?
-            .error_for_status()?;
-        let response = crate::model_manager::bounded_json(response).await?;
+        let timeout =
+            Duration::from_secs(params.get("timeout").and_then(Value::as_u64).unwrap_or(60));
+        let strict = crate::strict_answer::ask(&self.http, &base, &payload, timeout).await?;
+        let response = match strict {
+            Some(response) => response,
+            None => {
+                let response = self
+                    .http
+                    .post(format!("{base}/v1/chat/completions"))
+                    .timeout(timeout)
+                    .json(&crate::generation_payload::Payload(&payload))
+                    .send()
+                    .await?
+                    .error_for_status()?;
+                crate::model_manager::bounded_json(response).await?
+            }
+        };
         let result =
             crate::model_response::normalize(&response, crate::model_selection::Backend::Llamacpp)?;
         if let Some(max_tokens) = payload["max_tokens"].as_u64() {

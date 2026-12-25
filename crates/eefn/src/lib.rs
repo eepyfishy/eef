@@ -176,6 +176,7 @@ pub mod startup;
 #[allow(dead_code)] // The tray and setup use the rest; the sign-in switch writes links.
 mod startup_link;
 pub mod store_sync;
+mod strict_answer;
 pub mod submission;
 pub mod tls;
 pub mod updater;

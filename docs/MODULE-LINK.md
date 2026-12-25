@@ -94,7 +94,8 @@ The answer has `text`, `complete` (false when it was cut off) and `model`. It
 comes when it is ready; meanwhile the module can ask for other things, but not
 a second model. `thinking` as in [JOB-GRAPHS.md](JOB-GRAPHS.md).
 
-- With a JSON `schema`, `text` is JSON of that shape, unless it was cut off.
+- With a JSON `schema`, `text` is JSON of that shape, unless it was cut off. With `thinking`
+  false as well, llama.cpp models have that shape from the first letter on and cannot begin with a thought.
 - The module lists `models` under `permissions` in its manifest, and the person
   at that PC allows it once, on the eef node's Modules page
   or with `eefn modules permit <module> models`, with `--off`

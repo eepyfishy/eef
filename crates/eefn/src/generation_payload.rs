@@ -28,7 +28,7 @@ impl Serialize for Payload<'_> {
         };
         let mut map = serializer.serialize_map(Some(fields.len()))?;
         for (key, value) in fields {
-            if matches!(key.as_str(), "format" | "response_format") {
+            if matches!(key.as_str(), "format" | "response_format" | "json_schema") {
                 map.serialize_entry(key, &Schema(value))?;
             } else {
                 map.serialize_entry(key, value)?;
@@ -96,6 +96,7 @@ mod tests {
         for payload in [
             json!({"messages":[{"role":"user","content":"Is this node working?"}],"format":schema}),
             json!({"response_format":{"type":"json_object","schema":schema},"max_tokens":512}),
+            json!({"prompt":"hi","json_schema":schema}),
         ] {
             let text = serde_json::to_string(&Payload(&payload)).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), payload);
