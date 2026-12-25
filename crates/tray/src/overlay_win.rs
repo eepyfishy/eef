@@ -45,7 +45,7 @@ pub const WM_NOTICES: u32 = WM_APP + 4;
 pub const TIMER_OVERLAY: usize = 3;
 const FRAME_MS: u32 = 16;
 const CLASS: &str = "eef-notification-overlay";
-const POLL: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_secs(1);
 const SLOW_POLL: Duration = Duration::from_secs(30);
 
 /// A notice from the eef node, with the settings it is shown by.

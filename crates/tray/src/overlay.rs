@@ -291,6 +291,12 @@ impl Timeline {
                 texts = vec![(i, 1.0 - smooth(clamp01(elapsed / TEXT_OUT)))];
                 presence = 1.0 - ease(clamp01(elapsed / (back + MOVE)));
                 if elapsed > undraw + UNDRAW + 0.05 {
+                    if i + 1 < count {
+                        // One came too late to swap to: draw in again for it.
+                        self.index += 1;
+                        self.go(Phase::Intro, now);
+                        return self.step(now, layout, count, content, holds, finished);
+                    }
                     self.phase = Phase::Done;
                     return None;
                 }
@@ -490,6 +496,39 @@ mod tests {
         assert!(swapped);
         assert_eq!(finished, [0, 1]);
         assert_eq!(timeline.phase, Phase::Done);
+    }
+
+    #[test]
+    fn a_notice_arriving_at_any_moment_is_shown() {
+        let layout = Layout {
+            width: 800.0,
+            bottom: 300.0,
+            big: 130.0,
+            small: 64.0,
+            gap: 14.0,
+        };
+        let content = |_: usize| (200.0, 60.0);
+        let holds = |_: usize| 2.5;
+        // The first one takes about 6 seconds, leaving included.
+        for tenth in 0..60 {
+            let arrives = tenth as f32 / 10.0;
+            let (mut timeline, mut finished) = (Timeline::default(), vec![]);
+            let (mut now, mut count) = (0.0, 1);
+            loop {
+                if count == 1 && now >= arrives {
+                    count = 2;
+                    timeline.more(now);
+                }
+                let frame = timeline.step(now, &layout, count, &content, &holds, &mut finished);
+                if frame.is_none() {
+                    break;
+                }
+                now += 1.0 / 60.0;
+                assert!(now < 30.0, "the overlay must end");
+            }
+            let seen: &[usize] = if count == 2 { &[0, 1] } else { &[0] };
+            assert_eq!(finished, seen, "arrived after {arrives} s");
+        }
     }
 
     #[test]
