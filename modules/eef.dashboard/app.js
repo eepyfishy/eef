@@ -159,7 +159,7 @@ function usageRows(usage) {
   ];
 }
 
-// Models per eef node from /api/status: [{node_id, name, models: [...]}].
+// Models per eef node: [{node_id, name, models: [...]}].
 function modelsByNode(status) {
   const names = Object.fromEntries((status?.world?.devices ?? []).map(d => [d.node_id, d.name || d.node_id]));
   const groups = new Map();
@@ -237,7 +237,7 @@ function linkWords(link, connected) {
   return {good: 'good', degraded: 'ok', bad: 'poor'}[link.grade] ?? 'not measured';
 }
 
-// Remember each link's round trip: history[id].rtt = [[ms, value], ...].
+// Each link's round trip: history[id].rtt = [[ms, value], ...].
 function rememberLinks(history, trust, now) {
   for (const n of trust?.nodes ?? []) {
     const rtt = n.link?.last_rtt_ms ?? n.link?.rtt_ms;
