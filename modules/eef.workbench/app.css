@@ -199,6 +199,7 @@ code{font-family:'Cascadia Mono',Consolas,monospace;font-size:14px;background:va
 .log small{display:block}
 .say{display:flex;gap:10px}
 .shows{display:flex;flex-direction:column;gap:16px;max-width:900px;min-height:calc(100vh - 160px)}
+.shows .list small{display:block}
 .shows .fill{flex:1;display:flex;min-height:240px}.shows .log{max-height:60vh}
 .lines{white-space:pre-wrap;overflow-wrap:anywhere}
 .say textarea{flex:1;resize:none}
