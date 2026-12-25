@@ -24,6 +24,9 @@ const MAX_NOTES: u32 = 1000;
 const THINK_WITHIN: Duration = Duration::from_secs(600);
 const MAX_MESSAGES: usize = 200;
 const MAX_ANSWER_TOKENS: u32 = 8192;
+const MAX_SCHEMA_BYTES: usize = 16 * 1024;
+/// Notices one module can show in an hour.
+const MAX_NOTICES: usize = 20;
 /// How long at most until it looks again for moments that have come: whose
 /// turn it is and the PC's clock can change without anyone saying so.
 const LOOK: Duration = Duration::from_secs(30);
@@ -64,6 +67,10 @@ enum Call {
     WakeAt(WakeAt),
     #[serde(rename = "page.show")]
     Show(View),
+    #[serde(rename = "about")]
+    About(Nothing),
+    #[serde(rename = "notice.show")]
+    Notice(Notice),
 }
 
 #[derive(Deserialize)]
@@ -103,6 +110,9 @@ struct Get {
 struct Notes {
     #[serde(default)]
     person: Option<String>,
+    /// Only this kind; all of them without it.
+    #[serde(default)]
+    kind: Option<String>,
     limit: u32,
 }
 #[derive(Deserialize)]
@@ -123,6 +133,14 @@ struct WakeAt {
     at_ms: Option<u64>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Notice {
+    title: String,
+    #[serde(default)]
+    body: Option<String>,
+}
+
 /// A moment that has come: whose, its name and when it was.
 type Due = (Option<String>, String, u64);
 
@@ -138,6 +156,9 @@ struct Think {
     /// A person is waiting for this answer, so it does not wait for a game.
     #[serde(default)]
     waited_for: bool,
+    /// A JSON schema: the answer is JSON of that shape.
+    #[serde(default)]
+    schema: Option<Value>,
 }
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -205,13 +226,17 @@ impl Host {
 }
 
 /// The newest notes that fit in one line, oldest first.
-fn newest(store: &SharedStore, limit: u32) -> Result<Value> {
+fn newest(store: &SharedStore, kind: Option<&str>, limit: u32) -> Result<Value> {
     ensure!(
         (1..=MAX_NOTES).contains(&limit),
         "ask for 1 to {MAX_NOTES} notes"
     );
     let (mut notes, mut bytes) = (Vec::new(), 0);
-    for note in store.notes(limit)?.into_iter().rev() {
+    let held = match kind {
+        Some(kind) => store.notes_of(kind, limit)?,
+        None => store.notes(limit)?,
+    };
+    for note in held.into_iter().rev() {
         bytes += serde_json::to_vec(&note)?.len() + 1;
         if bytes > MAX_NOTES_BYTES {
             break;
@@ -228,6 +253,7 @@ pub struct Link {
     config: PathBuf,
     node: String,
     module: String,
+    notices: std::sync::Mutex<Vec<std::time::Instant>>,
 }
 
 impl Link {
@@ -244,6 +270,7 @@ impl Link {
             config: config.to_owned(),
             node: node.to_owned(),
             module: module.to_owned(),
+            notices: Default::default(),
         })
     }
 
@@ -265,7 +292,12 @@ impl Link {
     fn call(&self, call: Call, now_ms: u64) -> Result<Value> {
         let writes = !matches!(
             call,
-            Call::Get(_) | Call::Notes(_) | Call::People(_) | Call::Show(_)
+            Call::Get(_)
+                | Call::Notes(_)
+                | Call::People(_)
+                | Call::Show(_)
+                | Call::About(_)
+                | Call::Notice(_)
         );
         let result = match call {
             Call::Show(view) => {
@@ -284,9 +316,16 @@ impl Link {
                 ensure!(!name.starts_with(RESERVED), "eefn uses that name itself");
                 Ok(json!({"data": store.get(&name)?}))
             }),
-            Call::Notes(Notes { person, limit }) => {
-                self.with(person.as_deref(), |store| newest(store, limit))
-            }
+            Call::Notes(Notes {
+                person,
+                kind,
+                limit,
+            }) => self.with(person.as_deref(), |store| {
+                newest(store, kind.as_deref(), limit)
+            }),
+            Call::About(Nothing {}) => Ok(json!({"node": self.node, "module": self.module,
+                "uses": crate::module_uses::given(&self.config, &self.module)})),
+            Call::Notice(notice) => self.notice(notice),
             Call::Forget(Forget { person, note }) => self.with(person.as_deref(), |store| {
                 store.forget(&note, now_ms)?;
                 Ok(json!({}))
@@ -322,15 +361,43 @@ impl Link {
         Ok(self.reply(request(line)?, now_ms))
     }
 
+    /// The person at this PC let this module do that, and can take it back.
+    fn allowed(&self, what: &str) -> Result<()> {
+        ensure!(
+            crate::module_uses::given(&self.config, &self.module).contains(what),
+            "not allowed yet: the person at this PC can run eefn modules permit {} {what}",
+            self.module
+        );
+        Ok(())
+    }
+
+    fn notice(&self, Notice { title, body }: Notice) -> Result<Value> {
+        self.allowed(crate::module_uses::NOTICES)?;
+        let mut shown = self.notices.lock().unwrap_or_else(|p| p.into_inner());
+        shown.retain(|at| at.elapsed() < Duration::from_secs(3600));
+        ensure!(
+            shown.len() < MAX_NOTICES,
+            "at most {MAX_NOTICES} notices an hour"
+        );
+        let action = crate::notifications::Action::Send {
+            title,
+            body,
+            needs_response: false,
+            remind_every: None,
+            max_reminders: None,
+            sound: None,
+            media: None,
+        };
+        let from = crate::modules::Origin::Local;
+        crate::notifications::execute(&self.config, &action, &self.module, from)?;
+        shown.push(std::time::Instant::now());
+        Ok(json!({}))
+    }
+
     /// Ask a model, when the person here let this module do that. Its answer
     /// comes later; the program can go on with other things.
     fn think(&self, params: Value) -> Result<BoxFuture<'static, Result<Value>>> {
-        ensure!(
-            crate::module_uses::given(&self.config, &self.module)
-                .contains(crate::module_uses::MODELS),
-            "not allowed yet: the person at this PC can run eefn modules permit {} models",
-            self.module
-        );
+        self.allowed(crate::module_uses::MODELS)?;
         let think: Think = serde_json::from_value(params)?;
         ensure!(
             (1..=MAX_MESSAGES).contains(&think.messages.len()),
@@ -344,6 +411,13 @@ impl Link {
             "timeout": THINK_WITHIN.as_secs(), "waited_for": think.waited_for});
         if let Some(thinking) = think.thinking {
             params["thinking"] = json!(thinking);
+        }
+        if let Some(schema) = think.schema {
+            ensure!(
+                schema.is_object() && serde_json::to_vec(&schema)?.len() <= MAX_SCHEMA_BYTES,
+                "a schema is a JSON object of at most {MAX_SCHEMA_BYTES} bytes"
+            );
+            params["schema"] = schema;
         }
         let answer = (self.host.thinks)(params);
         Ok(Box::pin(async move {
@@ -783,6 +857,61 @@ mod tests {
         );
         asks.shutdown().await.unwrap();
         served.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_module_knows_what_it_may_use_and_shows_notices_after_a_yes() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.json");
+        let link = link(folder.path(), "someone.one");
+        let about = ask(&link, "about", json!({}));
+        assert_eq!(
+            about["result"],
+            json!({"node": "here", "module": "someone.one", "uses": []})
+        );
+        let notice = || ask(&link, "notice.show", json!({"title": "Hello"}));
+        assert!(
+            notice()["error"]
+                .as_str()
+                .unwrap()
+                .contains("someone.one notices")
+        );
+        crate::module_uses::set(&config, "someone.one", "notices", true).unwrap();
+        assert_eq!(
+            ask(&link, "about", json!({}))["result"]["uses"],
+            json!(["notices"])
+        );
+        for _ in 0..MAX_NOTICES {
+            assert_eq!(notice()["error"], Value::Null);
+        }
+        assert!(notice()["error"].is_string());
+        let list = crate::notifications::Action::List {};
+        let from = crate::modules::Origin::Local;
+        let shown = crate::notifications::execute(&config, &list, "local", from).unwrap();
+        assert_eq!(shown["notices"][0]["sender"], "someone.one");
+    }
+
+    #[test]
+    fn notes_of_one_kind_are_found_among_the_rest() {
+        let folder = tempfile::tempdir().unwrap();
+        let link = link(folder.path(), "someone.one");
+        for (kind, data) in [("fact", "a"), ("said", "b"), ("fact", "c"), ("said", "d")] {
+            ask(&link, "store.add", json!({"kind": kind, "data": data}));
+        }
+        let facts = |limit: u32| {
+            let answer = ask(
+                &link,
+                "store.notes",
+                json!({"kind": "fact", "limit": limit}),
+            );
+            let notes = answer["result"]["notes"].as_array().unwrap().clone();
+            notes
+                .iter()
+                .map(|n| n["change"]["data"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(facts(9), ["a", "c"]);
+        assert_eq!(facts(1), ["c"]);
     }
 
     #[tokio::test]

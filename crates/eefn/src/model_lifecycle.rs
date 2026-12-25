@@ -226,9 +226,12 @@ impl crate::NodeService {
         let (model, backend) = engine
             .text_model()
             .context("no model on this PC can answer now")?;
+        let schema = params
+            .as_object_mut()
+            .and_then(|params| params.remove("schema"));
         params["model"] = json!(model);
         params["backend"] = json!(backend);
-        let answer = engine.infer_with_schema("llm.infer", params, None, None);
+        let answer = engine.infer_with_schema("llm.infer", params, schema, None);
         let Some(result) = crate::module_link::unless(busy, answer).await else {
             return Ok(json!({"busy": true}));
         };

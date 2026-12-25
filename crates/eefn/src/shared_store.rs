@@ -514,6 +514,31 @@ impl SharedStore {
         Ok(notes)
     }
 
+    /// The newest `limit` notes of one kind, oldest first. The kind is
+    /// encrypted with the rest, so this opens notes until it has enough.
+    pub fn notes_of(&self, wanted: &str, limit: u32) -> Result<Vec<Record>> {
+        let mut query = self.db.prepare(
+            "SELECT author,number FROM records WHERE note=1 ORDER BY clock DESC, author DESC",
+        )?;
+        let ids = query.query_map([], |row| {
+            Ok(Id {
+                author: row.get(0)?,
+                number: row.get::<_, i64>(1)? as u64,
+            })
+        })?;
+        let mut notes = Vec::new();
+        for id in ids {
+            if notes.len() == limit as usize {
+                break;
+            }
+            notes.extend(self.read(&id?)?.filter(
+                |record| matches!(&record.change, Change::Note { kind, .. } if kind == wanted),
+            ));
+        }
+        notes.reverse();
+        Ok(notes)
+    }
+
     pub fn have(&self) -> Result<Have> {
         let mut query = self
             .db

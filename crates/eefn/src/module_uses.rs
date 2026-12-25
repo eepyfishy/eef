@@ -12,7 +12,9 @@ pub const FILE: &str = "module-uses.json";
 const SCHEMA: u32 = 1;
 /// Ask a model on this PC.
 pub const MODELS: &str = "models";
-pub const KNOWN: &[&str] = &[MODELS];
+/// Show notices on this PC's screen.
+pub const NOTICES: &str = "notices";
+pub const KNOWN: &[&str] = &[MODELS, NOTICES];
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

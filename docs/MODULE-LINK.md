@@ -1,7 +1,7 @@
 # Module link
 
 **Status:** the line itself, the `store.*`, `people.*`, `wake.at`,
-`page.show` and `model.run` calls, and the `time`, `store` and `page` events are built (`crates/eefn/src/module_link.rs`). What
+`page.show`, `notice.show`, `about` and `model.run` calls, and the `time`, `store` and `page` events are built (`crates/eefn/src/module_link.rs`). What
 a module writes reaches the owner's other nodes that have it
 ([SHARED-STORE.md](SHARED-STORE.md)). The other calls and events are designed
 here and refused until they exist.
@@ -28,7 +28,7 @@ send an `event` without an id, such as a new message from the person.
 | `store.add` | `kind`, `data` | `note`: the new note's id |
 | `store.set` | `name`, `data` (null removes it) | |
 | `store.get` | `name` | `data`, null when there is none |
-| `store.notes` | `limit` (1 to 1000) | `notes`: the newest that fit in a line, oldest first |
+| `store.notes` | `limit` (1 to 1000), `kind` for only that kind | `notes`: the newest that fit in a line, oldest first |
 | `store.forget` | `note`: its id | |
 | `people.add` | | `person`: a random id for someone new |
 | `people.list` | | `people`: their ids |
@@ -44,6 +44,8 @@ Every `store.*` call takes a `person` too and then uses that person's own store
 | --- | --- | --- |
 | `store.*`, `people.*` | its own [shared stores](SHARED-STORE.md) | always, only its own |
 | `page.show` | show a page and hear what the person does there | always, only its own page |
+| `about` | its own id, this node's id, and what it may use here (`uses`) | always |
+| `notice.show` | show a notice with a `title` and `body` on this PC, at most 20 an hour | the person at this PC said yes once |
 | `status` | which nodes are on and how they are | the owner said yes once |
 | `model.run` | ask a model on this node | the person at this PC said yes once |
 | `job.propose` | ask for any other work | every time, unless a standing grant or role covers it |
@@ -93,9 +95,10 @@ The answer has `text`, `complete` (false when it was cut off) and `model`. It
 comes when it is ready; meanwhile the module can ask for other things, but not
 a second model. `thinking` as in [JOB-GRAPHS.md](JOB-GRAPHS.md).
 
+- With a JSON `schema`, `text` is JSON of that shape, unless it was cut off.
 - The module lists `models` under `permissions` in its manifest, and the person
   at that PC allows it once: `eefn modules permit <module> models`, with `--off`
-  to take it back. Uninstalling the module takes it back too.
+  to take it back. Uninstalling the module takes it back too. `notices` works the same way.
 - eefn picks the model: one that is in memory first, else the first one it can
   load. The module does not name one.
 - The question goes straight to the model on the same node. It does not pass
