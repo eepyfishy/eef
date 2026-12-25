@@ -320,7 +320,7 @@ impl Store {
 
 /// Wrapping the store's key for the current Windows account (DPAPI).
 #[cfg(windows)]
-mod protect {
+pub(crate) mod protect {
     use anyhow::{Result, bail};
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
@@ -400,7 +400,7 @@ mod protect {
 
 /// Elsewhere the key is a file only this user can read.
 #[cfg(not(windows))]
-mod protect {
+pub(crate) mod protect {
     use anyhow::Result;
 
     pub fn wrap(key: &[u8]) -> Result<Vec<u8>> {

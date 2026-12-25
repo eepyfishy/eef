@@ -162,6 +162,7 @@ pub mod setup_check;
 pub(crate) mod setup_journal_format;
 #[path = "../../../shared/setup_state.rs"]
 pub mod setup_state;
+pub mod shared_store;
 pub mod startup;
 #[path = "../../../shared/startup_link.rs"]
 #[allow(dead_code)] // The tray and setup use the rest; the sign-in switch writes links.
