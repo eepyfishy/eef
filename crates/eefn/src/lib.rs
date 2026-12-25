@@ -92,6 +92,7 @@ pub mod model_verification;
 pub mod module_access;
 pub mod module_apis;
 pub mod module_index;
+pub mod module_link;
 pub mod module_offers;
 pub mod module_pages;
 pub mod module_sandbox;

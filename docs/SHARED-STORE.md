@@ -43,6 +43,15 @@ way. A copy of the files made before, such as a backup, still holds it.
 A node without a copy can still lend its graphics card. It then sees what it is
 asked to work on, and nothing else.
 
+## Several people (not built)
+
+A module that serves several people, as eve will, keeps a separate store for
+each person. Then nothing of one person can turn up in another's, one person's
+can be removed as a whole, and each person's can be kept on other nodes. What a
+module learns about a person belongs in that person's store. The owner of the
+nodes can still open every store on them, so this keeps people apart inside the
+module, not from the owner.
+
 ## Carrying (not built)
 
 Like chat: sealed on the sending PC for each receiving PC, passed on by the

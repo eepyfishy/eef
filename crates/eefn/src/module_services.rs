@@ -54,6 +54,10 @@ pub struct Service {
     /// port on this PC that it forwards (docs/MODULE-SERVICES.md).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub endpoint: bool,
+    /// The program talks to eefn over its own input and output
+    /// (crate::module_link). Only its error output goes to the log then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub link: bool,
 }
 
 impl Service {
@@ -287,8 +291,17 @@ pub fn restarts_after(restart: Restart, success: bool) -> bool {
 struct Running {
     child: tokio::process::Child,
     _tree: crate::process_lifetime::ProcessTree,
+    link: Option<tokio::task::JoinHandle<()>>,
     fingerprint: String,
     started: Instant,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(link) = &self.link {
+            link.abort();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -338,7 +351,14 @@ impl Supervisor {
             let record = self.records.entry(id.clone()).or_default();
             if let Some(running) = &mut record.running {
                 match running.child.try_wait() {
-                    Ok(None) if running.fingerprint == print => continue,
+                    Ok(None) if running.fingerprint == print => {
+                        // Without its line it can do nothing; it counts as
+                        // exited at the next check.
+                        if running.link.as_ref().is_some_and(|link| link.is_finished()) {
+                            let _ = running.child.start_kill();
+                        }
+                        continue;
+                    }
                     Ok(None) => {
                         // Its files or settings changed: start it afresh.
                         let _ = running.child.start_kill();
@@ -386,11 +406,12 @@ impl Supervisor {
                 continue;
             }
             match start(&self.config, &id, &wanted, &settings) {
-                Ok((child, tree)) => {
+                Ok((child, tree, link)) => {
                     tracing::info!(module = %id, "module helper started");
                     record.running = Some(Running {
                         child,
                         _tree: tree,
+                        link,
                         fingerprint: print,
                         started: now,
                     });
@@ -442,7 +463,11 @@ fn start(
     id: &str,
     wanted: &Wanted,
     settings: &Path,
-) -> Result<(tokio::process::Child, crate::process_lifetime::ProcessTree)> {
+) -> Result<(
+    tokio::process::Child,
+    crate::process_lifetime::ProcessTree,
+    Option<tokio::task::JoinHandle<()>>,
+)> {
     let service = &wanted.service;
     let Some(program) = program(&wanted.root, service) else {
         bail!(
@@ -462,6 +487,10 @@ fn start(
         .append(true)
         .open(&log)?;
     let err = out.try_clone()?;
+    let link = match service.link {
+        true => Some(crate::module_link::Link::open(config, id)?),
+        false => None,
+    };
     // A sandboxed helper reads its settings but changes only its own folder
     // in there, where eefn itself opens nothing.
     let (mut command, data) = if wanted.sandboxed {
@@ -497,15 +526,35 @@ fn start(
         .stdout(out)
         .stderr(err)
         .kill_on_drop(true);
-    if wanted.sandboxed {
-        return crate::process_lifetime::spawn_sandboxed(&mut command, None, None, None);
+    if link.is_some() {
+        command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
     }
     #[cfg(windows)]
-    {
+    if !wanted.sandboxed {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    crate::process_lifetime::spawn_with_job_memory_limit(&mut command, None)
+    let (mut child, tree) = if wanted.sandboxed {
+        crate::process_lifetime::spawn_sandboxed(&mut command, None, None, None)?
+    } else {
+        crate::process_lifetime::spawn_with_job_memory_limit(&mut command, None)?
+    };
+    let link = match link {
+        Some(link) => {
+            let from = child.stdout.take().context("the helper has no output")?;
+            let to = child.stdin.take().context("the helper has no input")?;
+            let module = id.to_owned();
+            Some(tokio::spawn(async move {
+                if let Err(error) = link.serve(from, to).await {
+                    tracing::warn!(%module, %error, "a module's line to eefn ended");
+                }
+            }))
+        }
+        None => None,
+    };
+    Ok((child, tree, link))
 }
 
 /// Where the running eefn writes its helpers' state each check.
@@ -569,6 +618,7 @@ mod tests {
             args: vec!["--settings".into(), "{settings}".into()],
             restart: Restart::OnFailure,
             endpoint: false,
+            link: false,
         }
     }
 

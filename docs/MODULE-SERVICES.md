@@ -27,6 +27,9 @@ in [MODULE-SANDBOX.md](MODULE-SANDBOX.md); a sandboxed helper's `{data}` and
 - `restart`: `never`, `on-failure` (the default) or `always`.
 - `endpoint`: `true` if the helper may offer this eef node another way to
   its coordinator (see below). Default `false`.
+- `link`: `true` if the helper talks to eefn over its own input and output
+  ([MODULE-LINK.md](MODULE-LINK.md)). Only its error output goes to the log
+  then. Default `false`.
 - UI modules (dashboards, notification renderers) have no helper.
 
 ## What eefn does
