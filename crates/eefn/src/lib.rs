@@ -168,6 +168,7 @@ pub mod startup;
 #[path = "../../../shared/startup_link.rs"]
 #[allow(dead_code)] // The tray and setup use the rest; the sign-in switch writes links.
 mod startup_link;
+pub mod store_sync;
 pub mod submission;
 pub mod tls;
 pub mod updater;

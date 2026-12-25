@@ -1,8 +1,8 @@
 # Module link
 
 **Status:** the line itself and the `store.*` calls are built
-(`crates/eefn/src/module_link.rs`), so far for the copy on one PC only. The
-other calls and events are designed here and refused until they exist.
+(`crates/eefn/src/module_link.rs`). What a module writes reaches the owner's
+other nodes that have it ([SHARED-STORE.md](SHARED-STORE.md)). The other calls and events are designed here and refused until they exist.
 
 A sandboxed module has no network and cannot open eefn
 ([MODULE-SANDBOX.md](MODULE-SANDBOX.md)), so it cannot ask eef for

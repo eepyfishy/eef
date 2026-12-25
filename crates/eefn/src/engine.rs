@@ -1498,6 +1498,20 @@ impl NodeEngine {
         }
     }
 
+    /// A module's shared store may have news on another PC.
+    pub(crate) fn store_wake(&self) {
+        if let Some(service) = &self.service {
+            service.stores.wake();
+        }
+    }
+
+    /// Another PC asks for what it lacks of a shared store.
+    pub(crate) fn store_want(&self, want: crate::store_sync::Want) {
+        if let Some(service) = &self.service {
+            service.stores.want(want);
+        }
+    }
+
     /// Another PC asks for a piece of a file this PC sent in chat.
     pub(crate) fn chat_want(&self, want: crate::chat::Want) {
         if let Some(service) = &self.service {

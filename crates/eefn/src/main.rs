@@ -4835,6 +4835,8 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
         let service = dashboard.clone();
         tokio::spawn(async move { service.chat.run(&service).await });
         let service = dashboard.clone();
+        tokio::spawn(async move { service.stores.run(&service).await });
+        let service = dashboard.clone();
         tokio::spawn(async move { service.join_on_this_pc().await });
     }
     startup_phase("api_start");
@@ -4853,7 +4855,10 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
     };
     startup_phase("api_started");
     // Helper programs of enabled modules run while eefn runs.
-    let _module_services = tokio::spawn(eefn::module_services::run(args.config.clone()));
+    let _module_services = tokio::spawn(eefn::module_services::run(
+        args.config.clone(),
+        dashboard.stores.clone(),
+    ));
     if dashboard_task.is_some()
         && let Some(path) = eefn::local_commands::node_advertisement_path()
         && let Err(error) = eefn::local_commands::advertise_node(&path, &args.config)

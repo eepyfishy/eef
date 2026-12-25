@@ -82,6 +82,7 @@ pub struct Runtime {
     pub ui_modules: PathBuf,
     /// Node chat: sealed messages on their way (docs/CHAT.md).
     chat: Arc<crate::chat::Relay>,
+    stores: crate::store_relay::StoreRelay,
     /// The network's default notice sound (crate::network_sound).
     pub network_sound: Arc<crate::network_sound::Store>,
     /// Node groups and presets (crate::node_groups).
@@ -207,6 +208,80 @@ impl Runtime {
             self.chat_wake(&node).await;
         }
         Ok(value)
+    }
+
+    /// Shared stores of modules (docs/SHARED-STORE.md), only between the
+    /// owner's own eef nodes and only over their own credentials.
+    async fn store_submission(
+        &self,
+        kind: &str,
+        node: &str,
+        credential_transport: bool,
+        payload: Value,
+    ) -> Result<Value> {
+        let policy = self.node_server.authentication_policy();
+        let trust = self.registry.node_trust();
+        let own = |id: &str| {
+            matches!(policy.credentials.get(id), Some(Some(_)))
+                && trust.trust(id) == crate::node_trust::Trust::OwnerControlled
+        };
+        let network = policy
+            .tls
+            .as_ref()
+            .map(|tls| tls.fingerprint())
+            .transpose()?;
+        let (true, Some(network)) = (credential_transport && own(node), network) else {
+            self.stores.forget(node);
+            bail!("shared stores are only for the owner's own eef nodes")
+        };
+        let malformed = |_| anyhow::anyhow!("Invalid shared store request");
+        match kind {
+            eefn::store_sync::SYNC => {
+                let request = serde_json::from_value(payload).map_err(malformed)?;
+                let connected = self.node_server.connected_nodes().await;
+                let present = |id: &str| own(id) && connected.contains_key(id);
+                let (reply, wake) = self.stores.sync(node, &network, request, present)?;
+                for node in wake {
+                    self.store_wake(&node).await;
+                }
+                Ok(json!(reply))
+            }
+            eefn::store_sync::ASK => {
+                let question: eefn::store_sync::Passed =
+                    serde_json::from_value(payload).map_err(malformed)?;
+                let of = question.node.clone();
+                if !own(&of) {
+                    bail!("shared stores are only for the owner's own eef nodes")
+                }
+                let (want, asked) = self.stores.ask(node, question)?;
+                let push = json!({"type":eefn::store_sync::WANT,"want":want});
+                let answer = match self.node_server.send_to_node(&of, push).await {
+                    Ok(_) => asked.answer().await,
+                    Err(_) => None,
+                };
+                Ok(json!(answer))
+            }
+            eefn::store_sync::GIVE => {
+                let answer = serde_json::from_value(payload).map_err(malformed)?;
+                self.stores.give(node, answer);
+                Ok(json!({"success":true}))
+            }
+            _ => bail!("Invalid shared store request"),
+        }
+    }
+
+    async fn store_wake(&self, node: &str) {
+        let _ = self
+            .node_server
+            .send_to_node(node, json!({"type":eefn::store_sync::WAKE}))
+            .await;
+    }
+
+    /// Someone came back: it and the others compare what they hold.
+    async fn store_wake_all(&self) {
+        for node in self.stores.keepers() {
+            self.store_wake(&node).await;
+        }
     }
 
     /// Someone came or went: everyone in chat sees it.
@@ -651,6 +726,7 @@ impl Runtime {
             pending_restart: AtomicBool::new(false),
             ui_modules,
             chat,
+            stores: Default::default(),
             network_sound,
             node_groups,
             node_names,
@@ -809,6 +885,7 @@ impl Runtime {
         removed: bool,
     ) -> Result<()> {
         // Nothing more is sealed to it, and what waits for it goes.
+        self.stores.forget(node);
         for other in self.chat.forget(node)? {
             self.chat_wake(&other).await;
         }
@@ -1609,6 +1686,7 @@ impl Runtime {
                             && message["gateway_registration_refresh"] != json!(true)
                         {
                             runtime.chat_wake_all().await;
+                            runtime.store_wake_all().await;
                             let runtime = runtime.clone();
                             let id = id.to_owned();
                             tokio::spawn(async move {
@@ -2101,8 +2179,9 @@ impl Runtime {
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("message");
-        // Who chats when is nobody else's to see, and a file is many of these.
-        if !kind.starts_with("chat.") {
+        // Who chats when is nobody else's to see, and a file or a shared store
+        // is many of these.
+        if !kind.starts_with("chat.") && !kind.starts_with("store.") {
             self.bus
                 .publish(
                     "node.submission",
@@ -2500,6 +2579,15 @@ impl Runtime {
                     self.alert_owner(node_id, &status).await;
                 }
                 Ok(json!({"schema_version":1,"received":true}))
+            }
+            kind if kind.starts_with("store.") => {
+                self.store_submission(
+                    kind,
+                    node_id,
+                    credential_transport,
+                    message["payload"].clone(),
+                )
+                .await
             }
             kind if kind.starts_with("chat.") => {
                 self.chat_submission(

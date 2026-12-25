@@ -1220,6 +1220,16 @@ impl NodeClient {
                 }
                 continue;
             }
+            if message["type"] == crate::store_sync::WANT {
+                if let Ok(want) = serde_json::from_value(message["want"].clone()) {
+                    self.engine.store_want(want);
+                }
+                continue;
+            }
+            if message["type"] == crate::store_sync::WAKE {
+                self.engine.store_wake();
+                continue;
+            }
             if message["type"] == crate::chat::WAKE {
                 self.engine.chat_wake();
                 continue;

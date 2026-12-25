@@ -2,12 +2,13 @@
 //! JSON lines over the program's own input and output. eefn started the
 //! program and holds both ends, so it knows which module is asking, and a
 //! sandboxed one needs no network or port for it.
-use crate::module_storage::ModuleStorage;
-use crate::shared_store::{Id, SharedStore};
+use crate::shared_store::Id;
+use crate::store_sync::{Shared, Stores};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 /// The longest line either side sends.
@@ -15,8 +16,6 @@ pub const MAX_LINE_BYTES: usize = 1 << 20;
 /// Room for the parts of an answer around its notes.
 const MAX_NOTES_BYTES: usize = MAX_LINE_BYTES - 64 * 1024;
 const MAX_NOTES: u32 = 1000;
-/// What one module may keep in its shared store on this PC.
-const STORE_BYTES: u64 = 256 << 20;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,30 +75,34 @@ struct Forget {
 
 /// What a module can reach: only its own things.
 pub struct Link {
-    store: SharedStore,
+    store: Shared,
+    stores: Arc<Stores>,
 }
 
 impl Link {
-    pub fn open(config: &Path, module: &str) -> Result<Self> {
+    pub fn open(config: &Path, stores: Arc<Stores>, module: &str) -> Result<Self> {
         let settings: Value = serde_json::from_slice(&std::fs::read(config)?)
             .context("this eef node's settings cannot be read")?;
         let node = settings["node_id"]
             .as_str()
             .context("this eef node has no id yet")?;
-        let storage = ModuleStorage::open(config, module, STORE_BYTES)?;
-        Ok(Self {
-            store: SharedStore::open(storage, node)?,
-        })
+        let store = stores.open(config, node, module)?;
+        Ok(Self { store, stores })
     }
 
     fn call(&self, call: Call, now_ms: u64) -> Result<Value> {
-        Ok(match call {
-            Call::Add(Add { kind, data }) => json!({"note": self.store.add(&kind, data, now_ms)?}),
+        let store = self
+            .store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let writes = matches!(call, Call::Add(_) | Call::Set(_) | Call::Forget(_));
+        let result = match call {
+            Call::Add(Add { kind, data }) => json!({"note": store.add(&kind, data, now_ms)?}),
             Call::Set(Set { name, data }) => {
-                self.store.set(&name, data, now_ms)?;
+                store.set(&name, data, now_ms)?;
                 json!({})
             }
-            Call::Get(Get { name }) => json!({"data": self.store.get(&name)?}),
+            Call::Get(Get { name }) => json!({"data": store.get(&name)?}),
             Call::Notes(Notes { limit }) => {
                 ensure!(
                     (1..=MAX_NOTES).contains(&limit),
@@ -107,7 +110,7 @@ impl Link {
                 );
                 let (mut notes, mut bytes) = (Vec::new(), 0);
                 // The newest ones that fit in one line, oldest first.
-                for note in self.store.notes(limit)?.into_iter().rev() {
+                for note in store.notes(limit)?.into_iter().rev() {
                     bytes += serde_json::to_vec(&note)?.len() + 1;
                     if bytes > MAX_NOTES_BYTES {
                         break;
@@ -118,10 +121,14 @@ impl Link {
                 json!({"notes": notes})
             }
             Call::Forget(Forget { note }) => {
-                self.store.forget(&note, now_ms)?;
+                store.forget(&note, now_ms)?;
                 json!({})
             }
-        })
+        };
+        if writes {
+            self.stores.changed();
+        }
+        Ok(result)
     }
 
     /// The answer to one line, or an error when it is not a request at all.
@@ -174,7 +181,7 @@ mod tests {
     fn link(folder: &Path, module: &str) -> Link {
         let config = folder.join("config.json");
         std::fs::write(&config, br#"{"node_id":"here"}"#).unwrap();
-        Link::open(&config, module).unwrap()
+        Link::open(&config, Arc::default(), module).unwrap()
     }
 
     fn ask(link: &Link, call: &str, params: Value) -> Value {

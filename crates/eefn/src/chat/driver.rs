@@ -61,7 +61,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The coordinator this PC is paired with by its own credential: its
 /// certificate's fingerprint. None with the shared network key.
-fn network(service: &NodeService) -> Option<String> {
+pub(crate) fn network(service: &NodeService) -> Option<String> {
     let config = service.read_config().ok()?;
     (config["auth_mode"] == "node_credential").then_some(())?;
     crate::tls::certificate_fingerprint(config["coordinator_certificate"].as_str()?).ok()
@@ -70,9 +70,9 @@ fn network(service: &NodeService) -> Option<String> {
 /// Submit to the main coordinator. Chat belongs to its network: a backup knows
 /// neither the people nor what still waits there, so meanwhile this counts as
 /// not connected and everything is sent once the main is back.
-async fn submit(service: &NodeService, kind: &str, payload: Value) -> Result<Value> {
+pub(crate) async fn submit(service: &NodeService, kind: &str, payload: Value) -> Result<Value> {
     if lock(&service.live)["connection"]["backup"] == true {
-        let text = "chat waits for the main coordinator";
+        let text = "this waits for the main coordinator";
         return Err(SubmissionFailure::NotSent(text.into()).into());
     }
     service.submissions.request(kind, payload).await

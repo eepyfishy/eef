@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-mod driver;
+pub(crate) mod driver;
 pub mod files;
 pub mod keys;
 mod state;

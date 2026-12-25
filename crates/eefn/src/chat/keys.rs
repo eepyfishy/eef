@@ -10,7 +10,7 @@ use hpke::{Deserializable, Kem as _, OpModeR, OpModeS, Serializable};
 use rand::{RngCore, SeedableRng};
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{MAX_RECIPIENTS, Payload};
@@ -24,6 +24,8 @@ const CARD_DOMAIN: &str = "eef-chat-card-v2";
 const MESSAGE_DOMAIN: &str = "eef-chat-message-v2";
 const BODY_DOMAIN: &str = "eef-chat-body-v2";
 const KEY_INFO: &[u8] = b"eef-chat-key-v2";
+const BOX_DOMAIN: &str = "eef-box-v1";
+const BOX_INFO: &[u8] = b"eef-box-key-v1";
 const SAFETY_DOMAIN: &[u8] = b"eef-chat-safety-v2";
 const PAD: usize = 256;
 /// Largest sealed body the coordinator or a recipient accepts, base64 text.
@@ -333,6 +335,96 @@ impl Envelope {
         }
         Ok(())
     }
+}
+
+/// Bytes sealed by one PC for one other, for something other than chat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sealed {
+    pub seal_id: String,
+    pub enc: String,
+    pub body: String,
+}
+
+/// `place` says what the bytes are, from whom, to whom and for what. Whoever
+/// opens them must name the same.
+fn place_bytes(place: &Value) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&json!([BOX_DOMAIN, place]))?)
+}
+
+fn signed_box(place: &[u8], plain: &[u8]) -> Result<Vec<u8>> {
+    let mut signed = u32::try_from(place.len())?.to_be_bytes().to_vec();
+    signed.extend_from_slice(place);
+    signed.extend_from_slice(plain);
+    Ok(signed)
+}
+
+/// Sign and seal bytes for the PC of a card.
+pub(crate) fn seal_for(ring: &Keyring, place: &Value, bytes: &[u8], to: &Card) -> Result<Sealed> {
+    let place = place_bytes(place)?;
+    let padded = pad(bytes)?;
+    let mut plain = ring
+        .pair()?
+        .sign(&signed_box(&place, &padded)?)
+        .as_ref()
+        .to_vec();
+    plain.extend_from_slice(&padded);
+    let public: [u8; 32] = fixed(&to.seal_key, "a sealing key")?;
+    let public = <SealKem as hpke::Kem>::PublicKey::from_bytes(&public)
+        .map_err(|_| anyhow::anyhow!("a sealing key is invalid"))?;
+    let (enc, body) = hpke::single_shot_seal::<SealAead, SealKdf, SealKem, _>(
+        &OpModeS::Base,
+        &public,
+        BOX_INFO,
+        &plain,
+        &place,
+        &mut rng(),
+    )
+    .map_err(|_| anyhow::anyhow!("a message could not be sealed"))?;
+    Ok(Sealed {
+        seal_id: to.seal_id(),
+        enc: b64().encode(enc.to_bytes()),
+        body: b64().encode(body),
+    })
+}
+
+/// Open what the PC of a card sealed for this one.
+pub(crate) fn open_from(
+    ring: &Keyring,
+    place: &Value,
+    sealed: &Sealed,
+    from: &Card,
+) -> Result<Vec<u8>> {
+    let place = place_bytes(place)?;
+    let own = ring
+        .seals
+        .iter()
+        .find(|key| seal_id(&key.public) == sealed.seal_id)
+        .context("a message was sealed to a key this PC no longer has")?;
+    let private: [u8; 32] = fixed(&own.private, "this PC's sealing key")?;
+    let private = <SealKem as hpke::Kem>::PrivateKey::from_bytes(&private)
+        .map_err(|_| anyhow::anyhow!("this PC's sealing key is damaged"))?;
+    let enc: [u8; 32] = fixed(&sealed.enc, "a sealed message")?;
+    let enc = <SealKem as hpke::Kem>::EncappedKey::from_bytes(&enc)
+        .map_err(|_| anyhow::anyhow!("a sealed message is malformed"))?;
+    let plain = hpke::single_shot_open::<SealAead, SealKdf, SealKem>(
+        &OpModeR::Base,
+        &private,
+        &enc,
+        BOX_INFO,
+        &bytes(&sealed.body)?,
+        &place,
+    )
+    .map_err(|_| anyhow::anyhow!("a sealed message could not be opened"))?;
+    let (signature, padded) = plain
+        .split_first_chunk::<64>()
+        .context("a sealed message is too short")?;
+    verify(
+        &from.sign_key,
+        &signed_box(&place, padded)?,
+        &b64().encode(signature),
+    )?;
+    Ok(unpad(padded)?.to_vec())
 }
 
 #[derive(Serialize, Deserialize)]

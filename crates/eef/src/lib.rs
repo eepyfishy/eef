@@ -75,6 +75,7 @@ pub mod runtime;
 pub mod scheduling;
 pub mod setup_model_check;
 pub mod standing_grants;
+pub mod store_relay;
 pub mod takeover;
 pub mod task;
 pub mod ui_modules;

@@ -5,9 +5,10 @@ eef node chosen to keep them holds a full copy. When one is off the others go
 on, and it catches up when it is back. eve's memory is the first use; nothing
 in it is made for eve only.
 
-**Status:** the store and its merging are built (`crates/eefn/src/shared_store.rs`).
-Carrying records between PCs and the way a module reaches its store
-([MODULE-LINK.md](MODULE-LINK.md)) are designed below and not built yet.
+**Status:** the store (`crates/eefn/src/shared_store.rs`), the way a module
+reaches it ([MODULE-LINK.md](MODULE-LINK.md)) and carrying it between PCs
+(`crates/eefn/src/store_sync.rs`, `crates/eef/src/store_relay.rs`) are built, but
+not yet tried between two real PCs. A store per person is not built.
 
 ## What it keeps
 
@@ -52,12 +53,26 @@ module learns about a person belongs in that person's store. The owner of the
 nodes can still open every store on them, so this keeps people apart inside the
 module, not from the owner.
 
-## Carrying (not built)
+A node keeps a module's store while that module is installed and turned on
+there and has a line to eefn, also when its program is not running.
 
-Like chat: sealed on the sending PC for each receiving PC, passed on by the
-coordinator, which cannot read it. The nodes compare what they hold when they
-connect and after each change.
+## Carrying
 
+Each node asks the others for what it lacks: when it connects, when another one
+says that something changed, and once a minute in case that got lost. Questions
+and answers are sealed on one PC for the other, signed, and fit only each
+other. The coordinator passes them on through its memory and stores nothing. It
+sees which nodes keep which module's store, and when and roughly how much they
+exchange.
+
+- Two nodes catch up only while both are connected, or through a third one that
+  is on at a time with each.
+- The sealing keys are new for each run of eefn and replaced daily.
+- The coordinator decides which nodes are the owner's own and says which key
+  belongs to which. So it cannot read the store in passing, but whoever
+  controls the coordinator could add a node of theirs and receive a copy.
+- Only over a node's own credential, never the old shared network key, and only
+  through the main coordinator, not a backup.
 - Keepers trust each other: a keeper could write a false record in another's
   name. Records from anyone who is not a keeper are refused.
 - While the coordinator is down each node goes on with its own copy.
