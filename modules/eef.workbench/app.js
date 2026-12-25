@@ -510,7 +510,7 @@ function settingRow(target, own, section_, [id, label, kind, range]) {
     h('small', null, mine === undefined ? from : h('span', null, 'Set here ', h('button', {type: 'button', class: 'link', 'data-do': 'setting-reset', 'data-section': section_, 'data-id': id, 'data-key': `reset-${at}`, 'aria-label': `Reset ${label}`}, 'Reset'))),
     has !== undefined && counts !== undefined && String(has) !== String(counts) ? h('small', {class: 'warn'}, `This node has ${say(has)} now`) : null),
     range ? h('input', {...props, type: 'number', min: range[0], max: range[1], placeholder: above.value === undefined ? '' : String(above.value), value: mine ?? ''})
-      : h('select', props, options([['', above.value === undefined ? 'default' : `${say(above.value)} (${from === 'Default' ? 'default' : 'from above'})`], ...kind], mine ?? '')));
+      : h('select', props, options(counts === undefined ? [['', ''], ...kind] : kind, String(counts ?? ''))));
 }
 function nodeSettings() {
   const groups = state.groups?.groups, target = state.settingsFor, own = presetOf(target);
