@@ -5,6 +5,8 @@
 // view:begin
 export const percent = v => Number.isFinite(v) ? `${Math.round(v)}%` : '–';
 export const gib = b => `${(b / 1024 ** 3).toFixed(1)} GB`;
+// A node reports its limits with the unit in the name.
+export const limitOf = (limits, id) => limits?.[id] ?? limits?.[`${id}_percent`];
 // Free room on each drive; older nodes only send one total.
 export const diskText = t => t?.disks?.length ? t.disks.map(d => `${d.name} ${gib(d.free_bytes)}`).join(', ') : Number.isFinite(t?.disk_free_gb) ? `${t.disk_free_gb} GB` : null;
 export const words = t => String(t ?? '').replaceAll('_', ' ');

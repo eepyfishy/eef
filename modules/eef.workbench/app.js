@@ -1,7 +1,7 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
+import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, jobState, limitOf, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
   moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
@@ -499,11 +499,21 @@ ACT.legacy = async el => {
 ACT['auto-grant'] = async el => { const on = el.value === 'true'; await command('/api/commands/standing-grants', {operation: 'auto', enable: on, disable: !on}); await after(el); };
 ACT['grant-revoke'] = async el => { await command('/api/commands/standing-grants', {operation: 'revoke', id: el.dataset.id}); await after(el); };
 ACT['principal-revoke'] = async el => { if (confirm('Remove this identity? Its requests are refused from now on.')) { await command('/api/commands/principals', {operation: 'revoke', id: el.dataset.id}); await after(el); } };
+// What counts while a setting is empty here: what the groups or every node say,
+// else what the node has by itself, where it reports it.
+function unset(target, section_, id, kind) {
+  const groups = state.groups?.groups, node = target.startsWith('node:') ? target.slice(5) : null, say = v => Array.isArray(kind) ? kind.find(([k]) => k === String(v))?.[1] ?? v : v;
+  const above = node ? (groups?.groups ?? []).filter(g => g.members?.includes(node)).sort((a, b) => a.id < b.id ? 1 : -1).map(g => [`the group ${g.name}`, g.preset]) : [];
+  if (target !== 'network') above.push(['every node', groups?.network]);
+  for (const [name, preset] of above) if (preset?.[section_]?.[id] !== undefined) return `Same as ${name}: ${say(preset[section_][id])}`;
+  const has = node && section_ === 'busy' ? limitOf(device(node)?.telemetry?.local_usage?.limits, id) : undefined;
+  return has === undefined ? `${node ? 'It' : 'Each node'} keeps what it has` : `It has: ${say(has)}`;
+}
 function nodeSettings() {
   const groups = state.groups?.groups, target = state.settingsFor, own = presetOf(target);
-  const row = (part_, [id, label, kind, range]) => { const props = {'data-on': 'setting', 'data-section': part_, 'data-id': id, 'data-key': `${target}/${part_}/${id}`}, v = own?.[part_]?.[id] ?? ''; return h('label', {class: 'option', 'data-key': `row-${target}/${part_}/${id}`}, h('span', null, label, range ? h('small', null, kind) : null), range ? h('input', {...props, type: 'number', min: range[0], max: range[1], placeholder: 'as usual', value: v}) : h('select', props, options([['', 'as usual'], ...kind], v))); };
+  const row = (part_, [id, label, kind, range]) => { const props = {'data-on': 'setting', 'data-section': part_, 'data-id': id, 'data-key': `${target}/${part_}/${id}`}, v = own?.[part_]?.[id] ?? ''; return h('label', {class: 'option', 'data-key': `row-${target}/${part_}/${id}`}, h('span', null, label, range ? h('small', null, kind) : null, v === '' ? h('small', null, unset(target, part_, id, kind)) : null), range ? h('input', {...props, type: 'number', min: range[0], max: range[1], placeholder: 'not set', value: v}) : h('select', props, options([['', 'not set'], ...kind], v))); };
   return [h('label', {class: 'field'}, 'Settings for', h('select', {'data-on': 'settings-for'}, options([['network', 'every node'], ...(groups?.groups ?? []).map(g => [g.id, `the group ${g.name}`]), ...devices().map(d => [`node:${d.node_id}`, d.name])], target))),
-    SETTINGS.map(([title, key, list]) => section(title, h('div', null, list.map(s => row(key, s))))), h('div', {class: 'row'}, btn('Send to the connected nodes', 'send-settings', {}, 'main')), state.sent ? h('div', {class: 'panel'}, state.sent.map(t => h('p', null, t))) : null, h('p', {class: 'soft small'}, 'Each node decides whether it takes settings from here. Its permissions are set only at that PC, in its eef node app.')];
+    SETTINGS.map(([title, key, list]) => section(title, h('div', null, list.map(s => row(key, s))))), h('div', {class: 'row'}, btn('Send to the connected nodes', 'send-settings', {}, 'main')), state.sent ? h('div', {class: 'panel'}, state.sent.map(t => h('p', null, t))) : null, h('p', {class: 'soft small'}, 'Emptying a setting here does not bring an older value back: the node keeps the last one it got. Each node decides whether it takes settings from here. Its permissions are set only at that PC, in its eef node app.')];
 }
 ACT['settings-for'] = el => { state.settingsFor = el.value; state.sent = null; el.blur(); render(); };
 ACT.setting = async el => {
@@ -533,7 +543,7 @@ function rolesPage() {
   return h('div', {class: 'page roles'}, h('div', {class: 'stack'}, h('nav', {class: 'talks', 'aria-label': 'Roles'}, r.roles.map(x => pick(x, x.name, x.members.length)), pick(null, 'Everyone', devices().length)), h('p', {class: 'soft small'}, 'The highest role that says something decides. Everyone comes last.')),
     h('div', {class: 'stack', 'data-key': `role-${id}`}, h('div', {class: 'between'}, h('h2', null, role?.name ?? 'Everyone'), role ? h('div', {class: 'row'}, btn('Up', 'role-move', {'data-id': id, 'data-place': at - 1, disabled: at === 0}, 'slim'), btn('Down', 'role-move', {'data-id': id, 'data-place': at + 1, disabled: at === r.roles.length - 1}, 'slim'), btn('Edit', 'role-edit', {'data-id': id}, 'slim'), btn('Delete', 'role-delete', {'data-id': id}, 'slim')) : null),
       h('div', null, r.permissions.filter(p => MAY[p.id]).map(p => h('label', {class: 'option', 'data-key': `${id}/${p.id}`}, h('span', null, MAY[p.id][0], h('small', null, MAY[p.id][1])),
-        h('select', {'data-on': 'role-set', 'data-id': id, 'data-permission': p.id}, options([['', role ? 'as the roles below' : `as usual: ${SAYS[p.default]}`], ...p.choices.map(c => [c, SAYS[c]])], set[p.id] ?? ''))))),
+        h('select', {'data-on': 'role-set', 'data-id': id, 'data-permission': p.id}, options([['', role ? 'as the roles below' : `default: ${SAYS[p.default]}`], ...p.choices.map(c => [c, SAYS[c]])], set[p.id] ?? ''))))),
       role ? section('Nodes with this role', h('div', null, devices().map(d => h('label', {class: 'tick', 'data-key': d.node_id}, h('input', {type: 'checkbox', 'data-on': 'role-node', 'data-id': id, 'data-node': d.node_id, checked: role.members.includes(d.node_id)}), d.name)))) : h('p', {class: 'soft small'}, 'This counts for every node without a role that says otherwise, the one on the coordinator too.'),
       h('p', {class: 'soft small'}, 'Each node still decides what may happen on it. A role never opens its camera, files or settings.')));
 }
