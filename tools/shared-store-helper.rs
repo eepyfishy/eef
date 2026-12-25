@@ -34,11 +34,16 @@ fn main() {
             continue;
         }
         let answer = if let Some(address) = ask.strip_prefix("connect ") {
-            let address = address.trim().parse().expect("an address");
+            let address: std::net::SocketAddr = address.trim().parse().expect("an address");
             let wait = Duration::from_secs(3);
-            match std::net::TcpStream::connect_timeout(&address, wait) {
-                Ok(_) => "connected".to_owned(),
-                Err(_) => "refused".to_owned(),
+            // The sandbox does not even let Windows start its network parts,
+            // which Rust answers with a panic.
+            let tried = std::panic::catch_unwind(|| {
+                std::net::TcpStream::connect_timeout(&address, wait).is_ok()
+            });
+            match tried {
+                Ok(true) => "connected".to_owned(),
+                _ => "refused".to_owned(),
             }
         } else {
             println!("{}", ask.trim());
