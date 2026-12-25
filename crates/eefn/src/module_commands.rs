@@ -33,7 +33,7 @@ const NEVER: &[&str] = &[
     "node.update",
     "node.configure",
     "peer.transfer",
-    crate::workload_definition::CAPABILITY,
+    "workload.session",
 ];
 
 pub fn valid(command: &str) -> bool {
