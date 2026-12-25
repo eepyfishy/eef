@@ -2449,6 +2449,14 @@ impl NodeServer {
                             .expect("heartbeat object")
                             .remove("displays");
                     }
+                    if let Some(raw) = message.get("disks")
+                        && crate::disks::from_value(raw).is_none()
+                    {
+                        message
+                            .as_object_mut()
+                            .expect("heartbeat object")
+                            .remove("disks");
+                    }
                     if let Some(raw) = message.get("gpus")
                         && crate::gpu_sensors::from_value(raw).is_none()
                     {
@@ -2512,6 +2520,7 @@ impl NodeServer {
                                     // Kept so the coordinator's reads of the stored
                                     // heartbeat see the monitors too.
                                     "displays",
+                                    "disks",
                                     "local_usage",
                                     "gpus",
                                     "backends",

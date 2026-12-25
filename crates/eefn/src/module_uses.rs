@@ -14,7 +14,9 @@ const SCHEMA: u32 = 1;
 pub const MODELS: &str = "models";
 /// Show notices on this PC's screen.
 pub const NOTICES: &str = "notices";
-pub const KNOWN: &[&str] = &[MODELS, NOTICES];
+/// See how the owner's own nodes are.
+pub const STATUS: &str = "status";
+pub const KNOWN: &[&str] = &[MODELS, NOTICES, STATUS];
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

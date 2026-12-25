@@ -1,7 +1,7 @@
 # Module link
 
 **Status:** the line itself, the `store.*`, `people.*`, `wake.at`,
-`page.show`, `notice.show`, `about` and `model.run` calls, and the `time`, `store` and `page` events are built (`crates/eefn/src/module_link.rs`). What
+`page.show`, `notice.show`, `about` and `model.run` calls, and the `time`, `store`, `status` and `page` events are built (`crates/eefn/src/module_link.rs`). What
 a module writes reaches the owner's other nodes that have it
 ([SHARED-STORE.md](SHARED-STORE.md)). The other calls and events are designed
 here and refused until they exist.
@@ -46,7 +46,6 @@ Every `store.*` call takes a `person` too and then uses that person's own store
 | `page.show` | show a page and hear what the person does there | always, only its own page |
 | `about` | its own id, this node's id, and what it may use here (`uses`) | always |
 | `notice.show` | show a notice with a `title` and `body` on this PC, at most 20 an hour | the person at this PC said yes once |
-| `status` | which nodes are on and how they are | the owner said yes once |
 | `model.run` | ask a model on this node | the person at this PC said yes once |
 | `job.propose` | ask for any other work | every time, unless a standing grant or role covers it |
 
@@ -98,7 +97,7 @@ a second model. `thinking` as in [JOB-GRAPHS.md](JOB-GRAPHS.md).
 - With a JSON `schema`, `text` is JSON of that shape, unless it was cut off.
 - The module lists `models` under `permissions` in its manifest, and the person
   at that PC allows it once: `eefn modules permit <module> models`, with `--off`
-  to take it back. Uninstalling the module takes it back too. `notices` works the same way.
+  to take it back. Uninstalling the module takes it back too. `notices` and `status` work the same way.
 - eefn picks the model: one that is in memory first, else the first one it can
   load. The module does not name one.
 - The question goes straight to the model on the same node. It does not pass
@@ -122,7 +121,7 @@ a line without an `id`; it can come between a question and its answer.
 | `time` | a moment it asked for with `wake.at` has come | `person`, `name`, `at_ms` |
 | `store` | another node added something to one of its stores | `person`, null for its own; without the field, look at all of them |
 | `job` (not built) | work it proposed was approved, refused, finished or failed | |
-| `node` (not built) | a node came or went, if it may see `status` | |
+| `status` | once a minute, if the person at this PC allowed `status` | `nodes`, `turn` |
 | `page` | the person pressed a button on its page or sent what they wrote | `name`, `value` |
 | `person` (not built) | someone came back to the PC or left it, if they allowed that | |
 
@@ -137,6 +136,12 @@ restart and every node with that store knows it.
   its program does not take it within two minutes, another one does. Nodes that
   cannot reach each other each count as alone after two minutes, so then it can
   be told on both.
+- `status` has how the owner's own nodes are: `node`, `name`, `connected`,
+  `last_seen_ms` and, as far as measured, `cpu` (0 to 1), `ram_used_bytes`,
+  `ram_total_bytes`, `disks` and `gpus`. No programs, windows or hardware names
+  beyond the graphics card. The coordinator gives it only to the owner's own
+  nodes ([NODE-TRUST.md](NODE-TRUST.md)) and leaves borrowed ones out. `turn` is
+  true on the one node that should act on it when several have the module.
 - An event only informs. Whatever the module does about it goes through the
   calls above, with the same approvals.
 

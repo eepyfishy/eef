@@ -955,6 +955,9 @@ impl NodeClient {
                 if let Ok(displays) = tokio::task::spawn_blocking(crate::displays::current).await {
                     message["displays"] = json!(displays);
                 }
+                if let Ok(disks) = tokio::task::spawn_blocking(crate::disks::current).await {
+                    message["disks"] = json!(disks);
+                }
                 let sensors = gpu_sensors.clone();
                 if let Ok(Some(gpus)) = tokio::task::spawn_blocking(move || {
                     sensors.lock().expect("gpu sensors").sample()

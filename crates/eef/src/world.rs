@@ -292,6 +292,9 @@ pub fn heartbeat_telemetry(heartbeat: &Value, received_ms: u64) -> Value {
     {
         telemetry.insert("displays".into(), json!(displays));
     }
+    if let Some(disks) = heartbeat.get("disks").and_then(eefn::disks::from_value) {
+        telemetry.insert("disks".into(), json!(disks));
+    }
     // NVIDIA cards: use, memory, temperature and CUDA, where the driver gives them.
     if let Some(gpus) = heartbeat
         .get("gpus")
@@ -381,6 +384,14 @@ mod tests {
         );
         let bad = super::heartbeat_telemetry(&json!({"eefn_version":"<b>","bypass":"yes"}), 6);
         assert_eq!(bad, json!({"received_ms":6}));
+    }
+    #[test]
+    fn heartbeat_telemetry_keeps_valid_drives_only() {
+        let drives = json!([{"name":"C:","total_bytes":10,"free_bytes":4}]);
+        let kept = super::heartbeat_telemetry(&json!({"disks":drives}), 1);
+        assert_eq!(kept["disks"], drives);
+        let bad = json!({"disks":[{"name":"C:","total_bytes":1,"free_bytes":4}]});
+        assert!(super::heartbeat_telemetry(&bad, 1).get("disks").is_none());
     }
     #[test]
     fn heartbeat_telemetry_keeps_valid_displays_only() {

@@ -66,6 +66,7 @@ pub const KINDS: &[&str] = &[
     crate::store_sync::ASK,
     crate::store_sync::GIVE,
     "notices.answer",
+    crate::module_link::NODES,
     "remote.status",
     "jobs.list",
     "jobs.find",

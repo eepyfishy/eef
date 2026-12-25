@@ -2580,6 +2580,19 @@ impl Runtime {
                 }
                 Ok(json!({"schema_version":1,"received":true}))
             }
+            // For a module that may know it, on one of the owner's own nodes.
+            eefn::module_link::NODES => {
+                let policy = self.node_server.authentication_policy();
+                let trust = self.registry.node_trust();
+                let own = |id: &str| {
+                    matches!(policy.credentials.get(id), Some(Some(_)))
+                        && trust.trust(id) == crate::node_trust::Trust::OwnerControlled
+                };
+                if !credential_transport || !own(node_id) {
+                    bail!("only the owner's own eef nodes see how the nodes are")
+                }
+                Ok(crate::node_status::shown(&self.world.summary().await, own))
+            }
             kind if kind.starts_with("store.") => {
                 self.store_submission(
                     kind,

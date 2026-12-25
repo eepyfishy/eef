@@ -505,6 +505,7 @@ mod tests {
             "requests.stop_receipt",
             "notices.answer",
             "remote.status",
+            "nodes.status",
             "network.peers",
             "principals.enroll",
         ] {

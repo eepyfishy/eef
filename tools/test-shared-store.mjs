@@ -221,6 +221,18 @@ try {
   await until(async () => (await events(mika)).some(e => e.event === 'page' && e.name === 'say' && e.value === 'hello there'), 'the program hears what was written');
   const through = await views(base, {operation: 'list'});
   assert.equal(through.status, 200, JSON.stringify(through));
+  // How the nodes are: only after a yes, only the owner's own, and only figures.
+  const statuses = async node => (await events(node)).filter(e => e.event === 'status');
+  assert.deepEqual(await statuses(mika), []);
+  for (const node of [mika, lent]) await cli('eefn', node.config, ['modules', 'permit', MODULE, 'status']);
+  await until(async () => (await statuses(mika)).length > 0, 'the program hears how the nodes are');
+  const seen = (await statuses(mika))[0];
+  assert.deepEqual(seen.nodes.map(node => node.name).sort(), ['desk', 'mika']);
+  const own = seen.nodes.find(node => node.name === 'mika');
+  assert.equal(own.connected, true);
+  assert(own.ram_total_bytes > 0 && own.disks.length > 0 && own.disks.every(disk => disk.free_bytes <= disk.total_bytes), JSON.stringify(own));
+  assert.equal(own.specs ?? own.telemetry ?? own.modules, undefined);
+
   // It may not think with a model before someone says yes.
   assert.match(JSON.parse(await line(mika, JSON.stringify({id: ++id, call: 'model.run', params: {messages: [{role: 'user', content: 'hello'}]}}))).error, /not allowed yet/);
 
@@ -251,6 +263,7 @@ try {
 
   // The borrowed node has the module, and none of it.
   assert.deepEqual(await notes(lent), []);
+  assert.deepEqual(await statuses(lent), [], 'a borrowed node does not learn how the owner\'s nodes are');
   // One that is no longer the owner's own hears nothing new.
   await trust(desk, '--borrowed');
   await add(mika, 'after borrowing');

@@ -38,6 +38,7 @@ pub mod crypto;
 pub mod custom_models;
 pub mod dashboard;
 pub mod dev_mode;
+pub mod disks;
 pub mod displays;
 pub mod disruptive;
 mod download_receipts;

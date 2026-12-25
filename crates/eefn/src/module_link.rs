@@ -27,6 +27,12 @@ const MAX_ANSWER_TOKENS: u32 = 8192;
 const MAX_SCHEMA_BYTES: usize = 16 * 1024;
 /// Notices one module can show in an hour.
 const MAX_NOTICES: usize = 20;
+/// Asks the coordinator how the owner's own nodes are.
+pub const NODES: &str = "nodes.status";
+/// How often a module that may know it hears how the nodes are, and how soon
+/// after the person's yes the first time.
+const TELL_NODES: Duration = Duration::from_secs(60);
+const LOOK_FOR_YES: Duration = Duration::from_secs(5);
 /// How long at most until it looks again for moments that have come: whose
 /// turn it is and the PC's clock can change without anyone saying so.
 const LOOK: Duration = Duration::from_secs(30);
@@ -203,17 +209,23 @@ pub(crate) async fn unless<T>(
 /// Asks a model on this PC.
 pub type Thinks = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Value>> + Send + Sync>;
 
+pub type Nodes = Arc<dyn Fn() -> BoxFuture<'static, Result<Value>> + Send + Sync>;
+
 /// The parts of this eef node a line leads to.
 #[derive(Clone)]
 pub struct Host {
     pub stores: Arc<Stores>,
     pub thinks: Thinks,
     pub views: Arc<Views>,
+    /// How the owner's own nodes are.
+    pub nodes: Nodes,
 }
 
 impl Host {
     pub fn new(service: &Arc<crate::NodeService>) -> Self {
         let models = service.clone();
+        // The service holds the helpers, which hold this.
+        let nodes = Arc::downgrade(service);
         Self {
             stores: service.stores.clone(),
             thinks: Arc::new(move |params| {
@@ -221,6 +233,13 @@ impl Host {
                 Box::pin(async move { models.think(params).await })
             }),
             views: service.views.clone(),
+            nodes: Arc::new(move || {
+                let nodes = nodes.clone();
+                Box::pin(async move {
+                    let service = nodes.upgrade().context("this eef node is closing")?;
+                    crate::chat::driver::submit(&service, NODES, json!({})).await
+                })
+            }),
         }
     }
 }
@@ -488,6 +507,10 @@ impl Link {
         let mut news = self.host.stores.news();
         let mut page = self.host.views.open(&self.module);
         let mut thinking: Option<(u64, BoxFuture<'static, Result<Value>>)> = None;
+        // Ends with this line.
+        let mut watch = tokio::task::JoinSet::new();
+        let (tell, mut nodes) = tokio::sync::mpsc::channel(1);
+        watch.spawn(self.watch_nodes(tell));
         loop {
             let (due, next) = self.moments(crate::protocol::now_ms())?;
             for due in due {
@@ -511,6 +534,13 @@ impl Link {
                 } => {
                     thinking = None;
                     send(&mut to, &answer).await?;
+                    continue;
+                }
+                Some(status) = nodes.recv() => {
+                    // Taken back while it was on its way.
+                    if self.allowed(crate::module_uses::STATUS).is_ok() {
+                        send(&mut to, &self.status_event(&status)).await?;
+                    }
                     continue;
                 }
                 Some(event) = page.done.recv() => {
@@ -550,6 +580,44 @@ impl Link {
             }
             line.clear();
         }
+    }
+
+    /// Look how the nodes are, while the person here lets this module know.
+    fn watch_nodes(
+        &self,
+        tell: tokio::sync::mpsc::Sender<Value>,
+    ) -> impl Future<Output = ()> + Send + use<> {
+        let (config, module) = (self.config.clone(), self.module.clone());
+        let look = self.host.nodes.clone();
+        async move {
+            loop {
+                let may = crate::module_uses::given(&config, &module)
+                    .contains(crate::module_uses::STATUS);
+                if !may {
+                    tokio::time::sleep(LOOK_FOR_YES).await;
+                    continue;
+                }
+                match look().await {
+                    Ok(status) => {
+                        if tell.send(status).await.is_err() {
+                            return;
+                        }
+                        tokio::time::sleep(TELL_NODES).await;
+                    }
+                    // Not connected, or an older coordinator.
+                    Err(error) => {
+                        tracing::debug!(%error, "how the nodes are is not known now");
+                        tokio::time::sleep(TELL_NODES / 4).await;
+                    }
+                }
+            }
+        }
+    }
+
+    fn status_event(&self, status: &Value) -> Value {
+        let wait = self.host.stores.wait(&self.node, &self.module);
+        json!({"event": "status", "nodes": status["nodes"],
+            "turn": wait.is_some_and(|wait| wait.is_zero())})
     }
 
     /// What to tell the program when a store got something from another PC.
@@ -598,6 +666,9 @@ mod tests {
             stores: Arc::default(),
             thinks: echo(),
             views: Arc::default(),
+            nodes: Arc::new(|| {
+                Box::pin(async { Ok(json!({"nodes": [{"node": "here", "cpu": 0.5}]})) })
+            }),
         };
         Link::open(&config, host, module).unwrap()
     }
@@ -854,6 +925,40 @@ mod tests {
                 (json!(5), Value::Null),
                 (json!(3), json!("hello"))
             ]
+        );
+        asks.shutdown().await.unwrap();
+        served.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn how_the_nodes_are_is_told_only_after_a_yes() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.json");
+        let link = link(folder.path(), "someone.one");
+        let (here, program) = tokio::io::duplex(1 << 16);
+        let (from, to) = tokio::io::split(here);
+        let served = tokio::spawn(link.serve(from, to));
+        let (answers, mut asks) = tokio::io::split(program);
+        let mut answers = BufReader::new(answers).lines();
+        let long = TELL_NODES * 3;
+        assert!(
+            tokio::time::timeout(long, answers.next_line())
+                .await
+                .is_err()
+        );
+        crate::module_uses::set(&config, "someone.one", "status", true).unwrap();
+        for _ in 0..2 {
+            let line = answers.next_line().await.unwrap().unwrap();
+            let event: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(event["event"], "status");
+            assert_eq!(event["nodes"][0]["cpu"], 0.5);
+            assert!(event["turn"].is_boolean());
+        }
+        crate::module_uses::set(&config, "someone.one", "status", false).unwrap();
+        assert!(
+            tokio::time::timeout(long, answers.next_line())
+                .await
+                .is_err()
         );
         asks.shutdown().await.unwrap();
         served.await.unwrap().unwrap();

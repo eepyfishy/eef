@@ -1,7 +1,7 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, flockGroups, forget, get, gib, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
+import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, jobState, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
   moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
@@ -106,7 +106,7 @@ const BLOCKS = {
   working: {title: 'Working on', places: ['node'], width: 3, build: d => { const list = runningOn(d.node_id); return list.length ? h('ul', {class: 'list'}, list.map(r => h('li', null, h('a', {href: routeTo('jobs', r.job)}, r.job), h('span', null, r.part)))) : none('Nothing right now.'); }},
   offers: {title: 'What it offers', places: ['node'], width: 3, build: d => { const list = (d.capabilities ?? []).filter(c => !/^(pipeline|node|system)\./.test(c)); return list.length ? facts(list.map(c => [CAN[c] ?? c, offeredBy(c)])) : none('It has not reported anything.'); }},
   hardware: {title: 'This PC', places: ['node'], width: 3, build: d => { const t = d.telemetry ?? {}, s = d.specs ?? {}; return facts([['System', words(s.platform)], ['Processor', s.cpu_name?.trim() ? `${s.cpu_name.trim()}, ${s.cpu_cores} threads` : null], ['Graphics', (t.gpus?.gpus ?? []).map(g => g.name).join(', ') || s.gpu_model],
-    ['Memory', t.ram_total_bytes ? `${gib(t.ram_used_bytes)} of ${gib(t.ram_total_bytes)}` : null], ['Disk free', Number.isFinite(t.disk_free_gb) ? `${t.disk_free_gb} GB` : null], ['Displays', (t.displays ?? []).map(x => `${x.bounds?.width}×${x.bounds?.height}`).join(', ')], ['Link', linkText(d)], ['Strength', strength(d.node_id)], ['eefn version', t.version], ['Bypass everything', t.bypass === true ? 'on' : t.bypass === false ? 'off' : null], ['Online since', d.connected && d.connected_since_ms ? when(d.connected_since_ms) : null]]); }},
+    ['Memory', t.ram_total_bytes ? `${gib(t.ram_used_bytes)} of ${gib(t.ram_total_bytes)}` : null], ['Disk free', diskText(t)], ['Displays', (t.displays ?? []).map(x => `${x.bounds?.width}×${x.bounds?.height}`).join(', ')], ['Link', linkText(d)], ['Strength', strength(d.node_id)], ['eefn version', t.version], ['Bypass everything', t.bypass === true ? 'on' : t.bypass === false ? 'off' : null], ['Online since', d.connected && d.connected_since_ms ? when(d.connected_since_ms) : null]]); }},
   limits: {title: 'When it counts as in use', places: ['node'], width: 3, build: d => limits(d)},
   nodeModels: {title: 'Models here', places: ['node'], width: 3, build: d => { const list = (state.status?.models ?? []).filter(m => m.node_id === d.node_id); return list.length ? facts(list.map(m => [m.model_id, m.status === 'loaded' ? 'loaded' : 'on disk'])) : none('None. Add one in the eef node app on that PC.'); }},
 };
@@ -167,11 +167,11 @@ ACT['block-add'] = el => { const id = el.value; el.value = ''; el.blur(); if (id
 // ---- nodes
 const useBar = (name, v) => v === null ? null : h('div', {class: 'meter'}, h('span', {class: 'soft'}, name), h('div', {class: 'bar'}, h('i', {vars: {width: `${Math.min(100, v)}%`}})), h('span', null, percent(v)));
 function nodeCard(d) {
-  const u = useOf(d), free = d.telemetry?.disk_free_gb, gpu = d.telemetry?.gpus?.gpus?.[0]?.name ?? d.specs?.gpu_model, link = isHub(d) ? null : linkText(d);
+  const u = useOf(d), gpu = d.telemetry?.gpus?.gpus?.[0]?.name ?? d.specs?.gpu_model, link = isHub(d) ? null : linkText(d);
   return h('a', {class: `card node${d.connected ? '' : ' away'}`, href: nodeLink(d.node_id), 'data-key': d.node_id},
     h('div', null, h('div', {class: 'between'}, h('h2', null, d.name || d.node_id), h('span', {class: 'soft'}, nodeState(d))), gpu ? h('p', {class: 'soft small'}, gpu) : null),
     d.connected ? h('div', {class: 'stack bars'}, useBar('CPU', u.cpu), useBar('GPU', u.gpu), useBar('Memory', u.memory)) : h('p', {class: 'soft'}, `Last heard ${ago(d.last_seen_ms, Date.now())}`),
-    d.connected ? facts([['Working on', listed([...new Set(runningOn(d.node_id).map(r => r.job))]) || 'nothing'], ['Link', link], ['Disk free', Number.isFinite(free) ? `${free} GB` : null], ['Strength', strength(d.node_id)]]) : null);
+    d.connected ? facts([['Working on', listed([...new Set(runningOn(d.node_id).map(r => r.job))]) || 'nothing'], ['Link', link], ['Disk free', diskText(d.telemetry)], ['Strength', strength(d.node_id)]]) : null);
 }
 function nodesPage() {
   return h('div', {class: 'page'}, devices().length ? h('div', {class: 'cards'}, devices().map(nodeCard)) : none('No node has joined yet. Press Add a node.'));

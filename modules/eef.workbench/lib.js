@@ -5,6 +5,8 @@
 // view:begin
 export const percent = v => Number.isFinite(v) ? `${Math.round(v)}%` : '–';
 export const gib = b => `${(b / 1024 ** 3).toFixed(1)} GB`;
+// Free room on each drive; older nodes only send one total.
+export const diskText = t => t?.disks?.length ? t.disks.map(d => `${d.name} ${gib(d.free_bytes)}`).join(', ') : Number.isFinite(t?.disk_free_gb) ? `${t.disk_free_gb} GB` : null;
 export const words = t => String(t ?? '').replaceAll('_', ' ');
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 export const listed = list => list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
