@@ -1,11 +1,11 @@
 {
-  "_note": "Upper limits in bytes, about 10% above the measured sizes (see docs/FOOTPRINT.md). Raise only on purpose and record why there.",
+  "_note": "Hard limits in bytes. The owner set 50 MB for each program on 2026-12-25 (docs/FOOTPRINT.md). Still keep them small: a new feature belongs in a module where it can.",
   "applications": {
     "eef.exe": {
-      "size_bytes": 28000000
+      "size_bytes": 50000000
     },
     "eefn.exe": {
-      "size_bytes": 26000000
+      "size_bytes": 50000000
     },
     "eef-tray.exe": {
       "size_bytes": 1000000
@@ -13,12 +13,12 @@
   },
   "installers": {
     "eef-installer.exe": {
-      "size_bytes": 27000000,
-      "installed_bytes": 56000000
+      "size_bytes": 50000000,
+      "installed_bytes": 78000000
     },
     "eefn-installer.exe": {
-      "size_bytes": 34000000,
-      "installed_bytes": 80000000
+      "size_bytes": 50000000,
+      "installed_bytes": 104000000
     }
   }
 }
