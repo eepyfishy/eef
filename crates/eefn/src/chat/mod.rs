@@ -15,9 +15,9 @@ mod v1;
 
 pub use driver::{Driver, ask, check_caller, check_own, read_rest, send_upload, upload_first};
 pub use keys::{Card, Delivery, Envelope};
+pub use state::{Command, Refused, SettingsChange, Shown};
 /// Keys wrapped for this Windows account, also for the shared store.
 pub(crate) use store::protect;
-pub use state::{Command, Refused, SettingsChange, Shown};
 
 pub const MODULE: &str = "eef.chat";
 pub const MAX_TEXT_BYTES: usize = 4096;
