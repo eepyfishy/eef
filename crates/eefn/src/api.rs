@@ -127,6 +127,7 @@ impl NodeService {
                 "/api/v1/settings/dev-mode",
                 get(dev_mode_settings).put(dev_mode_settings_set),
             )
+            .route("/api/v1/memory", axum::routing::post(memory))
             .route(
                 "/api/v1/settings/private-folders",
                 get(private_folders).put(private_folders_set),
@@ -685,6 +686,19 @@ async fn bypass_settings_set(
     Ok(Json(state.set_bypass(body.enabled)?))
 }
 
+async fn memory(
+    State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
+    Json(action): Json<crate::memory_backup::Action>,
+) -> Result<Json<Value>, ApiError> {
+    by_the_person_here(peer, port, "a memory is saved or put back")?;
+    let config = state.config_path.clone();
+    let now = crate::notifications::now_ms();
+    let done =
+        tokio::task::spawn_blocking(move || crate::memory_backup::run(&config, &action, now));
+    Ok(Json(done.await.map_err(anyhow::Error::from)??))
+}
 async fn private_folders(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
     Ok(Json(crate::private_folders::report(&state.config_path)?))
 }

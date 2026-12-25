@@ -2704,6 +2704,7 @@ fn is_personal_choice(path: &Path, config: &Path) -> bool {
                 crate::module_access::FILE,
                 crate::dev_mode::FILE,
                 crate::private_folders::FILE,
+                crate::memory_backup::KEY_FILE,
                 crate::module_commands::FILE,
                 crate::module_uses::FILE,
             ]

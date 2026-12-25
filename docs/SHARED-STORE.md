@@ -83,6 +83,25 @@ exchange.
   name. Records from anyone who is not a keeper are refused.
 - While the coordinator is down each node goes on with its own copy.
 
+## Saving a copy
+
+The key on disk is of use only to one Windows account. When that account or the
+disk is gone, a saved file brings the memory back, on any PC:
+
+```
+eefn memory key
+eefn memory save eepyfishy.eve D:\eve-memory.eef
+eefn memory restore D:\eve-memory.eef --key XXXX-XXXX-...
+```
+
+The file holds the module's own store and everyone's, locked with this eef
+node's recovery key. Write the key down and keep it away from this PC: whoever
+has both can read everything in it, and without the key nobody can, also not
+eef. Putting a file back only adds what is missing. Nothing newer is replaced,
+and what was forgotten or removed on that node since stays so; on a PC that
+never heard of it, it comes back with the rest. These commands, and
+`POST /api/v1/memory`, work only for the person at the PC.
+
 ## On disk
 
 One SQLite file in the module's data folder, encrypted with a random key that

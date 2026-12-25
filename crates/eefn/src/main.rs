@@ -198,6 +198,12 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::dev_mode::Action,
     },
+    /// Save what a module such as eve remembers in a locked file, and put it
+    /// back (docs/SHARED-STORE.md). Only at this PC.
+    Memory {
+        #[command(subcommand)]
+        command: eefn::memory_backup::Action,
+    },
     /// Folders eef never reads, lists or changes for anyone
     /// (docs/PRIVATE-FOLDERS.md). Changed only at this PC.
     PrivateFolders {
@@ -3433,6 +3439,10 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     }
     if let Some(Commands::Bypass { command }) = &args.command {
         return execute_bypass(args, *command).await;
+    }
+    if let Some(Commands::Memory { command }) = &args.command {
+        let now = eefn::notifications::now_ms();
+        return eefn::memory_backup::run(&args.config, command, now);
     }
     if let Some(Commands::PrivateFolders { command }) = &args.command {
         let now = eefn::notifications::now_ms();
