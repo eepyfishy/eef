@@ -502,6 +502,8 @@ pub struct Asked {
     pub module_id: String,
     pub title: String,
     pub why: Option<String>,
+    /// The lists said yes (crate::module_commands), not a person.
+    pub by_list: bool,
 }
 
 /// One graph job as stored in the job journal.

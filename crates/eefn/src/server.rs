@@ -1139,11 +1139,28 @@ impl NodeServer {
         observer: Arc<dyn crate::grants::GrantObserver>,
         lease_deadline: Instant,
     ) -> Result<Value> {
+        self.invoke_grant_asked(grant, None, wait, observer, lease_deadline)
+            .await
+    }
+    /// The same for work a module asked for. `asked` goes only to a node that
+    /// reports its module commands; an older one would refuse the message.
+    pub async fn invoke_grant_asked(
+        &self,
+        grant: crate::grants::ExecutionGrant,
+        asked: Option<crate::module_commands::AskedBy>,
+        wait: Duration,
+        observer: Arc<dyn crate::grants::GrantObserver>,
+        lease_deadline: Instant,
+    ) -> Result<Value> {
         grant.validate()?;
         let node = grant.executor_node.clone();
+        let mut message = json!({"type":"execute_grant","grant":grant});
+        if let Some(asked) = asked {
+            message["asked"] = json!(asked);
+        }
         self.invoke_message(
             &node,
-            json!({"type":"execute_grant","grant":grant}),
+            message,
             wait,
             Some(grant),
             Some(observer),

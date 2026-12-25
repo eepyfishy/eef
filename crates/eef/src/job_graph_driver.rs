@@ -128,6 +128,7 @@ pub(crate) struct GraphDriver {
     pub(crate) registry: CapabilityRegistry,
     /// The coordinator runtime that issues every part's grant.
     pub(crate) runtime_id: String,
+    pub(crate) commands: Arc<crate::module_commands::Commands>,
 }
 
 impl GraphDriver {
@@ -228,12 +229,14 @@ impl GraphDriver {
         recorder: Arc<AttemptRecorder>,
         lease_deadline: Instant,
     ) -> Option<GrantReport> {
+        let asked = self.store.graph_read(&recorder.graph_id).ok()??.asked;
+        let beside = asked.and_then(|asked| self.commands.beside(&asked, &grant.executor_node));
         let wait = Duration::from_millis(
             grant.expires_at_ms.saturating_sub(eefn::protocol::now_ms()) + 5000,
         );
         let reply = self
             .server
-            .invoke_grant_observed(grant.clone(), wait, recorder, lease_deadline)
+            .invoke_grant_asked(grant.clone(), beside, wait, recorder, lease_deadline)
             .await;
         reply
             .ok()
@@ -422,6 +425,10 @@ impl GraphDriver {
             .clone();
         part.node_id = state.node_id.clone();
         let part = &part;
+        if let Some(asked) = &graph.asked {
+            self.commands
+                .still(asked, &part.node_id, &part.capability, &part.action)?;
+        }
         let approval = graph
             .approval_operation_id
             .clone()

@@ -582,6 +582,17 @@ pub enum Action {
         #[serde(default)]
         off: bool,
     },
+    /// What modules may do on this PC through jobs they ask for
+    /// (docs/MODULE-COMMANDS.md). Commands that are not listed ask each time.
+    Commands {},
+    /// Decide one of those commands for a module, also one that runs on
+    /// another node. Only on this PC.
+    Command {
+        module: String,
+        /// Such as `system.info`, `screen.capture` or `filesystem.read`.
+        command: String,
+        choice: crate::module_commands::Choice,
+    },
     /// List the modules the added module indexes offer (docs/MODULE-INDEX.md).
     Available {},
     /// Which llama.cpp build suits this PC's graphics card. Downloads nothing.
@@ -1117,6 +1128,7 @@ fn uninstall(
     // Installed again, it asks again.
     module_access::take(config, id)?;
     crate::module_uses::forget(config, id)?;
+    crate::module_commands::forget(config, id)?;
     // A running helper or model keeps the files until it has ended.
     let _ = remove_files(config, id);
     Ok(())
@@ -1206,6 +1218,27 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
             );
             let changed = crate::module_uses::set(config, module, what, !off)?;
             return Ok(access_changed(module, changed));
+        }
+        Action::Commands {} => {
+            let mut report = serde_json::json!(crate::module_commands::current(config));
+            report["schema_version"] = serde_json::json!(1);
+            report["report_type"] = serde_json::json!("module_commands");
+            return Ok(report);
+        }
+        Action::Command {
+            module,
+            command,
+            choice,
+        } => {
+            if origin != Origin::Local {
+                bail!("what a module may do here is decided only by the person at this PC")
+            }
+            let changed = crate::module_commands::set(config, module, command, *choice)?;
+            return Ok(
+                serde_json::json!({"schema_version":1,"report_type":"module_command",
+                "success":true,"module":module,"command":command,"choice":choice,
+                "applied":changed}),
+            );
         }
         Action::ServiceSettings { id, file } => {
             if origin != Origin::Local {

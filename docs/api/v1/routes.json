@@ -1241,6 +1241,26 @@
       "contract": "shape_only"
     },
     {
+      "operation": "module_commands_list",
+      "method": "GET",
+      "path": "/api/commands/module-commands",
+      "about": "What each node's modules may ask of others, and what was refused",
+      "needs": "see",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "module_commands_change",
+      "method": "POST",
+      "path": "/api/commands/module-commands",
+      "about": "Decide what a node's modules may ask of others",
+      "needs": "owner",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "node_names_list",
       "method": "GET",
       "path": "/api/commands/node-names",

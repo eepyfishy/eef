@@ -364,6 +364,20 @@ impl NodeClient {
             "retained_results":self.grant_ledger.is_some() && self.tls_config.is_some()});
         self
     }
+    /// Whether this PC's own list lets a module's job do this. Work no module
+    /// asked for has nothing to do with it.
+    fn module_may(
+        &self,
+        asked: Option<&crate::module_commands::AskedBy>,
+        grant: &crate::grants::ExecutionGrant,
+    ) -> bool {
+        let Some(asked) = asked else {
+            return true;
+        };
+        self.module_endpoints.as_deref().is_some_and(|config| {
+            crate::module_commands::admit(config, asked, &grant.capability, &grant.action).is_ok()
+        })
+    }
     /// Bind optional receipts to this exact node runtime, never mutable status.
     pub fn with_registration_runtime(mut self, runtime: &str) -> Result<Self> {
         if !crate::enrollment::runtime_valid(runtime) {
@@ -979,13 +993,17 @@ impl NodeClient {
                             crate::modules::enabled_ids(&path),
                             crate::bypass::enabled(&path),
                             crate::module_offers::current(&path),
+                            crate::module_commands::current(&path),
                         )
                     };
-                    if let Ok((ids, bypass, offers)) = tokio::task::spawn_blocking(read).await {
+                    if let Ok((ids, bypass, offers, commands)) =
+                        tokio::task::spawn_blocking(read).await
+                    {
                         if let Some(ids) = ids {
                             message["modules"] = json!(ids);
                         }
                         message["bypass"] = json!(bypass);
+                        message["module_commands"] = json!(commands);
                         if offers.is_some() && offers != told {
                             message["module_offers"] = json!(offers);
                             told = offers;
@@ -1413,10 +1431,10 @@ impl NodeClient {
                         {
                             Err(serde::de::Error::custom("Invalid grant envelope"))
                         } else {
-                            Ok(r.grant)
+                            Ok((r.grant, r.asked))
                         }
                     });
-                let (Ok(grant), Some(ledger), Some(issuer), Some(session)) = (
+                let (Ok((grant, asked)), Some(ledger), Some(issuer), Some(session)) = (
                     parsed,
                     self.grant_ledger.clone(),
                     grant_issuer.as_deref(),
@@ -1434,7 +1452,9 @@ impl NodeClient {
                         .validate()
                         .map_err(|_| crate::grants::GrantDenied("invalid_grant_scope").into())
                         .and_then(|_| {
-                            if grant.matches_session(issuer, session, &self.config.node_id) {
+                            if !self.module_may(asked.as_ref(), &grant) {
+                                Err(crate::grants::GrantDenied("module_command_off").into())
+                            } else if grant.matches_session(issuer, session, &self.config.node_id) {
                                 self.engine.check_grant_policy(&grant).map_err(|_| {
                                     crate::grants::GrantDenied("local_policy_denied_or_changed")
                                         .into()

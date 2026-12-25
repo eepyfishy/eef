@@ -213,6 +213,12 @@ enum Command {
         #[command(subcommand)]
         command: RolesCommand,
     },
+    /// What each eef node's modules may ask of the others
+    /// (docs/MODULE-COMMANDS.md).
+    Commands {
+        #[command(subcommand)]
+        command: ModuleCommandsCommand,
+    },
     /// Adding this PC's own eef node during first-run setup.
     Enrollment {
         #[command(subcommand)]
@@ -431,6 +437,26 @@ enum RolesCommand {
     Sync {
         node: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum ModuleCommandsCommand {
+    /// The lists, what each eef node can do and what was refused lately.
+    List,
+    /// Decide a command for `everyone` (your own eef nodes), a group
+    /// (`group:<id>`) or one eef node (`node:<id>`).
+    Set {
+        id: String,
+        module: String,
+        /// Such as `system.info`, `screen.capture` or `filesystem.read`.
+        command: String,
+        /// `allow` starts it without asking you. `unset` leaves it to what
+        /// comes after: groups, everyone, then ask.
+        #[arg(value_parser = ["allow", "ask", "off", "unset"])]
+        choice: String,
+    },
+    /// Drop what is set for one eef node alone.
+    Sync { node: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -4751,6 +4777,27 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 RolesCommand::Sync { node } => Some(json!({"sync":{"node":node}})),
             };
             let url = format!("{base}/api/commands/roles");
+            match change {
+                Some(change) => client.post(url).json(&change).send().await?,
+                None => client.get(url).send().await?,
+            }
+        }
+        Command::Commands { command } => {
+            let url = format!("{base}/api/commands/module-commands");
+            let change = match command {
+                ModuleCommandsCommand::List => None,
+                ModuleCommandsCommand::Set {
+                    id,
+                    module,
+                    command,
+                    choice,
+                } => {
+                    let choice = (choice != "unset").then_some(choice);
+                    Some(json!({"set":{"id":id,"module":module,"command":command,
+                        "choice":choice}}))
+                }
+                ModuleCommandsCommand::Sync { node } => Some(json!({"sync":{"node":node}})),
+            };
             match change {
                 Some(change) => client.post(url).json(&change).send().await?,
                 None => client.get(url).send().await?,

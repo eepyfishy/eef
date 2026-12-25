@@ -387,6 +387,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         .route("/api/commands/node-groups/apply", post(node_groups_apply))
         .route("/api/commands/roles", get(roles_list).post(roles_change))
         .route(
+            "/api/commands/module-commands",
+            get(module_commands_list).post(module_commands_change),
+        )
+        .route(
             "/api/commands/node-names",
             get(node_names_list).post(node_names_change),
         )
@@ -2049,6 +2053,22 @@ async fn roles_change(
     let Json(mut report) = roles_list(State(runtime)).await?;
     report["withdrawn_plans"] = json!(withdrawn);
     Ok(Json(report))
+}
+
+/// What each node's modules may ask of others (crate::module_commands).
+async fn module_commands_list(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    let (nodes, modules) = runtime.module_commands_now().await?;
+    Ok(Json(runtime.module_commands.report(&nodes, &modules)?))
+}
+
+async fn module_commands_change(
+    State(runtime): State<Arc<Runtime>>,
+    Json(change): Json<crate::module_commands::Change>,
+) -> ApiResult<Value> {
+    runtime.module_commands.change(&change)?;
+    let event = json!(change);
+    runtime.bus.publish("module_commands.changed", event).await;
+    module_commands_list(State(runtime)).await
 }
 
 /// Hardware ratings and tiers (crate::node_ratings, docs/RESOURCE-GROUPS.md).

@@ -1298,6 +1298,28 @@ impl Client {
         .await
     }
 
+    /// GET /api/commands/module-commands
+    pub async fn module_commands_list(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/module-commands".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/commands/module-commands
+    pub async fn module_commands_change(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/module-commands".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
     /// GET /api/commands/node-names
     pub async fn node_names_list(&self) -> Result<Value, Error> {
         self.call(

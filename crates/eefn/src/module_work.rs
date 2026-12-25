@@ -83,6 +83,10 @@ pub enum Ask {
         module: String,
         jobs: Vec<String>,
     },
+    /// What it can ask for from here, by node.
+    Commands {
+        module: String,
+    },
     /// The module no longer wants it. Only while it waits.
     Withdraw {
         module: String,

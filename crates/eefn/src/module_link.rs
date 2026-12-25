@@ -553,6 +553,15 @@ impl Link {
         }))
     }
 
+    /// What it can ask for from here. eef decides again when it does.
+    fn commands(&self, id: u64, params: Value) -> Result<BoxFuture<'static, Asked>> {
+        self.allowed(crate::module_uses::JOBS)?;
+        let Nothing {} = serde_json::from_value(params)?;
+        let module = self.module.clone();
+        let asked = (self.host.works)(Ask::Commands { module });
+        Ok(Box::pin(async move { (id, None, asked.await) }))
+    }
+
     /// Look how the open jobs stand. It waits while there are none.
     fn watch_jobs(
         &self,
@@ -753,12 +762,16 @@ impl Link {
             ensure!(line.len() <= MAX_LINE_BYTES, "a line was too long");
             if !line.trim_ascii().is_empty() {
                 let request = request(&line)?;
-                let answer = if ["job.propose", "job.withdraw"].contains(&request.call.as_str()) {
+                let answer = if ["job.propose", "job.withdraw", "job.commands"]
+                    .contains(&request.call.as_str())
+                {
                     let (id, params) = (request.id, request.params);
                     let work = if asked.len() >= module_work::MAX_WAITING {
                         Err(anyhow::anyhow!("too many jobs at once"))
                     } else if request.call == "job.propose" {
                         self.propose(id, params)
+                    } else if request.call == "job.commands" {
+                        self.commands(id, params)
                     } else {
                         self.withdraw(id, params)
                     };
@@ -1200,6 +1213,7 @@ mod tests {
                     });
                     json!({"jobs": states.collect::<serde_json::Map<_, _>>()})
                 }
+                Ask::Commands { .. } => json!({"nodes": []}),
                 Ask::Withdraw { .. } => json!({}),
             };
             Box::pin(async move { Ok(answer) })

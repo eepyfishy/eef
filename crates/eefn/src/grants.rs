@@ -79,6 +79,9 @@ pub struct GrantRequest {
     pub kind: String,
     pub id: String,
     pub grant: ExecutionGrant,
+    /// The module this work is for (crate::module_commands).
+    #[serde(default)]
+    pub asked: Option<crate::module_commands::AskedBy>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

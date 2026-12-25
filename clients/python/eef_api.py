@@ -505,6 +505,14 @@ class EefClient:
         """POST /api/commands/roles (shape only)."""
         return self._call("POST", "/api/commands/roles", query=None, body=body)
 
+    def module_commands_list(self):
+        """GET /api/commands/module-commands (shape only)."""
+        return self._call("GET", "/api/commands/module-commands", query=None)
+
+    def module_commands_change(self, body):
+        """POST /api/commands/module-commands (shape only)."""
+        return self._call("POST", "/api/commands/module-commands", query=None, body=body)
+
     def node_names_list(self):
         """GET /api/commands/node-names (shape only)."""
         return self._call("GET", "/api/commands/node-names", query=None)

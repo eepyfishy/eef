@@ -41,6 +41,7 @@ pub mod model_inventory;
 pub mod model_roles;
 pub mod model_verification;
 pub mod module_apply;
+pub mod module_commands;
 pub mod module_tokens;
 pub(crate) mod module_work;
 pub mod network_sound;

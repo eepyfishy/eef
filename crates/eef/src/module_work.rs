@@ -1,11 +1,15 @@
 //! Work a module on one of the owner's own eef nodes asks for
-//! (docs/MODULE-LINK.md). It becomes a proposed job graph, which only the
-//! owner's approval starts: no role or standing grant says yes to it.
+//! (docs/MODULE-LINK.md). It becomes a proposed job graph. The owner's
+//! approval starts it, or the lists of what modules may do
+//! (docs/MODULE-COMMANDS.md); no role or standing grant does.
 use crate::job_graph::{Asked, GraphRecord, GraphSpec, PartSpec, PartStatus};
+use crate::module_commands::Commands;
 use anyhow::{Context, Result, bail, ensure};
+use eefn::module_commands::Choice;
 use eefn::module_work::{Ask, MAX_RESULT_BYTES, MAX_WAITING, Proposal};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The graph of one job. It comes from the node that asks and the module on
 /// it, so nobody can name, read or withdraw another one's job.
@@ -23,14 +27,9 @@ fn check(module: &str, job: &str) -> Result<()> {
     Ok(())
 }
 
-fn spec(proposal: Proposal, own: impl Fn(&str) -> bool) -> Result<GraphSpec> {
-    proposal.validate()?;
+fn spec(proposal: Proposal) -> Result<GraphSpec> {
     let mut parts = vec![];
     for part in proposal.parts {
-        ensure!(
-            own(&part.node),
-            "a module asks for work only on the owner's own eef nodes"
-        );
         let part: PartSpec = serde_json::from_value(json!({
             "part_id": part.part, "node_id": part.node, "capability": part.capability,
             "action": part.action, "params": part.params, "depends_on": part.after,
@@ -72,31 +71,51 @@ fn stands(store: &crate::jobs::JobStore, graph: &GraphRecord) -> Result<Value> {
     Ok(json!({"state": state, "parts": parts}))
 }
 
-/// What `node`, one of the owner's own, asks for one of its modules.
+/// What `node` asks for one of its modules, and the graph the lists allow to
+/// start at once. `nodes` are the connected ones with their commands.
 pub(crate) fn answer(
     store: &crate::jobs::JobStore,
     node: &str,
     ask: Ask,
-    own: impl Fn(&str) -> bool,
+    lists: &Commands,
+    nodes: &BTreeMap<String, BTreeSet<String>>,
     now_ms: u64,
-) -> Result<Value> {
-    match ask {
+) -> Result<(Value, Option<String>)> {
+    let answer = match ask {
         Ask::Propose {
             module,
             job,
             proposal,
         } => {
             check(&module, &job)?;
+            proposal.validate()?;
+            // Before anything else that could tell what is there.
+            let parts = proposal.parts.iter();
+            let parts = parts.map(|p| (&*p.node, &*p.capability, &*p.action));
+            let choice = lists.admit(node, &module, parts, now_ms)?;
             let id = graph_id(node, &module, &job);
             let asked = Asked {
                 node_id: node.to_owned(),
                 module_id: module,
                 title: proposal.title.clone(),
                 why: proposal.why.clone(),
+                by_list: false,
             };
-            let spec = spec(proposal, own)?;
+            let spec = spec(proposal)?;
             store.graph_propose_asked(&id, &spec, &asked, MAX_WAITING, now_ms)?;
-            Ok(json!({"state": "waiting"}))
+            let start = (choice == Choice::Allow).then_some(id);
+            return Ok((json!({"state": "waiting"}), start));
+        }
+        Ask::Commands { module } => {
+            ensure!(eefn::modules::valid_module_id(&module), "not a module");
+            let mut open = vec![];
+            for (to, commands) in nodes {
+                let commands = lists.open(node, to, &module, commands);
+                if !commands.is_empty() {
+                    open.push(json!({"node": to, "commands": commands}));
+                }
+            }
+            json!({"nodes": open})
         }
         Ask::Look { module, jobs } => {
             ensure!(jobs.len() <= 256, "too many jobs at once");
@@ -109,7 +128,7 @@ pub(crate) fn answer(
                 };
                 found.insert(job, now);
             }
-            Ok(json!({"jobs": found}))
+            json!({"jobs": found})
         }
         Ask::Withdraw { module, job } => {
             check(&module, &job)?;
@@ -118,9 +137,10 @@ pub(crate) fn answer(
                 bail!("no such job")
             }
             store.graph_withdraw(&id)?;
-            Ok(json!({}))
+            json!({})
         }
-    }
+    };
+    Ok((answer, None))
 }
 
 #[cfg(test)]
@@ -151,8 +171,13 @@ mod tests {
     #[test]
     fn a_modules_job_waits_for_the_owner_and_only_it_can_look() {
         let store = JobStore::in_memory().unwrap();
-        let own = |id: &str| id == HERE;
-        let say = |node: &str, ask: Ask| answer(&store, node, ask, own, 1);
+        let (_folder, lists) = crate::module_commands::for_test(&[HERE], &[LENT]);
+        let say = |node: &str, ask: Ask| {
+            answer(&store, node, ask, &lists, &BTreeMap::new(), 1).map(|(answer, start)| {
+                assert_eq!(start, None);
+                answer
+            })
+        };
         let one = job();
         assert!(say(HERE, propose(&one, LENT)).is_err(), "a borrowed node");
         say(HERE, propose(&one, HERE)).unwrap();
@@ -187,17 +212,46 @@ mod tests {
     #[test]
     fn only_a_few_jobs_of_one_module_wait_at_once() {
         let store = JobStore::in_memory().unwrap();
+        let (_folder, lists) = crate::module_commands::for_test(&[HERE], &[LENT]);
+        let answer = |ask: Ask, now| {
+            answer(&store, HERE, ask, &lists, &BTreeMap::new(), now).map(|(answer, _)| answer)
+        };
         let mut last = String::new();
         for _ in 0..MAX_WAITING {
             last = job();
-            answer(&store, HERE, propose(&last, HERE), |_| true, 1).unwrap();
+            answer(propose(&last, HERE), 1).unwrap();
         }
-        assert!(answer(&store, HERE, propose(&job(), HERE), |_| true, 1).is_err());
+        assert!(answer(propose(&job(), HERE), 1).is_err());
         store
             .graph_approve(&graph_id(HERE, "someone.eve", &last), "yes", 2)
             .unwrap();
-        answer(&store, HERE, propose(&job(), HERE), |_| true, 3).unwrap();
-        let now = answer(&store, HERE, look("someone.eve", &last), |_| true, 3).unwrap();
+        answer(propose(&job(), HERE), 3).unwrap();
+        let now = answer(look("someone.eve", &last), 3).unwrap();
         assert_eq!(now["jobs"][&last], json!({"state": "running"}));
+    }
+    #[test]
+    fn the_lists_can_say_yes_and_a_module_sees_only_what_is_open() {
+        let store = JobStore::in_memory().unwrap();
+        let (_folder, lists) = crate::module_commands::for_test(&[HERE], &[LENT]);
+        let nodes = BTreeMap::from([(HERE.into(), BTreeSet::from(["system.info".into()]))]);
+        let say = |node: &str, ask: Ask| answer(&store, node, ask, &lists, &nodes, 1).unwrap();
+        let commands = || Ask::Commands {
+            module: "someone.eve".into(),
+        };
+        let (open, _) = say(HERE, commands());
+        assert_eq!(open["nodes"][0]["commands"], json!({"system.info": "ask"}));
+        assert_eq!(say(LENT, commands()).0, json!({"nodes": []}));
+        let list = json!({"modules": {"someone.eve": {"system.info": "allow"}}});
+        lists.heard(HERE, Some(&list));
+        let one = job();
+        let (_, start) = say(HERE, propose(&one, HERE));
+        let id = graph_id(HERE, "someone.eve", &one);
+        assert_eq!(start.as_ref(), Some(&id));
+        store.graph_by_list(&id, true).unwrap();
+        store.graph_approve(&id, "the lists", 2).unwrap();
+        // Too late to say that a person did it.
+        store.graph_by_list(&id, false).unwrap();
+        let graph = store.graph_read(&id).unwrap().unwrap();
+        assert!(graph.asked.unwrap().by_list);
     }
 }

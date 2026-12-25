@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -91,6 +91,8 @@ pub struct Runtime {
     pub node_names: Arc<crate::node_names::Store>,
     /// What each eef node may do to the network (crate::roles).
     pub roles: Arc<crate::roles::Store>,
+    /// What each node's modules may ask of others (crate::module_commands).
+    pub module_commands: Arc<crate::module_commands::Commands>,
     /// Hardware ratings and tiers (crate::node_ratings).
     pub node_ratings: Arc<crate::node_ratings::Store>,
     /// What each PC's modules offer, as that PC last told it.
@@ -641,6 +643,15 @@ impl Runtime {
             ),
             node_groups.clone(),
         ));
+        let module_commands = Arc::new(crate::module_commands::Commands::new(
+            layout.default_data_directory(
+                config.source().unwrap_or_else(|| Path::new("")),
+                Path::new("config/default_identity.yaml"),
+                Path::new("data/module-commands.json"),
+            ),
+            node_groups.clone(),
+            registry.node_trust().clone(),
+        ));
         let node_ratings = Arc::new(crate::node_ratings::Store::new(
             layout.default_data_directory(
                 config.source().unwrap_or_else(|| Path::new("")),
@@ -734,6 +745,7 @@ impl Runtime {
             node_groups,
             node_names,
             roles,
+            module_commands,
             node_ratings,
             module_offers: Default::default(),
             module_tokens: Default::default(),
@@ -983,6 +995,94 @@ impl Runtime {
         ))
     }
 
+    /// Start a proposed graph. `by_list` is for a module's job that the lists
+    /// allow without a person (crate::module_commands).
+    async fn approve_graph(&self, graph: &str, by_list: bool) -> Result<()> {
+        use crate::job_graph::GraphStatus;
+        let store = &self.engine.store;
+        let now = eefn::protocol::now_ms();
+        let freshness = self.registry.scheduling_policy().freshness_seconds;
+        let record = store.graph_read(graph)?.context("Unknown job graph")?;
+        if record.status != GraphStatus::Proposed {
+            bail!("Only a proposed job graph can be approved; nothing was approved")
+        }
+        // Every part's eef node must be able to take it when approved.
+        for part in &record.spec.parts {
+            crate::request_planning::live_peer(
+                &self.node_server,
+                &part.node_id,
+                &part.capability,
+                freshness,
+            )
+            .await
+            .with_context(|| {
+                format!(
+                    "Part '{}' cannot be placed on its eef node now; nothing was approved",
+                    part.part_id
+                )
+            })?;
+        }
+        store.graph_by_list(graph, by_list)?;
+        store.graph_approve(graph, &uuid::Uuid::new_v4().to_string(), now)?;
+        let driver = crate::job_graph_driver::GraphDriver {
+            store: store.clone(),
+            server: self.node_server.clone(),
+            registry: self.registry.clone(),
+            runtime_id: self.instance_id.clone(),
+            commands: self.module_commands.clone(),
+        };
+        let graph_id = graph.to_owned();
+        let task = tokio::spawn(async move {
+            match driver.run(graph_id.clone()).await {
+                Ok(status) => tracing::info!(%graph_id, ?status, "Job graph finished"),
+                Err(error) => tracing::warn!(%graph_id, %error, "Job graph driver stopped"),
+            }
+        });
+        self.background.lock().await.push(task);
+        Ok(())
+    }
+
+    /// The commands of each connected node, and the modules that ask for work
+    /// with the nodes they are on.
+    pub async fn module_commands_now(
+        &self,
+    ) -> Result<(
+        BTreeMap<String, BTreeSet<String>>,
+        BTreeMap<String, BTreeSet<String>>,
+    )> {
+        let connected = self
+            .node_server
+            .registered_nodes()
+            .await
+            .into_keys()
+            .collect();
+        let nodes = self
+            .node_server
+            .peer_records(&connected)
+            .await?
+            .into_iter()
+            .map(|(peer, _)| {
+                let commands = eefn::module_commands::names(&peer.capabilities);
+                (peer.node_id, commands)
+            })
+            .collect();
+        let mut modules = BTreeMap::<String, BTreeSet<String>>::new();
+        let offers = self.module_offers.read().unwrap_or_else(|p| p.into_inner());
+        for (node, offers) in offers.iter() {
+            for offer in offers {
+                if offer
+                    .permissions
+                    .iter()
+                    .any(|p| p == eefn::module_uses::JOBS)
+                {
+                    let on = modules.entry(offer.id.clone()).or_default();
+                    on.insert(node.clone());
+                }
+            }
+        }
+        Ok((nodes, modules))
+    }
+
     /// Local owner multi-PC job graph commands: review, one approval, withdrawal.
     pub async fn graphs_command(&self, request: crate::job_graph::GraphsRequest) -> Result<Value> {
         use crate::job_graph::{GraphStatus, GraphsCommand as C, Placement};
@@ -1001,41 +1101,7 @@ impl Runtime {
                 true
             }
             C::Approve { graph } => {
-                let record = store.graph_read(graph)?.context("Unknown job graph")?;
-                if record.status != GraphStatus::Proposed {
-                    bail!("Only a proposed job graph can be approved; nothing was approved")
-                }
-                // Every part's eef node must be able to take it when approved.
-                for part in &record.spec.parts {
-                    crate::request_planning::live_peer(
-                        &self.node_server,
-                        &part.node_id,
-                        &part.capability,
-                        freshness,
-                    )
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "Part '{}' cannot be placed on its eef node now; nothing was approved",
-                            part.part_id
-                        )
-                    })?;
-                }
-                store.graph_approve(graph, &uuid::Uuid::new_v4().to_string(), now)?;
-                let driver = crate::job_graph_driver::GraphDriver {
-                    store: store.clone(),
-                    server: self.node_server.clone(),
-                    registry: self.registry.clone(),
-                    runtime_id: self.instance_id.clone(),
-                };
-                let graph_id = graph.clone();
-                let task = tokio::spawn(async move {
-                    match driver.run(graph_id.clone()).await {
-                        Ok(status) => tracing::info!(%graph_id, ?status, "Job graph finished"),
-                        Err(error) => tracing::warn!(%graph_id, %error, "Job graph driver stopped"),
-                    }
-                });
-                self.background.lock().await.push(task);
+                self.approve_graph(graph, false).await?;
                 true
             }
             C::Withdraw { graph } => {
@@ -1265,6 +1331,7 @@ impl Runtime {
         use crate::node_groups::Change as C;
         if let C::Delete { id } = change {
             self.roles.forget_group(id)?;
+            self.module_commands.forget_group(id)?;
         }
         let groups = self.node_groups.change(change)?;
         let withdrawn = match change {
@@ -2065,6 +2132,8 @@ impl Runtime {
                 .and_then(eefn::gpu_sensors::from_value)
                 .and_then(|gpus| gpus.cuda_driver),
         );
+        self.module_commands
+            .heard(node_id, message.get("module_commands"));
         if let Some(offers) = message
             .get("module_offers")
             .and_then(eefn::module_offers::from_value)
@@ -2620,21 +2689,34 @@ impl Runtime {
                 }
                 Ok(crate::node_status::shown(&self.world.summary().await, own))
             }
-            // What a module there asks for; it waits for the owner's yes.
+            // What a module there asks for. The lists decide whether it is
+            // refused, waits for the owner or starts.
             eefn::module_work::WORK => {
                 let policy = self.node_server.authentication_policy();
-                let trust = self.registry.node_trust();
-                let own = |id: &str| {
-                    matches!(policy.credentials.get(id), Some(Some(_)))
-                        && trust.trust(id) == crate::node_trust::Trust::OwnerControlled
-                };
-                if !credential_transport || !own(node_id) {
-                    bail!("only modules on the owner's own eef nodes can ask for work")
+                let known = matches!(policy.credentials.get(node_id), Some(Some(_)));
+                if !credential_transport || !known {
+                    bail!(crate::module_commands::NO)
                 }
                 let ask = serde_json::from_value(message["payload"].clone())
                     .map_err(|_| anyhow::anyhow!("Invalid request for work"))?;
                 let now = eefn::protocol::now_ms();
-                crate::module_work::answer(&self.engine.store, node_id, ask, own, now)
+                let (nodes, _) = self.module_commands_now().await?;
+                let lists = &self.module_commands;
+                let (answer, start) = crate::module_work::answer(
+                    &self.engine.store,
+                    node_id,
+                    ask,
+                    lists,
+                    &nodes,
+                    now,
+                )?;
+                if let Some(graph) = start {
+                    // When it cannot start now, it waits for the owner.
+                    if let Err(error) = self.approve_graph(&graph, true).await {
+                        tracing::info!(%graph, %error, "a module's job waits for the owner");
+                    }
+                }
+                Ok(answer)
             }
             kind if kind.starts_with("store.") => {
                 self.store_submission(

@@ -91,7 +91,8 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
             node_id TEXT NOT NULL CHECK(length(node_id) BETWEEN 1 AND 128),
             module_id TEXT NOT NULL CHECK(length(module_id) BETWEEN 1 AND 128),
             title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 200),
-            why TEXT CHECK(why IS NULL OR length(why) <= 1000));",
+            why TEXT CHECK(why IS NULL OR length(why) <= 1000),
+            by_list INTEGER NOT NULL DEFAULT 0 CHECK(by_list IN (0,1)));",
     )?;
     Ok(())
 }
@@ -213,7 +214,7 @@ fn read_graph(connection: &Connection, graph_id: &str) -> Result<Option<GraphRec
     }
     let asked = connection
         .query_row(
-            "SELECT node_id,module_id,title,why FROM graph_asked WHERE graph_id=?1",
+            "SELECT node_id,module_id,title,why,by_list FROM graph_asked WHERE graph_id=?1",
             [graph_id],
             |row| {
                 Ok(Asked {
@@ -221,6 +222,7 @@ fn read_graph(connection: &Connection, graph_id: &str) -> Result<Option<GraphRec
                     module_id: row.get(1)?,
                     title: row.get(2)?,
                     why: row.get(3)?,
+                    by_list: row.get(4)?,
                 })
             },
         )
@@ -422,6 +424,18 @@ impl JobStore {
         if changed != 1 {
             bail!("Only a proposed job graph can be approved; nothing was approved")
         }
+        Ok(())
+    }
+
+    /// Who says yes to a module's job: its lists, or a person. Kept before
+    /// the approval, and only while it waits.
+    pub(crate) fn graph_by_list(&self, graph_id: &str, by_list: bool) -> Result<()> {
+        let connection = self.connection.lock().expect("job journal");
+        connection.execute(
+            "UPDATE graph_asked SET by_list=?2 WHERE graph_id=?1 AND EXISTS(
+             SELECT 1 FROM job_graphs WHERE graph_id=?1 AND status='proposed')",
+            params![graph_id, by_list],
+        )?;
         Ok(())
     }
 

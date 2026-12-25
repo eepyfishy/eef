@@ -47,7 +47,8 @@ Every `store.*` call takes a `person` too and then uses that person's own store
 | `about` | its own id, this node's id, and what it may use here (`uses`) | always |
 | `notice.show` | show a notice with a `title` and `body` on this PC, at most 20 an hour | the person at this PC said yes once |
 | `model.run` | ask a model on this node | the person at this PC said yes once |
-| `job.propose`, `job.withdraw` | ask the owner for any other work | the person at this PC lets it ask, and the owner says yes to each job |
+| `job.propose`, `job.withdraw` | ask for any other work | the person at this PC lets it ask, and its [commands](MODULE-COMMANDS.md) say whether the owner is asked each time |
+| `job.commands` | what it can ask for from here, by node | like `job.propose` |
 
 - A module can never approve its own work, change permissions, grants or roles,
   or read another module's data.
@@ -119,10 +120,12 @@ ordinary [job graph](JOB-GRAPHS.md) with the same history and Stop as any other;
 the dashboard and `eef graphs` show which module on which node asked.
 
 - The module lists `jobs` under `permissions`, and the person at that PC allows
-  it: `eefn modules permit <module> jobs`. That lets it ask, no more. Only the
-  owner's own nodes can ask, and only for work on the owner's own nodes.
-- Each job waits for the owner's yes. A [role](ROLES.md) that allows work, or a
-  standing grant, does not say it for a module.
+  it: `eefn modules permit <module> jobs`. That lets it ask, no more, and only
+  for work on the owner's own nodes. From a borrowed node everything is off until the owner
+  opens it.
+- Each job waits for the owner's yes, unless [both lists](MODULE-COMMANDS.md)
+  allow all of it. A [role](ROLES.md) that allows work, or a standing grant, does
+  not say yes for a module.
 - The owner sees everything each part would do before the yes: the capability,
   the action, the node and all `params`.
 - At most 8 parts, each after the parts in its `after`; 16 KiB back from each;

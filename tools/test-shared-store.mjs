@@ -238,8 +238,8 @@ try {
   const asks = async (node, params) => JSON.parse(await line(node, JSON.stringify({id: ++id, call: 'job.propose', params})));
   assert.match((await asks(mika, looks)).error, /not allowed yet/);
   for (const node of [mika, lent]) await cli('eefn', node.config, ['modules', 'permit', MODULE, 'jobs']);
-  assert.match((await asks(lent, looks)).error, /own eef nodes/);
-  assert.match((await asks(mika, {...looks, parts: [{...looks.parts[0], node: lent.id}]})).error, /own eef nodes/);
+  assert.match((await asks(lent, looks)).error, /does not do that/);
+  assert.match((await asks(mika, {...looks, parts: [{...looks.parts[0], node: lent.id}]})).error, /does not do that/);
   await cli('eef', eefConfig, ['roles', 'set', 'everyone', 'work', 'allow']);
   const graphs = async (...args) => (await cli('eef', eefConfig, ['graphs', ...args])).graphs;
   const ends = async (job, state) => { let found; await until(async () => (found = (await events(mika)).find(e => e.event === 'job' && e.job === job && e.state === state)), `the program hears ${state}`); return found; };
@@ -258,6 +258,37 @@ try {
   await cli('eef', eefConfig, ['roles', 'set', 'everyone', 'work', 'no']);
   assert((await asks(mika, looks)).error, 'a node that may not ask cannot through its program');
   await cli('eef', eefConfig, ['roles', 'set', 'everyone', 'work', 'ask']);
+
+  // The lists: what a node's programs may ask of others, and what may be done on a node.
+  const LOOK = 'system.info', rule = (who, choice) => cli('eef', eefConfig, ['commands', 'set', who, MODULE, LOOK, choice]);
+  const there = async choice => {
+    await cli('eefn', desk.config, ['modules', 'command', MODULE, LOOK, choice]);
+    await until(async () => { const list = await cli('eef', eefConfig, ['commands', 'list']); return (list.nodes.find(n => n.node_id === desk.id)?.on_it?.modules?.[MODULE]?.[LOOK] ?? 'ask') === choice; }, `the coordinator hears that ${LOOK} is ${choice} there`);
+  };
+  const openTo = async node => Object.fromEntries((await call(node, 'job.commands', {})).nodes.map(n => [n.node, n.commands[LOOK]]));
+  assert.deepEqual(await openTo(mika), {[mika.id]: 'ask', [desk.id]: 'ask'});
+  assert.deepEqual(await openTo(lent), {}, 'a borrowed node learns nothing');
+  await rule('everyone', 'allow');
+  assert.equal((await openTo(mika))[desk.id], 'ask', 'the other node has not agreed');
+  await there('allow');
+  assert.equal((await openTo(mika))[desk.id], 'allow');
+  const alone = await ends((await asks(mika, looks)).result.job, 'succeeded');
+  assert(alone.parts[0].data, 'both lists say yes, so nobody is asked');
+  assert.match((await asks(lent, looks)).error, /does not do that/, 'a yes for every node is not one for a borrowed node');
+  await rule(`node:${lent.id}`, 'ask');
+  assert.deepEqual(await openTo(lent), {[desk.id]: 'ask', [mika.id]: 'ask'});
+  assert((await asks(lent, looks)).result.job);
+  const fromLent = (await graphs('show')).find(g => g.status === 'proposed');
+  assert.equal(fromLent.asked.node_id, lent.id);
+  await cli('eef', eefConfig, ['graphs', 'withdraw', '--graph', fromLent.graph_id]);
+  await there('off');
+  for (const node of [mika, lent]) assert.match((await asks(node, looks)).error, /does not do that/);
+  const {refused: tries} = await cli('eef', eefConfig, ['commands', 'list']);
+  assert(tries.find(t => t.node_id === lent.id && t.command === LOOK).count >= 3, JSON.stringify(tries));
+  await there('ask');
+  await rule('everyone', 'unset');
+  await cli('eef', eefConfig, ['commands', 'sync', lent.id]);
+  assert.deepEqual(await openTo(lent), {});
 
   // It may not think with a model before someone says yes.
   assert.match(JSON.parse(await line(mika, JSON.stringify({id: ++id, call: 'model.run', params: {messages: [{role: 'user', content: 'hello'}]}}))).error, /not allowed yet/);
