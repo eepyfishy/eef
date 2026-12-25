@@ -49,6 +49,9 @@ is a local owner command, like `eef nodes`.
   approval (an operation ID) for the whole graph and marks it `running`.
   Approving again, or approving a withdrawn graph, is refused.
 - `withdraw` removes a proposed graph. An approved graph cannot be withdrawn.
+- A module can ask for a graph too ([MODULE-LINK.md](MODULE-LINK.md)); `asked`
+  then says which one, on which node and why. The report of a proposed graph has
+  every part's `params`.
 - At most 500 graphs are kept. When full, the oldest finished graph makes
   room; proposed and running graphs are never dropped.
 - Proposed graphs survive a coordinator restart; running ones are interrupted.

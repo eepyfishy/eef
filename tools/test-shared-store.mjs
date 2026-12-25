@@ -103,7 +103,7 @@ try {
     join(root, 'tools/shared-store-helper.rs')], {stdio: 'inherit'});
   const engine = (await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^version\s*=\s*"([^"]+)"/m)[1];
   const manifest = {schema_version: 1, id: MODULE, version: '1.0.0', kind: 'runtime', description: 'Keeps notes for a test',
-    min_engine: engine, level: 'sandboxed', permissions: ['status'], service: {command, args: ['{data}'], restart: 'always', link: true}};
+    min_engine: engine, level: 'sandboxed', permissions: ['status', 'jobs'], service: {command, args: ['{data}'], restart: 'always', link: true}};
   const archive = join(scratch, 'memory.zip');
   const packed = zip([['module.json', Buffer.from(JSON.stringify(manifest))], [command, await readFile(program)]]);
   await writeFile(archive, packed);
@@ -232,6 +232,32 @@ try {
   assert.equal(own.connected, true);
   assert(own.ram_total_bytes > 0 && own.disks.length > 0 && own.disks.every(disk => disk.free_bytes <= disk.total_bytes), JSON.stringify(own));
   assert.equal(own.specs ?? own.telemetry ?? own.modules, undefined);
+
+  // Work it asks for waits for the owner, also when a role allows work; it hears how that ends.
+  const looks = {title: 'Look at the desk', why: 'someone asked how it is', parts: [{part: 'look', node: desk.id, capability: 'system.info', action: 'run'}]};
+  const asks = async (node, params) => JSON.parse(await line(node, JSON.stringify({id: ++id, call: 'job.propose', params})));
+  assert.match((await asks(mika, looks)).error, /not allowed yet/);
+  for (const node of [mika, lent]) await cli('eefn', node.config, ['modules', 'permit', MODULE, 'jobs']);
+  assert.match((await asks(lent, looks)).error, /own eef nodes/);
+  assert.match((await asks(mika, {...looks, parts: [{...looks.parts[0], node: lent.id}]})).error, /own eef nodes/);
+  await cli('eef', eefConfig, ['roles', 'set', 'everyone', 'work', 'allow']);
+  const graphs = async (...args) => (await cli('eef', eefConfig, ['graphs', ...args])).graphs;
+  const ends = async (job, state) => { let found; await until(async () => (found = (await events(mika)).find(e => e.event === 'job' && e.job === job && e.state === state)), `the program hears ${state}`); return found; };
+  const yes = (await asks(mika, looks)).result.job;
+  await new Promise(done => setTimeout(done, 4000));
+  const [waits] = await graphs('show');
+  assert.equal(waits.status, 'proposed', 'a role does not say yes for a program');
+  assert.deepEqual([waits.asked.module_id, waits.asked.node_id, waits.asked.title], [MODULE, mika.id, 'Look at the desk']);
+  assert.deepEqual(waits.parts[0].params, {});
+  await cli('eef', eefConfig, ['graphs', 'approve', '--graph', waits.graph_id]);
+  const done = await ends(yes, 'succeeded');
+  assert(done.parts[0].part === 'look' && done.parts[0].data, JSON.stringify(done));
+  const no = (await asks(mika, looks)).result.job, refused = (await graphs('show')).find(g => g.status === 'proposed');
+  await cli('eef', eefConfig, ['graphs', 'withdraw', '--graph', refused.graph_id]);
+  assert.equal((await ends(no, 'refused')).parts, undefined);
+  await cli('eef', eefConfig, ['roles', 'set', 'everyone', 'work', 'no']);
+  assert((await asks(mika, looks)).error, 'a node that may not ask cannot through its program');
+  await cli('eef', eefConfig, ['roles', 'set', 'everyone', 'work', 'ask']);
 
   // It may not think with a model before someone says yes.
   assert.match(JSON.parse(await line(mika, JSON.stringify({id: ++id, call: 'model.run', params: {messages: [{role: 'user', content: 'hello'}]}}))).error, /not allowed yet/);

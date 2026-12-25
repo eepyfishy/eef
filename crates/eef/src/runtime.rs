@@ -2620,6 +2620,22 @@ impl Runtime {
                 }
                 Ok(crate::node_status::shown(&self.world.summary().await, own))
             }
+            // What a module there asks for; it waits for the owner's yes.
+            eefn::module_work::WORK => {
+                let policy = self.node_server.authentication_policy();
+                let trust = self.registry.node_trust();
+                let own = |id: &str| {
+                    matches!(policy.credentials.get(id), Some(Some(_)))
+                        && trust.trust(id) == crate::node_trust::Trust::OwnerControlled
+                };
+                if !credential_transport || !own(node_id) {
+                    bail!("only modules on the owner's own eef nodes can ask for work")
+                }
+                let ask = serde_json::from_value(message["payload"].clone())
+                    .map_err(|_| anyhow::anyhow!("Invalid request for work"))?;
+                let now = eefn::protocol::now_ms();
+                crate::module_work::answer(&self.engine.store, node_id, ask, own, now)
+            }
             kind if kind.starts_with("store.") => {
                 self.store_submission(
                     kind,

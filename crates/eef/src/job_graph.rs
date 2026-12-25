@@ -495,6 +495,15 @@ pub fn spec_sha256(spec: &GraphSpec) -> Result<String> {
     ))
 }
 
+/// Which module asked for a graph, and in its own words what for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Asked {
+    pub node_id: String,
+    pub module_id: String,
+    pub title: String,
+    pub why: Option<String>,
+}
+
 /// One graph job as stored in the job journal.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct GraphRecord {
@@ -511,6 +520,8 @@ pub struct GraphRecord {
     pub created_ms: u64,
     pub updated_ms: u64,
     pub parts: BTreeMap<String, PartState>,
+    /// Set when a module asked for it (docs/MODULE-LINK.md).
+    pub asked: Option<Asked>,
 }
 
 /// Whether a part failed, was interrupted or was stopped. A blocked graph
@@ -729,6 +740,10 @@ pub fn report(
                         serde_json::json!({"started_ms":null,"finished_ms":null,
                             "attempts":[],"windows":[],"moves":[]})
                     });
+                    // Exactly what the owner says yes to.
+                    if graph.status == GraphStatus::Proposed {
+                        view["params"] = part.params.clone();
+                    }
                     // What a notice said, so a list of sent notices can show it.
                     if part.capability == "notify.show" {
                         view["title"] = part.params["title"].clone();
@@ -739,7 +754,7 @@ pub fn report(
             serde_json::json!({"graph_id":graph.graph_id,"status":graph.status,
                 "approval_operation_id":graph.approval_operation_id,"approved_ms":graph.approved_ms,
                 "stop_requested_ms":graph.stop_requested_ms,
-                "created_ms":graph.created_ms,"updated_ms":graph.updated_ms,"parts":parts})
+                "created_ms":graph.created_ms,"updated_ms":graph.updated_ms,"parts":parts,"asked":graph.asked})
         })
         .collect::<Vec<_>>();
     serde_json::json!({"schema_version":1,"report_type":"coordinator_job_graphs","success":true,

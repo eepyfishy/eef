@@ -16,7 +16,9 @@ pub const MODELS: &str = "models";
 pub const NOTICES: &str = "notices";
 /// See how the owner's own nodes are.
 pub const STATUS: &str = "status";
-pub const KNOWN: &[&str] = &[MODELS, NOTICES, STATUS];
+/// Ask the owner for work (crate::module_work). Each job still needs a yes.
+pub const JOBS: &str = "jobs";
+pub const KNOWN: &[&str] = &[MODELS, NOTICES, STATUS, JOBS];
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -4,7 +4,7 @@
 //! simply invisible to it.
 use super::*;
 use crate::job_graph::{
-    AttemptOutcome, GraphRecord, GraphSpec, GraphStatus, MAX_GRAPHS, PartState, PartStatus,
+    Asked, AttemptOutcome, GraphRecord, GraphSpec, GraphStatus, MAX_GRAPHS, PartState, PartStatus,
     after_attempt, graph_status, ready_parts, validate_graph_id,
 };
 use serde_json::Value;
@@ -85,7 +85,13 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
             to_node TEXT NOT NULL CHECK(length(to_node) BETWEEN 1 AND 128),
             at_ms INTEGER NOT NULL CHECK(at_ms >= 0),
             reason TEXT NOT NULL CHECK(reason IN ('busy','lost','manual','other')),
-            PRIMARY KEY(graph_id, part_id, move_no));",
+            PRIMARY KEY(graph_id, part_id, move_no));
+        CREATE TABLE IF NOT EXISTS graph_asked (
+            graph_id TEXT PRIMARY KEY,
+            node_id TEXT NOT NULL CHECK(length(node_id) BETWEEN 1 AND 128),
+            module_id TEXT NOT NULL CHECK(length(module_id) BETWEEN 1 AND 128),
+            title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 200),
+            why TEXT CHECK(why IS NULL OR length(why) <= 1000));",
     )?;
     Ok(())
 }
@@ -205,6 +211,20 @@ fn read_graph(connection: &Connection, graph_id: &str) -> Result<Option<GraphRec
     {
         bail!("Stored job graph parts do not match its plan; retained without use")
     }
+    let asked = connection
+        .query_row(
+            "SELECT node_id,module_id,title,why FROM graph_asked WHERE graph_id=?1",
+            [graph_id],
+            |row| {
+                Ok(Asked {
+                    node_id: row.get(0)?,
+                    module_id: row.get(1)?,
+                    title: row.get(2)?,
+                    why: row.get(3)?,
+                })
+            },
+        )
+        .optional()?;
     Ok(Some(GraphRecord {
         graph_id: graph_id.to_owned(),
         grant_job_id,
@@ -216,6 +236,7 @@ fn read_graph(connection: &Connection, graph_id: &str) -> Result<Option<GraphRec
         created_ms: u64::try_from(created)?,
         updated_ms: u64::try_from(updated)?,
         parts,
+        asked,
     }))
 }
 
@@ -284,6 +305,28 @@ impl JobStore {
     /// finished graph is dropped to make room; running or proposed graphs
     /// are never dropped.
     pub(crate) fn graph_propose(&self, graph_id: &str, spec: &GraphSpec, now: u64) -> Result<()> {
+        self.propose(graph_id, spec, None, now)
+    }
+
+    /// The same for a module, which can have only a few waiting at once.
+    pub(crate) fn graph_propose_asked(
+        &self,
+        graph_id: &str,
+        spec: &GraphSpec,
+        asked: &Asked,
+        most: usize,
+        now: u64,
+    ) -> Result<()> {
+        self.propose(graph_id, spec, Some((asked, most)), now)
+    }
+
+    fn propose(
+        &self,
+        graph_id: &str,
+        spec: &GraphSpec,
+        asked: Option<(&Asked, usize)>,
+        now: u64,
+    ) -> Result<()> {
         validate_graph_id(graph_id)?;
         spec.validate()?;
         let connection = self.connection.lock().expect("job journal");
@@ -306,6 +349,7 @@ impl JobStore {
                 )
             };
             for table in [
+                "graph_asked",
                 "graph_part_moves",
                 "graph_part_windows",
                 "graph_part_attempts",
@@ -326,6 +370,28 @@ impl JobStore {
             ],
         )
         .context("A job graph with this ID already exists")?;
+        if let Some((asked, most)) = asked {
+            let waiting: i64 = tx.query_row(
+                "SELECT count(*) FROM graph_asked JOIN job_graphs USING(graph_id)
+                 WHERE graph_asked.node_id=?1 AND module_id=?2 AND status='proposed'",
+                params![asked.node_id, asked.module_id],
+                |row| row.get(0),
+            )?;
+            if usize::try_from(waiting)? >= most {
+                bail!("{most} jobs of this module already wait for the owner")
+            }
+            tx.execute(
+                "INSERT INTO graph_asked(graph_id,node_id,module_id,title,why)
+                 VALUES(?1,?2,?3,?4,?5)",
+                params![
+                    graph_id,
+                    asked.node_id,
+                    asked.module_id,
+                    asked.title,
+                    asked.why
+                ],
+            )?;
+        }
         for part in &spec.parts {
             tx.execute(
                 "INSERT INTO graph_parts(graph_id,part_id,node_id,grant_task_id,status,attempts,
@@ -371,6 +437,7 @@ impl JobStore {
             bail!("Only a proposed job graph can be withdrawn; nothing was removed")
         }
         tx.execute("DELETE FROM graph_parts WHERE graph_id=?1", [graph_id])?;
+        tx.execute("DELETE FROM graph_asked WHERE graph_id=?1", [graph_id])?;
         tx.commit()?;
         Ok(())
     }

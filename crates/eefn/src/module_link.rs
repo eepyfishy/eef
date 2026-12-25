@@ -3,6 +3,7 @@
 //! program and holds both ends, so it knows which module is asking, and a
 //! sandboxed one needs no network or port for it.
 use crate::module_views::{View, Views};
+use crate::module_work::{self, Ask, Open, OpenJobs, Proposal};
 use crate::shared_store::{Id, RESERVED, SharedStore};
 use crate::store_sync::Stores;
 use anyhow::{Context, Result, ensure};
@@ -155,6 +156,16 @@ struct Notice {
     body: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Withdraw {
+    job: String,
+}
+
+/// Something the coordinator still has to answer: the line's id, the job it
+/// adds to the open ones, and the answer.
+type Asked = (u64, Option<(String, Open)>, Result<Value>);
+
 /// A moment that has come: whose, its name and when it was.
 type Due = (Option<String>, String, u64);
 
@@ -219,6 +230,8 @@ pub type Thinks = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Value>> + Send 
 
 pub type Nodes = Arc<dyn Fn() -> BoxFuture<'static, Result<Value>> + Send + Sync>;
 
+pub type Works = Arc<dyn Fn(Ask) -> BoxFuture<'static, Result<Value>> + Send + Sync>;
+
 /// The parts of this eef node a line leads to.
 #[derive(Clone)]
 pub struct Host {
@@ -227,6 +240,8 @@ pub struct Host {
     pub views: Arc<Views>,
     /// How the owner's own nodes are.
     pub nodes: Nodes,
+    /// Asks the owner for work, at the coordinator.
+    pub works: Works,
 }
 
 impl Host {
@@ -234,6 +249,7 @@ impl Host {
         let models = service.clone();
         // The service holds the helpers, which hold this.
         let nodes = Arc::downgrade(service);
+        let works = nodes.clone();
         Self {
             stores: service.stores.clone(),
             thinks: Arc::new(move |params| {
@@ -246,6 +262,13 @@ impl Host {
                 Box::pin(async move {
                     let service = nodes.upgrade().context("this eef node is closing")?;
                     crate::chat::driver::submit(&service, NODES, json!({})).await
+                })
+            }),
+            works: Arc::new(move |ask| {
+                let works = works.clone();
+                Box::pin(async move {
+                    let service = works.upgrade().context("this eef node is closing")?;
+                    crate::chat::driver::submit(&service, module_work::WORK, json!(ask)).await
                 })
             }),
         }
@@ -454,6 +477,141 @@ impl Link {
         }))
     }
 
+    /// Jobs of this module on this node it has not heard the end of. The name
+    /// has the node, since the other nodes hold this store too.
+    fn open_jobs(&self) -> Result<OpenJobs> {
+        let held = self.with(None, |store| store.get(&self.jobs_name()))?;
+        Ok(held
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    fn jobs_name(&self) -> String {
+        format!("{RESERVED}jobs/{}", self.node)
+    }
+
+    fn keep_jobs(&self, jobs: &OpenJobs) -> Result<()> {
+        let data = if jobs.is_empty() {
+            Value::Null
+        } else {
+            json!(jobs)
+        };
+        let now_ms = crate::protocol::now_ms();
+        self.with(None, |store| store.set(&self.jobs_name(), data, now_ms))?;
+        self.host.stores.changed();
+        Ok(())
+    }
+
+    /// Ask the owner for work, when the person here lets this module ask.
+    fn propose(&self, id: u64, mut params: Value) -> Result<BoxFuture<'static, Asked>> {
+        self.allowed(crate::module_uses::JOBS)?;
+        // Whom it is for stays here, and comes back with each event about it.
+        let person = params.as_object_mut().and_then(|p| p.remove("person"));
+        let person: Option<String> = serde_json::from_value(person.unwrap_or_default())?;
+        let proposal: Proposal = serde_json::from_value(params)?;
+        proposal.validate()?;
+        if let Some(person) = &person {
+            let known = self.with(None, |store| store.people(false))?;
+            ensure!(known.contains(person), "nobody with that id");
+        }
+        let (works, module) = (self.host.works.clone(), self.module.clone());
+        let job = uuid::Uuid::new_v4().to_string();
+        let withdraw = Ask::Withdraw {
+            module: module.clone(),
+            job: job.clone(),
+        };
+        let asked = works(Ask::Propose {
+            module,
+            job: job.clone(),
+            proposal,
+        });
+        Ok(Box::pin(async move {
+            match asked.await {
+                Ok(_) => {
+                    let state = "waiting".to_owned();
+                    let answer = json!({"job": job});
+                    (id, Some((job, Open { person, state })), Ok(answer))
+                }
+                Err(error) => {
+                    // It may have arrived all the same, and nobody would hear
+                    // what came of it.
+                    let _ = works(withdraw).await;
+                    (id, None, Err(error))
+                }
+            }
+        }))
+    }
+
+    fn withdraw(&self, id: u64, params: Value) -> Result<BoxFuture<'static, Asked>> {
+        let Withdraw { job } = serde_json::from_value(params)?;
+        ensure!(self.open_jobs()?.contains_key(&job), "no such open job");
+        let module = self.module.clone();
+        let withdrawn = (self.host.works)(Ask::Withdraw { module, job });
+        Ok(Box::pin(async move {
+            (id, None, withdrawn.await.map(|_| json!({})))
+        }))
+    }
+
+    /// Look how the open jobs stand. It waits while there are none.
+    fn watch_jobs(
+        &self,
+        mut open: tokio::sync::watch::Receiver<Vec<String>>,
+        tell: tokio::sync::mpsc::Sender<Value>,
+    ) -> impl Future<Output = ()> + Send + use<> {
+        let (works, module) = (self.host.works.clone(), self.module.clone());
+        async move {
+            loop {
+                let jobs = open.borrow_and_update().clone();
+                if jobs.is_empty() {
+                    if open.changed().await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                let module = module.clone();
+                match works(Ask::Look { module, jobs }).await {
+                    Ok(found) => {
+                        if tell.send(found).await.is_err() {
+                            return;
+                        }
+                    }
+                    // Not connected: the jobs are still there.
+                    Err(error) => tracing::debug!(%error, "how the jobs stand is not known now"),
+                }
+                tokio::time::sleep(module_work::LOOK).await;
+            }
+        }
+    }
+
+    /// What changed about the open jobs, and those still open after it.
+    fn job_events(&self, found: &Value) -> Result<(Vec<Value>, OpenJobs)> {
+        let mut jobs = self.open_jobs()?;
+        let mut events = vec![];
+        // Only what was asked about: a newer one is not in this answer.
+        for (job, now) in found["jobs"].as_object().into_iter().flatten() {
+            let Some(known) = jobs.get_mut(job) else {
+                continue;
+            };
+            let state = module_work::state(&known.state, now);
+            if state == known.state {
+                continue;
+            }
+            let mut event = json!({"event": "job", "job": job, "person": known.person,
+                "state": state});
+            if !module_work::open(state) && !now["parts"].is_null() {
+                event["parts"] = now["parts"].clone();
+            }
+            events.push(event);
+            if module_work::open(state) {
+                known.state = state.to_owned();
+            } else {
+                jobs.remove(job);
+            }
+        }
+        Ok((events, jobs))
+    }
+
     fn reply(&self, request: Request, now_ms: u64) -> Value {
         let Request { id, call, params } = request;
         let outcome = serde_json::from_value(json!({"call": call, "params": params}))
@@ -519,6 +677,11 @@ impl Link {
         let mut watch = tokio::task::JoinSet::new();
         let (tell, mut nodes) = tokio::sync::mpsc::channel(1);
         watch.spawn(self.watch_nodes(tell));
+        let ids = |jobs: &OpenJobs| jobs.keys().cloned().collect::<Vec<_>>();
+        let (open, look) = tokio::sync::watch::channel(ids(&self.open_jobs()?));
+        let (tell, mut found) = tokio::sync::mpsc::channel(1);
+        watch.spawn(self.watch_jobs(look, tell));
+        let mut asked = tokio::task::JoinSet::<Asked>::new();
         loop {
             let (due, next) = self.moments(crate::protocol::now_ms())?;
             for due in due {
@@ -551,6 +714,28 @@ impl Link {
                     }
                     continue;
                 }
+                Some(answer) = asked.join_next() => {
+                    let (id, job, outcome) = answer?;
+                    if let Some((job, state)) = job {
+                        let mut jobs = self.open_jobs()?;
+                        jobs.insert(job, state);
+                        self.keep_jobs(&jobs)?;
+                        open.send_replace(ids(&jobs));
+                    }
+                    send(&mut to, &answered(id, outcome)).await?;
+                    continue;
+                }
+                Some(found) = found.recv() => {
+                    let (events, jobs) = self.job_events(&found)?;
+                    for event in &events {
+                        send(&mut to, event).await?;
+                    }
+                    if !events.is_empty() {
+                        self.keep_jobs(&jobs)?;
+                        open.send_replace(ids(&jobs));
+                    }
+                    continue;
+                }
                 Some(event) = page.done.recv() => {
                     send(&mut to, &event).await?;
                     continue;
@@ -568,7 +753,23 @@ impl Link {
             ensure!(line.len() <= MAX_LINE_BYTES, "a line was too long");
             if !line.trim_ascii().is_empty() {
                 let request = request(&line)?;
-                let answer = if request.call != "model.run" {
+                let answer = if ["job.propose", "job.withdraw"].contains(&request.call.as_str()) {
+                    let (id, params) = (request.id, request.params);
+                    let work = if asked.len() >= module_work::MAX_WAITING {
+                        Err(anyhow::anyhow!("too many jobs at once"))
+                    } else if request.call == "job.propose" {
+                        self.propose(id, params)
+                    } else {
+                        self.withdraw(id, params)
+                    };
+                    match work {
+                        Ok(work) => {
+                            asked.spawn(work);
+                            None
+                        }
+                        Err(error) => Some(answered(id, Err(error))),
+                    }
+                } else if request.call != "model.run" {
                     Some(self.reply(request, crate::protocol::now_ms()))
                 } else if thinking.is_some() {
                     let busy = anyhow::anyhow!("one question to a model at a time");
@@ -677,6 +878,7 @@ mod tests {
             nodes: Arc::new(|| {
                 Box::pin(async { Ok(json!({"nodes": [{"node": "here", "cpu": 0.5}]})) })
             }),
+            works: Arc::new(|_| Box::pin(async { anyhow::bail!("no coordinator") })),
         };
         Link::open(&config, host, module).unwrap()
     }
@@ -965,6 +1167,72 @@ mod tests {
         crate::module_uses::set(&config, "someone.one", "status", false).unwrap();
         assert!(
             tokio::time::timeout(long, answers.next_line())
+                .await
+                .is_err()
+        );
+        asks.shutdown().await.unwrap();
+        served.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn work_is_asked_for_after_a_yes_and_its_end_is_told_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.json");
+        let mut link = link(folder.path(), "someone.one");
+        // A coordinator with an owner who allows the first job and refuses
+        // the second one.
+        let seen = Arc::new(std::sync::Mutex::new(vec![]));
+        let asks_seen = seen.clone();
+        link.host.works = Arc::new(move |ask| {
+            let mut seen = asks_seen.lock().unwrap();
+            let answer = match ask {
+                Ask::Propose { module, job, .. } => {
+                    assert_eq!(module, "someone.one");
+                    seen.push(job);
+                    json!({})
+                }
+                Ask::Look { jobs, .. } => {
+                    let done =
+                        json!({"state": "succeeded", "parts": [{"part": "look", "data": 7}]});
+                    let states = jobs.iter().map(|job| {
+                        let first = seen.first() == Some(job);
+                        (job.clone(), if first { done.clone() } else { Value::Null })
+                    });
+                    json!({"jobs": states.collect::<serde_json::Map<_, _>>()})
+                }
+                Ask::Withdraw { .. } => json!({}),
+            };
+            Box::pin(async move { Ok(answer) })
+        });
+        let (program, here) = tokio::io::duplex(1 << 16);
+        let (from, to) = tokio::io::split(here);
+        let served = tokio::spawn(link.serve(from, to));
+        let (answers, mut asks) = tokio::io::split(program);
+        let mut answers = BufReader::new(answers).lines();
+        let propose = json!({"id": 1, "call": "job.propose", "params": {"title": "Look",
+            "parts": [{"part": "look", "node": "device-1", "capability": "system.info",
+                "action": "run"}]}});
+        let line = format!("{propose}\n");
+        asks.write_all(line.as_bytes()).await.unwrap();
+        let refused = answers.next_line().await.unwrap().unwrap();
+        assert!(refused.contains("permit someone.one jobs"), "{refused}");
+        assert!(seen.lock().unwrap().is_empty());
+        crate::module_uses::set(&config, "someone.one", "jobs", true).unwrap();
+        for end in ["succeeded", "refused"] {
+            asks.write_all(line.as_bytes()).await.unwrap();
+            let mut next = async || -> Value {
+                serde_json::from_str(&answers.next_line().await.unwrap().unwrap()).unwrap()
+            };
+            let answer = next().await;
+            let event = next().await;
+            assert_eq!(event["event"], "job");
+            assert_eq!(event["job"], answer["result"]["job"]);
+            assert_eq!(event["state"], end);
+            assert_eq!(event["parts"][0]["data"] == 7, end == "succeeded");
+        }
+        let quiet = module_work::LOOK * 6;
+        assert!(
+            tokio::time::timeout(quiet, answers.next_line())
                 .await
                 .is_err()
         );

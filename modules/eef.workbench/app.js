@@ -1,7 +1,7 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, differs, inherited, jobState, limitOf, linePath, mayDiffers, mayInherit, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
+import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, jobTitle, paramsText, differs, inherited, jobState, limitOf, linePath, mayDiffers, mayInherit, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
   moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
@@ -80,7 +80,7 @@ const figure = (value, name, is) => value === '–' ? null : h('span', null, h('
 const mainFigures = d => { const u = useOf(d); return STATS.map(([name, , is]) => figure(percent(u[is]), name, is)); };
 const jobRows = list => list.map(g => {
   const parts = g.parts ?? [];
-  return h('tr', {'data-key': g.graph_id}, rowLink(routeTo('jobs', g.graph_id), g.graph_id), h('td', {class: jobBad(g.status) ? 'warn' : null}, jobState(g.status)),
+  return h('tr', {'data-key': g.graph_id}, rowLink(routeTo('jobs', g.graph_id), jobTitle(g)), h('td', {class: jobBad(g.status) ? 'warn' : null}, jobState(g.status)),
     h('td', null, `${parts.filter(p => p.status === 'succeeded').length} of ${parts.length}`), h('td', {class: 'wrap'}, listed([...new Set(parts.map(p => nameOf(placedOn(p))))])), h('td', null, when(g.created_ms)), h('td', null, tookText(g, Date.now())),
     h('td', null, g.status === 'running' ? btn('Stop', 'stop', {'data-id': g.graph_id}, 'slim') : null));
 });
@@ -95,7 +95,7 @@ const BLOCKS = {
     h('div', {class: 'figures'}, d.connected ? mainFigures(d) : h('span', {class: 'soft'}, `Last heard ${ago(d.last_seen_ms, Date.now())}`))))) : none('No node has joined yet. Add one from the Network page.')},
   jobs: {title: 'Activity', places: ['home'], width: 4, build: () => table(['What', 'State', 'Parts done', 'Started'], jobs().slice(0, 6).map(g => {
     const parts = g.parts ?? [];
-    return h('tr', {'data-key': g.graph_id}, rowLink(routeTo('jobs', g.graph_id), g.graph_id), h('td', {class: jobBad(g.status) ? 'warn' : null}, jobState(g.status)), h('td', null, `${parts.filter(p => p.status === 'succeeded').length} of ${parts.length}`), h('td', null, when(g.created_ms)));
+    return h('tr', {'data-key': g.graph_id}, rowLink(routeTo('jobs', g.graph_id), jobTitle(g)), h('td', {class: jobBad(g.status) ? 'warn' : null}, jobState(g.status)), h('td', null, `${parts.filter(p => p.status === 'succeeded').length} of ${parts.length}`), h('td', null, when(g.created_ms)));
   }), 'Nothing yet. What eve and your apps do on your PCs shows here.')},
   waiting: {title: 'Waiting for you', places: ['home'], width: 2, build: () => { const list = waiting(); return list.length ? h('ul', {class: 'stack'}, list.map(w => h('li', {class: 'panel stack', 'data-key': w.key}, h('strong', null, w.title), h('span', {class: 'soft'}, w.text), w.act))) : none('Nothing needs you right now.'); }},
   activity: {title: 'Activity', places: ['home'], width: 3, build: () => feed(state.feed.slice(-8).reverse())},
@@ -126,8 +126,14 @@ function limits(d) {
   const row = (name, v, limit) => Number.isFinite(v) ? h('div', {class: 'meter'}, h('span', null, name), h('div', {class: 'bar'}, h('i', {class: limit > 0 && v >= limit ? 'over' : null, vars: {width: `${Math.min(100, v)}%`}}), limit > 0 ? h('b', {vars: {left: `${Math.min(100, limit)}%`}}) : null), h('span', {class: 'soft'}, percent(v))) : null;
   return h('div', {class: 'stack'}, row('CPU', u.cpu_percent, l.cpu_percent), row('GPU', u.gpu_percent, l.gpu_percent), row('Memory', u.ram_percent, l.ram_percent), h('p', {class: 'soft small'}, 'The line marks where other programs’ use makes eef leave this PC alone.'));
 }
+// A job that waits for a yes: who asks, all it would do, and the two answers.
+const askedBy = g => g.asked ? `${g.asked.module_id} on ${nameOf(g.asked.node_id)} asks${g.asked.why ? `: ${g.asked.why}` : '.'}` : 'A job waits for your OK.';
+const wouldDo = g => h('ul', {class: 'list'}, (g.parts ?? []).map(p => h('li', {'data-key': p.part_id}, h('div', null, h('span', null, `${CAN[p.capability] ?? p.capability} (${words(p.action)}) on ${nameOf(p.node_id)}`), paramsText(p.params) ? h('pre', {class: 'answer'}, paramsText(p.params)) : null))));
+const yesOrNo = g => h('div', {class: 'row'}, btn('Allow once', 'job-yes', {'data-id': g.graph_id}, 'main'), btn('Don’t allow', 'job-no', {'data-id': g.graph_id}));
+ACT['job-yes'] = async el => { await graph({operation: 'approve', graph: el.dataset.id}); toast('Allowed. It starts now.'); };
+ACT['job-no'] = async el => { await graph({operation: 'withdraw', graph: el.dataset.id}); toast('Not allowed. Nothing was done.'); if (location.hash.includes(el.dataset.id)) location.hash = '#jobs'; };
 function waiting() {
-  const out = jobs().filter(g => g.status === 'proposed').map(g => ({key: g.graph_id, title: g.graph_id, text: 'A job waits for your OK. Approve it in a terminal:', act: h('code', null, `eef graphs approve --graph ${g.graph_id}`)}));
+  const out = jobs().filter(g => g.status === 'proposed').map(g => ({key: g.graph_id, title: jobTitle(g), text: askedBy(g), act: h('div', {class: 'stack'}, wouldDo(g), yesOrNo(g))}));
   const u = state.status?.update;
   if (u?.update_available) out.push({key: 'update', title: `eef ${u.latest_version} is ready`, text: `You have ${u.current_version}.`, act: h('a', {class: 'btn', href: '#settings/general'}, 'See it')});
   if (u?.restart_required) out.push({key: 'restart', title: 'Restart eef', text: 'An update is installed and starts with the next restart.', act: btn('Restart', 'restart')});
@@ -278,7 +284,7 @@ function jobPage(id) {
   if (!g) return none(state.status ? 'This job is no longer listed.' : 'Reading…');
   const moves = (g.parts ?? []).flatMap(p => (p.timeline?.moves ?? []).map(m => [m.at_ms, `${p.part_id} moved from ${nameOf(m.from_node)} to ${nameOf(m.to_node)}: ${words(m.reason)}`]));
   return h('div', {class: 'page'}, h('div', {class: 'figures big panel'}, figure(jobState(g.status), 'State'), figure(`${(g.parts ?? []).filter(p => p.status === 'succeeded').length} of ${(g.parts ?? []).length}`, 'Parts done'), figure(tookText(g, Date.now()), 'Took')),
-    g.status === 'proposed' ? h('p', null, 'It waits for your OK, given in a terminal: ', h('code', null, `eef graphs approve --graph ${id}`)) : null,
+    g.status === 'proposed' ? section('Waiting for your OK', h('p', null, askedBy(g)), wouldDo(g), yesOrNo(g)) : g.asked ? h('p', {class: 'soft'}, askedBy(g)) : null,
     section('Parts', table(['Part', 'Does', 'Node', 'State', 'After', ''], (g.parts ?? []).map(p => h('tr', {'data-key': p.part_id}, h('th', {scope: 'row'}, p.part_id), h('td', null, CAN[p.capability] ?? p.capability), h('td', null, h('a', {href: nodeLink(placedOn(p))}, nameOf(placedOn(p)))),
       h('td', {class: `wrap${jobBad(p.status) ? ' warn' : ''}`}, jobState(p.status), p.refusal || p.pause_reason ? h('small', null, ` ${words(p.refusal || p.pause_reason)}`) : null), h('td', null, listed(p.depends_on ?? []) || '–'), h('td', null, p.attempts ? btn('Show result', 'output', {'data-id': id, 'data-part': p.part_id}, 'slim') : null))), 'It has no parts.')),
     state.output?.graph === id ? section(`Result of ${state.output.part}`, h('pre', {class: 'answer'}, state.output.text)) : null, moves.length ? section('Moved', feed(moves)) : null,

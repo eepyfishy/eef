@@ -101,6 +101,7 @@ pub mod module_services;
 pub mod module_storage;
 pub mod module_uses;
 pub mod module_views;
+pub mod module_work;
 pub mod modules;
 pub mod network;
 mod network_interpretation;

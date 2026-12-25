@@ -241,6 +241,7 @@ pub fn needed(kind: &str, payload: &Value) -> Option<Permission> {
                 _ => Some(Permission::Automations),
             }
         }
+        eefn::module_work::WORK if payload["operation"] == "propose" => Some(Permission::Work),
         crate::node_ratings::SUBMISSION_KIND => Some(Permission::Nodes),
         kind if kind.starts_with("chat.") => Some(Permission::Chat),
         _ => None,
@@ -671,12 +672,15 @@ mod tests {
             "notices.answer",
             "remote.status",
             "nodes.status",
+            "module.work",
             "network.peers",
             "principals.enroll",
         ] {
             assert!(eefn::submission::KINDS.contains(&kind), "{kind}");
             store.check("pc-1", kind, &json!({})).unwrap();
         }
+        let propose = json!({"operation": "propose"});
+        assert!(store.check("pc-1", "module.work", &propose).is_err());
         for kind in ["jobs.create", "jobs.resume", "chat.sync", "node.rating.set"] {
             assert!(store.check("pc-1", kind, &json!({})).is_err(), "{kind}");
         }

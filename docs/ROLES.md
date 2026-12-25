@@ -35,6 +35,9 @@ groups.
   still asks. Each approval has the limits and the journal entry of a standing
   grant, with `role` as its basis, and is checked again before it starts.
 
+What a [module](MODULE-LINK.md) asks for always needs the owner's own yes, also
+with `allow`; `no` refuses it.
+
 Whatever its roles say, a PC can always read, stop, pause and remove its own
 work and answer notices. When a PC loses `allow`, also by leaving a group, what
 had been approved that way

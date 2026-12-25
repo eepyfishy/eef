@@ -1,7 +1,7 @@
 # Module link
 
 **Status:** the line itself, the `store.*`, `people.*`, `wake.at`,
-`page.show`, `notice.show`, `about` and `model.run` calls, and the `time`, `store`, `status` and `page` events are built (`crates/eefn/src/module_link.rs`). What
+`page.show`, `notice.show`, `about`, `model.run` and `job.*` calls, and the `time`, `store`, `status`, `page` and `job` events are built (`crates/eefn/src/module_link.rs`). What
 a module writes reaches the owner's other nodes that have it
 ([SHARED-STORE.md](SHARED-STORE.md)). The other calls and events are designed
 here and refused until they exist.
@@ -47,10 +47,8 @@ Every `store.*` call takes a `person` too and then uses that person's own store
 | `about` | its own id, this node's id, and what it may use here (`uses`) | always |
 | `notice.show` | show a notice with a `title` and `body` on this PC, at most 20 an hour | the person at this PC said yes once |
 | `model.run` | ask a model on this node | the person at this PC said yes once |
-| `job.propose` | ask for any other work | every time, unless a standing grant or role covers it |
+| `job.propose`, `job.withdraw` | ask the owner for any other work | the person at this PC lets it ask, and the owner says yes to each job |
 
-- `job.propose` becomes an ordinary job graph, signed as the module's principal,
-  with the same approval, history and Stop as any other.
 - A module can never approve its own work, change permissions, grants or roles,
   or read another module's data.
 - A refused call says why, so the module can tell the person instead of
@@ -97,7 +95,7 @@ a second model. `thinking` as in [JOB-GRAPHS.md](JOB-GRAPHS.md).
 - With a JSON `schema`, `text` is JSON of that shape, unless it was cut off.
 - The module lists `models` under `permissions` in its manifest, and the person
   at that PC allows it once: `eefn modules permit <module> models`, with `--off`
-  to take it back. Uninstalling the module takes it back too. `notices` and `status` work the same way.
+  to take it back. Uninstalling the module takes it back too. `notices`, `status` and `jobs` work the same way.
 - eefn picks the model: one that is in memory first, else the first one it can
   load. The module does not name one.
 - The question goes straight to the model on the same node. It does not pass
@@ -110,6 +108,34 @@ a second model. `thinking` as in [JOB-GRAPHS.md](JOB-GRAPHS.md).
   for exactly this answer. What counts as needing the PC are the limits of
   `eefn busy`; without a coordinator they are not measured.
 
+## Asking for work
+
+    {"id": 10, "call": "job.propose", "params": {"title": "Look at the big PC",
+      "why": "You asked how it is", "person": "…", "parts": [{"part": "look",
+      "node": "device-…", "capability": "system.info", "action": "run", "params": {}}]}}
+
+The answer has the `job`'s id as soon as it waits for the owner. It is an
+ordinary [job graph](JOB-GRAPHS.md) with the same history and Stop as any other;
+the dashboard and `eef graphs` show which module on which node asked.
+
+- The module lists `jobs` under `permissions`, and the person at that PC allows
+  it: `eefn modules permit <module> jobs`. That lets it ask, no more. Only the
+  owner's own nodes can ask, and only for work on the owner's own nodes.
+- Each job waits for the owner's yes. A [role](ROLES.md) that allows work, or a
+  standing grant, does not say it for a module.
+- The owner sees everything each part would do before the yes: the capability,
+  the action, the node and all `params`.
+- At most 8 parts, each after the parts in its `after`; 16 KiB back from each;
+  5 jobs waiting at once.
+- `job.withdraw` with the `job` takes one back while it waits.
+- `title` and `why` stay in the job history, so nothing private belongs there.
+  `person` does not leave the node's own store; the event about the job has it
+  again.
+- The event `job` has the `state`: `running`, then `succeeded`, `failed`,
+  `stopped`, `interrupted`, `refused` or, when nobody knows any more, `lost`.
+  At the end `parts` has each `part` with its `state` and `data` or `error`.
+  Each state is told once, also after a restart.
+
 ## Events
 
 A module such as eve is there all the time, not only when someone writes to it.
@@ -120,7 +146,7 @@ a line without an `id`; it can come between a question and its answer.
 | --- | --- | --- |
 | `time` | a moment it asked for with `wake.at` has come | `person`, `name`, `at_ms` |
 | `store` | another node added something to one of its stores | `person`, null for its own; without the field, look at all of them |
-| `job` (not built) | work it proposed was approved, refused, finished or failed | |
+| `job` | work it proposed was allowed, refused, finished or failed | `job`, `person`, `state`, `parts` |
 | `status` | once a minute, if the person at this PC allowed `status` | `nodes`, `turn` |
 | `page` | the person pressed a button on its page or sent what they wrote | `name`, `value` |
 | `person` (not built) | someone came back to the PC or left it, if they allowed that | |

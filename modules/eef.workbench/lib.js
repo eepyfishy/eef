@@ -125,6 +125,10 @@ export const linkWord = (link, connected) => !connected ? 'Offline' : {good: 'Go
 export const isNotice = g => String(g?.graph_id ?? '').startsWith('notice-');
 export const placedOn = p => p.placed_on || p.node_id;
 const STATES = {succeeded: 'Finished', running: 'Running', proposed: 'Waiting for your OK', approved: 'Starting', failed: 'Failed', stopped: 'Stopped', interrupted: 'Interrupted', withdrawn: 'Withdrawn', refused: 'Refused'};
+// What a job is called: what a module wrote for it, else its id.
+export const jobTitle = g => g.asked?.title ?? g.graph_id;
+// Everything a part would do, for the owner's yes: nothing is left out.
+export const paramsText = params => Object.entries(params ?? {}).map(([k, v]) => `${words(k)}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n');
 export const jobState = s => STATES[s] ?? (words(s).charAt(0).toUpperCase() + words(s).slice(1));
 export const jobBad = s => ['failed', 'interrupted', 'refused', 'stopped'].includes(s);
 export function tookText(g, now) {
