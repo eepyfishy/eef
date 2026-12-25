@@ -633,11 +633,14 @@ impl Runtime {
                 Path::new("data/node-names.json"),
             ),
         ));
-        let roles = Arc::new(crate::roles::Store::new(layout.default_data_directory(
-            config.source().unwrap_or_else(|| Path::new("")),
-            Path::new("config/default_identity.yaml"),
-            Path::new("data/roles.json"),
-        )));
+        let roles = Arc::new(crate::roles::Store::new(
+            layout.default_data_directory(
+                config.source().unwrap_or_else(|| Path::new("")),
+                Path::new("config/default_identity.yaml"),
+                Path::new("data/roles.json"),
+            ),
+            node_groups.clone(),
+        ));
         let node_ratings = Arc::new(crate::node_ratings::Store::new(
             layout.default_data_directory(
                 config.source().unwrap_or_else(|| Path::new("")),
@@ -1250,6 +1253,30 @@ impl Runtime {
     pub async fn change_roles(&self, change: &crate::roles::Change) -> Result<Vec<String>> {
         self.roles.change(change)?;
         self.bus.publish("roles.changed", json!(change)).await;
+        self.withdraw_without_a_yes().await
+    }
+
+    /// Change the node groups (crate::node_groups). A group can say what its
+    /// PCs may do, so leaving one can lose a yes like losing a role.
+    pub async fn change_node_groups(
+        &self,
+        change: &crate::node_groups::Change,
+    ) -> Result<(crate::node_groups::Groups, Vec<String>)> {
+        use crate::node_groups::Change as C;
+        if let C::Delete { id } = change {
+            self.roles.forget_group(id)?;
+        }
+        let groups = self.node_groups.change(change)?;
+        let withdrawn = match change {
+            C::Delete { .. } | C::Add { .. } | C::Remove { .. } => {
+                self.withdraw_without_a_yes().await?
+            }
+            _ => Vec::new(),
+        };
+        Ok((groups, withdrawn))
+    }
+
+    async fn withdraw_without_a_yes(&self) -> Result<Vec<String>> {
         let unheld = self
             .engine
             .store

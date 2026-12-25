@@ -1,11 +1,14 @@
 //! Roles (docs/ROLES.md): what each eef node may do to the network, kept in
-//! `data/roles.json`. Roles stand in order. For each permission the highest
-//! role of a PC that says something decides, then Everyone, which starts as
-//! the coordinator behaved before roles. A role never opens anything on
-//! another PC: that PC's own permissions still decide there.
+//! `data/roles.json`. For each permission the first of these that says
+//! something decides: what is set for that PC alone, its groups
+//! (crate::node_groups, the last id first), its roles from the highest down,
+//! then Everyone, which starts as the coordinator behaved before roles. None
+//! of them opens anything on another PC: that PC's own permissions still
+//! decide there.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -15,6 +18,9 @@ pub const MAX_ROLES: usize = 64;
 pub const MAX_MEMBERS: usize = 1024;
 /// The id that stands for every PC in a change.
 pub const EVERYONE: &str = "everyone";
+/// Before a group's or one PC's id in a change. Role ids have no colon.
+pub const GROUP: &str = "group:";
+pub const NODE: &str = "node:";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +99,12 @@ pub struct Roles {
     /// Highest first.
     #[serde(default)]
     pub roles: Vec<Role>,
+    /// By node group, over the roles.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<String, Choices>,
+    /// For one PC alone, over its groups.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub nodes: BTreeMap<String, Choices>,
 }
 
 impl Default for Roles {
@@ -101,6 +113,8 @@ impl Default for Roles {
             schema_version: 1,
             everyone: Choices::new(),
             roles: Vec::new(),
+            groups: BTreeMap::new(),
+            nodes: BTreeMap::new(),
         }
     }
 }
@@ -153,18 +167,46 @@ impl Roles {
             }
             check_choices(&role.permissions)?;
         }
+        ensure!(
+            self.groups.len() <= crate::node_groups::MAX_GROUPS && self.nodes.len() <= MAX_MEMBERS,
+            "too many groups or PCs with permissions of their own"
+        );
+        for (id, choices) in self.groups.iter().chain(&self.nodes) {
+            check_node(id)?;
+            check_choices(choices)?;
+        }
         Ok(())
     }
 
-    /// What a PC may do, and the role that says so.
-    pub fn decide(&self, node: &str, permission: Permission) -> (Choice, &str) {
+    /// What a PC may do, and what says so: a role's name, Everyone, or words
+    /// for its group or itself. `groups` are the PC's groups, (id, name) in
+    /// id order.
+    pub fn decide(
+        &self,
+        node: &str,
+        groups: &[(String, String)],
+        permission: Permission,
+    ) -> (Choice, String) {
+        if let Some(own) = self.nodes.get(node).and_then(|c| c.get(&permission)) {
+            return (*own, "set for this PC alone".into());
+        }
+        let by_group = groups.iter().rev().find_map(|(id, name)| {
+            let choice = self.groups.get(id)?.get(&permission)?;
+            Some((*choice, format!("the group {name}")))
+        });
+        if let Some(found) = by_group {
+            return found;
+        }
         self.roles
             .iter()
             .filter(|role| role.members.contains(node))
-            .find_map(|role| Some((*role.permissions.get(&permission)?, role.name.as_str())))
+            .find_map(|role| Some((*role.permissions.get(&permission)?, role.name.clone())))
             .unwrap_or_else(|| {
                 let own = self.everyone.get(&permission).copied();
-                (own.unwrap_or(permission.default_choice()), "Everyone")
+                (
+                    own.unwrap_or(permission.default_choice()),
+                    "Everyone".into(),
+                )
             })
     }
 }
@@ -230,8 +272,8 @@ pub enum Change {
         id: String,
         place: usize,
     },
-    /// Set a permission of a role or of `everyone`; no choice leaves it to
-    /// the roles below.
+    /// Set a permission of a role, of `everyone`, of a group (`group:<id>`)
+    /// or of one PC (`node:<id>`); no choice leaves it to what comes after.
     Set {
         id: String,
         permission: Permission,
@@ -246,17 +288,24 @@ pub enum Change {
         id: String,
         node: String,
     },
+    /// Drop what is set for one PC alone, so its groups and roles decide.
+    Sync {
+        node: String,
+    },
 }
 
 pub struct Store {
     path: PathBuf,
+    /// Who is in which group.
+    members: Arc<crate::node_groups::Store>,
     lock: std::sync::Mutex<()>,
 }
 
 impl Store {
-    pub fn new(path: PathBuf) -> Self {
+    pub fn new(path: PathBuf, members: Arc<crate::node_groups::Store>) -> Self {
         Self {
             path,
+            members,
             lock: std::sync::Mutex::new(()),
         }
     }
@@ -278,16 +327,45 @@ impl Store {
         self.read()
     }
 
+    /// The groups of a PC, (id, name) in id order. Not read while no group
+    /// has permissions.
+    fn groups_of(&self, roles: &Roles, node: &str) -> Result<Vec<(String, String)>> {
+        if roles.groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        let groups = self.members.load()?;
+        let of = groups.of(node).into_iter();
+        Ok(of.map(|g| (g.id.clone(), g.name.clone())).collect())
+    }
+
+    /// What a PC may do and what says so. An error means the files that
+    /// decide cannot be read.
+    fn decide(&self, node: &str, permission: Permission) -> Result<(Choice, String)> {
+        let roles = self.load()?;
+        let groups = self.groups_of(&roles, node)?;
+        Ok(roles.decide(node, &groups, permission))
+    }
+
+    /// The roles, what can be set, and what each of `nodes` may do.
+    pub fn report<'a>(&self, nodes: impl IntoIterator<Item = &'a str>) -> Result<Value> {
+        let roles = self.load()?;
+        let nodes = nodes
+            .into_iter()
+            .map(|node| Ok((node, self.groups_of(&roles, node)?)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(report(&roles, &nodes))
+    }
+
     /// Refuses a submission its PC's roles do not allow. A roles file that
     /// cannot be read refuses too: it may have said no.
     pub fn check(&self, node: &str, kind: &str, payload: &Value) -> Result<()> {
         let Some(permission) = needed(kind, payload) else {
             return Ok(());
         };
-        let Ok(roles) = self.load() else {
+        let Ok(decided) = self.decide(node, permission) else {
             bail!("The coordinator cannot read its roles, so nothing was started")
         };
-        if let (Choice::No, role) = roles.decide(node, permission) {
+        if let (Choice::No, role) = decided {
             bail!(
                 "This PC may not {} on this network (role: {role}). Nothing was started",
                 permission.word()
@@ -299,11 +377,30 @@ impl Store {
     /// The role that lets this PC's work go ahead without asking the owner.
     /// None when it asks or may not, and when the roles cannot be read.
     pub fn allows_work(&self, node: &str) -> Option<String> {
-        let roles = self.load().ok()?;
-        match roles.decide(node, Permission::Work) {
-            (Choice::Allow, role) => Some(role.to_owned()),
+        match self.decide(node, Permission::Work).ok()? {
+            (Choice::Allow, role) => Some(role),
             _ => None,
         }
+    }
+
+    /// Before a group is deleted: a later group with its id starts without
+    /// permissions.
+    pub fn forget_group(&self, id: &str) -> Result<()> {
+        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut roles = self.read()?;
+        if roles.groups.remove(id).is_some() {
+            self.write(&roles)?;
+        }
+        Ok(())
+    }
+
+    fn write(&self, roles: &Roles) -> Result<()> {
+        roles.validate()?;
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        eefn::atomic_file::write(&self.path, &serde_json::to_vec_pretty(roles)?)?;
+        Ok(())
     }
 
     pub fn change(&self, change: &Change) -> Result<Roles> {
@@ -349,6 +446,16 @@ impl Store {
             } => {
                 let choices = if id == EVERYONE {
                     &mut roles.everyone
+                } else if let Some(group) = id.strip_prefix(GROUP) {
+                    let known = self.members.load()?;
+                    ensure!(
+                        choice.is_none() || known.groups.iter().any(|g| g.id == group),
+                        "no group {group}"
+                    );
+                    roles.groups.entry(group.to_owned()).or_default()
+                } else if let Some(node) = id.strip_prefix(NODE) {
+                    check_node(node)?;
+                    roles.nodes.entry(node.to_owned()).or_default()
                 } else {
                     let i = at(&roles, id)?;
                     &mut roles.roles[i].permissions
@@ -357,6 +464,11 @@ impl Store {
                     Some(choice) => choices.insert(*permission, *choice),
                     None => choices.remove(permission),
                 };
+                roles.groups.retain(|_, choices| !choices.is_empty());
+                roles.nodes.retain(|_, choices| !choices.is_empty());
+            }
+            Change::Sync { node } => {
+                roles.nodes.remove(node);
             }
             Change::Give { id, node } => {
                 check_node(node)?;
@@ -368,38 +480,34 @@ impl Store {
                 roles.roles[i].members.remove(node);
             }
         }
-        roles.validate()?;
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        eefn::atomic_file::write(&self.path, &serde_json::to_vec_pretty(&roles)?)?;
+        self.write(&roles)?;
         Ok(roles)
     }
 }
 
-/// The roles, what can be set, and what each of `nodes` may do.
-pub fn report<'a>(roles: &Roles, nodes: impl IntoIterator<Item = &'a str>) -> Value {
+fn report(roles: &Roles, nodes: &[(&str, Vec<(String, String)>)]) -> Value {
     let settable: Vec<Value> = Permission::ALL
         .iter()
         .map(|p| json!({"id":p,"default":p.default_choice(),"choices":p.choices()}))
         .collect();
     let nodes: Vec<Value> = nodes
-        .into_iter()
-        .map(|node| {
+        .iter()
+        .map(|(node, groups)| {
             let may: BTreeMap<Permission, Value> = Permission::ALL
                 .iter()
                 .map(|p| {
-                    let (choice, role) = roles.decide(node, *p);
+                    let (choice, role) = roles.decide(node, groups, *p);
                     (*p, json!({"choice":choice,"role":role}))
                 })
                 .collect();
             json!({"node_id":node,"may":may,"roles":roles.roles.iter()
-                .filter(|r| r.members.contains(node)).map(|r| &r.id).collect::<Vec<_>>()})
+                .filter(|r| r.members.contains(*node)).map(|r| &r.id).collect::<Vec<_>>()})
         })
         .collect();
     json!({"schema_version":1,"report_type":"roles","everyone":roles.everyone,
         "roles":roles.roles,"permissions":settable,"nodes":nodes,
-        "note":"Highest role first. A role never opens anything on another PC; that PC's own permissions still decide."})
+        "group_permissions":roles.groups,"node_permissions":roles.nodes,
+        "note":"What is set for one PC decides first, then its groups, then its roles, highest first, then everyone. A role never opens anything on another PC; that PC's own permissions still decide."})
 }
 
 #[cfg(test)]
@@ -408,7 +516,8 @@ mod tests {
 
     fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path().join("roles.json"));
+        let groups = crate::node_groups::Store::new(dir.path().join("node-groups.json"));
+        let store = Store::new(dir.path().join("roles.json"), Arc::new(groups));
         (dir, store)
     }
     fn change(store: &Store, value: Value) -> Result<Roles> {
@@ -486,6 +595,62 @@ mod tests {
     }
 
     #[test]
+    fn one_pc_then_its_groups_then_its_roles_decide() {
+        let (dir, store) = store();
+        let groups = |value: Value| {
+            let change = serde_json::from_value(value).unwrap();
+            store.members.change(&change).unwrap();
+        };
+        let set = |id: &str, choice: Value| {
+            change(
+                &store,
+                json!({"set":{"id":id,"permission":"work","choice":choice}}),
+            )
+        };
+        let work = |node: &str| store.decide(node, Permission::Work).unwrap();
+        assert!(set("group:games", json!("allow")).is_err(), "no such group");
+        for id in ["games", "home"] {
+            groups(json!({"create":{"id":id,"name":id.to_uppercase()}}));
+            groups(json!({"add":{"id":id,"node":"pc-1"}}));
+        }
+        change(&store, json!({"create":{"id":"quiet","name":"Quiet"}})).unwrap();
+        change(&store, json!({"give":{"id":"quiet","node":"pc-1"}})).unwrap();
+        set("quiet", json!("no")).unwrap();
+        assert_eq!(work("pc-1"), (Choice::No, "Quiet".into()));
+        // A group wins over a role, the last group id over the others.
+        set("group:games", json!("allow")).unwrap();
+        assert_eq!(store.allows_work("pc-1").unwrap(), "the group GAMES");
+        assert_eq!(store.allows_work("pc-2"), None);
+        set("group:home", json!("ask")).unwrap();
+        assert_eq!(work("pc-1"), (Choice::Ask, "the group HOME".into()));
+        // One PC alone wins over its groups, until it is synced.
+        set("node:pc-1", json!("no")).unwrap();
+        let refused = store.check("pc-1", "requests.execute", &json!({}));
+        assert!(refused.unwrap_err().to_string().contains("this PC alone"));
+        let report = store.report(["pc-1"]).unwrap();
+        assert_eq!(report["node_permissions"]["pc-1"]["work"], "no");
+        assert_eq!(report["nodes"][0]["may"]["work"]["choice"], "no");
+        change(&store, json!({"sync":{"node":"pc-1"}})).unwrap();
+        assert_eq!(work("pc-1").0, Choice::Ask);
+        // Leaving the group is enough; nothing empty is kept.
+        set("group:home", Value::Null).unwrap();
+        assert!(!store.load().unwrap().groups.contains_key("home"));
+        assert_eq!(work("pc-1").0, Choice::Allow);
+        groups(json!({"remove":{"id":"games","node":"pc-1"}}));
+        assert_eq!(work("pc-1").0, Choice::No);
+        // A new group with a deleted one's id has no permissions.
+        store.forget_group("games").unwrap();
+        assert!(store.load().unwrap().groups.is_empty());
+        // Groups that cannot be read refuse once they can decide.
+        set("node:pc-2", json!("ask")).unwrap();
+        set("group:home", json!("allow")).unwrap();
+        std::fs::write(dir.path().join("node-groups.json"), "{").unwrap();
+        assert!(store.check("pc-1", "requests.execute", &json!({})).is_err());
+        assert_eq!(store.allows_work("pc-1"), None);
+        store.check("pc-1", "jobs.stop", &json!({})).unwrap();
+    }
+
+    #[test]
     fn stopping_and_reading_are_never_refused() {
         let (_dir, store) = store();
         for p in Permission::ALL {
@@ -534,6 +699,9 @@ mod tests {
             json!({"set":{"id":"a","permission":"nodes","choice":"allow"}}),
             json!({"set":{"id":"a","permission":"chat","choice":"ask"}}),
             json!({"give":{"id":"nobody","node":"pc-1"}}),
+            json!({"set":{"id":"group:none","permission":"chat","choice":"no"}}),
+            json!({"set":{"id":"node:","permission":"chat","choice":"no"}}),
+            json!({"set":{"id":"node:pc-1","permission":"chat","choice":"ask"}}),
         ] {
             assert!(change(&store, bad.clone()).is_err(), "{bad}");
         }

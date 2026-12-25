@@ -3,11 +3,21 @@
 A role says what an eef node may do to the network. Two sides decide, and both
 have to agree: the network's roles say what a PC may ask for, and each PC's own
 permissions say what may happen on it. A role never opens anything on another
-PC. Groups are separate: they say which PCs belong together.
+PC.
 
-The coordinator keeps roles in `data/roles.json`, highest first. For each
-permission the highest role of a PC that says something decides. When none
-does, `everyone` decides, which starts as eef behaved before roles.
+The coordinator keeps them in `data/roles.json`. For each permission the first
+of these that says something decides:
+
+1. what is set for that PC alone (`node:<id>`),
+2. its [groups](NODE-GROUPS.md) (`group:<id>`); with more than one, the last
+   group id, as for settings,
+3. its roles, the highest first,
+4. `everyone`, which starts as eef behaved before roles.
+
+`eef roles sync <node-id>` drops what is set for one PC alone. Deleting a
+group drops its permissions with it. Putting a PC in a group or taking it out
+can change what it may do, so only the person at the coordinator changes
+groups.
 
 | Permission | Covers | Starts as | Can be |
 |---|---|---|---|
@@ -26,7 +36,8 @@ does, `everyone` decides, which starts as eef behaved before roles.
   grant, with `role` as its basis, and is checked again before it starts.
 
 Whatever its roles say, a PC can always read, stop, pause and remove its own
-work and answer notices. When a PC loses `allow`, what its role had approved
+work and answer notices. When a PC loses `allow`, also by leaving a group, what
+had been approved that way
 and has not started is cancelled (`withdrawn_plans`). Work that already runs
 goes on; stop it for that. A roles file that cannot be read refuses everything in
 the table.
@@ -36,6 +47,6 @@ Before setting `everyone` to `no`, give that PC a role that says otherwise.
 What the owner does in the coordinator's dashboard and with `eef` is not
 limited by roles.
 
-Commands: `eef roles list`, `create`, `edit`, `delete`, `move`, `set`, `give`
-and `take` (`GET` and `POST /api/commands/roles`). Only the person at the
+Commands: `eef roles list`, `create`, `edit`, `delete`, `move`, `set`, `give`,
+`take` and `sync` (`GET` and `POST /api/commands/roles`). Only the person at the
 coordinator can change roles. Each change is a `roles.changed` event.

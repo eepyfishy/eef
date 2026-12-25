@@ -405,12 +405,13 @@ enum RolesCommand {
         #[arg(long)]
         place: usize,
     },
-    /// Set a permission of a role, or of `everyone`.
+    /// Set a permission of a role, of `everyone`, of a group (`group:<id>`)
+    /// or of one eef node (`node:<id>`).
     Set {
         id: String,
         #[arg(value_parser = ["work", "chat", "automations", "nodes"])]
         permission: String,
-        /// `unset` leaves it to the roles below.
+        /// `unset` leaves it to what comes after: groups, roles, everyone.
         #[arg(value_parser = ["allow", "ask", "no", "unset"])]
         choice: String,
     },
@@ -424,6 +425,10 @@ enum RolesCommand {
     Take {
         id: String,
         #[arg(long)]
+        node: String,
+    },
+    /// Drop what is set for one eef node alone; its groups and roles decide.
+    Sync {
         node: String,
     },
 }
@@ -4743,6 +4748,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 }
                 RolesCommand::Give { id, node } => Some(json!({"give":{"id":id,"node":node}})),
                 RolesCommand::Take { id, node } => Some(json!({"take":{"id":id,"node":node}})),
+                RolesCommand::Sync { node } => Some(json!({"sync":{"node":node}})),
             };
             let url = format!("{base}/api/commands/roles");
             match change {

@@ -109,6 +109,16 @@ assert.deepEqual(v.inherited(levels, 'network', 'busy', 'cpu'), {value: 80, from
 assert.deepEqual(v.inherited(levels, 'node:n', 'busy', 'gpu'), {value: 60, from: 'default'});
 assert.equal(v.inherited({groups: {}}, 'network', 'busy', 'cpu').value, undefined, 'an older coordinator gives no defaults');
 assert.equal(v.limitOf({cpu_percent: 50}, 'cpu'), 50);
+const may = {permissions: [{id: 'work', default: 'ask'}, {id: 'chat', default: 'allow'}], everyone: {chat: 'no'}, roles: [{name: 'High', members: ['n'], permissions: {work: 'no'}}, {name: 'Low', members: ['n'], permissions: {work: 'allow', chat: 'allow'}}], group_permissions: {a: {work: 'allow'}, b: {work: 'ask'}}, node_permissions: {n: {work: 'no', chat: 'allow'}}}, in_ = levels.groups.groups;
+assert.deepEqual(v.mayInherit(may, in_, 'node:n', 'work'), {value: 'ask', from: 'group', name: 'B'});
+assert.deepEqual(v.mayInherit(may, in_, 'node:n', 'chat'), {value: 'allow', from: 'role', name: 'Low'});
+assert.deepEqual(v.mayInherit(may, [], 'node:n', 'work'), {value: 'no', from: 'role', name: 'High'});
+assert.deepEqual(v.mayInherit(may, in_, 'node:x', 'chat'), {value: 'no', from: 'everyone'});
+assert.deepEqual(v.mayInherit(may, in_, 'node:x', 'work'), {value: 'ask', from: 'everyone'});
+assert.deepEqual(v.mayInherit(may, in_, 'network', 'chat'), {value: 'allow', from: 'default'});
+assert.equal(v.mayInherit(may, in_, 'a', 'chat').value, undefined);
+assert.deepEqual(v.mayDiffers(may, in_, 'n'), ['work']);
+assert.deepEqual(v.mayDiffers(null, in_, 'n'), []);
 levels.defaults = {notices: {enabled: true, sound_volume: 100}, busy: {enabled: true, cpu: 80, fullscreen: false}};
 levels.groups.nodes = {n: {notices: {enabled: true}, busy: {cpu: 1}}, other: {notices: {enabled: false, sound_volume: 5}}};
 assert.deepEqual(v.differs(levels, 'n', {enabled: true, cpu_percent: 1, fullscreen: false}), [], 'the same function and its own limits are no difference');

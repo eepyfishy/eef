@@ -25,6 +25,21 @@ export function differs(reply, node, limits) {
     return has !== undefined && above !== undefined && has !== above;
   }).map(f => f.join('.'));
 }
+// What a node may do on the network when nothing is set for it alone, in the
+// coordinator's order: its groups (the last id first), its roles, everyone.
+// A group itself gives no value here: each of its nodes' roles decide.
+export function mayInherit(roles, groups, target, permission) {
+  const known = roles.permissions.find(p => p.id === permission);
+  if (target === 'network') return {value: known?.default, from: 'default'};
+  if (!target.startsWith('node:')) return {value: undefined, from: 'roles'};
+  const node = target.slice(5), said = c => c?.[permission];
+  const group = [...(groups ?? [])].sort((a, b) => a.id < b.id ? 1 : -1).find(g => g.members?.includes(node) && said(roles.group_permissions?.[g.id]));
+  if (group) return {value: said(roles.group_permissions[group.id]), from: 'group', name: group.name};
+  const role = roles.roles.find(r => r.members.includes(node) && said(r.permissions));
+  return role ? {value: said(role.permissions), from: 'role', name: role.name} : {value: said(roles.everyone) ?? known?.default, from: 'everyone'};
+}
+// The permissions set for one node alone that are not what it would get.
+export const mayDiffers = (roles, groups, node) => Object.entries(roles?.node_permissions?.[node] ?? {}).filter(([p, v]) => mayInherit(roles, groups, `node:${node}`, p).value !== v).map(([p]) => p);
 // A node reports its limits with the unit in the name.
 export const limitOf = (limits, id) => limits?.[id] ?? limits?.[`${id}_percent`];
 // Free room on each drive; older nodes only send one total.

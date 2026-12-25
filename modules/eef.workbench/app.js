@@ -1,7 +1,7 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, differs, inherited, jobState, limitOf, linePath, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
+import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, differs, inherited, jobState, limitOf, linePath, mayDiffers, mayInherit, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
   moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, store, stored, svg, toast, tookText, useOf, words} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
@@ -207,7 +207,10 @@ ACT.trust = async el => {
 };
 ACT.tier = async el => { await post('/api/commands/node-ratings', el.value ? {set: {node_id: el.dataset.id, tier: el.value}} : {clear: {node_id: el.dataset.id}}); toast('Saved.'); };
 const changeGroups = async change => { const r = await post('/api/commands/node-groups', change); state.groups = {...state.groups, groups: r.groups}; };
-ACT.member = async el => { await changeGroups({[el.checked ? 'add' : 'remove']: {id: el.dataset.id, node: el.dataset.node}}); toast('Saved.'); };
+ACT.member = async el => {
+  const {id, node} = el.dataset, own = state.roles?.node_permissions?.[node]?.work, now = state.groups?.groups?.groups ?? [], next = now.map(g => g.id === id ? {...g, members: el.checked ? [...(g.members ?? []), node] : (g.members ?? []).filter(m => m !== node)} : g);
+  if (!own && !worksAlone(node, now) && worksAlone(node, next) && !goAhead(nameOf(node))) { el.checked = !el.checked; return; }
+  await changeGroups({[el.checked ? 'add' : 'remove']: {id: el.dataset.id, node: el.dataset.node}}); toast('Saved.'); };
 
 // ---- network
 // Rings show how the PC is, lines how its connection is.
@@ -512,18 +515,40 @@ function settingRow(target, own, section_, [id, label, kind, range]) {
     range ? h('input', {...props, type: 'number', min: range[0], max: range[1], placeholder: above.value === undefined ? '' : String(above.value), value: mine ?? ''})
       : h('select', props, options(counts === undefined ? [['', ''], ...kind] : kind, String(counts ?? ''))));
 }
+// What a target may do on the network. It counts at once, unlike the settings.
+const mayKey = target => target === 'network' ? 'everyone' : target.startsWith('node:') ? target : `group:${target}`;
+function maySection(target) {
+  const r = state.roles;
+  if (!r?.group_permissions) return null;
+  const own = target === 'network' ? r.everyone : target.startsWith('node:') ? r.node_permissions[target.slice(5)] : r.group_permissions[target], id = mayKey(target);
+  return section('What it may do on the network', h('div', null, r.permissions.filter(p => MAY[p.id]).map(p => {
+    const mine = own?.[p.id], above = mayInherit(r, state.groups?.groups?.groups, target, p.id), at = `${id}/${p.id}`, value = mine ?? above.value;
+    const from = {default: 'Default', roles: 'Not set: the roles of each node decide', group: `From the group ${above.name}`, role: `From the role ${above.name}`, everyone: 'From every node'}[above.from];
+    return h('div', {class: 'option', 'data-key': `may-${at}`}, h('span', null, MAY[p.id][0], h('small', null, mine === undefined ? from : h('span', null, 'Set here ', h('button', {type: 'button', class: 'link', 'data-do': 'may-reset', 'data-id': id, 'data-permission': p.id, 'data-key': `may-reset-${at}`, 'aria-label': `Reset ${MAY[p.id][0]}`}, 'Reset')))),
+      h('select', {'data-on': 'role-set', 'data-id': id, 'data-permission': p.id, 'data-key': `may-set-${at}`, 'aria-label': MAY[p.id][0]}, options([...(value === undefined ? [['', '']] : []), ...p.choices.map(c => [c, SAYS[c]])], value ?? '')));
+  })), h('p', {class: 'soft small'}, 'This counts at once. What may happen on a node itself, such as its camera, files and programs, is set only at that node.'));
+}
+// Anything that would let a node work without asking says so first. `node`
+// gets what its groups and roles say, or `groups` when that is about to change.
+const worksAlone = (node, groups = state.groups?.groups?.groups) => state.roles?.group_permissions && mayInherit(state.roles, groups, `node:${node}`, 'work').value === 'allow';
+const goAhead = who => confirm(`${who} will run work on your nodes without asking you. Go on?`);
+ACT['may-reset'] = async el => {
+  const {id, permission} = el.dataset, node = id.startsWith('node:') ? id.slice(5) : null;
+  if (permission === 'work' && node && state.roles.node_permissions[node]?.work !== 'allow' && worksAlone(node) && !goAhead(nameOf(node))) return;
+  await changeRoles({set: {id, permission}});
+};
 // Like a channel and its category: synced, or how many settings differ.
 function syncLine(target) {
   const node = target.startsWith('node:') ? target.slice(5) : null;
   if (!node || !state.groups?.defaults) return null;
   const mine = (state.groups.groups?.groups ?? []).filter(g => g.members?.includes(node)), above = mine.length > 1 ? 'its groups' : mine.length ? `the group ${mine[0].name}` : 'every node';
-  const n = differs(state.groups, node, device(node)?.telemetry?.local_usage?.limits).length;
-  return h('div', {class: 'panel between', 'data-key': 'sync'}, h('span', null, n ? `${n === 1 ? '1 function differs' : `${n} functions differ`} from ${above}` : `Synced with ${above}`, h('small', null, 'What is on or off. Volume, position and limits are its own.')), n ? btn('Sync now', 'sync-node', {'data-id': node}, 'slim') : null);
+  const n = differs(state.groups, node, device(node)?.telemetry?.local_usage?.limits).length + mayDiffers(state.roles, state.groups.groups?.groups, node).length;
+  return h('div', {class: 'panel between', 'data-key': 'sync'}, h('span', null, n ? `${n === 1 ? '1 thing differs' : `${n} things differ`} from ${above}` : `Synced with ${above}`, h('small', null, 'Permissions, and functions that are on or off. Volume, position and limits are its own.')), n ? btn('Sync now', 'sync-node', {'data-id': node}, 'slim') : null);
 }
 function nodeSettings() {
   const groups = state.groups?.groups, target = state.settingsFor, own = presetOf(target);
   return [h('label', {class: 'field'}, 'Settings for', h('select', {'data-on': 'settings-for'}, options([['network', 'every node'], ...(groups?.groups ?? []).map(g => [g.id, `the group ${g.name}`]), ...devices().map(d => [`node:${d.node_id}`, d.name])], target))),
-    syncLine(target), SETTINGS.map(([title, key, list]) => section(title, h('div', null, list.map(s => settingRow(target, own, key, s))))), h('div', {class: 'row'}, btn('Send to the connected nodes', 'send-settings', {}, 'main')), state.sent ? h('div', {class: 'panel'}, state.sent.map(t => h('p', null, t))) : null, h('p', {class: 'soft small'}, 'One node wins over its groups, and groups win over every node. Each node decides whether it takes settings from here. Its permissions are set only at that PC, in its eef node app.')];
+    syncLine(target), maySection(target), SETTINGS.map(([title, key, list]) => section(title, h('div', null, list.map(s => settingRow(target, own, key, s))))), h('div', {class: 'row'}, btn('Send to the connected nodes', 'send-settings', {}, 'main')), state.sent ? h('div', {class: 'panel'}, state.sent.map(t => h('p', null, t))) : null, h('p', {class: 'soft small'}, 'One node wins over its groups, and groups win over every node. Each node decides whether it takes settings from here.')];
 }
 ACT['settings-for'] = el => { state.settingsFor = el.value; state.sent = null; el.blur(); render(); };
 ACT.setting = async el => {
@@ -539,7 +564,8 @@ ACT['setting-reset'] = async el => {
 };
 ACT['sync-node'] = async el => {
   const id = el.dataset.id;
-  if (!confirm(`Turn the functions of ${nameOf(id)} on or off as the levels above have them? This also counts for what was changed at that node. Its volume, position and limits stay.`)) return;
+  if (!confirm(`Give ${nameOf(id)} the permissions and functions of the levels above? This also counts for functions changed at that node. Its volume, position and limits stay.${(state.roles?.node_permissions?.[id]?.work ?? 'allow') !== 'allow' && worksAlone(id) ? ' It will run work on your nodes without asking you.' : ''}`)) return;
+  if (state.roles?.node_permissions?.[id]) await changeRoles({sync: {node: id}});
   await changeGroups({sync: {node: id}});
   await ACT['send-settings']();
 };
@@ -578,7 +604,7 @@ ACT['role-delete'] = async el => { if (confirm('Delete this role? Its nodes go b
 ACT['role-set'] = async el => {
   const {id, permission} = el.dataset, choice = el.value || null;
   el.blur();
-  if (permission === 'work' && choice === 'allow' && !confirm(`${id === 'everyone' ? 'Every node' : 'Nodes with this role'} will run work on your nodes without asking you. Go on?`)) { forget(el); return; }
+  if (permission === 'work' && choice === 'allow' && !confirm(`${id === 'everyone' ? 'Every node' : id.startsWith('node:') ? nameOf(id.slice(5)) : id.startsWith('group:') ? 'Nodes in this group' : 'Nodes with this role'} will run work on your nodes without asking you. Go on?`)) { forget(el); return; }
   await changeRoles({set: {id, permission, choice}});
   forget(el);
 };

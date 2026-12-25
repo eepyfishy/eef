@@ -1205,7 +1205,7 @@
       "method": "POST",
       "path": "/api/commands/node-groups",
       "about": "Make, change and remove groups",
-      "needs": "nodes",
+      "needs": "owner",
       "request": "schemas/object.json",
       "response": "schemas/object.json",
       "contract": "shape_only"

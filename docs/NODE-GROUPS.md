@@ -25,7 +25,8 @@ than once.
 - `busy`: the busy limits of `eefn busy limits`: `enabled`, `cpu`, `ram`,
   `gpu`, `vram_mb`, `sustain_seconds`, `release_seconds`, `fullscreen`.
 
-Nothing else: a preset never grants a permission, names a file on a PC (the
+What a group's PCs may do on the network is kept with the roles
+([ROLES.md](ROLES.md)), not here. A preset never grants a permission, names a file on a PC (the
 network sound is separate), lists apps, or changes a remote settings mode.
 The file is checked against the eef node's own command shapes when saved.
 

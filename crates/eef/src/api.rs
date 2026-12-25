@@ -2006,8 +2006,10 @@ async fn node_groups_change(
     State(runtime): State<Arc<Runtime>>,
     Json(change): Json<crate::node_groups::Change>,
 ) -> ApiResult<Value> {
-    let groups = runtime.node_groups.change(&change)?;
-    Ok(Json(json!({"schema_version":1,"groups":groups})))
+    let (groups, withdrawn) = runtime.change_node_groups(&change).await?;
+    Ok(Json(
+        json!({"schema_version":1,"groups":groups,"withdrawn_plans":withdrawn}),
+    ))
 }
 
 /// The owner's display names for eef nodes (crate::node_names).
@@ -2032,13 +2034,11 @@ async fn node_names_change(
 
 /// Roles (crate::roles, docs/ROLES.md).
 async fn roles_list(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
-    let roles = runtime.roles.load()?;
     let world = runtime.world.summary().await;
     let nodes = world["devices"].as_array().into_iter().flatten();
-    Ok(Json(crate::roles::report(
-        &roles,
+    Ok(Json(runtime.roles.report(
         nodes.filter_map(|node| node["node_id"].as_str()),
-    )))
+    )?))
 }
 
 async fn roles_change(
