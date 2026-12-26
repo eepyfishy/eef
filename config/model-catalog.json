@@ -1,8 +1,8 @@
 [
   {
     "id": "qwen2.5-small",
-    "name": "Qwen 2.5 — Small text model",
-    "description": "A small starter model for text. Larger models generally give better answers.",
+    "name": "Qwen 2.5 0.5B",
+    "description": "The smallest one, good for a first try. Text only.",
     "modality": "text",
     "ollama": "qwen2.5:0.5b",
     "source": "Qwen / Hugging Face",
@@ -15,8 +15,8 @@
   },
   {
     "id": "qwen2.5-1.5b",
-    "name": "Qwen 2.5 — 1.5B text model",
-    "description": "An optional larger text model. Not approved as an automatic request interpreter default.",
+    "name": "Qwen 2.5 1.5B",
+    "description": "Better answers than the 0.5B. Text only.",
     "modality": "text",
     "ollama": "qwen2.5:1.5b",
     "source": "Qwen / Hugging Face",
@@ -28,8 +28,8 @@
   },
   {
     "id": "qwen3.5-0.8b",
-    "name": "Qwen 3.5 — 0.8B text candidate",
-    "description": "Optional experimental text-only GGUF selection. Not approved as an automatic interpreter default; no vision projector is included.",
+    "name": "Qwen 3.5 0.8B",
+    "description": "Small and newer. Text only, it cannot see pictures.",
     "modality": "text",
     "ollama": "qwen3.5:0.8b",
     "source": "Qwen / ggml-org / Hugging Face",
@@ -41,8 +41,8 @@
   },
   {
     "id": "qwen3.5-2b",
-    "name": "Qwen 3.5 — 2B text candidate",
-    "description": "Optional experimental text-only Q4_K_M candidate. Not approved as an automatic interpreter default; no vision projector is included.",
+    "name": "Qwen 3.5 2B",
+    "description": "Better answers than the 0.8B. Text only, it cannot see pictures.",
     "modality": "text",
     "ollama": "qwen3.5:2b",
     "source": "Qwen / Unsloth / Hugging Face",
@@ -54,8 +54,8 @@
   },
   {
     "id": "granite4-1b",
-    "name": "Granite 4.0 - 1B text candidate",
-    "description": "Optional experimental publisher-provided Q4_K_M text candidate. Not approved as an automatic interpreter default.",
+    "name": "Granite 4.0 1B",
+    "description": "A small model by IBM. Text only.",
     "modality": "text",
     "ollama": "granite4:1b",
     "source": "IBM Granite / Hugging Face",
@@ -67,8 +67,8 @@
   },
   {
     "id": "qwen3-1.7b",
-    "name": "Qwen 3 — 1.7B text candidate",
-    "description": "Optional experimental Q4_K_M text candidate. Not approved as an automatic interpreter default.",
+    "name": "Qwen 3 1.7B",
+    "description": "An older Qwen of middle size. Text only.",
     "modality": "text",
     "ollama": "qwen3:1.7b",
     "source": "Qwen / Unsloth / Hugging Face",

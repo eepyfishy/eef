@@ -2991,14 +2991,20 @@ async fn model_run_cli(
         },
     )
     .await?;
-    graph_command(
+    let approved = graph_command(
         client,
         base,
         GraphsCommand::Approve {
             graph: graph.clone(),
         },
     )
-    .await?;
+    .await;
+    if let Err(error) = approved {
+        // Nobody else knows this question: do not leave it waiting for a yes.
+        // One that was approved after all is not withdrawn by this.
+        let _ = graph_command(client, base, GraphsCommand::Withdraw { graph }).await;
+        return Err(error);
+    }
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_millis(timeout * 1000 + 15_000);
     // The answer is shown on stderr as it is written; the final report

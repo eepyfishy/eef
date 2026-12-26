@@ -137,7 +137,7 @@ const yesOrNo = g => h('div', {class: 'row'}, btn('Allow once', 'job-yes', {'dat
 ACT['job-yes'] = async el => { await graph({operation: 'approve', graph: el.dataset.id}); toast('Allowed. It starts now.'); };
 ACT['job-no'] = async el => { await graph({operation: 'withdraw', graph: el.dataset.id}); toast('Not allowed. Nothing was done.'); if (location.hash.includes(el.dataset.id)) location.hash = '#jobs'; };
 function waiting() {
-  const out = jobs().filter(g => g.status === 'proposed').map(g => ({key: g.graph_id, title: titled(g), text: askedBy(g), act: h('div', {class: 'stack'}, inShort(g), h('div', {class: 'row'}, yesOrNo(g), h('a', {href: routeTo('jobs', g.graph_id)}, 'All details')))}));
+  const out = jobs().filter(g => g.status === 'proposed').map(g => ({key: g.graph_id, title: titled(g), text: `${askedBy(g)} Asked ${when(g.created_ms)}.`, act: h('div', {class: 'stack'}, inShort(g), h('div', {class: 'row'}, yesOrNo(g), h('a', {href: routeTo('jobs', g.graph_id)}, 'All details')))}));
   const u = state.status?.update;
   if (u?.update_available) out.push({key: 'update', title: `eef ${u.latest_version} is ready`, text: `You have ${u.current_version}.`, act: h('a', {class: 'btn', href: '#settings/general'}, 'See it')});
   if (u?.restart_required) out.push({key: 'restart', title: 'Restart eef', text: 'An update is installed and starts with the next restart.', act: btn('Restart', 'restart')});

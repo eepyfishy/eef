@@ -3101,7 +3101,7 @@ function joinBox() {
   code.rows = 3;
   code.spellcheck = false;
   code.placeholder = 'invite';
-  return box('join a network', 'Paste the invite you got. For your own network, make one on its main PC: PCs, Add a PC.', [code,
+  return box('join a network', 'Paste the invite you got. For your own network, make one on the PC with the coordinator: Invites, Invite people.', [code,
     button('join', async () => {
       if (nodeDirty()) throw new Error('Save or discard your changes first.');
       const {kind, value, modelFrom} = codeKind(code.value);
@@ -3208,7 +3208,7 @@ function requestsPage() {
   const log = element('div', 'table');
   for (const c of r.recent_changes ?? []) {
     const row = element('div', 'trow');
-    row.append(dim(new Date(c.at_ms).toLocaleString()), element('b', 'asks', c.summary),
+    row.append(dim(dateTime(c.at_ms)), element('b', 'asks', c.summary),
       element('span', `status${c.how === 'declined' ? '' : c.applied ? ' ok' : ' failed'}`, `${HOW_ANSWERED[c.how] || 'applied (always)'}${c.error ? ` · ${c.error}` : ''}`));
     log.append(row);
   }
@@ -3232,24 +3232,30 @@ function nodeJobsPage() {
       else await local(`/api/jobs/${encodeURIComponent(j.id)}/${action}`, 'POST', {});
       await nodeLoadJobs();
     });
-    row.append(titled(j.description || 'job'), element('span', `status ${j.status}`, JOB_WORDS[j.status] ?? j.status),
-      dim(`${j.completed_tasks} of ${j.task_count} steps · ${new Date(j.updated_at_ms).toLocaleString()}`),
+    row.append(titled(NODE.jobNames?.[j.id] ?? j.description ?? 'job'), element('span', `status ${j.status}`, JOB_WORDS[j.status] ?? j.status),
+      dim(`${j.completed_tasks} of ${j.task_count} ${j.task_count === 1 ? 'step' : 'steps'} · ${dateTime(j.updated_at_ms)}`),
       button('steps', async () => { NODE.jobId = j.id; await nodeLoadJobs(); }),
       ...(['pending', 'running'].includes(j.status) ? [control('pause')] : []), ...(j.can_resume ? [control('resume')] : []),
       control(finished ? 'remove' : 'stop'));
     list.append(row);
   }
-  page.append(box('jobs sent through this PC', data?.storage ? `${data.storage.count} of ${data.storage.max_count} history slots used.` : '',
+  page.append(box('jobs sent through this PC', data?.storage ? `The last ${data.storage.max_count} are kept.` : '',
     [data ? (data.jobs?.length ? list : empty('No saved jobs yet.')) : empty(NODE.jobsNote ?? 'reading…')]));
   if (NODE.job) {
     const steps = (NODE.job.tasks ?? []).map(t => line(`${capabilityName(t.capability)} · ${t.action}`,
-      `${JOB_WORDS[t.status] ?? t.status} · ${t.attempts} attempt(s)${t.assignment ? ` · on ${t.assignment.node_id}` : ''}${t.error ? ` · ${t.error}` : ''}`));
-    page.append(box(NODE.job.description ?? 'job', JOB_WORDS[NODE.job.status] ?? NODE.job.status, steps));
+      `${JOB_WORDS[t.status] ?? t.status} · tried ${t.attempts === 1 ? 'once' : `${t.attempts} times`}${t.assignment ? ` · on ${t.assignment.node_id}` : ''}${t.error ? ` · ${t.error}` : ''}`));
+    page.append(box(NODE.jobNames?.[NODE.jobId] ?? NODE.job.description ?? 'job', JOB_WORDS[NODE.job.status] ?? NODE.job.status, steps));
   }
   return page;
 }
 async function nodeLoadJobs() {
   try { NODE.jobs = await local('/api/jobs'); } catch { NODE.jobs = null; NODE.jobsNote = 'The coordinator keeps these jobs and is not reachable now.'; render(); return; }
+  // One nobody named is called by what it does.
+  NODE.jobNames ??= {};
+  for (const {id} of (NODE.jobs.jobs ?? []).filter(j => j.description === 'Explicit request' && !NODE.jobNames[j.id]).slice(0, 20)) {
+    const {tasks = []} = await local(`/api/jobs/${encodeURIComponent(id)}`).catch(() => ({}));
+    if (tasks.length) NODE.jobNames[id] = [...new Set(tasks.map(t => capabilityName(t.capability)))].join(', ');
+  }
   NODE.job = NODE.jobId ? await local(`/api/jobs/${encodeURIComponent(NODE.jobId)}`).catch(() => null) : null;
   render();
 }
