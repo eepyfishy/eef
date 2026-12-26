@@ -79,13 +79,15 @@ addEventListener('pointermove', e => {
 }, {passive: true});
 const figure = (value, name, is) => value === '–' ? null : h('span', null, h('b', null, value), h('span', {class: 'soft'}, is ? h('i', {class: `swatch ${is}`}) : null, name));
 const mainFigures = d => { const u = useOf(d); return STATS.map(([name, , is]) => figure(percent(u[is]), name, is)); };
+// A job named only by the moment it began is called by what it does.
+const titled = g => { const p = g.parts?.[0]; return !g.asked && p && /-\d{10,}$/.test(g.graph_id) ? `${p.capability === 'llm.infer' ? 'Ask a model' : CAN[p.capability] ?? p.capability} on ${nameOf(placedOn(p))}` : jobTitle(g); };
 const jobRows = list => list.map(g => {
-  const parts = g.parts ?? [];
-  return h('tr', {'data-key': g.graph_id}, rowLink(routeTo('jobs', g.graph_id), jobTitle(g)), h('td', {class: jobBad(g.status) ? 'warn' : null}, jobState(g.status)),
-    h('td', null, `${parts.filter(p => p.status === 'succeeded').length} of ${parts.length}`), h('td', {class: 'wrap'}, listed([...new Set(parts.map(p => nameOf(placedOn(p))))])), h('td', null, when(g.created_ms)), h('td', null, tookText(g, Date.now())),
-    h('td', null, g.status === 'running' ? btn('Stop', 'stop', {'data-id': g.graph_id}, 'slim') : null));
+  const parts = g.parts ?? [], done = parts.filter(p => p.status === 'succeeded').length, by = g.asked ? g.asked.why || called(g.asked.module_id) : null, took = tookText(g, Date.now()), on = [...new Set(parts.map(p => nameOf(placedOn(p))))];
+  return h('tr', {'data-key': g.graph_id}, rowLink(routeTo('jobs', g.graph_id), titled(g), [by, on.length > 1 ? `On ${listed(on)}` : null].filter(Boolean).join('. ')),
+    h('td', {class: jobBad(g.status) ? 'warn' : null}, jobState(g.status), parts.length > 1 ? h('small', null, `${done} of ${parts.length} parts done`) : null, g.status === 'running' ? btn('Stop', 'stop', {'data-id': g.graph_id}, 'slim') : null),
+    h('td', null, when(g.created_ms), g.approved_ms && took !== '0 s' ? h('small', null, `took ${took}`) : null));
 });
-const JOB_HEADS = ['What', 'State', 'Parts done', 'Nodes', 'Started', 'Took', ''];
+const JOB_HEADS = ['What', 'State', 'Started'];
 const frame = (v, node) => h('iframe', {class: 'frame', 'data-key': v.key, 'data-module': v.module, src: `${v.src}${node ? `#node=${encodeURIComponent(node)}` : ''}`, title: v.title, sandbox: 'allow-scripts', referrerpolicy: 'no-referrer'});
 
 // ---- blocks: what Home and each node's page can hold
@@ -94,11 +96,8 @@ const BLOCKS = {
   nodes: {title: 'Nodes', places: ['home'], width: 6, build: () => devices().length ? h('div', {class: 'cards'}, devices().map(d => h('a', {class: `card${d.connected ? '' : ' away'}`, href: nodeLink(d.node_id), 'data-key': d.node_id},
     h('div', {class: 'between'}, h('h2', null, d.name || d.node_id), h('span', {class: 'soft'}, nodeState(d))), useChart(d),
     h('div', {class: 'figures'}, d.connected ? mainFigures(d) : h('span', {class: 'soft'}, `Last heard ${ago(d.last_seen_ms, Date.now())}`))))) : none('No node has joined yet. Add one from the Network page.')},
-  jobs: {title: 'Activity', places: ['home'], width: 4, build: () => table(['What', 'State', 'Parts done', 'Started'], jobs().slice(0, 6).map(g => {
-    const parts = g.parts ?? [];
-    return h('tr', {'data-key': g.graph_id}, rowLink(routeTo('jobs', g.graph_id), jobTitle(g)), h('td', {class: jobBad(g.status) ? 'warn' : null}, jobState(g.status)), h('td', null, `${parts.filter(p => p.status === 'succeeded').length} of ${parts.length}`), h('td', null, when(g.created_ms)));
-  }), 'Nothing yet. What eve and your apps do on your PCs shows here.')},
-  waiting: {title: 'Waiting for you', places: ['home'], width: 2, build: () => { const list = waiting(); return list.length ? h('ul', {class: 'stack'}, list.map(w => h('li', {class: 'panel stack', 'data-key': w.key}, h('strong', null, w.title), h('span', {class: 'soft'}, w.text), w.act))) : none('Nothing needs you right now.'); }},
+  jobs: {title: 'Activity', places: ['home'], width: 6, build: () => table(JOB_HEADS, jobRows(jobs().slice(0, 6)), 'Nothing yet. What eve and your apps do on your PCs shows here.')},
+  waiting: {title: 'Waiting for you', places: ['home'], width: 6, build: () => { const list = waiting(); return list.length ? h('ul', {class: 'cards'}, list.map(w => h('li', {class: 'panel stack', 'data-key': w.key}, h('strong', null, w.title), h('span', {class: 'soft'}, w.text), w.act))) : none('Nothing needs you right now.'); }},
   activity: {title: 'Activity', places: ['home'], width: 3, build: () => feed(state.feed.slice(-8).reverse())},
   models: {title: 'Models', places: ['home'], width: 3, build: () => { const list = [...new Set((state.status?.models ?? []).map(m => m.model_id))]; return list.length ? facts(list.slice(0, 8).map(id => [id, listed((state.status.models).filter(m => m.model_id === id).map(m => `${nameOf(m.node_id)}${m.status === 'loaded' ? ', loaded' : ''}`))])) : none('No node offers a model yet.'); }},
   links: {title: 'Links', places: ['home'], width: 3, build: () => { const others = devices().filter(d => !isHub(d)); return others.length ? facts(others.map(d => [d.name, linkText(d)])) : none('No other node has joined.'); }},
@@ -111,7 +110,7 @@ const BLOCKS = {
   limits: {title: 'When it counts as in use', places: ['node'], width: 3, build: d => limits(d)},
   nodeModels: {title: 'Models here', places: ['node'], width: 3, build: d => { const list = (state.status?.models ?? []).filter(m => m.node_id === d.node_id); return list.length ? facts(list.map(m => [m.model_id, m.status === 'loaded' ? 'loaded' : 'on disk'])) : none('None. Add one in the eef node app on that PC.'); }},
 };
-const USUAL = {home: ['nodes', 'jobs', 'waiting'], node: ['use', 'hardware', 'offers', 'working', 'nodeModels', 'limits']};
+const USUAL = {home: ['waiting', 'nodes', 'jobs'], node: ['use', 'hardware', 'offers', 'working', 'nodeModels', 'limits']};
 const CAN = {'llm.infer': 'Run text models', 'vlm.analyze': 'Understand pictures', filesystem: 'Files', 'process.exec': 'Run programs', 'application.control': 'Control apps', launch_application: 'Open apps', 'http.request': 'Web requests', 'stt.transcribe': 'Speech to text',
   'network.wol': 'Wake other PCs', 'audio.capture': 'Microphone', 'audio.play': 'Speakers', 'tts.speak': 'Speak', 'camera.capture': 'Camera', 'screen.capture': 'Screen', 'input.control': 'Mouse and keyboard', 'notify.show': 'Show notices', 'chat.message': 'Chat', 'system.info': 'PC information', 'pipeline.run': 'Run steps'};
 const offeredBy = c => (state.catalogue ?? []).find(m => (m.capabilities ?? []).includes(c))?.id ?? 'eefn';
@@ -130,13 +129,15 @@ function limits(d) {
 // A job that waits for a yes: who asks, all it would do, and the two answers.
 // A module by the title of its page, as people know it.
 const called = module => (state.shows ?? []).find(p => p.module === module)?.title || module;
-const askedBy = g => g.asked ? `${called(g.asked.module_id)} on ${nameOf(g.asked.node_id)} asks${g.asked.why ? `: ${g.asked.why}` : '.'}` : 'A job waits for your OK.';
+const askedBy = g => g.asked ? `${called(g.asked.module_id)} on ${nameOf(g.asked.node_id)} asks${g.asked.why ? `: ${g.asked.why}` : '.'}` : 'It runs only if you allow it.';
 const wouldDo = g => h('div', {class: 'stack'}, (g.parts ?? []).map(p => h('div', {'data-key': p.part_id}, h('div', null, `${CAN[p.capability] ?? p.capability} (${words(p.action)}) on ${nameOf(p.node_id)}`), paramsText(p.params) ? h('pre', {class: 'answer'}, paramsText(p.params)) : null)));
+// On Home a question to a model is shown as the question; its page has the rest.
+const inShort = g => { const [p, more] = g.parts ?? [], list = p?.params?.messages; return !more && p?.capability === 'llm.infer' && Array.isArray(list) && list.every(m => typeof m.content === 'string') ? h('p', {class: 'answer'}, list.map(m => m.role === 'user' ? m.content : `${m.role}: ${m.content}`).join('\n')) : wouldDo(g); };
 const yesOrNo = g => h('div', {class: 'row'}, btn('Allow once', 'job-yes', {'data-id': g.graph_id}, 'main'), btn('Don’t allow', 'job-no', {'data-id': g.graph_id}));
 ACT['job-yes'] = async el => { await graph({operation: 'approve', graph: el.dataset.id}); toast('Allowed. It starts now.'); };
 ACT['job-no'] = async el => { await graph({operation: 'withdraw', graph: el.dataset.id}); toast('Not allowed. Nothing was done.'); if (location.hash.includes(el.dataset.id)) location.hash = '#jobs'; };
 function waiting() {
-  const out = jobs().filter(g => g.status === 'proposed').map(g => ({key: g.graph_id, title: jobTitle(g), text: askedBy(g), act: h('div', {class: 'stack'}, wouldDo(g), yesOrNo(g))}));
+  const out = jobs().filter(g => g.status === 'proposed').map(g => ({key: g.graph_id, title: titled(g), text: askedBy(g), act: h('div', {class: 'stack'}, inShort(g), h('div', {class: 'row'}, yesOrNo(g), h('a', {href: routeTo('jobs', g.graph_id)}, 'All details')))}));
   const u = state.status?.update;
   if (u?.update_available) out.push({key: 'update', title: `eef ${u.latest_version} is ready`, text: `You have ${u.current_version}.`, act: h('a', {class: 'btn', href: '#settings/general'}, 'See it')});
   if (u?.restart_required) out.push({key: 'restart', title: 'Restart eef', text: 'An update is installed and starts with the next restart.', act: btn('Restart', 'restart')});
@@ -158,6 +159,7 @@ function blocks(place, d) {
   const all = [...Object.entries(BLOCKS).filter(([, b]) => b.places.includes(place)).map(([k, b]) => [k, b.title]), ...views().blocks.map(b => [b.key, `${b.title} (${b.module})`])], left = all.filter(([k]) => !shown.includes(k));
   const items = shown.map((key, i) => {
     const b = blockOf(key);
+    if (key === 'waiting' && !edit && !waiting().length) return null;
     if (!b) return edit ? h('section', {class: 'edit', 'data-key': key}, h('div', {class: 'tools'}, h('b', null, `${key.split(':')[1] ?? key} is not installed now`), btn('Remove', 'block-off', {'data-place': place, 'data-id': key}, 'slim'))) : null;
     return h('section', {class: `w${b.width}${edit ? ' edit' : ''}`, 'data-key': key, 'aria-label': b.title}, edit ? h('div', {class: 'tools'}, h('b', null, b.title), btn('Earlier', 'block-move', {'data-place': place, 'data-id': key, 'data-by': -1, disabled: i === 0}, 'slim'),
       btn('Later', 'block-move', {'data-place': place, 'data-id': key, 'data-by': 1, disabled: i === shown.length - 1}, 'slim'), btn('Remove', 'block-off', {'data-place': place, 'data-id': key}, 'slim')) : key === 'nodes' ? null : h('h2', null, b.title), b.build(d));
@@ -326,7 +328,7 @@ function grid(kind, head, rows, cell) {
   const q = state[kind];
   return h('div', {class: 'scroll'}, h('table', null, h('thead', null, h('tr', null, h('th', {scope: 'col'}, head), devices().map(d => h('th', {scope: 'col'}, d.name || d.node_id)))), h('tbody', null, rows.map(r => h('tr', {'data-key': r.id}, h('th', {scope: 'row'}, r.name ?? r.id, r.about ? h('small', null, r.about) : null), devices().map(d => {
     const key = `${d.node_id}|${r.id}`, c = cell(r, d), doing = state.working.get(key);
-    return h('td', null, doing ? h('span', {class: 'soft'}, doing) : c.to === undefined || !d.connected ? h('span', {class: 'soft'}, d.connected ? c.text : 'offline') : h('button', {type: 'button', class: `cell${q.has(key) ? ' changed' : c.on ? ' on' : ''}`, 'data-do': 'cell', 'data-kind': kind, 'data-node': d.node_id, 'data-id': r.id, 'data-to': c.to, 'aria-pressed': String(q.has(key))}, q.has(key) ? c.will : c.text));
+    return h('td', null, doing ? h('span', {class: 'soft'}, doing) : c.to === undefined || !d.connected ? h('span', {class: 'soft'}, d.connected ? c.state ?? c.text : 'offline') : h('div', {class: 'row'}, h('button', {type: 'button', class: `cell${q.has(key) ? ' changed' : c.on ? ' on' : ''}`, 'data-do': 'cell', 'data-kind': kind, 'data-node': d.node_id, 'data-id': r.id, 'data-to': c.to, 'aria-pressed': String(q.has(key))}, q.has(key) ? c.will : c.text), c.state ? h('span', {class: 'soft'}, c.state) : null));
   }))))));
 }
 ACT.cell = el => { const {kind, node, id, to} = el.dataset, key = `${node}|${id}`; if (!state[kind].delete(key)) state[kind].set(key, {node, id, on: to === 'on'}); render(); };
@@ -334,12 +336,12 @@ ACT.clear = el => { state[el.dataset.kind].clear(); render(); };
 const plan = (kind, body) => state[kind].size ? h('div', {class: 'plan', 'data-key': 'plan'}, h('div', null, body), btn('Clear', 'clear', {'data-kind': kind}), btn('Apply', `apply-${kind}`, {}, 'main')) : null;
 function modelsPage() {
   const all = state.status?.models ?? [], ids = [...new Set(all.map(m => m.model_id))].sort();
-  return h('div', {class: 'page'}, ids.length ? grid('models', 'Model', ids.map(id => { const m = all.find(x => x.model_id === id); return {id, about: [m.size_bytes ? gib(m.size_bytes) : null, words(m.backend)].filter(Boolean).join(', ')}; }), (r, d) => {
+  return h('div', {class: 'page'}, ids.length ? grid('models', 'Model', ids.map(id => { const m = all.find(x => x.model_id === id); return {id, about: [m.size_bytes ? gib(m.size_bytes) : null, m.backend === 'llamacpp' ? 'llama.cpp' : words(m.backend)].filter(Boolean).join(', ')}; }), (r, d) => {
     const m = all.find(x => x.node_id === d.node_id && x.model_id === r.id);
     if (!m) return {text: 'not here'};
     const on = m.status === 'loaded';
-    return {on, text: on ? 'loaded' : 'on disk', will: on ? 'will unload' : 'will load', to: ['ollama', 'llamacpp'].includes(m.backend) ? on ? 'off' : 'on' : undefined};
-  }) : none('No node offers a model yet. Add one in the eef node app on that PC, under Models.'), plan('models', `${plural(state.models.size, 'change')} ready.`), h('p', {class: 'soft'}, 'Press a square to load or unload a model there. Models that are not loaded load by themselves on first use.'));
+    return {on, state: on ? 'loaded' : 'not loaded', text: on ? 'Unload' : 'Load', will: on ? 'will unload' : 'will load', to: ['ollama', 'llamacpp'].includes(m.backend) ? on ? 'off' : 'on' : undefined};
+  }) : none('No node offers a model yet. Add one in the eef node app on that PC, under Models.'), plan('models', `${plural(state.models.size, 'change')} ready.`), h('p', {class: 'soft'}, 'A model that is not loaded loads by itself when it is first used.'));
 }
 async function changeModel({node, id, on}) {
   const key = `${node}|${id}`, m = (state.status?.models ?? []).find(x => x.node_id === node && x.model_id === id), llama = m?.backend === 'llamacpp', mark = t => { state.working.set(key, t); render(); };
@@ -722,7 +724,7 @@ const PAGES = [
   {id: 'network', title: 'Network', build: networkPage, actions: () => [btn('Add a node', 'invite', {}, 'main')]},
   {id: 'roles', title: 'Roles', when: () => state.roles, build: rolesPage, actions: () => state.roles ? [btn('New role', 'role-new', {}, 'main')] : []},
   {id: 'invites', title: 'Invites', build: invitesPage, actions: () => [btn('Invite people', 'invite', {}, 'main')]},
-  {id: 'jobs', title: 'Activity', count: () => jobs().filter(g => g.status === 'running').length || '', build: ([id]) => id ? jobPage(id) : jobsPage(), actions: ([id]) => id ? [state.graphs.find(g => g.graph_id === id)?.status === 'running' ? btn('Stop', 'stop', {'data-id': id}, 'main') : null] : [], heading: ([id]) => id ? [jobTitle(state.graphs.find(g => g.graph_id === id) ?? {graph_id: id}), 'Job'] : null},
+  {id: 'jobs', title: 'Activity', count: () => jobs().filter(g => g.status === 'running').length || '', build: ([id]) => id ? jobPage(id) : jobsPage(), actions: ([id]) => id ? [state.graphs.find(g => g.graph_id === id)?.status === 'running' ? btn('Stop', 'stop', {'data-id': id}, 'main') : null] : [], heading: ([id]) => id ? [titled(state.graphs.find(g => g.graph_id === id) ?? {graph_id: id}), 'Job'] : null},
   {id: 'models', title: 'Models', build: modelsPage, actions: () => [btn('Ask a model', 'new-job', {}, 'main')]},
   {id: 'chat', title: 'Chat', count: () => !state.chat?.enabled ? 'off' : chatList(state.chat).reduce((n, c) => n + (c.unread ?? 0), 0) || '', build: chatPage},
   {id: 'notices', title: 'Notices', build: noticesPage},
@@ -788,6 +790,9 @@ function route() {
   return {page, rest};
 }
 let shown = '';
+// On a narrow screen the pages are behind this button.
+const menu = open => { $('side').classList.toggle('open', open); $('menu').setAttribute('aria-expanded', String(open)); };
+$('menu').addEventListener('click', () => menu(!$('side').classList.contains('open')));
 // ---- the nodes beside every page: a dot for free, in use or offline
 const statusDot = d => h('i', {class: `state ${kind(d)}`});
 const doing = d => {
@@ -832,7 +837,7 @@ function render() {
   morphChildren($('actions'), h('div', null, def.actions?.(rest) ?? []));
   const log = document.querySelector('.log'), atEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
   const view = state.status || page === 'chat' ? def.build(rest) : none('Connecting to eef…'), now = $('view').firstChild;
-  if (shown !== key || !now) { $('view').replaceChildren(view); if (shown !== key) scrollTo(0, 0); shown = key; const tab = $('nav').querySelector('[aria-current]'); if (tab) $('nav').scrollLeft = tab.offsetLeft - 40; } else morph(now, view);
+  if (shown !== key || !now) { $('view').replaceChildren(view); if (shown !== key) scrollTo(0, 0); shown = key; menu(false); } else morph(now, view);
   const fresh = document.querySelector('.log');
   if (fresh && atEnd) fresh.scrollTop = fresh.scrollHeight;
   renderFlock();
