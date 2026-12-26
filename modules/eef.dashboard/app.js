@@ -1834,7 +1834,7 @@ ACT.message = el => goTalk(`pc:${el.dataset.id}`);
 ACT.reply = el => { chat.replies[chat.open] = el.dataset.id; render(); document.querySelector('.chat-form textarea')?.focus(); };
 ACT['no-reply'] = () => { delete chat.replies[chat.open]; render(); };
 ACT.like = el => chatAct('like', {message: el.dataset.id, on: el.dataset.on_ !== 'true'});
-ACT.unsay = el => { if (confirm('Delete this message? The other PCs are asked to delete it too. A PC that is offline does so when it is back, and eef cannot undo a copy someone made. A file someone already saved stays with them.')) chatAct('delete', {message: el.dataset.id}); };
+ACT.unsay = el => { if (confirm('Delete this message? The other nodes are asked to delete it too. One that is offline does so when it is back, and eef cannot undo a copy someone made. A file someone already saved stays with them.')) chatAct('delete', {message: el.dataset.id}); };
 ACT.earlier = async () => {
   const id = chat.open, held = chat.lists[id];
   try {
@@ -1900,7 +1900,7 @@ function chatStop(talk) {
   if (!s.enabled) return 'Chat is off on this PC. Turn it on with: eefn modules enable eef.chat';
   if (s.problem === 'pair_again') return 'This PC still uses the old shared network key, so chat could not be private. Pair it again to use chat.';
   if (s.problem === 'needs_update') return 'The coordinator needs an update before chat works.';
-  if (s.problem === 'storage') return 'This PC cannot store messages right now. Its disk may be full. New ones wait on the other PCs until this is solved.';
+  if (s.problem === 'storage') return 'This PC cannot store messages right now. Its disk may be full. New ones wait on the other nodes until this is solved.';
   if (talk?.left) return 'You are no longer in this room. What you already received stays here.';
   return {pair_again: 'That PC still uses the old shared network key. Pair it again to chat with it.', needs_update: 'That PC needs an eef update before it can chat.',
     key_changed: 'Sending is paused until you accept that PC’s new key.'}[chatPerson(pcOf(talk))?.chat] ?? null;
@@ -2580,19 +2580,19 @@ function permitSwitch(feature, label, help, risk = false) {
 const CONNECTION = {
   paused: ['connection stopped', 'This eef node is not connecting. Resume when you are ready; models and settings are kept.'],
   checking: ['checking', 'Checking that the coordinator is reachable before connecting.'],
-  connected: ['connected', 'Connected to the coordinator; this PC offers what you allowed.'],
-  backup: ['connected to the backup coordinator', 'The main coordinator is not answering. This PC goes back to it by itself; chat waits until then.'],
+  connected: ['connected', 'Connected to the coordinator; this node offers what you allowed.'],
+  backup: ['connected to the backup coordinator', 'The main coordinator is not answering. This node goes back to it by itself; chat waits until then.'],
   connecting: ['connecting', 'Signing in to the coordinator.'],
   retrying: ['reconnecting', 'The coordinator is not reachable; retrying in the background.'],
   disconnected: ['disconnected', 'The connection was lost. Retry, or choose another coordinator on the network page.'],
-  waiting: ['waiting for a coordinator', 'Start eef on this PC, or add a connection code from another PC on the network page.'],
+  waiting: ['waiting for a coordinator', 'Join with an invite on the Network page.'],
   starting: ['starting', 'Preparing this eef node.'],
   error: ['needs attention', 'Something could not start. The details are on the network page.'],
 };
 const connectionWords = s => CONNECTION[s?.connection?.state === 'connected' && s.connection.backup ? 'backup' : s?.connection?.state] ?? ['not reachable', 'This eef node is not answering. It may be restarting.'];
 function nodeRole() {
   const s = NODE.status;
-  return s ? `This PC's eef node${s.name ? ` (${s.name})` : ''} · ${connectionWords(s)[0]} · eefn ${s.version ?? '?'}` : 'connecting…';
+  return s ? `${s.name || 'This node'} · ${connectionWords(s)[0]} · eefn ${s.version ?? '?'}` : 'connecting…';
 }
 function capabilityName(id) {
   return ({'llm.infer': 'text AI', 'vlm.analyze': 'image understanding', 'system.info': 'PC information', 'filesystem': 'files',
@@ -2756,7 +2756,7 @@ function pcPage() {
   if (NODE.config && NODE.config.auth_mode !== 'node_credential' && s.connection?.state !== 'connected') page.append(joinBox());
   const asks = asksOf();
   if (asks.length) page.append(asksBox(asks));
-  if (NODE.shows.length) page.append(box('on this PC', '', NODE.shows.map(p => h('a', {class: 'btn main', href: `#${p.key}`}, `Open ${p.title}`))));
+  if (NODE.shows.length) page.append(box('on this node', '', NODE.shows.map(p => h('a', {class: 'btn main', href: `#${p.key}`}, `Open ${p.title}`))));
   page.append(box(title, help, [
     line('name', s.name || 'not named'),
     line('coordinator', s.coordinator_name || pathGet(NODE.config, 'coordinator_name') || s.connection?.address || 'not chosen'),
@@ -2765,7 +2765,6 @@ function pcPage() {
     line('graphics', hw.gpu_model || missing()),
     line('permissions on', String(on)),
     line('models offered', String(s.models?.length ?? 0)),
-    line('last request', s.last_activity ? capabilityName(s.last_activity) : 'none yet'),
   ], {actions: [button(paused ? 'resume connection' : 'stop connection', async () => {
     await local('/api/network/pause', 'POST', {paused: !paused});
     await nodeLoadConfig();
@@ -2807,10 +2806,10 @@ function pcPage() {
   return page;
 }
 
-const nodeCalled = id => chatPeople().find(p => p.node_id === id)?.name || id;
+const nodeCalled = id => NODE.lending?.nodes?.find(n => n.node === id)?.name || chatPeople().find(p => p.node_id === id)?.name || id;
 // Whose model asks whom (docs/MODEL-LENDING.md). Counts right away.
 const LENDING = '/api/v1/lending';
-async function lendDo(way, node, off) { NODE.lending = await local(LENDING, 'POST', {[way]: {node, off}}); rebuild(); }
+async function lendDo(way, node, off) { NODE.lending = {nodes: NODE.lending?.nodes, ...await local(LENDING, 'POST', {[way]: {node, off}})}; rebuild(); }
 // The settings go into the link, so a friend only installs and presses Apply.
 function friendLink(code) {
   const name = entry({placeholder: 'their PC’s own name', maxLength: 100}), tick = (text, on) => { const t = entry({type: 'checkbox', checked: on}), l = element('label', 'inline', text); l.prepend(t); return [t, l]; };
@@ -2822,14 +2821,14 @@ function friendLink(code) {
     button('copy only the invite', () => copy(code)), smallP('They install eef first, then open the link on that PC. They tick the settings they want and press Apply.')];
 }
 function lendingBoxes() {
-  const {lends_to, asks} = NODE.lending, invite = NODE.friendInvite;
-  const ids = [...new Set([...chatPeople().map(p => p.node_id), ...lends_to, ...(asks ? [asks] : [])])].filter(id => id !== NODE.status?.node_id);
-  const rows = make => ids.length ? h('div', {class: 'table'}, ids.map(id => keyRow(id, titled(nodeCalled(id)), ...make(id)))) : empty('No other nodes known yet. They show up here through chat.');
-  return [box('lend your model', 'Nodes that may ask the model on this PC. They get answers and nothing else, and wait while you need this PC, such as for a game.', [
+  const {lends_to, asks, nodes = []} = NODE.lending, invite = NODE.friendInvite;
+  const ids = [...new Set([...nodes.map(n => n.node), ...chatPeople().map(p => p.node_id), ...lends_to, ...(asks ? [asks] : [])])].filter(id => id !== NODE.status?.node_id);
+  const rows = make => ids.length ? h('div', {class: 'table'}, ids.map(id => keyRow(id, titled(nodeCalled(id)), ...make(id)))) : empty('No nodes to show yet.');
+  return [box('lend your model', 'Nodes that may ask the model on this node. They get answers and nothing else, and wait while you need this PC, such as for a game.', [
     rows(id => lends_to.includes(id) ? [element('span', 'status ok', 'may ask'), button('take it back', () => lendDo('to', id, true), 'remove')] : [button('let it ask', () => lendDo('to', id, false))]),
     invite ? h('div', null, h('h3', null, 'For your friend'), ...friendLink(invite.code), smallP(`Send it privately: whoever uses it first joins your network as a borrowed node and may ask your model. It works once, until ${new Date(invite.expires_ms).toLocaleString()}.`))
-      : button('invite a friend', async () => { const {invite: made, ...lending} = await local(LENDING, 'POST', {invite: {}}); NODE.friendInvite = made; NODE.lending = lending; rebuild(); })]),
-  box('ask another node’s model', 'Used when no model on this PC can answer.', [
+      : button('invite a friend', async () => { const {invite: made, ...lending} = await local(LENDING, 'POST', {invite: {}}); NODE.friendInvite = made; NODE.lending = {nodes: NODE.lending?.nodes, ...lending}; rebuild(); })]),
+  box('ask another node’s model', 'Used when no model on this node can answer.', [
     rows(id => asks === id ? [element('span', 'status ok', 'asked'), button('stop asking it', () => lendDo('from', id, true), 'remove')]
       : [button('ask this one', () => confirm(`Ask the model on ${nodeCalled(id)}? What modules here ask it, such as your conversation with eve, can be read on that PC.`) && lendDo('from', id, false))]),
     smallP('Its owner has to let this node ask too, and that PC has to be on.')])];
@@ -2863,7 +2862,7 @@ function nodeModelsPage() {
         }));
     list.append(row);
   }
-  page.append(box('models on this PC', ollama ? 'From the Ollama service on this PC.' : 'Run by the bundled llama.cpp.',
+  page.append(box('models on this node', ollama ? 'From the Ollama service on this PC.' : 'Run by the bundled llama.cpp.',
     [installed.length ? list : empty('No models yet. Install one below or add your own file.'),
       dimP(m.storage ? `${m.storage.free_bytes != null ? `${gb(m.storage.free_bytes)} free. ` : ''}${m.storage.message ?? ''}` : '')],
     {actions: [button('check again', nodeLoadModels)]}));
@@ -2908,7 +2907,7 @@ function nodeModelsPage() {
   const suggestion = l ? `In use: ${l.in_use || 'the bundled CPU build'}. Suggested here: ${l.suggested?.length ? l.suggested.join(' + ') : 'the bundled CPU build'}${l.why ? ` (${l.why})` : ''}.` : 'checking this PC’s graphics card…';
   const offered = moduleOffers(), gets = (l?.suggested ?? []).filter(id => !(NODE.modules ?? []).some(x => x.id === id && x.installed))
     .map(id => offered.has(id) ? button(`get ${id} (${gb(offered.get(id).size_bytes)})`, () => getModule(id), 'chip on') : dim(`${id} is not in your module indexes`));
-  page.append(box('model runtime on this PC', 'Graphics-card builds are optional modules; nothing downloads until you choose Get. Models use a new one when they load next.',
+  page.append(box('model runtime on this node', 'Graphics-card builds are optional modules; nothing downloads until you choose Get. Models use a new one when they load next.',
     [element('p', '', suggestion), ...gets]));
   return page;
 }
@@ -2989,7 +2988,7 @@ function nodeModulesPage() {
       m.removable ? button('uninstall', () => confirm(`Uninstall ${m.id}? Its files are deleted. Its settings stay.`) && moduleDo('uninstall', {id: m.id}, 'Uninstalled.'), 'remove') : null,
       !m.installed && offered.has(m.id) ? get(m.id) : null);
   });
-  page.append(box('modules on this PC', 'A sandboxed module sees only its own folder and what eef hands it. One with full access can do anything you can.', [h('div', {class: 'table'}, installed)], {className: 'wide', actions: [button('check again', nodeLoadModules)]}));
+  page.append(box('modules on this node', 'A sandboxed module sees only its own folder and what eef hands it. One with full access can do anything you can.', [h('div', {class: 'table'}, installed)], {className: 'wide', actions: [button('check again', nodeLoadModules)]}));
   const uses = NODE.modules.flatMap(usesOf);
   if (uses.length) page.append(box('what modules may use', 'Only after your yes here. You can take it away again.', [h('div', {class: 'table'}, uses.map(({id, what, on}) =>
     keyRow(`${id}/${what}`, titled(id), dim(USES[what]),
@@ -3032,7 +3031,7 @@ const PERMISSION_GROUPS = [
     ['process_execution', 'run programs', 'Programs and commands with this account’s access.', true],
     ['applications', 'control apps', 'List, start and close apps.', true]]],
   ['network', [['http_requests', 'websites and APIs', 'HTTP requests to internet and local services.', true],
-    ['wake_on_lan', 'wake other PCs', 'Send Wake-on-LAN signals.']]],
+    ['wake_on_lan', 'wake other nodes', 'Send Wake-on-LAN signals.']]],
   ['sound', [['microphone', 'microphone', 'Record audio when asked.', true], ['audio_output', 'speakers', 'Play audio here.'],
     ['text_to_speech', 'voice', 'Read text aloud with the system voice.'], ['speech_to_text', 'speech recognition', 'Send audio to the speech service you choose.', true]]],
   ['camera and screen', [['camera', 'camera', 'Take pictures with this PC’s camera.', true], ['screen_capture', 'screen', 'Capture what is on screen.', true]]],
@@ -3074,7 +3073,7 @@ function permissionsPage() {
   const page = nodePage('page cols');
   if (!NODE.config) { page.append(box('permissions', 'reading…')); return page; }
   const hw = NODE.status?.hardware ?? {};
-  page.append(box('what this PC may do for eef', 'Each switch allows its feature with your Windows account’s access, never administrator rights. A change counts right away.', [
+  page.append(box('what this node may do for eef', 'Each switch allows its feature with your Windows account’s access, never administrator rights. A change counts right away.', [
     dimP(hw.inventory_available ? `Found here: ${(hw.devices ?? []).map(d => d.Name).join(' · ') || 'no camera, microphone or screen reported'}.` : 'This PC did not report its cameras and microphones.')], {className: 'wide'}));
   for (const [name, switches] of PERMISSION_GROUPS) {
     page.append(box(name, '', switches.map(s => permitSwitch(...s))));
@@ -3094,7 +3093,7 @@ async function joinWith(code, ask_model) {
   const join = replace => local('/api/commands/connection/join', 'POST', {schema_version: 1, expected_node_id: NODE.config.node_id, code, replace, ...(ask_model ? {ask_model} : {})});
   try { await join(false); } catch (error) {
     if (!/already belongs to a network/.test(error.message)) throw error;
-    if (!confirm('This PC is already in a network. Leave it and join this one?')) return false;
+    if (!confirm('This node is already in a network. Leave it and join this one?')) return false;
     await join(true);
   }
   await nodeLoadConfig().catch(() => {});
@@ -3105,7 +3104,7 @@ function joinBox() {
   code.rows = 3;
   code.spellcheck = false;
   code.placeholder = 'invite';
-  return box('join a network', 'Paste the invite you got. For your own network, make one on the PC with the coordinator: Invites, Invite people.', [code,
+  return box('join a network', 'Paste the invite you got. For your own network, make one in the dashboard of the node with the coordinator: Invites, Invite people.', [code,
     button('join', async () => {
       if (nodeDirty()) throw new Error('Save or discard your changes first.');
       const {kind, value, modelFrom} = codeKind(code.value);
@@ -3119,7 +3118,7 @@ function joinBox() {
       const ask_model = !!modelFrom && confirm('This invite also lets modules here, such as eve, ask the model on your friend’s PC. What you write to them can then be read on that PC. Use it? Cancel joins without it.');
       if (!await joinWith(code.value, ask_model)) return;
       code.value = '';
-      toast('Joined. This PC connects in a moment.');
+      toast('Joined. This node connects in a moment.');
     }, 'chip on')]);
 }
 function nodeNetworkPage() {
@@ -3135,12 +3134,12 @@ function nodeNetworkPage() {
       await local('/api/network/pause', 'POST', {paused: !paused});
       await nodeLoadConfig();
     }),
-    button('connect to eef on this PC', async () => {
+    s.connection?.state === 'connected' ? null : button('connect to the coordinator on this PC', async () => {
       if (nodeDirty() && !confirm('Discard unsaved changes?')) return;
       await local('/api/network/local', 'POST', {});
       await nodeLoadConfig();
-      toast('Looking for eef on this PC.');
-    })]}));
+      toast('Looking for a coordinator here.');
+    })].filter(Boolean)}));
   page.append(joinBox());
   if (!NODE.config) return page;
   const endpoints = NODE.config.endpoints ?? [];
@@ -3174,11 +3173,17 @@ function nodeNetworkPage() {
   key.autocomplete = 'off';
   key.value = NODE.config.psk ?? '';
   hear(key, 'input', () => nodeEdit('psk', key.value));
-  page.append(box('saved coordinators', 'Higher priority is tried first when reconnecting.', [...rows,
+  // An invite fills all of this in; only few ever need it.
+  const byHand = h('details', {'data-key': 'by-hand'}, h('summary', null, 'Set up by hand'));
+  byHand.append(element('h3', '', 'saved coordinators'), dimP('Higher priority is tried first when reconnecting.'), ...rows,
     button('add an address', async () => { NODE.config.endpoints ??= []; NODE.config.endpoints.push({address: '', priority: 0}); saveBar(); rebuild(); }),
     element('h3', '', 'on this network'), dimP('Only a coordinator whose owner turned discovery on answers; finding one grants nothing.'),
     button('look on this network', async () => { NODE.found = (await local('/api/v1/discover')).found ?? []; rebuild(); }), found,
-    field('network key', key)]));
+    field('network key', key));
+  // Its own buttons build the page anew: it stays as it was left.
+  byHand.open = !!NODE.byHand;
+  byHand.addEventListener('toggle', () => { NODE.byHand = byHand.open; });
+  page.append(byHand);
   return page;
 }
 
@@ -3186,15 +3191,15 @@ function requestsPage() {
   const r = NODE.remote;
   const set = change => attempt(async () => { NODE.remote = await local('/api/v1/settings/remote', 'PUT', change()); toast('Saved.'); render(); });
   const page = nodePage('page cols');
-  if (!r) { page.append(box('requests from other PCs', 'reading…')); return page; }
+  if (!r) { page.append(box('requests from other nodes', 'reading…')); return page; }
   const mode = h('select', null, options([['disabled', 'never: refuse them'], ['prompt', 'ask me here first'], ['always', 'always: apply them and list them here']], r.mode));
   hear(mode, 'change', set(() => ({mode: mode.value})));
   const disruptive = h('select', null, options([['prompt', 'ask me here first'], ['always', 'always: do it and list it here'], ['disabled', 'never']], r.disruptive_mode || 'prompt'));
   hear(disruptive, 'change', set(() => ({disruptive: disruptive.value})));
   const session = r.input_control_until_ms ? [line('mouse and keyboard', `allowed until ${new Date(r.input_control_until_ms).toLocaleTimeString()}`),
     button('end it now', async () => { NODE.remote = await local('/api/commands/remote', 'POST', {end_input: {}}); render(); })] : [];
-  page.append(box('how this PC answers', 'Set only here. Use Always only on a network you trust.', [
-    field('settings changes from other PCs', mode), field('restarting this PC, ending a program, mouse and keyboard', disruptive), ...session]));
+  page.append(box('how this node answers', 'Set only here. Use Always only on a network you trust.', [
+    field('settings changes from other nodes', mode), field('restarting this PC, ending a program, mouse and keyboard', disruptive), ...session]));
   const waiting = element('div', 'table');
   for (const p of r.waiting ?? []) {
     const row = keyRow(p.id);
@@ -3211,7 +3216,7 @@ function requestsPage() {
   const HOW_ANSWERED = {accepted: 'accepted by you', declined: 'declined by you', bypass: 'applied (bypass)', here: 'done here'};
   const log = element('div', 'table');
   for (const c of r.recent_changes ?? []) {
-    const row = element('div', 'trow');
+    const row = element('div', 'trow dated');
     row.append(dim(dateTime(c.at_ms)), element('b', 'asks', c.summary),
       element('span', `status${c.how === 'declined' ? '' : c.applied ? ' ok' : ' failed'}`, `${HOW_ANSWERED[c.how] || 'applied (always)'}${c.error ? ` · ${c.error}` : ''}`));
     log.append(row);
@@ -3243,7 +3248,7 @@ function nodeJobsPage() {
       control(finished ? 'remove' : 'stop'));
     list.append(row);
   }
-  page.append(box('jobs sent through this PC', data?.storage ? `The last ${data.storage.max_count} are kept.` : '',
+  page.append(box('jobs sent through this node', data?.storage ? `The last ${data.storage.max_count} are kept.` : '',
     [data ? (data.jobs?.length ? list : empty('No saved jobs yet.')) : empty(NODE.jobsNote ?? 'reading…')]));
   if (NODE.job) {
     const steps = (NODE.job.tasks ?? []).map(t => line(`${capabilityName(t.capability)} · ${t.action}`,
@@ -3264,7 +3269,7 @@ async function nodeLoadJobs() {
   render();
 }
 
-const LINK_WORDS = {name: 'Name of this PC', area: 'Where it is', start: 'Start eef when you sign in', updates: 'Updates of eef', speakers: 'Play sound here', voice: 'Read text aloud here', model: 'Let modules here, such as eve, ask the model on your friend’s PC. What you write to them can then be read there. Without a model on this PC they cannot answer otherwise'};
+const LINK_WORDS = {name: 'Name of this node', area: 'Where it is', start: 'Start eef when you sign in', updates: 'Updates of eef', speakers: 'Play sound here', voice: 'Read text aloud here', model: 'Let modules here, such as eve, ask the model on your friend’s PC. What you write to them can then be read there. Without a model on this PC they cannot answer otherwise'};
 function linkBox() {
   const {set, invite, refused} = NODE.link, kind = invite ? codeKind(invite) : null, joins = kind?.kind === 'invite', ticks = {};
   const row = (key, text) => { ticks[key] = entry({type: 'checkbox', checked: key === 'invite'}); const l = element('label', 'inline', text); l.prepend(ticks[key]); return l; };
@@ -3287,7 +3292,7 @@ function linkBox() {
       const joining = joins && ticks.invite.checked;
       if (joining && !await joinWith(invite, want('model') === 'on')) return;
       done();
-      if (joining) toast('Joined. This PC connects in a moment.'); else if (changed) await nodeRestart(); else toast('Done.');
+      if (joining) toast('Joined. This node connects in a moment.'); else if (changed) await nodeRestart(); else toast('Done.');
     }, 'chip on'), button('ignore it', done)].filter(Boolean), {className: 'wide'});
 }
 
@@ -3296,7 +3301,7 @@ function nodeSettingsPage() {
   const page = nodePage('page cols');
   if (!NODE.config) { page.append(box('settings', 'reading…')); return page; }
   if (NODE.link) page.append(linkBox());
-  page.append(box('this PC', 'Renaming keeps the same identity and permissions.', [
+  page.append(box('this node', 'Renaming keeps the same identity and permissions.', [
     cfgText('name', 'name', {max: 100}),
     cfgText('area', 'metadata.area', {area: true, placeholder: 'Home / Upstairs / Office', help: 'Building / floor / room. Nearby resources are preferred.'}),
     cfgText('kind of PC', 'metadata.hardware_type', {placeholder: 'desktop, laptop or sensor'})]));
@@ -3419,7 +3424,7 @@ function logPage() {
   return page;
 }
 const NODE_PAGES = {
-  pc: ['This PC', pcPage, 'var(--p0)'], chat: ['Chat', chatPage, 'var(--p1)'], models: ['Models', nodeModelsPage, 'var(--p4)'], modules: ['Modules', nodeModulesPage, 'var(--p2)'], jobs: ['Jobs', nodeJobsPage, 'var(--p0)'],
+  pc: ['This node', pcPage, 'var(--p0)'], chat: ['Chat', chatPage, 'var(--p1)'], models: ['Models', nodeModelsPage, 'var(--p4)'], modules: ['Modules', nodeModulesPage, 'var(--p2)'], jobs: ['Jobs', nodeJobsPage, 'var(--p0)'],
   permissions: ['Permissions', permissionsPage, 'var(--p2)'], requests: ['Requests', requestsPage, 'var(--p5)'], network: ['Network', nodeNetworkPage, 'var(--p3)'], log: ['Log', logPage, 'var(--p1)'],
   settings: ['Settings', nodeSettingsPage, 'var(--p3)'], advanced: ['Advanced', advancedPage, 'var(--p4)'],
 };
@@ -3458,7 +3463,7 @@ async function nodeRefresh() {
     await Promise.allSettled(loads);
     answering('');
   } catch {
-    answering('This PC’s eef node is not answering. It may be restarting; this page reconnects by itself.');
+    answering('This node is not answering. It may be restarting; this page reconnects by itself.');
   }
   render(false);
 }

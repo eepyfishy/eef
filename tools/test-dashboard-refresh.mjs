@@ -120,7 +120,7 @@ function lendingReply(call) {
   if (call.to) lending.lends_to = [...lending.lends_to.filter(id => id !== call.to.node), ...(call.to.off ? [] : [call.to.node])];
   if (call.invite) return {schema_version: 1, ...lending, invite: {id: 'i-f', code: inviteCode, expires_ms: Date.now() + 864e5, private: true}};
   if (call.from) lending.asks = call.from.off ? null : call.from.node;
-  return {schema_version: 1, ...lending};
+  return {schema_version: 1, ...lending, ...(call.show ? {nodes: [{node: 'device-attic', name: 'Attic PC'}]} : {})};
 }
 const memoryCalls = [];
 function memoryReply(call) {
@@ -538,6 +538,17 @@ try {
     }
     assert.equal(await run(`document.querySelector('#page-title').textContent`), (await run(`document.querySelector('#nav a[data-page="${page}"] span').textContent`)));
   }
+  // What is set up by hand is tucked away, and stays open while it is used.
+  await run(`location.hash = '#network'`);
+  const byHand = `document.querySelector('[data-key="by-hand"]')`;
+  await until(() => run(`Boolean(${byHand})`), 'the part to set up by hand');
+  assert.equal(await run(`${byHand}.open`), false);
+  await run(`${byHand}.querySelector('summary').click()`);
+  const addresses = await run(`${byHand}.querySelectorAll('.trow').length`);
+  await run(`[...${byHand}.querySelectorAll('button')].find(b => b.textContent === 'add an address').click()`);
+  await until(() => run(`${byHand}.querySelectorAll('.trow').length === ${addresses + 1}`), 'the new address');
+  assert.equal(await run(`${byHand}.open`), true, 'its own button does not close it');
+  await run(`[...document.querySelectorAll('#node-save button')].find(b => /discard/i.test(b.textContent)).click()`);
   // A module has one button for on and off, and red text to uninstall it.
   nodeModules.push({id: 'someone.clock', description: 'A clock', installed: true, enabled: true, removable: true, level: 'sandboxed', needs_full_access: false});
   await run(`location.hash = '#modules'`);
@@ -661,6 +672,7 @@ try {
   await until(() => run(`document.querySelector('#view').textContent.includes('lend your model')`), 'who may ask the model');
   await press('invite a friend');
   await until(() => run(`document.querySelector('#view textarea[readonly]')?.value === ${JSON.stringify(inviteCode)}`), 'the invite for a friend');
+  assert(await run(`document.querySelector('[data-key="device-attic"]').textContent.includes('Attic PC')`), 'a node that has no chat, by its name');
   await press('let it ask');
   await until(() => lending.lends_to.length === 1, 'the node to be let in');
   await until(() => run(`document.querySelector('#view').textContent.includes('may ask')`), 'that it may ask');

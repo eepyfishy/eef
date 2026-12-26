@@ -15,7 +15,8 @@ eefn lend from <node id>     on the PC that asks
 eefn lend show
 ```
 
-The node's dashboard has the same on its Models page. `--off` takes either back. The choice is in `model-lending.json` beside the node's
+The node's dashboard has the same on its Models page, with the names of the
+owner's other nodes to choose from; chat does not have to be on. `--off` takes either back. The choice is in `model-lending.json` beside the node's
 settings. No settings change from another PC carries it, no job can write it, and
 a file that cannot be read lends to nobody. `POST /api/v1/lending` does the same for
 the person at the PC.

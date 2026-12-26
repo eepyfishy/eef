@@ -710,7 +710,20 @@ async fn lending(
 ) -> Result<Json<Value>, ApiError> {
     by_the_person_here(peer, port, "who may ask the model is changed")?;
     let done = crate::model_lending::act(&state.config_path, &state.node_id, &action);
-    Ok(Json(done.await?))
+    let mut done = done.await?;
+    // Who there is to choose from, by name. The choice itself is made here, so
+    // it is shown without them when the coordinator cannot say it now.
+    let nodes = state
+        .submissions
+        .request(crate::module_link::NODES, json!({}));
+    if let Ok(Ok(status)) = tokio::time::timeout(std::time::Duration::from_secs(3), nodes).await {
+        let nodes = status["nodes"].as_array().into_iter().flatten();
+        let nodes = nodes.filter(|node| node["node"] != json!(state.node_id));
+        done["nodes"] = nodes
+            .map(|node| json!({"node": node["node"], "name": node["name"]}))
+            .collect();
+    }
+    Ok(Json(done))
 }
 async fn devices(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
     let engine = state.model_engine();
