@@ -223,10 +223,11 @@ export function answerText(output) {
   const d = output?.data ?? {};
   return ['content', 'response', 'text', 'output'].map(k => d[k]).find(v => typeof v === 'string') ?? d.message?.content ?? output?.live_text ?? '';
 }
-// The list beside the pages: online nodes under their highest role, the rest
+// The list beside the pages: online nodes under their highest role that is
+// shown separately, the rest
 // under Online, those away at the end.
 export function flockGroups(list, roles) {
-  const top = d => roles.findIndex(r => r.members.includes(d.node_id)), up = list.filter(d => d.connected);
+  const top = d => roles.findIndex(r => r.separate !== false && r.members.includes(d.node_id)), up = list.filter(d => d.connected);
   return [...roles.map((r, i) => [r.name, up.filter(d => top(d) === i)]), ['Online', up.filter(d => top(d) < 0)], ['Offline', list.filter(d => !d.connected)]].filter(([, of]) => of.length);
 }
 // An id for a new role from its name, unlike the ones there are.

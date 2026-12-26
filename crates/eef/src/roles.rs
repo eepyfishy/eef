@@ -76,6 +76,13 @@ impl Permission {
 
 type Choices = BTreeMap<Permission, Choice>;
 
+fn yes() -> bool {
+    true
+}
+fn is_yes(value: &bool) -> bool {
+    *value
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Role {
@@ -84,6 +91,9 @@ pub struct Role {
     /// One of the dashboard's eight colours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<u8>,
+    /// Its PCs are listed under its name, apart from the others.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub separate: bool,
     #[serde(default)]
     pub permissions: Choices,
     #[serde(default)]
@@ -264,6 +274,9 @@ pub enum Change {
         name: String,
         #[serde(default)]
         color: Option<u8>,
+        /// Left out, it stays as it is.
+        #[serde(default)]
+        separate: Option<bool>,
     },
     Delete {
         id: String,
@@ -421,14 +434,21 @@ impl Store {
                     id: id.clone(),
                     name: crate::node_names::clean(name)?,
                     color: *color,
+                    separate: true,
                     permissions: Choices::new(),
                     members: BTreeSet::new(),
                 });
             }
-            Change::Edit { id, name, color } => {
+            Change::Edit {
+                id,
+                name,
+                color,
+                separate,
+            } => {
                 let i = at(&roles, id)?;
                 roles.roles[i].name = crate::node_names::clean(name)?;
                 roles.roles[i].color = *color;
+                roles.roles[i].separate = separate.unwrap_or(roles.roles[i].separate);
             }
             Change::Delete { id } => {
                 let i = at(&roles, id)?;
@@ -505,8 +525,17 @@ fn report(roles: &Roles, nodes: &[(&str, Vec<(String, String)>)]) -> Value {
                 .filter(|r| r.members.contains(*node)).map(|r| &r.id).collect::<Vec<_>>()})
         })
         .collect();
+    let shown: Vec<Value> = roles
+        .roles
+        .iter()
+        .map(|role| {
+            let mut value = json!(role);
+            value["separate"] = json!(role.separate);
+            value
+        })
+        .collect();
     json!({"schema_version":1,"report_type":"roles","everyone":roles.everyone,
-        "roles":roles.roles,"permissions":settable,"nodes":nodes,
+        "roles":shown,"permissions":settable,"nodes":nodes,
         "group_permissions":roles.groups,"node_permissions":roles.nodes,
         "note":"What is set for one PC decides first, then its groups, then its roles, highest first, then everyone. A role never opens anything on another PC; that PC's own permissions still decide."})
 }

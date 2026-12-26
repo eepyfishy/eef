@@ -303,6 +303,7 @@ impl Runtime {
                 let mut found = self.lending.look(node, &network, look, present)?;
                 if !invites.is_empty() {
                     let all = self.engine.store.invite_list(eefn::protocol::now_ms())?;
+                    // Only one PC joins with an invite that lends a model.
                     let used = all.into_iter().filter(|i| invites.contains(&i.invite_id));
                     found.joined = used
                         .filter_map(|i| Some((i.invite_id, i.used_by?)))
@@ -961,6 +962,9 @@ impl Runtime {
         keep: Option<&str>,
         removed: bool,
     ) -> Result<()> {
+        if removed {
+            self.engine.store.invite_cancel_joined(node)?;
+        }
         // Nothing more is sealed to it, and what waits for it goes.
         self.stores.forget(node);
         self.lending.forget(node);
@@ -1380,6 +1384,9 @@ impl Runtime {
     /// Change the roles (crate::roles). Work a role had approved and that has
     /// not started is cancelled when the PC that asked lost that yes.
     pub async fn change_roles(&self, change: &crate::roles::Change) -> Result<Vec<String>> {
+        if let crate::roles::Change::Delete { id } = change {
+            self.engine.store.invite_forget_role(id)?;
+        }
         self.roles.change(change)?;
         self.bus.publish("roles.changed", json!(change)).await;
         self.withdraw_without_a_yes().await

@@ -152,6 +152,19 @@ impl Helper {
         self.run("confirm", &args, None).await.map(drop)
     }
 
+    /// The same for an invite that lets in several PCs: the pairing moves to
+    /// `name` with the secret `pair_key`, and the invite's own is free again.
+    pub async fn confirm_own(
+        &self,
+        invite_id: &str,
+        id: &str,
+        name: &str,
+        pair_key: &str,
+    ) -> Result<()> {
+        let args = ["--id", id, "--own", name, invite_id];
+        self.run("confirm", &args, Some(pair_key)).await.map(drop)
+    }
+
     pub async fn remove(&self, invite_id: &str) -> Result<()> {
         self.run("remove", &[invite_id], None).await.map(drop)
     }

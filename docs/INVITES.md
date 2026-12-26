@@ -1,7 +1,8 @@
 # Invites
 
-An invite adds one PC to an eef network. It works once, it expires, and it can
-be cancelled until it is used.
+An invite adds PCs to an eef network. By default it adds one, within an hour.
+It can also be for up to 100 PCs or for any number, and last up to 7 days or
+until it is cancelled.
 
 ## Adding a PC
 
@@ -11,8 +12,8 @@ be cancelled until it is used.
 3. On that PC: `eefn connection join`, then paste the code. It connects after a
    short restart of the eef node.
 
-The dashboard does the same: **PCs, Add a PC** makes, lists and cancels invites,
-and the eef node's own **Network** page takes one.
+The dashboard does the same: **Invites** makes, lists and revokes them, and the
+eef node's own **Network** page takes one.
 
 When neither PC can reach the other's addresses, the connect helper that comes
 with every eef node finds a way ([CONNECT.md](CONNECT.md)). The steps stay the
@@ -25,13 +26,18 @@ feature permission on the PC that joins.
 | `eef invites` | |
 | --- | --- |
 | `show` | Invites, their state, and which eef node used each |
-| `create --minutes <5-10080>` | How long it can be used; 60 by default |
+| `create --minutes <5-10080>` | How long it can be used; 60 by default, 0 until you cancel it |
+| `create --uses <1-100>` | How many PCs may join with it; 1 by default, 0 without a limit |
+| `create --role <id>` | The [role](ROLES.md) each PC that joins with it gets |
 | `create --address <host:port>` | Where the other PC reaches this one, up to 4 times. Left out, this PC's own addresses are used |
 | `create --label <text>` | A note for your own list |
 | `create --node <id>` | Only that eef node can use it |
 | `create --node <id> --owned` | It is your own PC, not a borrowed one |
 | `create --node <id> --rejoin` | It was in this network before; its old sign-in is replaced |
-| `cancel --id <id>` | Cancel an invite that was not used |
+| `cancel --id <id>` | Cancel an invite. Who joined with it already stays |
+
+`--node` and an invite that lends a model are for one PC. An eef node older than
+0.5.0-alpha.32 cannot use an invite for several.
 
 `eefn connection join` also takes the code as an argument, from `--code-file`,
 or through a pipe. An eef node that already has its own credential for a network
@@ -46,6 +52,10 @@ The same commands are at `/api/commands/invites` on the coordinator and
 and its credential no longer works. It cannot come back with an old invite, nor
 with the network-wide key. Only an invite made with `--node <id> --rejoin`, or
 an explicit `eef credentials provision --rotate`, lets it back in.
+
+Removing a PC also cancels the open invite for several that it came with, or it
+could come back with the same code under another id. Make a new one for the
+others.
 
 ## The coordinator's own PC
 
@@ -82,6 +92,13 @@ and a random 256-bit secret. It holds no network key and no credential.
   node is connected, was marked, or was removed. Use `--node` for those.
 
 At most 32 invites can be open at once.
+
+With an invite for several PCs, everyone who has the code can join until it is
+full, ends or is cancelled, also people it was passed on to. Each still starts
+as borrowed. Each makes its own credential, and the connect helper gives each a
+pair secret of its own made from that ([CONNECT.md](CONNECT.md)). A role is given
+once, when the PC joins; a role that lets its PCs work without asking lets
+everyone with the code do so.
 
 ## Older codes
 

@@ -17,6 +17,12 @@ use tokio::time::timeout;
 
 pub const SCHEMA_VERSION: u32 = 3;
 pub const MAX_ADDRESSES: usize = 4;
+/// How many PCs one invite may let in, unless it has no limit (`NO_LIMIT`).
+pub const MAX_USES: u32 = 100;
+pub const NO_LIMIT: u32 = 0;
+/// When an invite ends that works until it is cancelled: the year 9999, which
+/// every program that reads an invite's end understands.
+pub const NEVER_MS: u64 = 253_402_300_799_000;
 /// Bounds the connect helper's own block, which eef passes on unread.
 pub const MAX_CONNECT_BYTES: usize = 2048;
 pub const MAX_CODE_BYTES: usize = 8192;
@@ -90,6 +96,10 @@ pub struct Invitation {
     /// The eef node that lets whoever joins ask its model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_from: Option<String>,
+    /// How many PCs may join with it, 0 without a limit. Left out for one, so
+    /// an older eefn can still read that; it cannot join with one for several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_uses: Option<u32>,
 }
 impl std::fmt::Debug for Invitation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -110,6 +120,12 @@ impl Invitation {
         }
         if let Some(connect) = &self.connect {
             validate_connect(connect)?;
+        }
+        if self
+            .max_uses
+            .is_some_and(|uses| uses != NO_LIMIT && !(2..=MAX_USES).contains(&uses))
+        {
+            bail!("an invite for several PCs lets in 2 to {MAX_USES}")
         }
         Ok(())
     }
@@ -218,6 +234,18 @@ pub fn join_key(secret: &str) -> Result<[u8; 32]> {
         .expand(b"eef-connect join v1", &mut key)
         .map_err(|_| anyhow::anyhow!("join key derivation failed"))?;
     Ok(key)
+}
+
+/// The connect helper's secret for one PC that joined with an invite for
+/// several. Made from its credential, which only it and the coordinator know,
+/// so others with the same invite cannot look up its addresses.
+pub fn pair_key(credential: &str) -> Result<String> {
+    validate_secret(credential)?;
+    let mut key = [0; 32];
+    hkdf::Hkdf::<Sha256>::new(None, &hex::decode(credential)?)
+        .expand(b"eef-connect pair v1", &mut key)
+        .map_err(|_| anyhow::anyhow!("pair key derivation failed"))?;
+    Ok(hex::encode(key))
 }
 
 /// Sent once inside pinned TLS. Never logged.
@@ -452,6 +480,19 @@ impl HelperJoin {
     }
 }
 
+impl HelperJoin {
+    /// Keep the pairing. One made with an invite for several PCs gets a secret
+    /// of its own, as it does on the coordinator.
+    async fn keep(&self, invitation: &Invitation, credential: &str) -> Result<()> {
+        let id = &invitation.invite_id;
+        if invitation.max_uses.is_none() {
+            return self.helper.confirm(id, Some(&self.host)).await;
+        }
+        let key = pair_key(credential)?;
+        self.helper.confirm_own(id, &self.host, id, &key).await
+    }
+}
+
 /// Drop the pairings for networks this PC left.
 async fn leave_others(helper: &Helper, invite_id: &str) -> Result<()> {
     for place in helper.places().await? {
@@ -626,10 +667,7 @@ impl crate::NodeService {
                 .cloned(),
         );
         if let Some(helper) = &helper
-            && let Err(error) = helper
-                .helper
-                .confirm(&invitation.invite_id, Some(&helper.host))
-                .await
+            && let Err(error) = helper.keep(&invitation, &request.credential).await
         {
             if through_helper {
                 return Err(error.context(

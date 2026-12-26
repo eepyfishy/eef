@@ -50,6 +50,11 @@ Before setting `everyone` to `no`, give that PC a role that says otherwise.
 What the owner does in the coordinator's dashboard and with `eef` is not
 limited by roles.
 
+A role has a name, one of eight colours or none, and `separate`: whether the
+dashboard lists its PCs under its name (`eef roles edit <id> --name <name>
+--separate false` turns that off). An [invite](INVITES.md) can give a role to
+everyone who joins with it; deleting the role takes it out of open invites.
+
 Commands: `eef roles list`, `create`, `edit`, `delete`, `move`, `set`, `give`,
 `take` and `sync` (`GET` and `POST /api/commands/roles`). Only the person at the
 coordinator can change roles. Each change is a `roles.changed` event.

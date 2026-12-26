@@ -14,6 +14,7 @@ fn invitation(identity: &crate::tls::CoordinatorIdentity, port: u16) -> Invitati
         node_id: None,
         connect: None,
         model_from: None,
+        max_uses: None,
     }
 }
 

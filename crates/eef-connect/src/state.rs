@@ -188,6 +188,27 @@ impl State {
         peer.expires_ms = None;
         Ok(())
     }
+
+    /// Gives a confirmed pairing a name and secret of its own, so that an
+    /// invite for several PCs can wait for the next one. Both sides learn the
+    /// new secret inside eef's own pinned connection.
+    pub fn rekey(&mut self, name: &str, new_name: &str, secret: [u8; 32]) -> Result<()> {
+        let mut peer = self
+            .peers
+            .iter()
+            .find(|peer| peer.name == name && peer.expires_ms.is_none())
+            .cloned()
+            .with_context(|| format!("no confirmed PC named {name}"))?;
+        peer.name = new_name.into();
+        peer.secret = secret;
+        let before = self.peers.clone();
+        self.peers.retain(|known| known.name != name);
+        if let Err(error) = self.add(peer) {
+            self.peers = before;
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
 impl Default for State {
@@ -388,6 +409,33 @@ mod tests {
         // eef's word outranks whoever used a stolen invite first.
         state.confirm("a", Some(second), 99).unwrap();
         assert_eq!(state.peers[0].id, Some(second));
+    }
+
+    #[test]
+    fn a_pairing_with_a_secret_of_its_own_frees_the_invite() {
+        let mut state = State::new();
+        let invite = waiting("invite");
+        let id = SecretKey::generate().public();
+        state.add(invite.clone()).unwrap();
+        state.claim("invite", id, 1).unwrap();
+        assert!(state.rekey("invite", "invite-1", [7; 32]).is_err());
+        state.confirm("invite", Some(id), 1).unwrap();
+        state.remember("invite", id, &["192.0.2.1:5000".parse().unwrap()]);
+        state.rekey("invite", "invite-1", [7; 32]).unwrap();
+        assert_eq!(state.peers[0].hints.len(), 1, "it is still found at once");
+        // The same invite waits for the next PC, with its own secret again.
+        state.add(invite).unwrap();
+        let next = SecretKey::generate().public();
+        assert_eq!(state.claim("invite", next, 1).as_deref(), Some("invite"));
+        state.confirm("invite", None, 1).unwrap();
+        // A name or secret that is taken changes nothing.
+        assert!(state.rekey("invite", "invite-1", [8; 32]).is_err());
+        assert!(state.rekey("invite", "invite-2", [7; 32]).is_err());
+        assert_eq!(state.peers.len(), 2);
+        assert_eq!(state.peers[1].id, Some(next));
+        // The joining side keeps its name.
+        state.rekey("invite", "invite", [9; 32]).unwrap();
+        assert_eq!(state.peers[1].secret, [9; 32]);
     }
 
     #[test]

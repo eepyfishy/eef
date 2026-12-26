@@ -1,7 +1,9 @@
-//! One-use invites in the job journal. An additive table; the invite's secret
-//! is never stored, only its hash.
+//! Invites in the job journal. Additive tables; the invite's secret is never
+//! stored, only its hash. `node_invites` alone is an invite for one PC, as
+//! before 0.5.0-alpha.32. For several PCs `node_invite_uses` has who joined,
+//! and the invite counts as used once it is full.
 use super::*;
-use crate::invites::{Invite, MAX_KEPT, MAX_OPEN, State};
+use crate::invites::{Invite, Joined, MAX_KEPT, MAX_OPEN, State, Use};
 use eefn::invites::Refusal;
 
 const COLUMNS: &str = "invite_id,label,bound_node,owned,rejoin,created_ms,expires_ms,state,used_by,used_ms,secret_sha256,credential_sha256,connect_key";
@@ -25,7 +27,21 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
             connect_key TEXT,
             CHECK((state = 'used') = (used_by IS NOT NULL)),
             CHECK((state = 'used') = (credential_sha256 IS NOT NULL)),
-            CHECK(state = 'open' OR join_key IS NULL));",
+            CHECK(state = 'open' OR join_key IS NULL));
+         CREATE TABLE IF NOT EXISTS node_invite_rules (
+            invite_id TEXT PRIMARY KEY,
+            max_uses INTEGER NOT NULL CHECK(max_uses >= 0),
+            role TEXT);
+         CREATE TABLE IF NOT EXISTS node_invite_uses (
+            invite_id TEXT NOT NULL,
+            place INTEGER NOT NULL,
+            node_id TEXT NOT NULL,
+            used_ms INTEGER NOT NULL CHECK(used_ms >= 0),
+            credential_sha256 TEXT NOT NULL CHECK(length(credential_sha256) = 64),
+            connect_key TEXT,
+            pair_key TEXT CHECK(pair_key IS NULL OR length(pair_key) = 64),
+            PRIMARY KEY(invite_id, place),
+            UNIQUE(invite_id, node_id));",
     )?;
     Ok(())
 }
@@ -56,6 +72,9 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Row, String)> {
                 used_by: row.get(8)?,
                 used_ms: ms(9)?,
                 connect_key: row.get(12)?,
+                max_uses: 1,
+                role: None,
+                uses: Vec::new(),
             },
             secret_sha256: row.get(10)?,
             credential_sha256: row.get(11)?,
@@ -63,7 +82,32 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Row, String)> {
         row.get(7)?,
     ))
 }
-fn finish((mut row, state): (Row, String), now: u64) -> Result<Row> {
+/// How many may use it, the role they get, and who joined with it.
+fn finish(connection: &Connection, (mut row, state): (Row, String), now: u64) -> Result<Row> {
+    let id = &row.invite.invite_id;
+    let rules = connection
+        .prepare_cached("SELECT max_uses,role FROM node_invite_rules WHERE invite_id=?1")?
+        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    (row.invite.max_uses, row.invite.role) = rules.unwrap_or((1, None));
+    row.invite.uses = if row.invite.several() {
+        connection
+            .prepare_cached(
+                "SELECT node_id,used_ms FROM node_invite_uses WHERE invite_id=?1 ORDER BY place",
+            )?
+            .query_map([id], |row| {
+                Ok(Use {
+                    node_id: row.get(0)?,
+                    used_ms: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?
+    } else {
+        let used = row.invite.used_by.clone().zip(row.invite.used_ms);
+        used.map(|(node_id, used_ms)| Use { node_id, used_ms })
+            .into_iter()
+            .collect()
+    };
     row.invite.state = match state.as_str() {
         "open" if now >= row.invite.expires_ms => State::Expired,
         "open" => State::Open,
@@ -81,7 +125,7 @@ fn get(connection: &Connection, id: &str, now: u64) -> Result<Option<Row>> {
             read,
         )
         .optional()?
-        .map(|row| finish(row, now))
+        .map(|row| finish(connection, row, now))
         .transpose()
 }
 
@@ -93,16 +137,23 @@ impl JobStore {
         join_key: Option<&str>,
         now: u64,
     ) -> Result<()> {
-        let connection = self.connection.lock().expect("job journal");
+        let mut connection = self.connection.lock().expect("job journal");
+        let connection = connection.transaction()?;
         let now_ms = i64::try_from(now)?;
         // Used rows with a connect key are kept while they name that key.
         connection.execute(
             "DELETE FROM node_invites WHERE connect_key IS NULL
+               AND invite_id NOT IN (SELECT invite_id FROM node_invite_uses
+                 WHERE connect_key IS NOT NULL)
                AND (state!='open' OR expires_ms<=?1)
                AND invite_id NOT IN (SELECT invite_id FROM node_invites
                  WHERE state!='open' OR expires_ms<=?1
                  ORDER BY created_ms DESC, invite_id LIMIT ?2)",
             params![now_ms, i64::try_from(MAX_KEPT)?],
+        )?;
+        connection.execute_batch(
+            "DELETE FROM node_invite_rules WHERE invite_id NOT IN (SELECT invite_id FROM node_invites);
+             DELETE FROM node_invite_uses WHERE invite_id NOT IN (SELECT invite_id FROM node_invites);",
         )?;
         connection.execute(
             "UPDATE node_invites SET join_key=NULL WHERE expires_ms<=?1",
@@ -131,7 +182,58 @@ impl JobStore {
                 join_key
             ],
         )?;
+        if invite.several() || invite.role.is_some() {
+            connection.execute(
+                "INSERT INTO node_invite_rules(invite_id,max_uses,role) VALUES(?1,?2,?3)",
+                params![invite.invite_id, invite.max_uses, invite.role],
+            )?;
+        }
+        connection.commit()?;
         Ok(())
+    }
+
+    /// Before a role is deleted: a later role with its id is not given out by
+    /// invites made for this one.
+    pub(crate) fn invite_forget_role(&self, role: &str) -> Result<()> {
+        let connection = self.connection.lock().expect("job journal");
+        connection.execute(
+            "UPDATE node_invite_rules SET role=NULL WHERE role=?1",
+            [role],
+        )?;
+        Ok(())
+    }
+
+    /// Cancel the open invites a PC joined with, so that a PC the owner
+    /// removed cannot come back with the same code under another id.
+    pub(crate) fn invite_cancel_joined(&self, node: &str) -> Result<()> {
+        let connection = self.connection.lock().expect("job journal");
+        connection.execute(
+            "UPDATE node_invites SET state='cancelled',join_key=NULL WHERE state='open'
+               AND invite_id IN (SELECT invite_id FROM node_invite_uses WHERE node_id=?1)",
+            [node],
+        )?;
+        Ok(())
+    }
+
+    /// Who joined with invites for several PCs, for the connect helper.
+    pub(crate) fn invite_joined(&self) -> Result<Vec<Joined>> {
+        let connection = self.connection.lock().expect("job journal");
+        let mut statement = connection.prepare(
+            "SELECT invite_id,place,connect_key,pair_key FROM node_invite_uses
+             WHERE connect_key IS NOT NULL AND pair_key IS NOT NULL ORDER BY used_ms",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                let invite_id: String = row.get(0)?;
+                Ok(Joined {
+                    place: format!("{invite_id}-{}", row.get::<_, i64>(1)?),
+                    invite_id,
+                    connect_key: row.get(2)?,
+                    pair_key: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
     }
 
     /// Newest first.
@@ -144,7 +246,7 @@ impl JobStore {
             .query_map([], read)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
-            .map(|row| Ok(finish(row, now)?.invite))
+            .map(|row| Ok(finish(&connection, row, now)?.invite))
             .collect()
     }
 
@@ -172,7 +274,7 @@ impl JobStore {
         now: u64,
         admit: impl FnOnce(&Invite) -> std::result::Result<(), Refusal>,
     ) -> Result<std::result::Result<Invite, Refusal>> {
-        let connection = self.connection.lock().expect("job journal");
+        let mut connection = self.connection.lock().expect("job journal");
         let Some(row) = get(&connection, id, now)? else {
             return Ok(Err(Refusal::NotAccepted));
         };
@@ -183,7 +285,23 @@ impl JobStore {
         }
         let credential = eefn::invites::secret_sha256(&request.credential);
         let mut invite = row.invite;
+        let several = invite.several();
+        if several && let Some(known) = invite.uses.iter().find(|u| u.node_id == request.node_id) {
+            let same: bool = connection.query_row(
+                "SELECT credential_sha256=?3 FROM node_invite_uses WHERE invite_id=?1 AND node_id=?2",
+                params![id, request.node_id, credential],
+                |row| row.get(0),
+            )?;
+            invite.used_ms = Some(known.used_ms);
+            invite.used_by = Some(request.node_id.clone());
+            return Ok(if same {
+                Ok(invite)
+            } else {
+                Err(Refusal::AlreadyUsed)
+            });
+        }
         match invite.state {
+            State::Used if several => return Ok(Err(Refusal::AlreadyUsed)),
             State::Used => {
                 let same = invite.used_by.as_deref() == Some(request.node_id.as_str())
                     && row.credential_sha256.as_deref() == Some(credential.as_str());
@@ -207,6 +325,44 @@ impl JobStore {
         if let Err(refusal) = admit(&invite) {
             return Ok(Err(refusal));
         }
+        if several {
+            let place = u32::try_from(invite.uses.len())? + 1;
+            let pair_key = request
+                .connect_key
+                .is_some()
+                .then(|| eefn::invites::pair_key(&request.credential))
+                .transpose()?;
+            let transaction = connection.transaction()?;
+            transaction.execute(
+                "INSERT INTO node_invite_uses(invite_id,place,node_id,used_ms,credential_sha256,connect_key,pair_key)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    id,
+                    place,
+                    request.node_id,
+                    i64::try_from(now)?,
+                    credential,
+                    request.connect_key,
+                    pair_key
+                ],
+            )?;
+            if invite.max_uses != eefn::invites::NO_LIMIT && place >= invite.max_uses {
+                transaction.execute(
+                    "UPDATE node_invites SET state='used',used_by=?2,used_ms=?3,credential_sha256=?4,join_key=NULL
+                     WHERE invite_id=?1 AND state='open'",
+                    params![id, request.node_id, i64::try_from(now)?, credential],
+                )?;
+                invite.state = State::Used;
+            }
+            transaction.commit()?;
+            invite.used_by = Some(request.node_id.clone());
+            invite.used_ms = Some(now);
+            invite.uses.push(Use {
+                node_id: request.node_id.clone(),
+                used_ms: now,
+            });
+            return Ok(Ok(invite));
+        }
         let changed = connection.execute(
             "UPDATE node_invites SET state='used',used_by=?2,used_ms=?3,credential_sha256=?4,connect_key=?5,join_key=NULL
              WHERE invite_id=?1 AND state='open'",
@@ -225,6 +381,10 @@ impl JobStore {
         invite.used_by = Some(request.node_id.clone());
         invite.used_ms = Some(now);
         invite.connect_key.clone_from(&request.connect_key);
+        invite.uses = vec![Use {
+            node_id: request.node_id.clone(),
+            used_ms: now,
+        }];
         Ok(Ok(invite))
     }
 
@@ -252,8 +412,12 @@ impl JobStore {
         let transaction = connection.transaction()?;
         let keys = transaction
             .prepare(
-                "SELECT invite_id,connect_key FROM node_invites
-                 WHERE used_by=?1 AND connect_key IS NOT NULL AND invite_id IS NOT ?2
+                "SELECT invite_id,connect_key FROM (
+                   SELECT invite_id,connect_key,used_ms FROM node_invites
+                     WHERE used_by=?1 AND connect_key IS NOT NULL AND invite_id IS NOT ?2
+                   UNION ALL
+                   SELECT invite_id,connect_key,used_ms FROM node_invite_uses
+                     WHERE node_id=?1 AND connect_key IS NOT NULL AND invite_id IS NOT ?2)
                  ORDER BY used_ms",
             )?
             .query_map(rusqlite::params![node_id, keep], |row| {
@@ -262,6 +426,11 @@ impl JobStore {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         transaction.execute(
             "UPDATE node_invites SET connect_key=NULL WHERE used_by=?1 AND invite_id IS NOT ?2",
+            rusqlite::params![node_id, keep],
+        )?;
+        transaction.execute(
+            "UPDATE node_invite_uses SET connect_key=NULL,pair_key=NULL
+             WHERE node_id=?1 AND invite_id IS NOT ?2",
             rusqlite::params![node_id, keep],
         )?;
         transaction.commit()?;

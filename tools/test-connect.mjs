@@ -117,6 +117,22 @@ try{
  await until(()=>connected(1),'back in');
  console.log('Rejoined after '+((Date.now()-began)/1000).toFixed(1)+' s');
  assert.equal((await helper('friend')).length,1,'the old pairing is gone');
+ step('several');
+ // One invite, two more PCs: each ends with a pairing of its own.
+ const shared=await create('--uses','3'),sharedId=shared.created.invite_id;
+ const more=await Promise.all([node(GUEST,'third',true),node(GUEST,'fourth',true)]);
+ for(const pc of more){began=Date.now();assert.equal((await pc.run(['connection','join'],true,shared.code)).through_connect_helper,true);console.log('One of several joined after '+((Date.now()-began)/1000).toFixed(1)+' s');}
+ await until(()=>connected(3),'both are in');
+ await until(async()=>{const places=await helper('home'),own=n=>places.find(p=>p.name===sharedId+'-'+n);return [1,2].every(n=>own(n)?.id&&own(n).expires_ms===null)&&places.some(p=>p.name===sharedId&&!p.id);},'two pairings of their own, and room for the next');
+ for(const place of ['third','fourth'])await until(async()=>{const [p,...rest]=await helper(place);return !rest.length&&p.name===sharedId&&p.expires_ms===null;},place+' keeps the pairing');
+ more[0].process.kill();await more[0].process.result;await until(()=>connected(2),'one of them stopped');
+ more[0].start();await until(()=>connected(3),'back with its own secret');
+ await owner(['credentials','revoke','--node',more[0].id]);
+ assert.equal((await owner(['invites','show'])).invites.find(i=>i.invite_id===sharedId).state,'cancelled','a removed PC cannot come back with the same code');
+ await until(()=>connected(2),'only that one is removed');
+ await owner(['credentials','revoke','--node',more[1].id]);await until(()=>connected(1),'both are gone');
+ await until(async()=>!(await helper('home')).some(p=>p.name.startsWith(sharedId)),'the helper drops them');
+ for(const pc of more){pc.process.kill();await pc.process.result;}
  step('eef is off');
  // Another program may get eef's old port. No joined PC may reach it.
  await owner(['invites','cancel','--id',second.created.invite_id]);

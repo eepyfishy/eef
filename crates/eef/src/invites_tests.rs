@@ -220,6 +220,144 @@ async fn many_at_once_use_an_invite_once() {
 }
 
 #[tokio::test]
+async fn an_invite_for_several_lets_in_that_many_and_gives_each_the_role() {
+    let f = fixture().await;
+    for change in [
+        json!({"create":{"id":"friends","name":"Friends"}}),
+        json!({"set":{"id":"friends","permission":"chat","choice":"no"}}),
+    ] {
+        let change = serde_json::from_value(change).unwrap();
+        f.runtime.change_roles(&change).await.unwrap();
+    }
+    let role = |node: &str| {
+        let roles = f.runtime.roles.load().unwrap();
+        roles.roles.iter().any(|r| r.members.contains(node))
+    };
+    assert!(
+        f.run(json!({"operation":"create","role":"nobody"}))
+            .await
+            .is_err()
+    );
+    let connect = json!({"version":1,"key":"abc"});
+    let (id, invitation) = f
+        .create(json!({"uses":3,"role":"friends","connect":connect}))
+        .await;
+    assert_eq!(invitation.max_uses, Some(3));
+    let mut first = request(&invitation, "pc-1");
+    first.connect_key = Some("ab".repeat(32));
+    f.runtime.redeem_invite(&id, &first).await.unwrap();
+    // A lost reply may be retried, and does not count twice or bring back a
+    // role that was taken since.
+    let take = serde_json::from_value(json!({"take":{"id":"friends","node":"pc-1"}})).unwrap();
+    assert!(role("pc-1"));
+    f.runtime.change_roles(&take).await.unwrap();
+    f.runtime.redeem_invite(&id, &first).await.unwrap();
+    assert!(!role("pc-1"));
+    assert_eq!(
+        f.runtime
+            .redeem_invite(&id, &request(&invitation, "pc-1"))
+            .await,
+        Err(Refusal::AlreadyUsed)
+    );
+    let joined = f.runtime.invite_joined().unwrap();
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0].place, format!("{id}-1"));
+    assert_eq!(
+        joined[0].pair_key,
+        eefn::invites::pair_key(&first.credential).unwrap()
+    );
+    assert_eq!(f.runtime.invite_join_keys().unwrap().len(), 1, "still open");
+    // Many at once: only two more places.
+    let tries = (0..12).map(|n| {
+        let (runtime, id) = (f.runtime.clone(), id.clone());
+        let request = request(&invitation, &format!("racer-{n}"));
+        tokio::spawn(async move { runtime.redeem_invite(&id, &request).await })
+    });
+    let results = futures_util::future::join_all(tries).await;
+    let joined = results.iter().filter(|r| matches!(r, Ok(Ok(())))).count();
+    assert_eq!(joined, 2);
+    let shown = f.run(json!({"operation":"show"})).await.unwrap();
+    let invite = &shown["invites"][0];
+    assert_eq!(invite["state"], "used");
+    assert_eq!(invite["max_uses"], 3);
+    assert_eq!(invite["uses"].as_array().unwrap().len(), 3);
+    assert_eq!(invite["uses"][0]["node_id"], "pc-1");
+    for used in &invite["uses"].as_array().unwrap()[1..] {
+        assert!(role(used["node_id"].as_str().unwrap()));
+    }
+    assert!(f.runtime.invite_join_keys().unwrap().is_empty());
+    f.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_permanent_invite_works_until_it_is_cancelled() {
+    let f = fixture().await;
+    let (id, invitation) = f.create(json!({"uses":0,"minutes":0})).await;
+    assert_eq!(invitation.max_uses, Some(0));
+    assert_eq!(invitation.expires_ms, eefn::invites::NEVER_MS);
+    // More than any limit, and in another year.
+    let store = &f.runtime.engine.store;
+    let later = eefn::protocol::now_ms() + 400 * 86_400_000;
+    for n in 0..=eefn::invites::MAX_USES {
+        let request = request(&invitation, &format!("pc-{n}"));
+        let used = store.invite_use(&id, &request, later, |_| Ok(())).unwrap();
+        assert_eq!(used.unwrap().state, State::Open);
+    }
+    assert_eq!(store.invite_list(later).unwrap()[0].uses.len(), 101);
+    f.run(json!({"operation":"cancel","id":id})).await.unwrap();
+    assert_eq!(
+        f.runtime
+            .redeem_invite(&id, &request(&invitation, "late"))
+            .await,
+        Err(Refusal::Cancelled)
+    );
+    f.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn removing_a_pc_closes_the_open_invite_it_came_with() {
+    let f = fixture().await;
+    let (id, invitation) = f.create(json!({"uses":5})).await;
+    for node in ["kept", "removed"] {
+        let mut request = request(&invitation, node);
+        request.connect_key = Some(if node == "kept" { "ab" } else { "cd" }.repeat(32));
+        f.runtime.redeem_invite(&id, &request).await.unwrap();
+    }
+    f.credentials(json!({"operation":"revoke","node":"removed"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.runtime
+            .redeem_invite(&id, &request(&invitation, "another-id"))
+            .await,
+        Err(Refusal::Cancelled)
+    );
+    let joined = f.runtime.invite_joined().unwrap();
+    assert_eq!(joined.len(), 1, "who joined and was not removed stays");
+    assert_eq!(joined[0].connect_key, "ab".repeat(32));
+    assert!(matches!(f.applied("kept"), Some(Some(_))));
+    f.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_new_role_with_an_old_id_is_not_given_by_older_invites() {
+    let f = fixture().await;
+    let change = |value| serde_json::from_value::<crate::roles::Change>(value).unwrap();
+    let make = change(json!({"create":{"id":"r","name":"R"}}));
+    f.runtime.change_roles(&make).await.unwrap();
+    let (id, invitation) = f.create(json!({"role":"r"})).await;
+    let delete = change(json!({"delete":{"id":"r"}}));
+    f.runtime.change_roles(&delete).await.unwrap();
+    f.runtime.change_roles(&make).await.unwrap();
+    f.runtime
+        .redeem_invite(&id, &request(&invitation, "friend"))
+        .await
+        .unwrap();
+    assert!(f.runtime.roles.load().unwrap().roles[0].members.is_empty());
+    f.runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn connect_settings_give_the_helper_a_key_only_while_the_invite_is_open() {
     let f = fixture().await;
     let (_, _) = f.create(json!({})).await;
@@ -262,6 +400,9 @@ fn stored(id: &str, now: u64) -> Invite {
         used_by: None,
         used_ms: None,
         connect_key: None,
+        max_uses: 1,
+        role: None,
+        uses: Vec::new(),
     }
 }
 
@@ -308,6 +449,7 @@ fn create_options_are_checked() {
         command.validate()
     };
     assert!(create(json!({})).is_ok());
+    assert!(create(json!({"minutes":0,"uses":0})).is_ok());
     for bad in [
         json!({"minutes":4}),
         json!({"minutes":MAX_MINUTES + 1}),
@@ -316,6 +458,10 @@ fn create_options_are_checked() {
         json!({"rejoin":true}),
         json!({"node":"*"}),
         json!({"label":""}),
+        json!({"uses":101}),
+        json!({"uses":0,"node":"pc"}),
+        json!({"uses":2,"node":"pc"}),
+        json!({"uses":2,"model_from":"pc"}),
         json!({"trust":"owner_controlled"}),
     ] {
         assert!(create(bad.clone()).is_err(), "{bad}");

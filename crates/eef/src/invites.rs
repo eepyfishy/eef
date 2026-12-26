@@ -1,8 +1,9 @@
-//! One-use invites on the coordinator (see eefn::invites for the exchange).
+//! Invites on the coordinator (see eefn::invites for the exchange).
 //!
 //! Only the owner makes and cancels them, through the local loopback API
-//! (`eef invites ...`). An invite adds one PC, as a borrowed one unless the
-//! owner said otherwise for that exact eef node, and grants nothing else.
+//! (`eef invites ...`). An invite adds one PC, or as many as the owner said,
+//! each as a borrowed one unless the owner said otherwise for that exact eef
+//! node. It can give them a role (crate::roles) and grants nothing else.
 use anyhow::{Context, Result, bail};
 use eefn::authentication::AuthenticationPolicy;
 use eefn::invites::{Invitation, JoinRequest, Refusal};
@@ -16,7 +17,7 @@ pub const MAX_OPEN: usize = 32;
 pub const MAX_KEPT: usize = 200;
 pub const DEFAULT_MINUTES: u32 = 60;
 pub const MAX_MINUTES: u32 = 7 * 24 * 60;
-const NOTE: &str = "An invite adds one PC and works once. The PC starts as borrowed: nothing runs on it unless a request names it, until eef nodes trust says otherwise.";
+const NOTE: &str = "An invite adds one PC, or as many as you chose. Each PC starts as borrowed: nothing runs on it unless a request names it, until eef nodes trust says otherwise.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,10 +42,41 @@ pub struct Invite {
     pub used_by: Option<String>,
     pub used_ms: Option<u64>,
     pub connect_key: Option<String>,
+    /// How many PCs may join with it; 0 without a limit.
+    pub max_uses: u32,
+    /// The role each of them gets.
+    pub role: Option<String>,
+    /// Who joined with it, first to last.
+    pub uses: Vec<Use>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Use {
+    pub node_id: String,
+    pub used_ms: u64,
+}
+
+impl Invite {
+    /// Whether it is for more than one PC.
+    pub(crate) fn several(&self) -> bool {
+        self.max_uses != 1
+    }
+}
+
+/// A PC that joined with an invite for several, as the connect helper keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Joined {
+    pub invite_id: String,
+    pub place: String,
+    pub connect_key: String,
+    pub pair_key: String,
 }
 
 fn default_minutes() -> u32 {
     DEFAULT_MINUTES
+}
+fn one() -> u32 {
+    1
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, clap::Subcommand)]
@@ -52,12 +84,21 @@ fn default_minutes() -> u32 {
 pub enum InvitesCommand {
     /// List invites and which eef node used each.
     Show {},
-    /// Make an invite that adds one PC; prints its private code once.
+    /// Make an invite; prints its private code once.
     Create {
-        /// How long it can be used, from 5 minutes to 7 days.
+        /// How long it can be used, from 5 minutes to 7 days, or 0 until you
+        /// cancel it.
         #[arg(long, default_value_t = DEFAULT_MINUTES)]
         #[serde(default = "default_minutes")]
         minutes: u32,
+        /// How many PCs may join with it, up to 100, or 0 without a limit.
+        #[arg(long, default_value_t = 1)]
+        #[serde(default = "one")]
+        uses: u32,
+        /// The role every PC that joins with it gets, by its id.
+        #[arg(long)]
+        #[serde(default)]
+        role: Option<String>,
         /// Where the other PC reaches this coordinator, as host:port. Repeat
         /// for up to 4. Left out, this PC's own addresses are used.
         #[arg(long = "address")]
@@ -90,7 +131,7 @@ pub enum InvitesCommand {
         #[serde(default)]
         model_from: Option<String>,
     },
-    /// Cancel an invite that was not used yet.
+    /// Cancel an invite. Who joined with it already stays.
     Cancel {
         #[arg(long)]
         id: String,
@@ -103,6 +144,8 @@ impl InvitesCommand {
             Self::Cancel { id } => eefn::invites::validate_id(id),
             Self::Create {
                 minutes,
+                uses,
+                role: _,
                 addresses,
                 label,
                 node,
@@ -111,8 +154,18 @@ impl InvitesCommand {
                 connect,
                 model_from,
             } => {
-                if !(5..=MAX_MINUTES).contains(minutes) {
-                    bail!("an invite lasts from 5 minutes to 7 days")
+                if *minutes != 0 && !(5..=MAX_MINUTES).contains(minutes) {
+                    bail!("an invite lasts from 5 minutes to 7 days, or 0 until it is cancelled")
+                }
+                if *uses != eefn::invites::NO_LIMIT && !(1..=eefn::invites::MAX_USES).contains(uses)
+                {
+                    bail!(
+                        "an invite lets in 1 to {} PCs, or 0 for no limit",
+                        eefn::invites::MAX_USES
+                    )
+                }
+                if *uses != 1 && (node.is_some() || model_from.is_some()) {
+                    bail!("an invite for one eef node, or one that lends a model, works once")
                 }
                 if !addresses.is_empty() {
                     eefn::invites::validate_addresses(addresses)?;
@@ -211,6 +264,8 @@ impl crate::Runtime {
     ) -> Result<(Invite, String, bool)> {
         let InvitesCommand::Create {
             minutes,
+            uses,
+            role,
             addresses,
             label,
             node,
@@ -222,6 +277,11 @@ impl crate::Runtime {
         else {
             bail!("not an invite to create")
         };
+        if let Some(role) = &role
+            && !self.roles.load()?.roles.iter().any(|r| r.id == *role)
+        {
+            bail!("no role {role}")
+        }
         let addresses = if addresses.is_empty() {
             eefn::network::own_addresses(
                 &self.config.string("node.host", "0.0.0.0"),
@@ -275,11 +335,17 @@ impl crate::Runtime {
             owned,
             rejoin,
             created_ms: now,
-            expires_ms: now + u64::from(minutes) * 60_000,
+            expires_ms: match minutes {
+                0 => eefn::invites::NEVER_MS,
+                minutes => now + u64::from(minutes) * 60_000,
+            },
             state: State::Open,
             used_by: None,
             used_ms: None,
             connect_key: None,
+            max_uses: uses,
+            role,
+            uses: Vec::new(),
         };
         let secret = eefn::invites::generate_secret();
         let code = Invitation {
@@ -295,6 +361,7 @@ impl crate::Runtime {
             node_id: invite.node_id.clone(),
             connect,
             model_from,
+            max_uses: (uses != 1).then_some(uses),
         };
         let join_key = code
             .connect
@@ -319,6 +386,11 @@ impl crate::Runtime {
     /// Open invites made with connect settings: id and join key (hex).
     pub fn invite_join_keys(&self) -> Result<Vec<(String, String)>> {
         self.engine.store.invite_join_keys(eefn::protocol::now_ms())
+    }
+
+    /// PCs that joined with invites for several, for the connect helper.
+    pub(crate) fn invite_joined(&self) -> Result<Vec<Joined>> {
+        self.engine.store.invite_joined()
     }
 
     /// Add the eef node that presents an invite. Takes effect at once.
@@ -397,6 +469,17 @@ impl crate::Runtime {
                 Err(error) => tracing::warn!(%error, "invited eef node left borrowed"),
             }
         }
+        // Before it can sign in, so that nothing it asks first goes by less.
+        // Only the first time: a repeat never brings back a role taken since.
+        if changed && let Some(role) = &invite.role {
+            let give = crate::roles::Change::Give {
+                id: role.clone(),
+                node: node.clone(),
+            };
+            if let Err(error) = self.change_roles(&give).await {
+                tracing::warn!(%error, "an invited eef node did not get its role");
+            }
+        }
         if let Err(error) = self.apply_saved_credentials(&policy).await {
             tracing::warn!(%error, "an invited eef node can sign in only after a restart");
             return Err(Refusal::Unavailable);
@@ -411,7 +494,7 @@ impl crate::Runtime {
             self.bus
                 .publish(
                     "node.invite_used",
-                    json!({"invite_id":invite.invite_id,"node_id":node,"owned":invite.owned}),
+                    json!({"invite_id":invite.invite_id,"node_id":node,"owned":invite.owned,"role":invite.role}),
                 )
                 .await;
         }

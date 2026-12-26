@@ -235,6 +235,14 @@ dialog .answer{background:var(--bg)}
 /* Roles */
 .roles{display:grid;grid-template-columns:minmax(180px,240px) minmax(0,1fr);gap:32px}
 .dot{flex:none;width:12px;height:12px;border-radius:50%}
+.chip .off{border:0;background:transparent;cursor:pointer;min-width:24px;min-height:24px;margin:-2px -6px -2px 0;border-radius:4px;color:var(--soft)}.chip .off:hover{color:var(--text);background:var(--raised)}
+select.add{width:auto;min-height:30px;padding:2px 8px;font-size:14px}
+.seg{display:flex;justify-self:end;border:1px solid var(--edge);border-radius:6px;overflow:hidden}
+.seg button{min-height:40px;padding:0 12px;border:0;border-left:1px solid var(--edge);background:transparent;color:var(--soft);cursor:pointer;white-space:nowrap}.seg button:first-child{border-left:0}
+.seg button:hover{color:var(--text);background:var(--panel)}.seg button[aria-pressed=true]{background:var(--raised);color:var(--text);font-weight:600}
+.roles .option:has(.seg){grid-template-columns:minmax(0,1fr) auto}
+.block{display:block}.btn.bad{color:var(--bad)}
+.talks [draggable]{cursor:grab}.talks .over{box-shadow:inset 0 0 0 2px var(--main)}
 .chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--edge);border-radius:6px;padding:2px 8px;font-size:14px}
 .colours{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:10px}.colours legend{margin-bottom:8px}
 .colours input{appearance:none;width:32px;height:32px;min-height:0;padding:0;margin:0;border-radius:50%;cursor:pointer}.colours input:checked{outline:3px solid var(--text);outline-offset:2px}

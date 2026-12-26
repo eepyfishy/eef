@@ -273,6 +273,7 @@ mod tests {
                 node_id: Some("desk".into()),
                 connect: None,
                 model_from: None,
+                max_uses: None,
             }
             .encode()
             .unwrap()

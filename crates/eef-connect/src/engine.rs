@@ -976,9 +976,15 @@ async fn carry(mut local: TcpStream, send: SendStream, receive: RecvStream) -> R
 
 /// Offers the host's node port on this PC's loopback address.
 async fn offer(shared: Arc<Shared>, name: String, listen: SocketAddr) {
+    let mut tries = 0;
     let listener = loop {
         match TcpListener::bind(listen).await {
             Ok(listener) => break listener,
+            // The place this one replaces lets go of the port in a moment.
+            Err(_) if tries < 10 => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
             Err(error) => {
                 shared.emit(Event::Problem {
                     detail: format!("port {} is busy: {error}", listen.port()),
@@ -1016,7 +1022,8 @@ async fn offer(shared: Arc<Shared>, name: String, listen: SocketAddr) {
 
 /// Publishes this PC's address and looks up PCs that have no path yet.
 async fn look(shared: Arc<Shared>, mut ready: JoinSet<Result<Client>>) {
-    let mut published: HashMap<String, (Instant, Vec<SocketAddr>)> = HashMap::new();
+    // By secret: a pairing that got one of its own is published anew.
+    let mut published: HashMap<[u8; 32], (Instant, Vec<SocketAddr>)> = HashMap::new();
     let mut pause = LOOK_AGAIN;
     // Joining the lookup network takes seconds, so while a PC is missing the
     // client stays for the first, frequent rounds.
@@ -1034,13 +1041,13 @@ async fn look(shared: Arc<Shared>, mut ready: JoinSet<Result<Client>>) {
                     .collect()
             })
             .unwrap_or_default();
-        published.retain(|name, _| peers.iter().any(|peer| peer.name == *name));
+        published.retain(|secret, _| peers.iter().any(|peer| peer.secret == *secret));
         let missing = peers.iter().any(|peer| shared.live(&peer.name).is_none());
         let due = |peer: &Peer,
-                   published: &HashMap<String, (Instant, Vec<SocketAddr>)>,
+                   published: &HashMap<[u8; 32], (Instant, Vec<SocketAddr>)>,
                    now: &[SocketAddr]| {
             published
-                .get(&peer.name)
+                .get(&peer.secret)
                 .is_none_or(|(when, addresses)| when.elapsed() > PUBLISH_EVERY || addresses != now)
         };
         let current = shared.addresses();
@@ -1087,8 +1094,7 @@ async fn look(shared: Arc<Shared>, mut ready: JoinSet<Result<Client>>) {
                         let (sent, ()) = tokio::join!(publish, find);
                         match sent {
                             Some(Ok(())) => {
-                                published
-                                    .insert(peer.name.clone(), (Instant::now(), addresses.clone()));
+                                published.insert(peer.secret, (Instant::now(), addresses.clone()));
                             }
                             Some(Err(error)) => shared.emit(Event::Problem {
                                 detail: format!("{error:#}"),
@@ -1104,13 +1110,19 @@ async fn look(shared: Arc<Shared>, mut ready: JoinSet<Result<Client>>) {
                 }),
             }
         }
+        // A PC that uses an invite gives up after two minutes, so while one is
+        // open, for however long, it is looked for more often than that.
+        let invited = peers
+            .iter()
+            .any(|peer| peer.role == Role::Host && peer.id.is_none());
+        let rarest = Duration::from_secs(if invited { 60 } else { 300 });
         let wait = if missing {
-            pause
+            pause.min(rarest)
         } else {
             Duration::from_secs(60)
         };
         tokio::select! {
-            () = tokio::time::sleep(wait) => pause = (pause * 3 / 2).min(Duration::from_secs(300)),
+            () = tokio::time::sleep(wait) => pause = (pause * 3 / 2).min(rarest),
             () = shared.look_now.notified() => pause = LOOK_AGAIN,
         }
     }

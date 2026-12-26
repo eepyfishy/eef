@@ -75,6 +75,10 @@ enum Command {
         /// The key eef learned while pairing, if it knows it.
         #[arg(long)]
         id: Option<EndpointId>,
+        /// Keep it under this name with a secret of its own, read as hex from
+        /// standard input. An invite for several PCs then waits for the next.
+        #[arg(long)]
+        own: Option<String>,
     },
     /// Coordinator only: set eef's connect port on this PC. Applies at once.
     Target {
@@ -263,8 +267,21 @@ async fn main() -> Result<()> {
                 Ok(())
             })?;
         }
-        Command::Confirm { data, name, id } => {
-            Store::Folder(data).change(|state| state.confirm(&name, id, eef_connect::now_ms()))?;
+        Command::Confirm {
+            data,
+            name,
+            id,
+            own,
+        } => {
+            let own = own
+                .map(|name| anyhow::Ok((name, read_secret()?)))
+                .transpose()?;
+            Store::Folder(data).change(|state| {
+                state.confirm(&name, id, eef_connect::now_ms())?;
+                own.map_or(Ok(()), |(new_name, secret)| {
+                    state.rekey(&name, &new_name, secret)
+                })
+            })?;
         }
         Command::Remove { data, name } => Store::Folder(data).change(|state| {
             let before = state.peers.len();

@@ -401,6 +401,9 @@ enum RolesCommand {
         name: String,
         #[arg(long)]
         color: Option<u8>,
+        /// List its eef nodes under its name, apart from the others.
+        #[arg(long)]
+        separate: Option<bool>,
     },
     Delete {
         id: String,
@@ -4759,9 +4762,12 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 RolesCommand::Create { id, name, color } => {
                     Some(json!({"create":{"id":id,"name":name,"color":color}}))
                 }
-                RolesCommand::Edit { id, name, color } => {
-                    Some(json!({"edit":{"id":id,"name":name,"color":color}}))
-                }
+                RolesCommand::Edit {
+                    id,
+                    name,
+                    color,
+                    separate,
+                } => Some(json!({"edit":{"id":id,"name":name,"color":color,"separate":separate}})),
                 RolesCommand::Delete { id } => Some(json!({"delete":{"id":id}})),
                 RolesCommand::Move { id, place } => Some(json!({"move":{"id":id,"place":place}})),
                 RolesCommand::Set {

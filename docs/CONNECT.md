@@ -82,7 +82,12 @@ traffic, but it sees both IP addresses.
   connect listener, never the normal node port or the dashboard.
 - The pinned certificate, pairing, credentials and grants of eef run
   unchanged inside the path. A path is not a permission.
-- An invite joins one PC, once, before it expires. Unknown PCs are refused.
+- An invite's place takes one PC, before it expires. Unknown PCs are refused.
+  With an invite for several, the PC that joined moves to a place and pair
+  secret of its own (`confirm --own`), made on both sides from its credential,
+  and the invite's place waits for the next. A PC that took the place but did
+  not join within two and a half minutes loses it. While such an invite is open,
+  the helper stays awake and looks for new PCs about once a minute.
 - A joined PC is dropped when its invite expires, unless eef confirms on both
   sides that its own pairing succeeded (`confirm`).
 - Removing a PC closes its open connections within about a second.
@@ -106,6 +111,7 @@ eef-connect add --data DIR --name laptop --expires-ms T    # coordinator; pair s
 eef-connect add --data DIR --name coordinator --join KEY --listen 127.0.0.1:PORT --expires-ms T
 eef-connect target --data DIR 127.0.0.1:PORT               # coordinator; eef's connect listener, used only while eef holds target.lock
 eef-connect confirm --data DIR laptop [--id KEY]           # after eef has paired it
+eef-connect confirm --data DIR INVITE --id KEY --own NAME  # the same, with a name and secret of its own (hex on stdin)
 eef-connect remove --data DIR laptop
 eef-connect list --data DIR
 eef-connect run --data DIR --settings settings.json
