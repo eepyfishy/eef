@@ -25,6 +25,7 @@ groups.
 | `chat` | reading and sending chat | `allow` | `allow`, `no` |
 | `automations` | saving automations | `allow` | `allow`, `no` |
 | `nodes` | rating PCs with a signed request | `ask` | `ask`, `no` |
+| `events` | reading the network's [log](LOGS.md) | `no` | `allow`, `no` |
 
 - `ask`: the owner approves, or a [standing grant](STANDING-GRANTS.md) does.
 - `no`: the coordinator refuses before it acts on the request, also when it is
@@ -49,6 +50,9 @@ The coordinator's own PC has an eef node too, and `everyone` counts for it.
 Before setting `everyone` to `no`, give that PC a role that says otherwise.
 What the owner does in the coordinator's dashboard and with `eef` is not
 limited by roles.
+
+A coordinator from before 0.5.0-alpha.42 does not know `events` and cannot read
+a roles file that names it, so take it out of every role before going back.
 
 A role has a name, one of eight colours or none, and `separate`: whether the
 dashboard lists its PCs under its name (`eef roles edit <id> --name <name>

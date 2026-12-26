@@ -253,6 +253,10 @@ class EefClient:
         """POST /api/commands/module-views (shape only)."""
         return self._call("POST", "/api/commands/module-views", query=None, body=body)
 
+    def network_log(self, query=None):
+        """GET /api/commands/log (shape only)."""
+        return self._call("GET", "/api/commands/log", query=query)
+
     def events(self, query=None):
         """GET /api/events (shape only)."""
         return self._call("GET", "/api/events", query=query)

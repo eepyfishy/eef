@@ -3,8 +3,8 @@
 //! A separate SQLite file beside the job journal (`<database>.events.sqlite`),
 //! so event traffic never contends with job journal writes. Only lasting state
 //! changes are logged: jobs and approvals (identity and state, never request
-//! content), model state, nodes (not heartbeats), local activity, updates and
-//! runtime start/stop. The oldest rows are dropped past the bound; a client
+//! content), model state, nodes (not heartbeats), local activity, updates,
+//! changed roles and settings, and runtime start/stop. The oldest rows are dropped past the bound; a client
 //! whose cursor is older must read current state again.
 use crate::event::Event;
 use anyhow::{Context, Result};
@@ -29,6 +29,11 @@ const DURABLE_PREFIXES: &[&str] = &[
     "node.",
     "update.",
     "runtime.",
+    "roles.",
+    "module_commands.",
+    "network.groups_applied",
+    "config.saved",
+    "coordinator.",
 ];
 
 /// Lasting changes are logged. Heartbeats (`node.updated`) and per-call
@@ -237,6 +242,46 @@ impl EventLog {
     }
 }
 
+impl EventLog {
+    /// What `line` makes of the events with one of these topics, newest first
+    /// and older than `before`. Also where to go on, when there may be more.
+    pub fn read_before<T>(
+        &self,
+        before: Option<u64>,
+        topics: &[&str],
+        limit: usize,
+        mut line: impl FnMut(LoggedEvent) -> Option<T>,
+    ) -> Result<(Vec<T>, Option<u64>)> {
+        let connection = self.connection.lock().expect("event log");
+        let (oldest, latest) = Self::bounds(&connection, self.max_events)?;
+        let before = before.map_or(latest + 1, |before| before.min(latest + 1));
+        let mut statement = connection.prepare(
+            "SELECT seq,topic,data_json,timestamp_ms FROM events
+             WHERE seq < ?1 AND seq >= ?2 AND topic IN (SELECT value FROM json_each(?3))
+             ORDER BY seq DESC",
+        )?;
+        let mut rows = statement.query(params![
+            i64::try_from(before)?,
+            i64::try_from(oldest)?,
+            serde_json::to_string(topics)?
+        ])?;
+        let mut lines = Vec::new();
+        while let Some(row) = rows.next()? {
+            let seq = u64::try_from(row.get::<_, i64>(0)?)?;
+            if lines.len() == limit {
+                return Ok((lines, Some(seq + 1)));
+            }
+            lines.extend(line(LoggedEvent {
+                seq,
+                topic: row.get(1)?,
+                data: serde_json::from_str(&row.get::<_, String>(2)?)?,
+                timestamp_ms: u64::try_from(row.get::<_, i64>(3)?)?,
+            }));
+        }
+        Ok((lines, None))
+    }
+}
+
 /// Validate client topic filters: exact topics or `prefix.*`, at most 16.
 pub fn parse_topics(raw: Option<&str>) -> Result<Vec<String>> {
     let topics = raw
@@ -281,6 +326,7 @@ mod tests {
             "node.connected",
             "node.local_activity",
             "model.state",
+            "roles.changed",
         ] {
             assert!(durable(topic), "{topic}");
         }

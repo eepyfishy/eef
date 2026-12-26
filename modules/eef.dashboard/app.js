@@ -999,7 +999,7 @@ function menu() {
   };
   const own = [...NODE.shows, ...views().pages], shown = own.filter(p => !look.hidden.includes(p.key) || p.key === state.page);
   const rest = own.filter(p => !shown.includes(p));
-  const nav = h('nav', null, Object.entries(PAGES).map(([id, [title]]) => tab(id, title)),
+  const nav = h('nav', null, Object.entries(PAGES).filter(([id]) => id !== 'log' || NODE.log?.allowed || state.page === 'log').map(([id, [title]]) => tab(id, title)),
     shown.length ? h('i', {class: 'sep', 'data-key': 'sep'}) : null, shown.map(p => tab(p.key, p.title)),
     rest.length ? h('button', {type: 'button', 'data-do': 'more', 'data-key': 'more', 'aria-haspopup': 'true'}, 'More') : null);
   morphChildren($('nav'), nav);
@@ -3395,9 +3395,32 @@ function advancedPage() {
   return page;
 }
 
+// The network's log (docs/LOGS.md): in the menu only when a role opens it.
+async function readLog(before) {
+  const r = await local(`/api/log?limit=100${before ? `&before=${before}` : ''}`), old = NODE.log?.lines ?? [];
+  if (!r.allowed || !NODE.log?.allowed) NODE.log = r;
+  else if (before) NODE.log = {...r, lines: [...old, ...r.lines]};
+  else {
+    const last = r.lines.at(-1)?.seq ?? 0, joins = old.some(l => l.seq >= last);
+    NODE.log = joins ? {...r, lines: [...r.lines, ...old.filter(l => l.seq < last)], next_before: NODE.log.next_before} : r;
+  }
+  if (state.page === 'log') rebuild();
+}
+function logPage() {
+  const page = nodePage('page'), log = NODE.log;
+  if (!log?.allowed) {
+    page.append(box('log', '', [empty(log ? 'No role of this node opens the log. The person at the coordinator can allow it under Roles.' : 'Reading…')]));
+    return page;
+  }
+  for (const [day, lines] of Map.groupBy(log.lines, l => new Date(l.at_ms).toLocaleDateString([], {weekday: 'long', day: 'numeric', month: 'long'})))
+    page.append(box(day, '', lines.map(l => line(new Date(l.at_ms).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}), l.text))));
+  if (!log.lines.length) page.append(box('log', '', [empty('Nothing yet.')]));
+  if (log.next_before) page.append(box('', '', [button('Show older', () => readLog(log.next_before))]));
+  return page;
+}
 const NODE_PAGES = {
   pc: ['This PC', pcPage, 'var(--p0)'], chat: ['Chat', chatPage, 'var(--p1)'], models: ['Models', nodeModelsPage, 'var(--p4)'], modules: ['Modules', nodeModulesPage, 'var(--p2)'], jobs: ['Jobs', nodeJobsPage, 'var(--p0)'],
-  permissions: ['Permissions', permissionsPage, 'var(--p2)'], requests: ['Requests', requestsPage, 'var(--p5)'], network: ['Network', nodeNetworkPage, 'var(--p3)'],
+  permissions: ['Permissions', permissionsPage, 'var(--p2)'], requests: ['Requests', requestsPage, 'var(--p5)'], network: ['Network', nodeNetworkPage, 'var(--p3)'], log: ['Log', logPage, 'var(--p1)'],
   settings: ['Settings', nodeSettingsPage, 'var(--p3)'], advanced: ['Advanced', advancedPage, 'var(--p4)'],
 };
 const NODE_LIVE = ['pc', 'chat', 'models', 'modules', 'jobs', 'requests', 'network', 'permissions', 'settings'];
@@ -3427,6 +3450,7 @@ async function nodeRefresh() {
     if (page === 'modules' && !NODE.memory) loads.push(askMemory({list: {}}).then(r => { NODE.memory = r; rebuild(); }));
     if (page === 'models' && !NODE.lending) loads.push(local(LENDING, 'POST', {show: {}}).then(r => { NODE.lending = r; rebuild(); }));
     if (page === 'jobs' && slow) loads.push(nodeLoadJobs());
+    if (page === 'log' ? slow || !NODE.log : nodeTick % 30 === 2) loads.push(readLog());
     if (page === 'models' && (slow || !NODE.models)) loads.push(local('/api/models').then(m => { NODE.models = m; }));
     if ((['pc', 'models', 'modules'].includes(page) || page.startsWith('now/')) && !NODE.modules) loads.push(nodeLoadModules());
     // On its first start eefn is still adding what came with the installer.

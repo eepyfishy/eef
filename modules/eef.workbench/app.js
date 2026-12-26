@@ -6,7 +6,7 @@ import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, busyWord, ch
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
 const state = {status: null, nodes: null, graphs: [], ui: null, groups: null, ratings: null, catalogue: null, feed: [], eventSeq: null, updates: null,
-  route: parseRoute(location.hash), failures: 0, lastOk: null, editing: false, jobFilter: 'all', settingsFor: 'network', naming: null, card: null, pings: new Map(), set: {}, restart: false, roles: null, role: 'everyone',
+  route: parseRoute(location.hash), failures: 0, lastOk: null, editing: false, jobFilter: 'all', log: null, logKind: 'all', settingsFor: 'network', naming: null, card: null, pings: new Map(), set: {}, restart: false, roles: null, role: 'everyone',
   models: new Map(), modules: new Map(), working: new Map(), note: null, chat: null, talk: 'everyone', messages: {}, invites: null, roleTab: 'display', drag: null, dragOver: null, shows: [], shown: null};
 
 // ---- what the coordinator said
@@ -280,6 +280,27 @@ const FILTERS = {all: ['All', () => true], running: ['Running', g => ['running',
 const jobsPage = () => h('div', {class: 'page'}, h('div', {class: 'tabs', role: 'group', 'aria-label': 'Show'}, Object.entries(FILTERS).map(([k, [t, f]]) => h('button', {type: 'button', 'data-do': 'jobs', 'data-id': k, 'aria-pressed': String(k === state.jobFilter)}, `${t} (${jobs().filter(f).length})`))),
   table(JOB_HEADS, jobRows(jobs().filter(FILTERS[state.jobFilter][1]).slice(0, 200)), jobs().length ? 'Nothing here.' : 'Nothing yet. What eve and your apps do on your PCs shows here.'),
   refused().length ? section('Refused', feed(refused().reverse())) : null);
+// ---- log: what happened, newest first, in words the coordinator makes
+const KINDS = {all: 'All', nodes: 'Nodes', roles: 'Roles', jobs: 'Jobs', modules: 'Modules', settings: 'Settings', eef: 'eef'};
+function logPage() {
+  const log = state.log;
+  if (!log) return none('Reading…');
+  const lines = log.lines.filter(l => state.logKind === 'all' || l.kind === state.logKind), days = Map.groupBy(lines, l => new Date(l.at_ms).toLocaleDateString([], {weekday: 'long', day: 'numeric', month: 'long'}));
+  return h('div', {class: 'page'}, h('div', {class: 'tabs', role: 'group', 'aria-label': 'Show'}, Object.entries(KINDS).map(([k, t]) => h('button', {type: 'button', 'data-do': 'log-kind', 'data-id': k, 'data-key': k, 'aria-pressed': String(k === state.logKind)}, t))),
+    [...days].map(([day, list]) => section(day, feed(list.map(l => [l.at_ms, l.text])))), lines.length ? null : none(log.next === null ? 'Nothing yet.' : 'Nothing here in the part that is shown.'),
+    log.next === null ? null : h('div', {class: 'row'}, btn('Show older', 'log-older')),
+    h('p', {class: 'soft small'}, 'A node sees this page when one of its ', h('a', {href: '#roles'}, 'roles'), ' may read the log.'));
+}
+ACT['log-kind'] = el => { state.logKind = el.dataset.id; render(); };
+ACT['log-older'] = () => readLog(state.log.next);
+// The newest lines are read again and again; older ones, once shown, stay.
+async function readLog(before = null) {
+  const page = await get(`/api/commands/log?limit=100${before === null ? '' : `&before=${before}`}`), old = state.log?.lines ?? [], last = page.lines.at(-1)?.seq ?? 0;
+  if (before !== null) state.log = {lines: [...old, ...page.lines], next: page.next_before};
+  // With a gap between, the older part would look complete when it is not.
+  else if (old.some(l => l.seq >= last) && page.lines.length) state.log = {lines: [...page.lines, ...old.filter(l => l.seq < last)], next: state.log.next};
+  else state.log = {lines: page.lines, next: page.next_before};
+}
 ACT.jobs = el => { state.jobFilter = el.dataset.id; render(); };
 function jobPage(id) {
   const g = state.graphs.find(x => x.graph_id === id);
@@ -622,7 +643,7 @@ ACT['send-settings'] = async () => {
 };
 
 // ---- roles: what each node may do to the network, highest first
-const MAY = {work: ['Run work on other nodes', 'Allow: the role is your yes, on nodes that are yours. Ask me: you approve each time.'], chat: ['Chat', 'Read and send messages.'], automations: ['Make automations', 'Save them; they still need your approval.'], nodes: ['Rate nodes', 'Through a signed request with a standing grant.']};
+const MAY = {work: ['Run work on other nodes', 'Allow: the role is your yes, on nodes that are yours. Ask me: you approve each time.'], chat: ['Chat', 'Read and send messages.'], automations: ['Make automations', 'Save them; they still need your approval.'], nodes: ['Rate nodes', 'Through a signed request with a standing grant.'], events: ['Read the log', 'When nodes come and go, and what changed. Never messages, files or what a job was about.']};
 const SAYS = {allow: 'Allow', ask: 'Ask me', no: 'No'};
 const roleColour = role => role?.color === undefined || role.color === null ? null : `var(--c${role.color})`;
 const rolesOf = id => (state.roles?.roles ?? []).filter(r => r.members.includes(id));
@@ -727,6 +748,7 @@ const PAGES = [
   {id: 'roles', title: 'Roles', when: () => state.roles, build: rolesPage, actions: () => state.roles ? [btn('New role', 'role-new', {}, 'main')] : []},
   {id: 'invites', title: 'Invites', build: invitesPage, actions: () => [btn('Invite people', 'invite', {}, 'main')]},
   {id: 'jobs', title: 'Activity', count: () => jobs().filter(g => g.status === 'running').length || '', build: ([id]) => id ? jobPage(id) : jobsPage(), actions: ([id]) => id ? [state.graphs.find(g => g.graph_id === id)?.status === 'running' ? btn('Stop', 'stop', {'data-id': id}, 'main') : null] : [], heading: ([id]) => id ? [titled(state.graphs.find(g => g.graph_id === id) ?? {graph_id: id}), 'Job'] : null},
+  {id: 'log', title: 'Log', when: () => state.log !== false, build: logPage},
   {id: 'models', title: 'Models', build: modelsPage, actions: () => [btn('Ask a model', 'new-job', {}, 'main')]},
   {id: 'chat', title: 'Chat', count: () => !state.chat?.enabled ? 'off' : chatList(state.chat).reduce((n, c) => n + (c.unread ?? 0), 0) || '', build: chatPage},
   {id: 'notices', title: 'Notices', build: noticesPage},
@@ -937,6 +959,7 @@ async function refresh() {
     Object.assign(state, {status, nodes, graphs: graphs.graphs ?? [], ui: ui ?? state.ui, groups: groups ?? state.groups, ratings: ratings ?? state.ratings, catalogue: catalogue?.modules ?? state.catalogue, roles: roles ?? state.roles, lists: lists ?? state.lists, failures: 0, lastOk: Date.now()});
     notePings();
     if (state.route.page === 'settings') await quiet(readSettings());
+    if (state.route.page === 'log' && state.log !== false) await readLog().catch(() => { state.log ??= false; });
     if (state.route.page === 'invites') state.invites = await get('/api/commands/invites').catch(e => ({error: e.message}));
     await Promise.all([quiet(readEvents()), slow || state.route.page === 'chat' ? quiet(readChat()) : null, slow || showing() ? ask('list').then(r => { state.shows = r.pages ?? []; }, () => { state.shows = []; }) : null]);
     follow();

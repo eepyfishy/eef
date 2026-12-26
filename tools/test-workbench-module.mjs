@@ -14,7 +14,7 @@ assert.equal(manifest.kind, 'ui.dashboard');
 assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
 assert(!('capabilities' in manifest), 'a dashboard advertises no capabilities');
 assert.deepEqual(files.sort(), ['app.css', 'app.js', 'icon.svg', 'index.html', 'lib.js', 'module.json']);
-assert(files.reduce((n, f) => n + Buffer.byteLength(read(f)), 0) <= 160 * 1024, 'over its 160 KiB budget');
+assert(files.reduce((n, f) => n + Buffer.byteLength(read(f)), 0) <= 176 * 1024, 'over its 176 KiB budget');
 const html = read('index.html'), app = read('app.js'), lib = read('lib.js'), css = read('app.css');
 // It parses: a stray bracket would leave the page empty.
 const scratch = mkdtempSync(join(tmpdir(), 'workbench-'));

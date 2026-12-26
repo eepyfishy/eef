@@ -367,6 +367,7 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         .route("/api/jobs/{id}/{action}", post(jobs_control))
         .route("/api/logs", get(logs))
         .route("/api/events", get(events))
+        .route("/api/commands/log", get(network_log))
         .route(
             "/api/coordinator/epoch",
             get(coordinator_epoch).post(coordinator_takeover),
@@ -1576,6 +1577,15 @@ async fn jobs_control(
 
 async fn logs(State(runtime): State<Arc<Runtime>>, Query(query): Query<LogsQuery>) -> Json<Value> {
     Json(json!({"logs": runtime.bus.history(query.limit.unwrap_or(100).min(500)).await}))
+}
+
+/// GET /api/commands/log: what happened, in words, newest first
+/// (crate::network_log).
+async fn network_log(
+    State(runtime): State<Arc<Runtime>>,
+    Query(query): Query<crate::network_log::Query>,
+) -> ApiResult<Value> {
+    Ok(Json(runtime.network_log(query).await?))
 }
 
 /// GET /api/events: logged events after `after_seq`, oldest first.

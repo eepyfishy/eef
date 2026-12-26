@@ -197,7 +197,10 @@ function moduleReply(body) {
 }
 const chosen = {camera: 'Doorbell', microphone: null};
 const devices = () => ({camera: {chosen: chosen.camera, found: ['Desk', 'Phone']}, microphone: {chosen: chosen.microphone, found: ['Headset']}});
+let logOpen = false;
+const logLines = [...Array(3)].map((_, i) => ({seq: 9 - i, at_ms: Date.now() - i * 60000, kind: 'nodes', text: `Lamp ${9 - i} connected.`}));
 const nodeApi = {
+  '/api/log': () => logOpen ? {schema_version: 1, allowed: true, lines: logLines, next_before: 7} : {schema_version: 1, allowed: false},
   '/api/v1/settings/bypass': () => bypass,
   '/api/v1/settings/dev-mode': () => dev,
   '/api/v1/settings/devices': () => devices(),
@@ -513,6 +516,16 @@ try {
   assert.equal(await run('location.pathname + location.hash'), '/#chat', '/chat opens the chat page');
   const pages = await run(`[...document.querySelectorAll('#nav a')].map(a => a.dataset.page)`);
   assert.deepEqual(pages, ['pc', 'chat', 'models', 'modules', 'jobs', 'permissions', 'requests', 'network', 'settings', 'advanced']);
+  // The log is there only once a role opens it, and older lines stay.
+  await run(`location.hash = '#log'`);
+  await until(() => run(`document.querySelector('#view').textContent.includes('No role of this node opens the log')`), 'the closed log');
+  logOpen = true;
+  await until(() => run(`document.querySelector('#view').textContent.includes('Lamp 9 connected.')`), 'the open log');
+  logLines.splice(0, 3, {seq: 6, at_ms: Date.now() - 600000, kind: 'nodes', text: 'Lamp 6 connected.'});
+  await run(`[...document.querySelectorAll('#view button')].find(b => b.textContent.toLowerCase() === 'show older').click()`);
+  await until(() => run(`document.querySelector('#view').textContent.includes('Lamp 6 connected.') && document.querySelector('#view').textContent.includes('Lamp 9 connected.')`), 'older lines under the others');
+  await run(`location.hash = '#pc'`);
+  await until(() => run(`document.querySelector('#nav a[data-page=log]') !== null`), 'the log in the menu');
   for (const page of pages) {
     await run(`location.hash = '#${page}'`);
     await until(() => run(`document.querySelector('#view .page') !== null && !document.querySelector('#view').textContent.includes('reading…')`), `the ${page} page`);

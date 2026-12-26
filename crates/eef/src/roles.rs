@@ -43,10 +43,18 @@ pub enum Permission {
     Automations,
     /// Rate PCs through a signed request.
     Nodes,
+    /// Read the network's log (crate::network_log).
+    Events,
 }
 
 impl Permission {
-    pub const ALL: [Self; 4] = [Self::Work, Self::Chat, Self::Automations, Self::Nodes];
+    pub const ALL: [Self; 5] = [
+        Self::Work,
+        Self::Chat,
+        Self::Automations,
+        Self::Nodes,
+        Self::Events,
+    ];
 
     fn word(self) -> &'static str {
         match self {
@@ -54,13 +62,16 @@ impl Permission {
             Self::Chat => "chat",
             Self::Automations => "make automations",
             Self::Nodes => "rate PCs",
+            Self::Events => "read the log",
         }
     }
-    /// What happened before there were roles.
+    /// What happened before there were roles. The log came later and starts
+    /// closed: it says when others are online.
     pub fn default_choice(self) -> Choice {
         match self {
             Self::Work | Self::Nodes => Choice::Ask,
             Self::Chat | Self::Automations => Choice::Allow,
+            Self::Events => Choice::No,
         }
     }
     /// The choices that are carried out: nothing asks the owner about a chat
@@ -69,7 +80,7 @@ impl Permission {
         match self {
             Self::Work => &[Choice::Allow, Choice::Ask, Choice::No],
             Self::Nodes => &[Choice::Ask, Choice::No],
-            Self::Chat | Self::Automations => &[Choice::Allow, Choice::No],
+            Self::Chat | Self::Automations | Self::Events => &[Choice::Allow, Choice::No],
         }
     }
 }
@@ -388,6 +399,11 @@ impl Store {
         Ok(())
     }
 
+    /// Whether this PC may read the network's log.
+    pub fn may_read_log(&self, node: &str) -> Result<bool> {
+        Ok(self.decide(node, Permission::Events)?.0 == Choice::Allow)
+    }
+
     /// The role that lets this PC's work go ahead without asking the owner.
     /// None when it asks or may not, and when the roles cannot be read.
     pub fn allows_work(&self, node: &str) -> Option<String> {
@@ -678,6 +694,26 @@ mod tests {
         assert!(store.check("pc-1", "requests.execute", &json!({})).is_err());
         assert_eq!(store.allows_work("pc-1"), None);
         store.check("pc-1", "jobs.stop", &json!({})).unwrap();
+    }
+
+    #[test]
+    fn the_log_is_closed_until_a_role_opens_it() {
+        let (dir, store) = store();
+        assert!(!store.may_read_log("pc-1").unwrap());
+        change(&store, json!({"create":{"id":"mod","name":"Mod"}})).unwrap();
+        change(
+            &store,
+            json!({"set":{"id":"mod","permission":"events","choice":"allow"}}),
+        )
+        .unwrap();
+        assert!(!store.may_read_log("pc-1").unwrap());
+        change(&store, json!({"give":{"id":"mod","node":"pc-1"}})).unwrap();
+        assert!(store.may_read_log("pc-1").unwrap());
+        assert!(!store.may_read_log("pc-2").unwrap());
+        change(&store, json!({"take":{"id":"mod","node":"pc-1"}})).unwrap();
+        assert!(!store.may_read_log("pc-1").unwrap());
+        std::fs::write(dir.path().join("roles.json"), "{").unwrap();
+        assert!(store.may_read_log("pc-1").is_err());
     }
 
     #[test]

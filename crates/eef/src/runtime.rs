@@ -1381,6 +1381,27 @@ impl Runtime {
         withdrawn
     }
 
+    /// The network's log in words (crate::network_log).
+    pub async fn network_log(&self, query: crate::network_log::Query) -> Result<Value> {
+        let log = self
+            .bus
+            .log()
+            .cloned()
+            .context("this coordinator keeps no log")?;
+        let world = self.world.summary().await;
+        let devices = world["devices"].as_array().into_iter().flatten();
+        let named = devices.filter_map(|device| {
+            let text = |field: &str| device[field].as_str().map(str::to_owned);
+            Some((text("node_id")?, text("name")?))
+        });
+        let roles = self.roles.load()?.roles.into_iter();
+        let names = crate::network_log::Names {
+            nodes: named.collect(),
+            roles: roles.map(|role| (role.id, role.name)).collect(),
+        };
+        tokio::task::spawn_blocking(move || crate::network_log::read(&log, &query, &names)).await?
+    }
+
     /// Change the roles (crate::roles). Work a role had approved and that has
     /// not started is cancelled when the PC that asked lost that yes.
     pub async fn change_roles(&self, change: &crate::roles::Change) -> Result<Vec<String>> {
@@ -2348,7 +2369,11 @@ impl Runtime {
         // Who chats when is nobody else's to see, and a file or a shared store
         // is many of these.
         // Nor who asks whose model when.
-        if !kind.starts_with("chat.") && !kind.starts_with("store.") && !kind.starts_with("lend.") {
+        if !kind.starts_with("chat.")
+            && !kind.starts_with("store.")
+            && !kind.starts_with("lend.")
+            && kind != eefn::submission::LOG
+        {
             self.bus
                 .publish(
                     "node.submission",
@@ -2759,6 +2784,18 @@ impl Runtime {
                     bail!("only the owner's own eef nodes see how the nodes are")
                 }
                 Ok(crate::node_status::shown(&self.world.summary().await, own))
+            }
+            // Asked for by the page of a node, so a role that says no is an
+            // answer and no error.
+            eefn::submission::LOG => {
+                if !credential_transport {
+                    bail!("only an eef node with its own key can read the log")
+                }
+                if !self.roles.may_read_log(node_id)? {
+                    return Ok(json!({"schema_version": 1, "allowed": false}));
+                }
+                self.network_log(serde_json::from_value(message["payload"].clone())?)
+                    .await
             }
             // What a module there asks for. The lists decide whether it is
             // refused, waits for the owner or starts.

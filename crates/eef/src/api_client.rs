@@ -665,6 +665,17 @@ impl Client {
         .await
     }
 
+    /// GET /api/commands/log
+    pub async fn network_log(&self, query: &[(&str, String)]) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/commands/log".to_owned(),
+            query,
+            None,
+        )
+        .await
+    }
+
     /// GET /api/events
     pub async fn events(&self, query: &[(&str, String)]) -> Result<Value, Error> {
         self.call(reqwest::Method::GET, "/api/events".to_owned(), query, None)

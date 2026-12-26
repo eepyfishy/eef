@@ -566,6 +566,20 @@
       "contract": "shape_only"
     },
     {
+      "operation": "network_log",
+      "method": "GET",
+      "path": "/api/commands/log",
+      "about": "What happened in the network, in words, newest first",
+      "needs": "events",
+      "query": {
+        "before": {},
+        "limit": {}
+      },
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "events",
       "method": "GET",
       "path": "/api/events",

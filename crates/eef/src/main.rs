@@ -95,6 +95,15 @@ enum Command {
         #[command(subcommand)]
         command: ModelsCommand,
     },
+    /// What happened in the network, newest first: nodes, roles, jobs, settings (docs/LOGS.md).
+    Log {
+        /// Only lines before this one: `next_before` of the page before.
+        #[arg(long)]
+        before: Option<u64>,
+        /// Most lines (1-200).
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
     /// Read the coordinator's event log: jobs, approvals, model state, nodes and local activity.
     /// Events carry sequence numbers; --after-seq resumes and --follow keeps reading.
     Events {
@@ -3710,6 +3719,15 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 )
             }
             return Ok(result);
+        }
+        Command::Log { before, limit } => {
+            let mut request = client
+                .get(format!("{base}/api/commands/log"))
+                .query(&[("limit", limit.to_string())]);
+            if let Some(before) = before {
+                request = request.query(&[("before", before.to_string())]);
+            }
+            return command_response(request.send().await?).await;
         }
         Command::Events {
             after_seq,

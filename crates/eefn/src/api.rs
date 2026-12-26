@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -321,6 +321,7 @@ impl NodeService {
             .route("/api/restart", post(restart))
             .route("/api/chat", post(chat))
             .route("/api/jobs", get(jobs_list).post(jobs_create))
+            .route("/api/log", get(network_log))
             .route("/api/jobs/{id}", get(jobs_get).delete(jobs_remove))
             .route("/api/jobs/{id}/{action}", post(jobs_control))
             .route("/api/config/restore", post(restore))
@@ -1072,6 +1073,22 @@ async fn config_save(
     Ok(Json(state.save_configuration(
         value.get("config").unwrap_or(&value).clone(),
     )?))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogQuery {
+    before: Option<u64>,
+    limit: Option<u32>,
+}
+/// The network's log, when this PC's role may read it (docs/LOGS.md).
+async fn network_log(
+    State(state): State<Arc<NodeService>>,
+    Query(query): Query<LogQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let payload = json!({"before": query.before, "limit": query.limit});
+    let kind = crate::submission::LOG;
+    Ok(Json(state.submissions.request(kind, payload).await?))
 }
 
 async fn jobs_list(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {

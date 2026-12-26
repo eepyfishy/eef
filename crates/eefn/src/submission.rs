@@ -25,6 +25,9 @@ pub enum SubmissionFailure {
     Rejected(String),
 }
 
+/// The network's log, for a PC whose role may read it.
+pub const LOG: &str = "log.read";
+
 /// Every kind an eef node may submit to the coordinator. Owner-only commands
 /// (grants, the safe list, principals, trust, pairing) are never among them.
 pub const KINDS: &[&str] = &[
@@ -71,6 +74,7 @@ pub const KINDS: &[&str] = &[
     "notices.answer",
     crate::module_link::NODES,
     crate::module_work::WORK,
+    LOG,
     "remote.status",
     "jobs.list",
     "jobs.find",

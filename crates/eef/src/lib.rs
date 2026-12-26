@@ -45,6 +45,7 @@ pub mod module_apply;
 pub mod module_commands;
 pub mod module_tokens;
 pub(crate) mod module_work;
+pub mod network_log;
 pub mod network_sound;
 pub mod node_camera;
 pub mod node_control;
