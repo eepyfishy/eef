@@ -276,7 +276,7 @@ async function until(check, what, ms = 20_000) {
 try {
   const port = await until(() => {
     try { return readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch { return null; }
-  }, 'Chrome to start');
+  }, 'Chrome to start', 60_000);
   // Script errors on the page fail the test.
   const errors = [];
   const open = async url => {
