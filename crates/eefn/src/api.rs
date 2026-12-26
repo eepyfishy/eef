@@ -707,11 +707,8 @@ async fn lending(
     Json(action): Json<crate::model_lending::Action>,
 ) -> Result<Json<Value>, ApiError> {
     by_the_person_here(peer, port, "who may ask the model is changed")?;
-    Ok(Json(crate::model_lending::run(
-        &state.config_path,
-        &state.node_id,
-        &action,
-    )?))
+    let done = crate::model_lending::act(&state.config_path, &state.node_id, &action);
+    Ok(Json(done.await?))
 }
 async fn private_folders(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
     Ok(Json(crate::private_folders::report(&state.config_path)?))
@@ -988,8 +985,13 @@ async fn connection_command(
 
 async fn join(
     State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
     Json(command): Json<crate::invites::JoinCommand>,
 ) -> Result<Json<Value>, ApiError> {
+    if command.ask_model {
+        by_the_person_here(peer, port, "whose model to ask is chosen")?;
+    }
     Ok(Json(state.join_command(command).await?))
 }
 

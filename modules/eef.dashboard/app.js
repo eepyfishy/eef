@@ -530,7 +530,7 @@ function leftText(ms) {
 function codeKind(text) {
   let v;
   try { v = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(text.replace(/\s+/g, '')), c => c.charCodeAt(0)))); } catch { return {kind: null}; }
-  if (v?.schema_version === 3 && typeof v.invite_id === 'string') return {kind: 'invite'};
+  if (v?.schema_version === 3 && typeof v.invite_id === 'string') return {kind: 'invite', modelFrom: typeof v.model_from === 'string' ? v.model_from : null};
   return typeof v?.address === 'string' && typeof v.psk === 'string' && v.psk.length >= 12 ? {kind: 'shared', value: v} : {kind: null};
 }
 const CHAT_WORDS = {off: 'chat is off there or needs an update', needs_update: 'needs an update to chat', pair_again: 'pair it again to chat', key_changed: 'has a new key'};
@@ -2708,11 +2708,14 @@ const nodeCalled = id => chatPeople().find(p => p.node_id === id)?.name || id;
 const LENDING = '/api/v1/lending';
 async function lendDo(way, node, off) { NODE.lending = await local(LENDING, 'POST', {[way]: {node, off}}); rebuild(); }
 function lendingBoxes() {
-  const {lends_to, asks} = NODE.lending;
+  const {lends_to, asks} = NODE.lending, invite = NODE.friendInvite;
   const ids = [...new Set([...chatPeople().map(p => p.node_id), ...lends_to, ...(asks ? [asks] : [])])].filter(id => id !== NODE.status?.node_id);
   const rows = make => ids.length ? h('div', {class: 'table'}, ids.map(id => keyRow(id, titled(nodeCalled(id)), ...make(id)))) : empty('No other nodes known yet. They show up here through chat.');
   return [box('lend your model', 'Nodes that may ask the model on this PC. They get answers and nothing else, and wait while you need this PC, such as for a game.', [
-    rows(id => lends_to.includes(id) ? [element('span', 'status ok', 'may ask'), button('take it back', () => lendDo('to', id, true), 'remove')] : [button('let it ask', () => lendDo('to', id, false))])]),
+    rows(id => lends_to.includes(id) ? [element('span', 'status ok', 'may ask'), button('take it back', () => lendDo('to', id, true), 'remove')] : [button('let it ask', () => lendDo('to', id, false))]),
+    invite ? h('div', null, h('h3', null, 'For your friend'), h('textarea', {readonly: true, rows: 4, value: invite.code, 'aria-label': 'Invite for a friend'}),
+      button('copy it', async () => { await navigator.clipboard.writeText(invite.code); toast('Copied.'); }), smallP(`Send it privately: whoever uses it first joins your network as a borrowed node and may ask your model. It works once, until ${new Date(invite.expires_ms).toLocaleString()}.`))
+      : button('invite a friend', async () => { const {invite: made, ...lending} = await local(LENDING, 'POST', {invite: {}}); NODE.friendInvite = made; NODE.lending = lending; rebuild(); })]),
   box('ask another node’s model', 'Used when no model on this PC can answer.', [
     rows(id => asks === id ? [element('span', 'status ok', 'asked'), button('stop asking it', () => lendDo('from', id, true), 'remove')]
       : [button('ask this one', () => confirm(`Ask the model on ${nodeCalled(id)}? What modules here ask it, such as your conversation with eve, can be read on that PC.`) && lendDo('from', id, false))]),
@@ -2968,7 +2971,7 @@ function nodeNetworkPage() {
   page.append(box('join a network', 'On the network’s main PC open PCs, Add a PC, and make an invite. Paste it here.', [code,
     button('join', async () => {
       if (nodeDirty()) throw new Error('Save or discard your changes first.');
-      const {kind, value} = codeKind(code.value);
+      const {kind, value, modelFrom} = codeKind(code.value);
       if (!kind) throw new Error('This invite is not complete. Copy it again.');
       if (kind === 'shared') {
         Object.assign(NODE.config, {endpoints: [{address: value.address, priority: 100}], psk: value.psk, coordinator_name: value.name || 'eef', auto_local: false, local_pairing: false});
@@ -2976,7 +2979,8 @@ function nodeNetworkPage() {
         await nodeSave(true);
         return;
       }
-      const join = replace => local('/api/commands/connection/join', 'POST', {schema_version: 1, expected_node_id: NODE.config.node_id, code: code.value, replace});
+      const ask_model = !!modelFrom && confirm('This invite also lets modules here, such as eve, ask the model on your friend’s PC. What you write to them can then be read on that PC. Use it? Cancel joins without it.');
+      const join = replace => local('/api/commands/connection/join', 'POST', {schema_version: 1, expected_node_id: NODE.config.node_id, code: code.value, replace, ...(ask_model ? {ask_model} : {})});
       try { await join(false); } catch (error) {
         if (!/already belongs to a network/.test(error.message)) throw error;
         if (!confirm('This PC is already in a network. Leave it and join this one?')) return;

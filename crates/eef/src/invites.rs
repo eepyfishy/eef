@@ -84,6 +84,11 @@ pub enum InvitesCommand {
         #[arg(skip)]
         #[serde(default)]
         connect: Option<Value>,
+        /// The eef node whose model the new one may ask; made with
+        /// `eefn lend invite` there, which also lets it.
+        #[arg(skip)]
+        #[serde(default)]
+        model_from: Option<String>,
     },
     /// Cancel an invite that was not used yet.
     Cancel {
@@ -104,6 +109,7 @@ impl InvitesCommand {
                 owned,
                 rejoin,
                 connect,
+                model_from,
             } => {
                 if !(5..=MAX_MINUTES).contains(minutes) {
                     bail!("an invite lasts from 5 minutes to 7 days")
@@ -120,6 +126,9 @@ impl InvitesCommand {
                         bail!("name the eef node when it is your own or was here before")
                     }
                     None => {}
+                }
+                if let Some(node) = model_from {
+                    eefn::network::validate_remote_node_id(node)?;
                 }
                 connect
                     .as_ref()
@@ -208,6 +217,7 @@ impl crate::Runtime {
             owned,
             rejoin,
             connect,
+            model_from,
         } = command
         else {
             bail!("not an invite to create")
@@ -284,6 +294,7 @@ impl crate::Runtime {
             expires_ms: invite.expires_ms,
             node_id: invite.node_id.clone(),
             connect,
+            model_from,
         };
         let join_key = code
             .connect

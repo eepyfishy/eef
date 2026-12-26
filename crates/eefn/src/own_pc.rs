@@ -52,6 +52,51 @@ fn published_certificate() -> Option<Value> {
         .cloned()
 }
 
+/// The owner's invites at the coordinator on this PC.
+pub(crate) struct Desk {
+    api: SocketAddr,
+}
+
+impl Desk {
+    /// Only one that runs in this account.
+    pub(crate) fn here() -> Result<Self> {
+        let local = crate::setup::local_connection();
+        let port = local
+            .and_then(|local| u16::try_from(local["dashboard_port"].as_u64()?).ok())
+            .context("the network's coordinator is not on this PC; make the invite there")?;
+        let api = SocketAddr::from(([127, 0, 0, 1], port));
+        ensure!(
+            same_account(api),
+            "the coordinator on this PC is not running"
+        );
+        Ok(Self { api })
+    }
+
+    pub(crate) async fn ask(&self, command: Value) -> Result<Value> {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()?;
+        let url = format!("http://{}/api/commands/invites", self.api);
+        let answer = async |request: reqwest::RequestBuilder| {
+            let response = request.send().await?;
+            let refused = !response.status().is_success();
+            let value = crate::model_manager::bounded_json(response).await?;
+            if refused {
+                bail!(
+                    "the coordinator refused: {}",
+                    value["error"].as_str().unwrap_or("no reason given")
+                )
+            }
+            Ok(value)
+        };
+        let runtime = answer(client.get(&url)).await?["runtime_id"].take();
+        let body = json!({"schema_version":1,"expected_runtime_id":runtime,"command":command});
+        answer(client.post(&url).json(&body)).await
+    }
+}
+
 impl crate::NodeService {
     /// Runs until this eef node has a credential, or stops trying.
     pub async fn join_on_this_pc(&self) {
@@ -106,37 +151,14 @@ impl crate::NodeService {
             ours(here.api) && ours(here.gateway),
             "another account's program may be listening where the coordinator was"
         );
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(15))
-            .build()?;
-        let url = format!("http://{}/api/commands/invites", here.api);
-        let answer = async |request: reqwest::RequestBuilder| {
-            let response = request.send().await?;
-            let refused = !response.status().is_success();
-            let value = crate::model_manager::bounded_json(response).await?;
-            if refused {
-                bail!(
-                    "the coordinator refused: {}",
-                    value["error"].as_str().unwrap_or("no reason given")
-                )
-            }
-            Ok(value)
-        };
-        let runtime = answer(client.get(&url)).await?["runtime_id"].take();
-        let ask =
-            |command: Value| {
-                answer(client.post(&url).json(
-                    &json!({"schema_version":1,"expected_runtime_id":runtime,"command":command}),
-                ))
-            };
+        let desk = Desk { api: here.api };
         // Not a rejoin: a PC that was removed stays out.
-        let created = ask(
-            json!({"operation":"create","minutes":5,"addresses":[here.gateway.to_string()],
+        let created = desk
+            .ask(
+                json!({"operation":"create","minutes":5,"addresses":[here.gateway.to_string()],
             "label":"This PC","node":self.node_id,"owned":true}),
-        )
-        .await?;
+            )
+            .await?;
         let joined = async {
             let code = created["code"].as_str().context("no invite was made")?;
             let invitation = crate::invites::Invitation::parse(code)?;
@@ -156,6 +178,7 @@ impl crate::NodeService {
                 expected_node_id: self.node_id.clone(),
                 code: code.into(),
                 replace: false,
+                ask_model: false,
             };
             let expected = crate::enrollment::connection_snapshot(config);
             self.join(command, Some(&expected)).await
@@ -164,7 +187,7 @@ impl crate::NodeService {
         if joined.is_err() {
             // One that was used already stays used.
             let id = &created["created"]["invite_id"];
-            let _ = ask(json!({"operation":"cancel","id":id})).await;
+            let _ = desk.ask(json!({"operation":"cancel","id":id})).await;
         }
         joined.map(|_| ())
     }
@@ -249,6 +272,7 @@ mod tests {
                 expires_ms: crate::protocol::now_ms() + 300_000,
                 node_id: Some("desk".into()),
                 connect: None,
+                model_from: None,
             }
             .encode()
             .unwrap()

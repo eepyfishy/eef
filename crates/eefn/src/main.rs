@@ -2071,9 +2071,11 @@ async fn execute_connection_command(
         code,
         code_file,
         replace,
+        ask_model,
     } = action
     {
-        return execute_join(args, code.as_deref(), code_file.as_deref(), *replace).await;
+        let how = (*replace, *ask_model);
+        return execute_join(args, code.as_deref(), code_file.as_deref(), how).await;
     }
     let Some(command) = action.command() else {
         return execute_stdin_pairing(args).await;
@@ -2163,7 +2165,7 @@ async fn execute_join(
     args: &Args,
     code: Option<&str>,
     code_file: Option<&Path>,
-    replace: bool,
+    (replace, ask_model): (bool, bool),
 ) -> Result<serde_json::Value> {
     use std::io::{IsTerminal, Read};
     if eefn::setup::instance_lock(&args.config)?.is_some() {
@@ -2191,7 +2193,12 @@ async fn execute_join(
         (None, None) if std::io::stdin().is_terminal() => pasted_invite().await?,
         (None, None) => private_stdin_code(limit).await?,
     };
-    eefn::invites::Invitation::parse(&code)?;
+    let invitation = eefn::invites::Invitation::parse(&code)?;
+    if let (Some(node), false) = (&invitation.model_from, ask_model) {
+        eprintln!(
+            "This invite also lets you ask the model of {node}. To do that: eefn lend from {node}"
+        );
+    }
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -2204,6 +2211,7 @@ async fn execute_join(
             expected_node_id: file.node_id,
             code,
             replace,
+            ask_model,
         })
         .send()
         .await
@@ -3453,7 +3461,7 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     if let Some(Commands::Lend { command }) = &args.command {
         let settings: serde_json::Value = serde_json::from_slice(&std::fs::read(&args.config)?)?;
         let me = settings["node_id"].as_str().unwrap_or_default();
-        return eefn::model_lending::run(&args.config, me, command);
+        return eefn::model_lending::act(&args.config, me, command).await;
     }
     if let Some(Commands::PrivateFolders { command }) = &args.command {
         let now = eefn::notifications::now_ms();

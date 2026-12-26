@@ -67,7 +67,10 @@ impl LendRelay {
             let lender = lenders.get(&id)?;
             lender.to.contains(node).then(|| lender.card.clone())
         });
-        Ok(Found { lender })
+        Ok(Found {
+            lender,
+            ..Default::default()
+        })
     }
 
     /// `node` asks. Returns whom to pass it on to, and what.
@@ -132,6 +135,7 @@ mod tests {
             card: card.clone(),
             lends_to: to.iter().map(|node| (*node).to_owned()).collect(),
             asks: asks.map(str::to_owned),
+            invites: Default::default(),
         }
     }
 

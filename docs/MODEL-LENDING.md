@@ -20,6 +20,22 @@ settings. No settings change from another PC carries it, no job can write it, an
 a file that cannot be read lends to nobody. `POST /api/v1/lending` does the same for
 the person at the PC.
 
+## Inviting a friend
+
+`eefn lend invite`, or **Invite a friend** on the Models page, does both at once. It
+works on the PC that has the model and the network's coordinator. It makes an
+[invite](INVITES.md) that also names this node:
+
+1. Send the code privately. It works once, for a day unless `--minutes` says else.
+2. Your friend pastes it on their Network page, or runs
+   `eefn connection join --ask-model`. eefn says first that what they write can be
+   read on your PC; they can join without it.
+3. The coordinator tells your eef node who used the invite, and it lets that node
+   ask. This is trusted as far as the coordinator is trusted to say which key
+   belongs to which node.
+
+The friend's PC starts as borrowed, like every new one.
+
 ## What the other node gets
 
 - Answers to questions, nothing else: no files, no jobs, no memory, no choice of

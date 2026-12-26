@@ -318,6 +318,31 @@ try {
   await until(async () => /does not lend it to you/.test(said = await thinks(lent)), 'and not when it is taken back', async () => said);
   await lend(lent, 'from', mika.id, '--off');
 
+  // A friend joins with an invite that lets them ask the model of the node that made it.
+  const {invite} = await lend(mika, 'invite', '--label', 'a friend');
+  assert.equal(JSON.parse(Buffer.from(invite.code, 'base64')).model_from, mika.id);
+  const place = join(scratch, 'friend'), friend = {name: 'friend', config: join(place, 'config.json'), files: join(place, 'module-data', MODULE, 'files')};
+  await mkdir(place);
+  friend.id = (await cli('eefn', friend.config, ['network', 'set', '--name', 'friend'])).node_id;
+  const friendPort = await port();
+  friend.api = `http://127.0.0.1:${friendPort}`;
+  await writeFile(friend.config, JSON.stringify({node_id: friend.id, name: 'friend', psk: '', endpoints: [], auto_local: false, local_pairing: false,
+    dashboard: {enabled: true, host: '127.0.0.1', port: friendPort}, permissions: {remote_updates: false},
+    models: {provider: 'llamacpp', llamacpp: {slots: []}}, update: {policy: 'off'}}));
+  await cli('eefn', friend.config, ['modules', 'install', archive, '--sha256', sha256]);
+  await start(friend);
+  await writeFile(join(place, 'invite'), invite.code);
+  const joined = await cli('eefn', friend.config, ['connection', 'join', '--code-file', join(place, 'invite'), '--ask-model']);
+  assert.equal(joined.asks_model_of, mika.id);
+  await connected(friend);
+  await cli('eefn', friend.config, ['modules', 'permit', MODULE, 'models']);
+  await until(async () => /the PC that lends its model says: .*model/.test(said = await thinks(friend)), 'the friend may ask', async () => said);
+  assert.deepEqual((await lend(mika, 'show')).lends_to, [desk.id, friend.id].sort(), 'and nobody else was let in');
+  const trusted = (await cli('eef', eefConfig, ['nodes', 'show'])).nodes.find(n => n.node_id === friend.id);
+  assert.equal(trusted.trust, 'borrowed', 'a friend is a guest');
+  friend.process.kill();
+  await friend.process.result;
+
   // Forgotten on one, gone on both.
   await call(desk, 'store.forget', {note: once});
   await same(mika, ['works at night'], 'forgetting reaches the other node');

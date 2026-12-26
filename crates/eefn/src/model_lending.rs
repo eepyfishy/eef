@@ -29,6 +29,10 @@ const SCHEMA: u32 = 1;
 /// Nodes one lends to.
 pub const MAX_NODES: usize = 64;
 const MAX_WANTS: usize = 8;
+const INVITE_MINUTES: u32 = 24 * 60;
+const MAX_INVITES: usize = 32;
+/// This PC may be off when a friend joins, and hear of it later.
+const INVITE_KEPT_MS: u64 = 7 * 24 * 3_600_000;
 const NOT_LENT: &str = "the model here is not lent to that eef node";
 /// How often the coordinator hears again who may ask here.
 const EVERY: Duration = Duration::from_secs(60);
@@ -59,6 +63,22 @@ pub enum Action {
         #[serde(default)]
         off: bool,
     },
+    /// Make an invite for a friend: whoever joins with it may ask the model
+    /// here. Only on the PC with the network's coordinator.
+    Invite {
+        /// A note for your own list.
+        #[arg(long)]
+        #[serde(default)]
+        label: Option<String>,
+        /// How long it can be used, from 5 minutes to 7 days.
+        #[arg(long, default_value_t = INVITE_MINUTES)]
+        #[serde(default = "invite_minutes")]
+        minutes: u32,
+    },
+}
+
+fn invite_minutes() -> u32 {
+    INVITE_MINUTES
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +87,9 @@ pub struct Choice {
     schema_version: u32,
     pub lends_to: BTreeSet<String>,
     pub asks: Option<String>,
+    /// Invites whose first user may ask here too, and until when they work.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub invites: BTreeMap<String, u64>,
 }
 
 fn load(config: &Path) -> Result<Choice> {
@@ -94,6 +117,79 @@ pub fn choice(config: &Path) -> Choice {
     load(config).unwrap_or_default()
 }
 
+fn save(config: &Path, choice: &Choice) -> Result<()> {
+    crate::atomic_file::write(
+        &config.with_file_name(FILE),
+        &serde_json::to_vec_pretty(choice)?,
+    )
+}
+
+/// What the person at this PC asks for, making an invite included.
+pub async fn act(config: &Path, me: &str, action: &Action) -> Result<Value> {
+    let Action::Invite { label, minutes } = action else {
+        return run(config, me, action);
+    };
+    let settings: Value = serde_json::from_slice(&std::fs::read(config)?)?;
+    ensure!(
+        settings["auth_mode"] == "node_credential",
+        "this eef node has no credential of its own yet; try again in a minute"
+    );
+    let now = now_ms();
+    let mut choice = load(config)?;
+    choice
+        .invites
+        .retain(|_, until| *until + INVITE_KEPT_MS > now);
+    ensure!(
+        choice.invites.len() < MAX_INVITES,
+        "too many invites are waiting to be used"
+    );
+    let desk = crate::own_pc::Desk::here()?;
+    let mut create = json!({"operation":"create","minutes":minutes,"model_from":me});
+    if let Some(label) = label {
+        create["label"] = json!(label);
+    }
+    let created = desk.ask(create).await?;
+    let id = created["created"]["invite_id"]
+        .as_str()
+        .context("no invite was made")?;
+    let kept: Result<Value> = async {
+        let code = created["code"].as_str().context("no invite was made")?;
+        let invitation = crate::invites::Invitation::parse(code)?;
+        ensure!(
+            settings["coordinator_certificate"] == invitation.coordinator_certificate
+                && invitation.model_from.as_deref() == Some(me),
+            "this eef node belongs to another network than the coordinator on this PC"
+        );
+        choice.invites.insert(id.into(), invitation.expires_ms);
+        save(config, &choice)?;
+        Ok(json!({"schema_version": SCHEMA, "lends_to": choice.lends_to, "asks": choice.asks,
+            "invite": {"id": id, "code": code, "expires_ms": invitation.expires_ms, "private": true}}))
+    }
+    .await;
+    if kept.is_err() {
+        let _ = desk.ask(json!({"operation":"cancel","id":id})).await;
+    }
+    kept
+}
+
+/// Lend to who used an invite that was made here for that.
+fn add_joined(config: &Path, me: &str, joined: &BTreeMap<String, String>) -> Result<()> {
+    let mut choice = load(config)?;
+    let before = choice.clone();
+    for (invite, node) in joined {
+        if choice.lends_to.len() < MAX_NODES
+            && other(node, me).is_ok()
+            && choice.invites.remove(invite).is_some()
+        {
+            choice.lends_to.insert(node.clone());
+        }
+    }
+    if choice != before {
+        save(config, &choice)?;
+    }
+    Ok(())
+}
+
 pub fn run(config: &Path, me: &str, action: &Action) -> Result<Value> {
     let mut choice = load(config)?;
     let before = choice.clone();
@@ -119,12 +215,10 @@ pub fn run(config: &Path, me: &str, action: &Action) -> Result<Value> {
             other(node, me)?;
             choice.asks = Some(node.clone());
         }
+        Action::Invite { .. } => bail!("making an invite needs the coordinator"),
     }
     if choice != before {
-        crate::atomic_file::write(
-            &config.with_file_name(FILE),
-            &serde_json::to_vec_pretty(&choice)?,
-        )?;
+        save(config, &choice)?;
     }
     Ok(json!({"schema_version": SCHEMA, "lends_to": choice.lends_to, "asks": choice.asks}))
 }
@@ -142,6 +236,9 @@ pub struct Look {
     pub card: Card,
     pub lends_to: BTreeSet<String>,
     pub asks: Option<String>,
+    /// Invites made here whose user is not known here yet.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub invites: BTreeSet<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -149,6 +246,9 @@ pub struct Look {
 pub struct Found {
     /// The card of the one to ask, when it is connected and lends.
     pub lender: Option<Card>,
+    /// Which eef node used which of those invites.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub joined: BTreeMap<String, String>,
 }
 
 /// A sealed question to `node`, or its answer to `node`. The coordinator says
@@ -331,20 +431,20 @@ impl Lending {
         })
     }
 
-    async fn look(
-        &self,
-        service: &NodeService,
-        network: &str,
-        choice: &Choice,
-    ) -> Result<Option<Card>> {
+    async fn look(&self, service: &NodeService, network: &str, choice: &Choice) -> Result<Found> {
+        let now = now_ms();
+        let invites = choice.invites.iter();
         let request = Look {
             card: self.card(&service.node_id, network)?,
             lends_to: choice.lends_to.clone(),
             asks: choice.asks.clone(),
+            invites: invites
+                .filter(|(_, until)| **until + INVITE_KEPT_MS > now)
+                .map(|(id, _)| id.clone())
+                .collect(),
         };
-        let found: Found = serde_json::from_value(submit(service, LOOK, json!(request)).await?)
-            .map_err(|_| anyhow::anyhow!("the coordinator's answer is malformed"))?;
-        Ok(found.lender)
+        serde_json::from_value(submit(service, LOOK, json!(request)).await?)
+            .map_err(|_| anyhow::anyhow!("the coordinator's answer is malformed"))
     }
 
     /// Ask the model of the node the person here chose.
@@ -353,7 +453,7 @@ impl Lending {
         let asks = choice.asks.clone().context("no model to ask")?;
         let network = network(service).context("this eef node has no credential of its own")?;
         let me = &service.node_id;
-        let lender = self.look(service, &network, &choice).await?;
+        let lender = self.look(service, &network, &choice).await?.lender;
         let lender = lender
             .context("the PC that lends its model is not connected, or does not lend it to you")?;
         ensure!(
@@ -392,14 +492,23 @@ impl Lending {
             let choice = choice(&service.config_path);
             let same = told.as_ref() == Some(&choice.lends_to);
             let nothing = choice.lends_to.is_empty() && told.as_ref().is_none_or(|t| t.is_empty());
-            if nothing || same && tokio::time::Instant::now() < next {
+            // A friend who just joined wants to ask soon.
+            let expected = !choice.invites.is_empty();
+            let early = same && tokio::time::Instant::now() < next;
+            if !expected && (nothing || early) {
                 continue;
             }
             let Some(network) = network(service) else {
                 continue;
             };
             match self.look(service, &network, &choice).await {
-                Ok(_) => {
+                Ok(found) => {
+                    if !found.joined.is_empty()
+                        && let Err(error) =
+                            add_joined(&service.config_path, &service.node_id, &found.joined)
+                    {
+                        tracing::warn!(%error, "a friend who joined may not ask the model yet");
+                    }
                     told = Some(choice.lends_to);
                     next = tokio::time::Instant::now() + EVERY;
                 }
@@ -464,6 +573,7 @@ mod tests {
             schema_version: SCHEMA,
             lends_to: to.iter().map(|node| (*node).to_owned()).collect(),
             asks: None,
+            invites: Default::default(),
         }
     }
 
@@ -528,6 +638,28 @@ mod tests {
         assert!(no.unwrap_err().to_string().ends_with("no model"));
         drop(waiting);
         assert!(lock(&friend.asked).is_empty());
+    }
+
+    #[test]
+    fn only_who_used_an_invite_made_here_may_ask() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.json");
+        let mut mine = lends(&[]);
+        mine.invites = [("one".into(), 1), ("two".into(), 1)].into();
+        save(&config, &mine).unwrap();
+        let joined = |invite: &str, node: &str| {
+            add_joined(&config, "me", &[(invite.into(), node.into())].into()).unwrap();
+            choice(&config)
+        };
+        assert_eq!(joined("another", "stranger"), mine);
+        assert_eq!(joined("one", "me"), mine);
+        assert_eq!(
+            joined("one", "friend").lends_to,
+            lends(&["friend"]).lends_to
+        );
+        let once = joined("one", "stranger");
+        assert_eq!(once.lends_to, lends(&["friend"]).lends_to, "it works once");
+        assert_eq!(once.invites.len(), 1);
     }
 
     #[test]

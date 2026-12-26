@@ -106,6 +106,7 @@ let lending = null;
 function lendingReply(call) {
   if (!lending) return {error: 'an older eef node'};
   if (call.to) lending.lends_to = [...lending.lends_to.filter(id => id !== call.to.node), ...(call.to.off ? [] : [call.to.node])];
+  if (call.invite) return {schema_version: 1, ...lending, invite: {id: 'i-f', code: inviteCode, expires_ms: Date.now() + 864e5, private: true}};
   if (call.from) lending.asks = call.from.off ? null : call.from.node;
   return {schema_version: 1, ...lending};
 }
@@ -613,6 +614,8 @@ try {
   lending = {lends_to: [], asks: null};
   await run(`location.hash = '#models'`);
   await until(() => run(`document.querySelector('#view').textContent.includes('lend your model')`), 'who may ask the model');
+  await press('invite a friend');
+  await until(() => run(`document.querySelector('#view textarea[readonly]')?.value === ${JSON.stringify(inviteCode)}`), 'the invite for a friend');
   await press('let it ask');
   await until(() => lending.lends_to.length === 1, 'the node to be let in');
   await until(() => run(`document.querySelector('#view').textContent.includes('may ask')`), 'that it may ask');
@@ -638,6 +641,13 @@ try {
   await run(`(() => { const t = document.querySelector('#view textarea[placeholder="invite"]'); t.value = ${JSON.stringify(inviteCode)}; [...document.querySelectorAll('#view button')].find(b => b.textContent === 'join').click(); })()`);
   await until(() => posts.some(([path]) => path === '/api/commands/connection/join'), 'the PC to join');
   assert.deepEqual(posts.at(-1)[1], {schema_version: 1, expected_node_id: 'n1', code: inviteCode, replace: false});
+  // One from a friend also offers a model; what that means is said first.
+  await until(() => run(`[...document.querySelectorAll('#view button')].some(b => b.textContent === 'join' && !b.disabled) && document.querySelector('#view textarea[placeholder="invite"]').value === ''`), 'the first invite to be done');
+  const friendly = btoa(JSON.stringify({schema_version: 3, invite_id: 'i-2', secret: 's', model_from: 'node-b'}));
+  await run(`window.confirm = text => { window.asked = text; return true; }`);
+  await run(`(() => { const t = document.querySelector('#view textarea[placeholder="invite"]'); t.value = ${JSON.stringify(friendly)}; [...document.querySelectorAll('#view button')].find(b => b.textContent === 'join').click(); })()`);
+  await until(() => posts.some(([path, b]) => path === '/api/commands/connection/join' && b.ask_model === true), 'the PC to join and ask the model');
+  assert(await run(`window.asked.includes('read on that PC')`), 'who can read it is said before joining');
   await run(`location.hash = '#settings'`);
   await until(() => run(`Boolean(document.querySelector('#view input[maxlength="100"]'))`), 'the settings page');
   await run(`document.querySelector('#view input[maxlength="100"]').select()`);

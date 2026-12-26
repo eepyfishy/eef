@@ -13,6 +13,7 @@ fn invitation(identity: &crate::tls::CoordinatorIdentity, port: u16) -> Invitati
         expires_ms: 1,
         node_id: None,
         connect: None,
+        model_from: None,
     }
 }
 
@@ -73,6 +74,7 @@ fn command(invitation: &Invitation, replace: bool) -> JoinCommand {
         expected_node_id: NODE.into(),
         code: invitation.encode().unwrap(),
         replace,
+        ask_model: false,
     }
 }
 

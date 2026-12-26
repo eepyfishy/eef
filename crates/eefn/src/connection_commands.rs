@@ -91,6 +91,10 @@ pub enum ConnectionAction {
         /// Leave the network this eef node belongs to now.
         #[arg(long)]
         replace: bool,
+        /// Ask the model the invite offers. What modules here ask it can then
+        /// be read on that PC.
+        #[arg(long)]
+        ask_model: bool,
     },
 }
 impl ConnectionAction {

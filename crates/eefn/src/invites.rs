@@ -87,6 +87,9 @@ pub struct Invitation {
     /// Settings for the optional connect helper, which defines its contents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect: Option<Value>,
+    /// The eef node that lets whoever joins ask its model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_from: Option<String>,
 }
 impl std::fmt::Debug for Invitation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -102,7 +105,7 @@ impl Invitation {
         validate_secret(&self.secret)?;
         validate_addresses(&self.addresses)?;
         crate::tls::client_config(&self.coordinator_certificate)?;
-        if let Some(node) = &self.node_id {
+        for node in [&self.node_id, &self.model_from].into_iter().flatten() {
             crate::network::validate_remote_node_id(node)?;
         }
         if let Some(connect) = &self.connect {
@@ -492,6 +495,9 @@ pub struct JoinCommand {
     /// Leave the network this eef node has its own credential for.
     #[serde(default)]
     pub replace: bool,
+    /// Ask the model of the eef node that the invite names, if it names one.
+    #[serde(default)]
+    pub ask_model: bool,
 }
 impl std::fmt::Debug for JoinCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -649,12 +655,22 @@ impl crate::NodeService {
                 "the connect helper is not up to date"
             );
         }
+        let mut asks = None;
+        if command.ask_model
+            && let Some(node) = invitation.model_from.clone()
+        {
+            let from = crate::model_lending::Action::From { node, off: false };
+            match crate::model_lending::run(&self.config_path, &self.node_id, &from) {
+                Ok(choice) => asks = choice["asks"].as_str().map(str::to_owned),
+                Err(error) => tracing::warn!(%error, "the other node's model was not chosen"),
+            }
+        }
         if let Err(error) = std::fs::remove_file(&path) {
             tracing::warn!(%error, "could not remove the finished join record");
         }
         Ok(
             json!({"schema_version":1,"report_type":"node_joined","success":true,
-            "node_id":self.node_id,"address":address,"through_connect_helper":through_helper,
+            "node_id":self.node_id,"asks_model_of":asks,"address":address,"through_connect_helper":through_helper,
             "saved_coordinator_fingerprint":
                 crate::tls::certificate_fingerprint(&invitation.coordinator_certificate)?,
             "saved_connection_enabled":enabled,"restart_requested":true,"execution_authorized":false,

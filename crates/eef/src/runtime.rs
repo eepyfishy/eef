@@ -295,10 +295,20 @@ impl Runtime {
         let malformed = |_| anyhow::anyhow!("Invalid question to another node's model");
         match kind {
             eefn::model_lending::LOOK => {
-                let look = serde_json::from_value(payload).map_err(malformed)?;
+                let look: eefn::model_lending::Look =
+                    serde_json::from_value(payload).map_err(malformed)?;
+                let invites = look.invites.clone();
                 let connected = self.node_server.connected_nodes().await;
                 let present = |id: &str| connected.contains_key(id);
-                Ok(json!(self.lending.look(node, &network, look, present)?))
+                let mut found = self.lending.look(node, &network, look, present)?;
+                if !invites.is_empty() {
+                    let all = self.engine.store.invite_list(eefn::protocol::now_ms())?;
+                    let used = all.into_iter().filter(|i| invites.contains(&i.invite_id));
+                    found.joined = used
+                        .filter_map(|i| Some((i.invite_id, i.used_by?)))
+                        .collect();
+                }
+                Ok(json!(found))
             }
             eefn::model_lending::ASK => {
                 let want = serde_json::from_value(payload).map_err(malformed)?;
