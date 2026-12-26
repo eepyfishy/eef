@@ -30,9 +30,15 @@ function Wait-Until([string]$What, [scriptblock]$Done, [int]$Seconds = 90) {
     }
 }
 function Check([string]$What, $Value) { if (-not $Value) { throw "Not so: $What" }; Write-Host "ok   $What" }
+# Start-Process -Wait would also wait for eef, which the program leaves running.
+function Invoke-Program([string]$Path, [string]$Arguments) {
+    $started = Start-Process -FilePath $Path -ArgumentList $Arguments -PassThru -WindowStyle Hidden
+    $null = $started.Handle
+    if (-not $started.WaitForExit(180000)) { throw "$Path did not end" }
+    $started.ExitCode
+}
 function Install([string]$File) {
-    $setup = Start-Process -FilePath (Join-Path $release $File) -ArgumentList '--quiet', '--launch', '--startup' -PassThru -Wait -WindowStyle Hidden
-    Check "$File installs without asking for a folder" ($setup.ExitCode -eq 0)
+    Check "$File installs without asking for a folder" ((Invoke-Program (Join-Path $release $File) '--quiet --launch --startup') -eq 0)
 }
 # Exactly what Windows runs, plus one more option when everything goes.
 function Uninstall([string]$Name, [switch]$Everything) {
@@ -40,7 +46,7 @@ function Uninstall([string]$Name, [switch]$Everything) {
     if ($command -notmatch '^"([^"]+)" (.+)$') { throw "Windows cannot run: $command" }
     $arguments = $Matches[2] + $(if ($Everything) { ' --delete-data' })
     $program = $Matches[1]
-    Start-Process -FilePath $program -ArgumentList $arguments -Wait -WindowStyle Hidden
+    Check "the uninstaller of $Name starts" ((Invoke-Program $program $arguments) -eq 0)
     Wait-Until "$Name is no longer among the installed apps" { -not (Test-Path -LiteralPath "$apps\$Name") } | Out-Null
 }
 function Running([string]$Folder) { @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($Folder + '\', 'OrdinalIgnoreCase') }) }
