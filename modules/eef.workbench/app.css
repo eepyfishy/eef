@@ -260,7 +260,7 @@ th,td{padding:12px 8px}tbody th{min-width:0;width:50%}
 main{padding:16px 16px 32px}
 #find{width:100%}
 .chat{display:flex;flex-direction:column;height:auto}
-.talks{flex-direction:row;overflow-x:auto}.talks button{min-width:160px}.log{min-height:45vh}
+.talks{flex-flow:row wrap;overflow:visible}.talks button{max-width:100%}.log{min-height:45vh}
 .option{grid-template-columns:1fr}
 }
 @media(prefers-reduced-motion:no-preference){.btn,.cell,#nav a{transition:background .12s}}
