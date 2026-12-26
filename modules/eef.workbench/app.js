@@ -696,7 +696,7 @@ function invitesPage() {
   const s = state.invites;
   if (!s) return none('Reading…');
   if (s.error) return none(`Invites are not available: ${s.error}`);
-  const uses = x => x.uses ?? (x.used_by ? [{node_id: x.used_by}] : []), joined = x => uses(x).length ? h('small', null, listed(uses(x).map(u => nameOf(u.node_id)))) : null;
+  const uses = x => x.uses ?? (x.used_by ? [{node_id: x.used_by}] : []), joined = x => uses(x).length ? h('small', {class: 'block'}, listed(uses(x).map(u => nameOf(u.node_id)))) : null;
   const role = x => { const r = x.role && roleOf(x.role); return h('td', null, r ? h('span', {class: 'chip'}, dot(r), r.name) : '–'); }, name = x => h('th', {scope: 'row'}, x.label || (x.node_id ? `For ${nameOf(x.node_id)}` : 'An invite'));
   const open = s.invites.filter(x => x.state === 'open'), over = s.invites.filter(x => x.state !== 'open').slice(0, 20);
   return h('div', {class: 'page'}, table(['Invite', 'Role', 'Uses', 'Ends', ''], open.map(x => h('tr', {'data-key': x.invite_id}, name(x), role(x), h('td', {class: 'wrap'}, x.max_uses === 0 ? String(uses(x).length) : `${uses(x).length} of ${x.max_uses ?? 1}`, joined(x)), h('td', null, ends(x)), h('td', null, btn('Revoke', 'invite-cancel', {'data-id': x.invite_id, 'aria-label': `Revoke ${x.label || 'this invite'}`}, 'slim')))), 'No invite is open. Press Invite people to make one.'),
