@@ -750,7 +750,7 @@ const PAGES = [
   {id: 'jobs', title: 'Activity', count: () => jobs().filter(g => g.status === 'running').length || '', build: ([id]) => id ? jobPage(id) : jobsPage(), actions: ([id]) => id ? [state.graphs.find(g => g.graph_id === id)?.status === 'running' ? btn('Stop', 'stop', {'data-id': id}, 'main') : null] : [], heading: ([id]) => id ? [titled(state.graphs.find(g => g.graph_id === id) ?? {graph_id: id}), 'Job'] : null},
   {id: 'log', title: 'Log', when: () => state.log !== false, build: logPage},
   {id: 'models', title: 'Models', build: modelsPage, actions: () => [btn('Ask a model', 'new-job', {}, 'main')]},
-  {id: 'chat', title: 'Chat', count: () => !state.chat?.enabled ? 'off' : chatList(state.chat).reduce((n, c) => n + (c.unread ?? 0), 0) || '', build: chatPage},
+  {id: 'chat', title: 'Chat', count: () => state.chat?.enabled === false ? 'off' : chatList(state.chat).reduce((n, c) => n + (c.unread ?? 0), 0) || '', build: chatPage},
   {id: 'notices', title: 'Notices', build: noticesPage},
   {id: 'modules', title: 'Modules', build: modulesPage},
   {id: 'settings', title: 'Settings', build: settingsPage},
