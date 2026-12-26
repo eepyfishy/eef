@@ -1977,6 +1977,22 @@ impl NodeEngine {
             .map(|model| (model.clone(), "ollama"))
     }
 
+    /// A model on this PC that takes more than words: the one in memory first.
+    /// Only llama.cpp, which also takes sound.
+    pub(crate) fn seeing_model(&self) -> Option<(String, &'static str)> {
+        let server = self.model_server.as_ref()?;
+        let can = |slot: &&crate::ModelSlot| {
+            server.can_infer(Some(&slot.model_id))
+                && slot
+                    .selection_metadata()
+                    .is_ok_and(|m| m.supports("vlm.analyze"))
+        };
+        let ready = |slot: &&crate::ModelSlot| server.model_ready(Some(&slot.model_id));
+        let slots = || server.slots.iter().filter(can);
+        let slot = slots().find(ready).or_else(|| slots().next())?;
+        Some((slot.model_id.clone(), "llamacpp"))
+    }
+
     async fn infer(&self, capability: &str, params: Value) -> Result<Value> {
         if params.get("interpreter_task").is_some() {
             return Err(crate::execution_boundary::ExecutionGrantRequired.into());
@@ -2549,28 +2565,36 @@ impl NodeEngine {
     }
 
     fn llamacpp_payload(&self, params: &Value, schema: Option<Value>) -> Value {
-        let images = params.get("images").and_then(Value::as_array);
+        let extra = |name: &str| {
+            let given = params
+                .get(name)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten();
+            given.filter_map(Value::as_str)
+        };
+        let shown = extra("images")
+            .map(|image| json!({"type": "image_url", "image_url": {"url": ensure_data_url(image)}}))
+            .chain(extra("sounds").map(
+                |sound| json!({"type": "input_audio", "input_audio": {"data": sound, "format": "wav"}}),
+            ))
+            .collect::<Vec<_>>();
         let raw_messages = params.get("messages").and_then(Value::as_array).cloned().unwrap_or_else(|| vec![json!({
             "role": "user", "content": params.get("prompt").and_then(Value::as_str).unwrap_or("")
         })]);
-        let messages = raw_messages
-            .into_iter()
-            .map(|mut message| {
-                if message.get("role").and_then(Value::as_str) == Some("user")
-                    && let Some(images) = images
-                {
-                    let text = message.get("content").and_then(Value::as_str).unwrap_or("");
-                    let mut parts = vec![json!({"type": "text", "text": text})];
-                    parts.extend(images.iter().filter_map(Value::as_str).map(|image| {
-                        json!({
-                            "type": "image_url", "image_url": {"url": ensure_data_url(image)}
-                        })
-                    }));
-                    message["content"] = Value::Array(parts);
-                }
-                message
-            })
-            .collect::<Vec<_>>();
+        let mut messages = raw_messages;
+        // They belong to the newest question, not to every earlier one.
+        let newest = messages
+            .iter_mut()
+            .rfind(|message| message.get("role").and_then(Value::as_str) == Some("user"));
+        if let Some(message) =
+            newest.filter(|_| params.get("images").is_some() || !shown.is_empty())
+        {
+            let text = message.get("content").and_then(Value::as_str).unwrap_or("");
+            let mut parts = vec![json!({"type": "text", "text": text})];
+            parts.extend(shown);
+            message["content"] = Value::Array(parts);
+        }
         let mut payload = json!({"messages": messages,
             "temperature": params.get("temperature").and_then(Value::as_f64).unwrap_or(0.7),
             "max_tokens": params.get("max_tokens").and_then(Value::as_u64).unwrap_or(1024),"stream":false});
@@ -3897,6 +3921,29 @@ mod tests {
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
     }
+    #[test]
+    fn what_a_model_is_shown_goes_with_the_newest_question_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = NodeEngine::new(false, vec![], dir.path().into()).unwrap();
+        let said = json!([{"role":"system","content":"s"},{"role":"user","content":"one"},
+            {"role":"assistant","content":"two"},{"role":"user","content":"three"}]);
+        let sent = |params: Value| engine.llamacpp_payload(&params, None)["messages"].clone();
+        assert_eq!(sent(json!({"messages": said})), said);
+        let heard = sent(json!({"messages": said, "sounds": ["d2F2"]}));
+        let seen = sent(json!({"messages": said, "images": ["aW1n"]}));
+        for messages in [&heard, &seen] {
+            assert_eq!(messages[1]["content"], "one");
+            assert_eq!(messages[3]["content"][0]["text"], "three");
+        }
+        let sound = &heard[3]["content"][1];
+        assert_eq!(sound["type"], "input_audio");
+        assert_eq!(
+            sound["input_audio"],
+            json!({"data": "d2F2", "format": "wav"})
+        );
+        assert_eq!(seen[3]["content"][1]["type"], "image_url");
+    }
+
     #[test]
     fn thinking_hints_come_only_from_applied_owner_policy_for_both_backends() {
         use crate::model_lifecycle_policy::{ModelLifecyclePolicy, ThinkingMode};

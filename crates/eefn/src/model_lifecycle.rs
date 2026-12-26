@@ -211,7 +211,13 @@ impl crate::NodeService {
 
     /// Ask a model for a module: the one here, or without one that of the node
     /// the person here chose (crate::model_lending).
-    pub async fn think_somewhere(&self, params: Value) -> Result<Value> {
+    pub async fn think_somewhere(&self, mut params: Value) -> Result<Value> {
+        // What the model is shown never leaves this PC.
+        if let Some(sense) = params.as_object_mut().and_then(|p| p.remove("sense")) {
+            return self
+                .think_with(params, Some(serde_json::from_value(sense)?))
+                .await;
+        }
         let own = self.model_engine().and_then(|engine| engine.text_model());
         if own.is_none()
             && crate::model_lending::choice(&self.config_path)
@@ -225,7 +231,15 @@ impl crate::NodeService {
 
     /// Ask a model on this PC directly, for a module with the person's yes
     /// (crate::module_uses). Nothing of it leaves this PC or is kept.
-    pub async fn think(&self, mut params: Value) -> Result<Value> {
+    pub async fn think(&self, params: Value) -> Result<Value> {
+        self.think_with(params, None).await
+    }
+
+    async fn think_with(
+        &self,
+        mut params: Value,
+        sense: Option<crate::module_link::Sense>,
+    ) -> Result<Value> {
         let waited_for = params
             .as_object_mut()
             .and_then(|params| params.remove("waited_for"))
@@ -238,16 +252,35 @@ impl crate::NodeService {
         let engine = self
             .model_engine()
             .context("models are not ready on this PC yet")?;
-        let (model, backend) = engine
-            .text_model()
-            .context("no model on this PC can answer now")?;
+        let (model, backend) = match sense {
+            None => engine
+                .text_model()
+                .context("no model on this PC can answer now")?,
+            Some(_) => engine
+                .seeing_model()
+                .context("no model on this PC can see or hear")?,
+        };
         let schema = params
             .as_object_mut()
             .and_then(|params| params.remove("schema"));
         params["model"] = json!(model);
         params["backend"] = json!(backend);
-        let answer = engine.infer_with_schema("llm.infer", params, schema, None);
-        let Some(result) = crate::module_link::unless(busy, answer).await else {
+        let asked = async {
+            let Some(sense) = sense else {
+                return engine
+                    .infer_with_schema("llm.infer", params, schema, None)
+                    .await;
+            };
+            let (action, how) = sense.action();
+            let taken = engine.execute(sense.command(), action, how).await?;
+            let data = taken["data_base64"].as_str().context("nothing was taken")?;
+            params[sense.parameter()] = json!([data]);
+            drop(taken);
+            engine
+                .infer_with_schema("vlm.analyze", params, schema, None)
+                .await
+        };
+        let Some(result) = crate::module_link::unless(busy, asked).await else {
             return Ok(json!({"busy": true}));
         };
         let result = result?;

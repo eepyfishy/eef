@@ -100,6 +100,12 @@ a second model. `thinking` as in [JOB-GRAPHS.md](JOB-GRAPHS.md).
   at that PC allows it once, on the eef node's Modules page
   or with `eefn modules permit <module> models`, with `--off`
   to take it back. Uninstalling the module takes it back too. `notices`, `status` and `jobs` work the same way.
+- `sense` lets the model see or hear this PC with the last message: `screen` (one
+  picture of it), `camera` (one picture) or `microphone` (the next 8 seconds). Each
+  needs its own `allow` in this PC's [list](MODULE-COMMANDS.md) (`screen.capture`,
+  `camera.capture`, `audio.capture`), its media permission and a llama.cpp model
+  that takes pictures or sound. The picture or sound goes to that model only: the
+  module does not get it, it never goes to another node, and it is not kept.
 - eefn picks the model: one that is in memory first, else the first one it can
   load. The module does not name one.
 - The question goes straight to the model on the same node. It does not pass

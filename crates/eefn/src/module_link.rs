@@ -193,6 +193,52 @@ struct Think {
     /// A JSON schema: the answer is JSON of that shape.
     #[serde(default)]
     schema: Option<Value>,
+    /// Let the model see or hear something of this PC with the last message.
+    #[serde(default)]
+    sense: Option<Sense>,
+}
+
+/// What a model may be shown for a module. Only the model gets it: not the
+/// module, no other node, and it is not kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Sense {
+    Screen,
+    Camera,
+    Microphone,
+}
+
+/// How long it listens.
+const LISTEN_SECONDS: u32 = 8;
+
+impl Sense {
+    /// The command in the list of this PC (crate::module_commands).
+    pub(crate) fn command(self) -> &'static str {
+        match self {
+            Self::Screen => "screen.capture",
+            Self::Camera => "camera.capture",
+            Self::Microphone => "audio.capture",
+        }
+    }
+
+    pub(crate) fn action(self) -> (&'static str, Value) {
+        match self {
+            Self::Screen => ("capture", json!({"format": "jpeg", "quality": 85})),
+            Self::Camera => ("capture", json!({})),
+            Self::Microphone => (
+                "record",
+                json!({"duration_seconds": LISTEN_SECONDS, "sample_rate": 16000}),
+            ),
+        }
+    }
+
+    /// The parameter of the model that takes it.
+    pub(crate) fn parameter(self) -> &'static str {
+        match self {
+            Self::Screen | Self::Camera => "images",
+            Self::Microphone => "sounds",
+        }
+    }
 }
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -329,6 +375,9 @@ pub(crate) fn question(params: Value) -> Result<Value> {
             "a schema is a JSON object of at most {MAX_SCHEMA_BYTES} bytes"
         );
         params["schema"] = schema;
+    }
+    if let Some(sense) = think.sense {
+        params["sense"] = json!(sense);
     }
     Ok(params)
 }
@@ -494,6 +543,17 @@ impl Link {
     fn think(&self, params: Value) -> Result<BoxFuture<'static, Result<Value>>> {
         self.allowed(crate::module_uses::MODELS)?;
         let params = question(params)?;
+        if let Some(sense) = params.get("sense") {
+            let sense: Sense = serde_json::from_value(sense.clone())?;
+            // Nobody is asked in between, so only a clear yes counts.
+            let list = crate::module_commands::current(&self.config);
+            ensure!(
+                list.choice(&self.module, sense.command()) == crate::module_commands::Choice::Allow,
+                "not allowed yet: the person at this PC can run eefn modules command {} {} allow",
+                self.module,
+                sense.command()
+            );
+        }
         let answer = (self.host.thinks)(params);
         Ok(Box::pin(async move {
             tokio::time::timeout(THINK_WITHIN, answer)
@@ -1179,6 +1239,37 @@ mod tests {
         );
         asks.shutdown().await.unwrap();
         served.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_model_sees_and_hears_only_after_a_yes_for_that() {
+        use crate::module_commands::{Choice, set};
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.json");
+        let link = link(folder.path(), "someone.one");
+        crate::module_uses::set(&config, "someone.one", "models", true).unwrap();
+        let with = |sense: &str| json!({"messages": [{"role": "user", "content": "what is this"}], "sense": sense});
+        let refused = |sense| link.think(with(sense)).err().map(|e| e.to_string());
+        assert!(
+            refused("screen")
+                .unwrap()
+                .contains("someone.one screen.capture allow")
+        );
+        assert!(refused("keyboard").is_some());
+        set(&config, "someone.one", "screen.capture", Choice::Allow).unwrap();
+        assert_eq!(refused("screen"), None);
+        for other in ["camera", "microphone"] {
+            assert!(
+                refused(other).unwrap().contains("not allowed yet"),
+                "{other}"
+            );
+        }
+        set(&config, "someone.one", "screen.capture", Choice::Off).unwrap();
+        assert!(refused("screen").is_some());
+        let answer = link
+            .think(json!({"messages": with("screen")["messages"]}))
+            .unwrap();
+        assert_eq!(answer.await.unwrap()["text"], "what is this");
     }
 
     #[tokio::test]
