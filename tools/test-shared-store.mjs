@@ -314,6 +314,7 @@ try {
   let said;
   await until(async () => /the PC that lends its model says: .*model/.test(said = await thinks(lent)), 'the other node answers', async () => said);
   await lend(mika, 'to', lent.id, '--off');
+  assert.match(await thinks(lent), /not lent to that eef node|does not lend it to you/, 'a no comes at once');
   await until(async () => /does not lend it to you/.test(said = await thinks(lent)), 'and not when it is taken back', async () => said);
   await lend(lent, 'from', mika.id, '--off');
 

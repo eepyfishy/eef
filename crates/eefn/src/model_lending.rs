@@ -29,6 +29,7 @@ const SCHEMA: u32 = 1;
 /// Nodes one lends to.
 pub const MAX_NODES: usize = 64;
 const MAX_WANTS: usize = 8;
+const NOT_LENT: &str = "the model here is not lent to that eef node";
 /// How often the coordinator hears again who may ask here.
 const EVERY: Duration = Duration::from_secs(60);
 /// How soon a change of that is noticed.
@@ -303,10 +304,7 @@ impl Lending {
     fn open(&self, choice: &Choice, me: &str, network: &str, want: &Want) -> Result<Value> {
         let Want { card, question } = want;
         question.validate()?;
-        ensure!(
-            choice.lends_to.contains(&question.node),
-            "the model here is not lent to that eef node"
-        );
+        ensure!(choice.lends_to.contains(&question.node), "{NOT_LENT}");
         ensure!(
             question.node != me && known(card, &question.node, network),
             "a question to the model has a wrong card"
@@ -430,16 +428,26 @@ impl Lending {
     async fn answer(&self, service: &NodeService, want: &Want) -> Result<()> {
         let network = network(service).context("this eef node has no credential of its own")?;
         let me = &service.node_id;
-        let params = self.open(&choice(&service.config_path), me, &network, want)?;
-        let answer = tokio::time::timeout(THINK_WITHIN, service.think(params)).await;
-        let answer = answer.unwrap_or_else(|_| bail!("the model took too long"));
-        // The person may have changed their mind meanwhile.
+        // Whoever it comes from hears a no at once instead of waiting for it.
         ensure!(
-            choice(&service.config_path)
-                .lends_to
-                .contains(&want.question.node),
-            "the model here is not lent to that eef node any more"
+            want.question.node != *me && known(&want.card, &want.question.node, &network),
+            "a question to the model has a wrong card"
         );
+        let answer = match self.open(&choice(&service.config_path), me, &network, want) {
+            Ok(params) => tokio::time::timeout(THINK_WITHIN, service.think(params))
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("the model took too long"))),
+            Err(error) => Err(error),
+        };
+        // The person may have changed their mind meanwhile.
+        let lent = choice(&service.config_path)
+            .lends_to
+            .contains(&want.question.node);
+        let answer = if lent {
+            answer
+        } else {
+            Err(anyhow::anyhow!(NOT_LENT))
+        };
         submit(service, GIVE, json!(self.close(me, want, answer)?)).await?;
         Ok(())
     }
