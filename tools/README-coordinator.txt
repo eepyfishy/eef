@@ -1,63 +1,36 @@
-eef coordinator for Windows
+eef coordinator
 
-v0.4.0a6 backend alpha. TWO_PC_TEST.md describes private-network pairing and
-safe two-PC checks. Commands: eef.exe diagnostics --json; eef.exe diagnostics
---node NODE_ID --samples 5 --json; eef.exe invite --address HOST:PORT --json.
-Connection codes are secret. Reports are local only; no automatic analytics upload.
+This folder holds the eef coordinator program (eef), its settings and what it
+keeps about your network. Setup made it; please do not move it.
 
-This directory was created by eef-installer.exe. Open eef from Start > eef.
-Do not move the app into Downloads. Startup is optional in Settings.
+A network has one coordinator. It works through nodes, so install the eef node
+on this PC too. The other PCs only need the eef node.
 
-eef is a coordinator, not a node. It waits for at least one eef node before it
-becomes operational. Install and launch the eef node app on this PC too.
-It connects automatically under your Windows account. No secret or address
-needs typing for same-PC use. Network can create a private connection code
-for a node on another PC. Nodes > Configure node requests its settings.
+Open it
+  Start menu > eef > eef coordinator, or http://127.0.0.1:51334 on this PC.
+  The eef icon near the clock also opens it and quits it.
 
-No AI model is included. eef routes model work only to owner-selected models on
-connected nodes. Update policy defaults to prompt and is configurable.
-Use Settings > Restart now to apply saved changes or an installed update.
+Add another PC
+  Install the eef node there. Here, open Invites, make an invite and paste it on
+  that PC. An invite is secret: whoever has it can join.
 
-This alpha provides saved one-shot jobs, not recurring jobs or safe coordinator
-clustering. Use the node app's Jobs page to review, pause, resume or stop work.
-Interrupted jobs never resume automatically. Already-sent actions may finish.
-Alpha.6 checkpoints interrupted jobs before closing the node gateway, so an
-uncertain remote action is not mislabeled as an ordinary failure at shutdown.
-Automatic-update feeds are paused until a stable release is published.
-Feed-based updates reject alpha/beta/RC builds, including automatic updates.
-Use --no-ui to run commands and services without the browser interface.
-eef node update supports one explicitly approved, version/hash/size-pinned
-artifact on alpha.5+ nodes, without changing their automatic-update policy.
+Who may do what
+  Roles say what a node may do to the network. What may be done on a PC is
+  decided on that PC.
 
-Local coordinator repair (unreleased, publisher-enabled packages):
-  eef repair --check
-  eef repair --approve PROPOSAL_UUID
-  eef repair --status
-Check displays the public publisher source and retains a proposal without a
-package download or restart. Approve selects one exact verified repair; restart
-separately. With a packaged source hint, no URL, hash, port or JSON entry is
-needed. Hint-less builds with these commands can use --manifest explicitly;
-older binaries may need an upgrade for command support. Prerelease check/approve
-requires --allow-prerelease for that operation only, not an auto-update opt-in.
-Review the publisher before approval; repair does not prove runtime health or
-justify bypassing an antivirus detection.
+Take it off again
+  Windows Settings > Apps > Installed apps > eef coordinator, or uninstall.exe
+  in this folder. Your settings and the network's data stay unless you say that
+  they should go too.
 
-Missing-file maintenance (unreleased; off by default):
-  eef repair-setup show
-  eef repair-setup configure --mode prompt
-  eef repair-setup run
-  eef repair-setup approve --operation-id ATTEMPT_UUID
-  eef repair-setup configure --mode off
-Requires a managed bundle and reviewed public HTTPS source (packaged hint or
---manifest). One attempt per saved policy identity; interrupted work never
-resumes automatically. Auto mode additionally needs --allow-automatic-repair.
-All prerelease runner activity is blocked. No automatic upgrade/restart/model
-setup is granted. Missing-file presence and selection are not runtime health.
+If something is wrong
+  eef doctor         checks the installed files
+  eef repair --check looks for a way to repair them
+  eef --help         lists all commands
+  The log is in the logs folder here.
 
-Bundled runtime diagnostics (unreleased; no running service/config required):
-  eef doctor
-  eef doctor --probe
-Inspection alone starts nothing. Explicit probes check selected-package Python
-core imports, not a local LM or live coordinator. Broken selection blocks old
-runtime fallback. No repair, model, permission change or restart is requested.
-A passing probe does not certify live service, inference or antivirus clearance.
+The files are not signed yet, so Windows may warn before setup starts. If your
+antivirus reports eef, do not switch it off; please tell us instead:
+  https://github.com/eepyfishy/eef/issues
+
+LICENSE holds the licence. TWO_PC_TEST.md is for testing eef on two PCs.

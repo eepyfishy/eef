@@ -52,8 +52,8 @@ the service. See [startup investigation and limits](../SERVICE-STARTUP.md#quiet-
 2. Inspect `.\eefn.exe connection show` and `.\eefn.exe network diagnose`.
 3. If the connection is paused and you want it active, run
    `.\eefn.exe connection resume`.
-4. On one PC, use the [local enrollment flow](INSTALLATION.md#connect-both-roles-on-the-same-pc).
-   On two PCs, check the private network and the invitation's coordinator endpoint.
+4. On one PC both find each other by themselves; restart both if they do not.
+   On two PCs, make a [new invite](INSTALLATION.md#another-pc) and use that.
 5. From eef, run `.\eef.exe diagnostics --node NODE_ID --samples 1` to probe an
    already-connected node. This tests authenticated control traffic, not a model.
 

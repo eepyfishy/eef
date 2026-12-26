@@ -1,64 +1,49 @@
 # eef
 
-**eve's extensible framework** is being built as a lightweight foundation that
-users expand with the capabilities, models and integrations they choose. eve is
-the main motivation and intended flagship application; eef operates independently
-of eve. Core connection, status, management and recovery remain usable without
-working inference. The modular-engine and optional-assistant direction is recorded
-in [the architecture notes](docs/ARCHITECTURE.md); the v0.5 design remains gated
-on stable v0.4 and explicit owner authorization.
+**eve's extensible framework** connects your computers into one network and lets
+you add the abilities you choose, as modules. eve, an assistant, is one of them
+and the reason eef exists; eef works without her, and without any AI model.
 
-Start with the [user guide](docs/USER_GUIDE.md) for installation, node and model
-setup, a complete request walkthrough, and troubleshooting.
+- See all your PCs in one dashboard, and what each is doing.
+- Run work on the PC that fits, within what its owner allows.
+- Share a model: a PC without one can ask a PC that has one.
+- Invite people and give them roles, much like in Discord.
+- Chat between PCs, notices where you want them, automations.
 
-[v0.4.0](https://github.com/eepyfishy/eef/releases/tag/v0.4.0) is the first stable
-eef 0.4 release for Windows. It includes wizard installers, command-first private
-node enrollment, [reviewed requests](docs/EXECUTION-BOUNDARY.md) through the running
-node, and nodes that reconnect on their own after restarts, sleep and outages.
-Automatic-update feeds are paused, so install it manually; feed-based updates
-reject prereleases. See the [release notes](docs/RELEASE-0.4.0.md) for what was
-tested and what moved to v0.5.
-The builds are unsigned. Both v0.3.2 installers have unresolved Defender reports
-on a second PC; see [the investigation](docs/ANTIVIRUS.md). A passing local scan
-is not a Microsoft false-positive verdict. Do not bypass antivirus detections.
+What may be done on a PC is decided on that PC. Almost everything is off until
+its owner turns it on, and the dashboards open only on the PC itself.
 
-Native Rust implementation of the eef coordinator and eef node (`eefn`), with bundled
-CPython for optional plugins. The transport, crypto, routing, memory, task
-engine, model routing, dashboard/API, firmware generation, and updates are
-implemented in Rust. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and the
-honest conformance matrix in [`docs/STATUS.md`](docs/STATUS.md).
+**[Install it](docs/user/INSTALLATION.md)** | [User guide](docs/USER_GUIDE.md) |
+[Troubleshooting](docs/user/TROUBLESHOOTING.md)
 
-## Windows releases
+## State
 
-The v0.3.0 node installer has a reported Microsoft Defender detection. Keep
-that artifact quarantined; see [the investigation](docs/ANTIVIRUS.md) for the
-maintenance build's validation and limitations.
+[v0.4.0](https://github.com/eepyfishy/eef/releases/tag/v0.4.0) is the latest
+stable release, for Windows. This branch is v0.5, which can be tried as a
+[prerelease](https://github.com/eepyfishy/eef/releases); the guides here describe
+v0.5. [Status](docs/STATUS.md) lists what was tested and how.
 
-The build creates exactly two self-extracting per-user installers:
+The files are not signed yet, so Windows may warn about an unknown publisher. If
+an antivirus names a threat, do not go around it:
+[what is known](docs/ANTIVIRUS.md).
 
-- `eef-installer.exe` — coordinator, dashboard, and bundled CPython.
-- `eefn-installer.exe` — standalone node, dashboard, bundled CPython, optional
-  media adapters, and the llama.cpp server runtime.
+## What is in a release
 
-Neither installer contains or downloads a model. Each node owner uses Models
-to explicitly install a model, select an already-installed Ollama model, or
-choose a local GGUF file as described in
-[`docs/NODE_MODELS.md`](docs/NODE_MODELS.md). Automatic provider selection uses
-Ollama when reachable and otherwise uses llama.cpp.
+- `eef-installer.exe`: the coordinator and its dashboard. One per network.
+- `eefn-installer.exe`: the eef node, for every PC.
+- `eef.python-*-module.zip`: Python for modules that need it. Optional.
 
-Double-click an installer. The graphical setup lets you choose a dedicated
-folder (default `%LOCALAPPDATA%\eef` or `%LOCALAPPDATA%\eefn`), opt into startup,
-and choose whether to open the app when installation finishes. `--install-dir` supports
-another dedicated location. The
-installer refuses to use its download directory and preserves existing config
-on upgrade. These open-source builds are currently unsigned, so Windows may
-show a SmartScreen warning. Do not bypass an antivirus detection.
+No installer contains or downloads a model. Models run on llama.cpp; an Ollama
+that is already there can be used too ([models](docs/NODE_MODELS.md)). Both
+install for your Windows account without an administrator and can be
+[uninstalled](docs/UNINSTALL.md) like any app, with your data kept if you want.
 
-For a first installation, follow [Installation and connection](docs/user/INSTALLATION.md).
-Install and launch **both apps on the same PC**, then use the local enrollment
-steps to pair them. Nodes keep their identity when renamed or restarted.
-eef's Nodes page can request configuration changes; the node owner must
-approve them locally or explicitly allow remote management.
+## Development
+
+eef is written in Rust; its pages are plain JavaScript modules.
+[Architecture](docs/ARCHITECTURE.md), [building](docs/BUILD.md),
+[API](docs/API.md), [writing a module](docs/MODULES.md),
+[security](docs/SECURITY.md).
 
 For development, start the coordinator from PowerShell:
 
@@ -70,18 +55,6 @@ $env:EEF_NODE_PSK = '<a random secret of at least 12 characters>'
 The coordinator dashboard is at `http://127.0.0.1:51334/`; this PC's eef node
 pages, in the same design, are at `http://127.0.0.1:51336/`. Both update in
 place, so typing is never interrupted by a refresh.
-
-eef is not a node and remains `waiting_for_node` until at least one eefn is
-connected. eefn remains a node without eef, but network orchestration requires
-at least one eef. With multiple coordinators, configure endpoint priorities on
-nodes; the highest-priority reachable eef is attempted first.
-
-Sensitive node capabilities remain disabled until the node owner explicitly
-enables them. The implemented capability catalog and request shapes are in
-[`docs/CAPABILITIES.md`](docs/CAPABILITIES.md).
-
-For a practical setup and failover check with two Windows PCs, follow
-[`docs/TWO_PC_TEST.md`](docs/TWO_PC_TEST.md).
 
 ## Rebuild
 
