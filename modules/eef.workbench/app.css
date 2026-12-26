@@ -103,6 +103,7 @@ td.wrap{white-space:normal;min-width:200px}
 .list li>:last-child{text-align:right;color:var(--soft)}
 .list li>.fixed{white-space:nowrap}
 .list li>:first-child{overflow-wrap:anywhere}
+.facts li>:first-child{flex:none}
 .feed li{display:grid;grid-template-columns:62px 1fr;gap:10px;padding:7px 0}
 .feed time{color:var(--soft)}
 .card.node{justify-content:flex-start}

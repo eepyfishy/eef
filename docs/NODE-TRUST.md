@@ -201,7 +201,8 @@ applies them at the next sample. They can also be edited there:
 }
 ```
 
-A limit of 0 turns that signal off; `enabled: false` turns the detector off
+With a limit of 0 that signal never counts, though its use is still shown;
+`enabled: false` turns the detector off
 (overrides still apply). App entries are program file names, matched without
 regard to case. `gpu_ignored_apps`, the earlier name, is still read.
 

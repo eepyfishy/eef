@@ -34,7 +34,8 @@ pub struct Policy {
     /// False turns the detector off (overrides still apply).
     pub enabled: bool,
     /// Busy when programs outside eef use at least this much CPU (all cores).
-    /// 0 turns the signal off; so for every limit below.
+    /// 0: this signal never counts, though it is still measured and shown; so
+    /// for every limit below.
     pub cpu_busy_percent: u32,
     /// Busy when the PC's memory in use, less eef's own, reaches this share.
     pub ram_busy_percent: u32,
@@ -377,7 +378,8 @@ impl Override {
 /// restarts.
 struct Shared {
     override_: Option<Override>,
-    /// Limits changed while running; the sampler picks them up.
+    /// Limits changed while running. They stay here: each connection has its
+    /// own sampler, made from the settings eefn started with.
     policy: Option<Policy>,
     last: Option<Usage>,
     /// The last answer and when it was sampled.
@@ -677,9 +679,10 @@ impl Sampler {
     /// Blocking; run it off the async runtime. Signals that cannot be read count
     /// as not busy.
     pub fn sample(&mut self) -> (LocalActivity, Usage) {
-        if let Some(policy) = shared().policy.take() {
+        let latest = shared().policy.clone();
+        if let Some(policy) = latest.filter(|policy| *policy != self.policy) {
             #[cfg(windows)]
-            {
+            if policy.enabled != self.policy.enabled {
                 self.counters = windows::Counters::open(&policy);
             }
             self.policy = policy;
@@ -728,12 +731,8 @@ impl Sampler {
         let outside = |pid: u32| !excluded.contains(&pid);
         Observation {
             fullscreen: self.policy.fullscreen && windows::fullscreen(),
-            cpu_percent: (self.policy.cpu_busy_percent > 0)
-                .then(|| self.counters.cpu_percent(&excluded))
-                .flatten(),
-            ram_percent: (self.policy.ram_busy_percent > 0)
-                .then(|| windows::ram_percent(&excluded))
-                .flatten(),
+            cpu_percent: self.counters.cpu_percent(&excluded),
+            ram_percent: windows::ram_percent(&excluded),
             gpu_engine_percent: self
                 .counters
                 .gpu
@@ -896,7 +895,8 @@ mod windows {
     impl Counters {
         pub fn open(policy: &super::Policy) -> Self {
             Self {
-                gpu: (policy.enabled && policy.gpu_busy_percent > 0)
+                gpu: policy
+                    .enabled
                     .then(|| {
                         PdhArray::open(
                             "\\GPU Engine(*)\\Utilization Percentage",
@@ -904,7 +904,8 @@ mod windows {
                         )
                     })
                     .flatten(),
-                vram: (policy.enabled && policy.vram_busy_mb > 0)
+                vram: policy
+                    .enabled
                     .then(|| {
                         PdhArray::open(
                             "\\GPU Process Memory(*)\\Dedicated Usage",
@@ -1108,6 +1109,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Held by tests that change or read the limits every sampler shares.
+    static SHARED_LIMITS: Mutex<()> = Mutex::new(());
+
     fn seen(fullscreen: bool, gpu: &[f64], running: &[&str]) -> Observation {
         Observation {
             fullscreen,
@@ -1261,6 +1265,9 @@ mod tests {
 
     #[test]
     fn commands_follow_origin_and_the_person_here_can_always_clear() {
+        let _alone = SHARED_LIMITS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = std::env::temp_dir().join(format!("eefn-busy-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config = dir.join("config.json");
@@ -1335,6 +1342,13 @@ mod tests {
         assert_eq!(saved["node_id"], "n");
         assert_eq!(saved["local_activity"]["apps"], json!(["game.exe"]));
         assert_eq!(saved["local_activity"]["fullscreen"], true);
+        // They also count after the node connected again: every connection
+        // makes a new sampler from the settings eefn started with.
+        for _connection in 0..2 {
+            let (_, usage) = Sampler::new(Policy::default()).sample();
+            assert_eq!(usage.limits.cpu_percent, 50);
+        }
+        shared().policy = None;
         // The capability form.
         assert!(granted(&config, "set", json!({"mode":"idle","expires_in_s":5})).is_ok());
         assert!(granted(&config, "clear", json!({})).is_ok());
@@ -1449,6 +1463,9 @@ mod tests {
 
     #[test]
     fn sampling_never_fails() {
+        let _alone = SHARED_LIMITS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut sampler = Sampler::new(Policy::default());
         let (first, usage) = sampler.sample();
         let (_, second) = sampler.sample();
@@ -1460,5 +1477,20 @@ mod tests {
             ..Policy::default()
         });
         assert_eq!(off.sample().0, LocalActivity::idle());
+        // Limits of 0 never make the PC busy, but its use is still measured.
+        let mut never = Sampler::new(Policy {
+            cpu_busy_percent: 0,
+            ram_busy_percent: 0,
+            gpu_busy_percent: 0,
+            vram_busy_mb: 0,
+            sustain_seconds: 0,
+            ..Policy::default()
+        });
+        let (activity, usage) = never.sample();
+        assert_eq!(activity, LocalActivity::idle());
+        #[cfg(windows)]
+        assert!(usage.ram_percent.is_some());
+        #[cfg(not(windows))]
+        assert!(usage.ram_percent.is_none());
     }
 }

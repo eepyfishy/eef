@@ -336,7 +336,7 @@ function cudaText(gpus) {
 function backendRows(b) {
   if (b?.schema_version !== 1) return null;
   const l = b.llamacpp ?? {}, o = b.ollama ?? {};
-  // Ollama in use means llama.cpp, the default, could not be: say why.
+  // Ollama in use means llama.cpp, the usual one, could not be: say why.
   const fallback = b.active === 'ollama'
     ? (!l.installed ? 'llama.cpp is not installed' : !l.models ? 'no GGUF model is set up for llama.cpp' : 'llama.cpp is not usable') : null;
   const use = name => b.active === name ? (fallback ? ` · in use instead of llama.cpp: ${fallback}` : ' · in use') : '';
@@ -355,7 +355,7 @@ function backendText(b) {
 // is a layout and its blocks; the theme is separate, so any pair works.
 const BLOCKS = {line: 'One sentence', figs: 'Key numbers', pcs: 'Your PCs', tracks: 'Timeline of jobs', map: 'Network map', chart: 'Last 10 minutes', act: 'Activity'};
 const PRESETS = {
-  minimal: {name: 'Minimal', hint: 'calm, the default', blocks: ['line', 'pcs']},
+  minimal: {name: 'Minimal', hint: 'calm', blocks: ['line', 'pcs']},
   timeline: {name: 'Timeline', hint: 'jobs over time', blocks: ['figs', 'tracks', 'chart', 'act']},
   map: {name: 'Map', hint: 'your network first', blocks: ['map', 'pcs', 'act']},
   console: {name: 'Console', hint: 'everything, small', blocks: ['figs', 'pcs', 'chart', 'map', 'act', 'tracks']},
@@ -1673,7 +1673,7 @@ function modelsPage() {
       return {text: loaded ? 'loaded' : 'on disk', class: loaded ? 'loaded' : 'disk', act: able ? (loaded ? 'unload' : 'load') : null};
     }) : empty('No PC offers a model yet. On a PC, open its own eef page and choose Models to add one.'),
     planBar('models', `${n} change${n === 1 ? '' : 's'} ready`),
-    h('h2', null, 'What runs them'), tableOf(['PC', 'llama.cpp, the default', 'Ollama, optional'], devicesNow().filter(d => d.connected).map(d => {
+    h('h2', null, 'What runs them'), tableOf(['PC', 'llama.cpp', 'Ollama, optional'], devicesNow().filter(d => d.connected).map(d => {
       const b = backendRows(d.telemetry?.backends);
       return h('tr', {'data-key': d.node_id, vars: pcVars(d.node_id)}, h('th', null, pcLabel(d)), b ? b.map(([, text]) => h('td', {class: 'wrap'}, text)) : [h('td', {class: 'dim'}, 'not reported'), h('td', {class: 'dim'}, 'not reported')]);
     }), 'No PC is online.'),
@@ -2111,8 +2111,8 @@ function settingsPage() {
     const named = Array.isArray(kind) ? kind.find(([v]) => v === String(usual))?.[1] : usual;
     const props = {'data-on': 'setting', 'data-section': section, 'data-id': id, 'data-key': `${settingsFor}/${section}/${id}`};
     return h('label', {class: 'opt'}, h('span', null, label, Array.isArray(kind) ? null : h('small', null, kind)), Array.isArray(kind)
-      ? h('select', props, options([['', named === undefined ? 'eef’s default' : `usual: ${named}`], ...kind], mine ?? ''))
-      : h('input', {...props, type: 'number', min: range[0], max: range[1], step: 1, placeholder: named === undefined ? 'eef’s default' : `usual: ${named}`, value: mine ?? ''}));
+      ? h('select', props, options([['', named === undefined ? 'not set' : `usual: ${named}`], ...kind], mine ?? ''))
+      : h('input', {...props, type: 'number', min: range[0], max: range[1], step: 1, placeholder: named === undefined ? 'not set' : `usual: ${named}`, value: mine ?? ''}));
   };
   const lazy = (path, show) => {
     const out = h('div', {class: 'facts'}, missing('reading…'));
@@ -2130,7 +2130,7 @@ function settingsPage() {
       box('finished jobs', 'How many each PC keeps, and how much space they may use.', [jobStorageForm()]),
       box('updates', 'Change it with eef update.', [lazy('/api/update/status', u => [line('version', u.current_version ?? '–'), line('latest', u.latest_version ?? '–'), line('updates', u.enabled ? `on, ${words(u.policy ?? '')}` : 'off'),
         line('feed', u.feed_paused ? 'paused' : 'active'), line('last checked', ago(u.last_checked_ms, Date.now()) ?? '–')])]),
-      box('automatic permissions', 'Each PC checks every permission again by itself.', [lazy('/api/commands/standing-grants', g => [line('automatic', g.auto_grant?.enabled ? 'on' : 'off, the default'),
+      box('automatic permissions', 'Each PC checks every permission again by itself.', [lazy('/api/commands/standing-grants', g => [line('automatic', g.auto_grant?.enabled ? 'on' : 'off'),
         line('safe kinds', words((g.auto_grant?.safe ?? []).join(', ')) || '–'), line('never automatic', (g.never_automatic ?? []).join('; ') || '–')])]),
       box('this coordinator', 'The part of eef that hands out work.', coordinatorRows(state.status, state.link, Date.now()).map(([k, v]) => line(k, v)))),
     smallP('If this page ever breaks, the ', h('a', {class: 'jump', href: '/app/recovery'}, 'built-in page'), ' always works.'));

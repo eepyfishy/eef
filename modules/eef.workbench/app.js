@@ -38,7 +38,7 @@ const section = (title, ...body) => h('section', {'data-key': `s-${title}`}, h('
 const none = text => h('p', {class: 'soft'}, text);
 const table = (heads, rows, empty) => rows.length ? h('div', {class: 'scroll'}, h('table', null, h('thead', null, h('tr', null, heads.map(t => h('th', {scope: 'col'}, t)))), h('tbody', null, rows))) : none(empty);
 const rowLink = (href, text, under) => h('th', {scope: 'row'}, h('a', {href}, text), under ? h('small', null, under) : null);
-const facts = list => h('ul', {class: 'list'}, list.filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => h('li', {'data-key': k}, h('span', null, k), h('span', null, v))));
+const facts = list => h('ul', {class: 'list facts'}, list.filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => h('li', {'data-key': k}, h('span', null, k), h('span', null, v))));
 // One plot: lines over the last 15 minutes on one scale. The pointer shows
 // every line's value at that moment.
 const STATS = [['CPU', 1, 'cpu'], ['GPU', 3, 'gpu'], ['Memory', 2, 'memory']];
@@ -125,7 +125,7 @@ function limits(d) {
   const u = d.telemetry?.local_usage, l = u?.limits;
   if (!l) return none('It has not reported its limits.');
   const row = (name, v, limit) => Number.isFinite(v) ? h('div', {class: 'meter'}, h('span', null, name), h('div', {class: 'bar'}, h('i', {class: limit > 0 && v >= limit ? 'over' : null, vars: {width: `${Math.min(100, v)}%`}}), limit > 0 ? h('b', {vars: {left: `${Math.min(100, limit)}%`}}) : null), h('span', {class: 'soft'}, percent(v))) : null;
-  return h('div', {class: 'stack'}, row('CPU', u.cpu_percent, l.cpu_percent), row('GPU', u.gpu_percent, l.gpu_percent), row('Memory', u.ram_percent, l.ram_percent), h('p', {class: 'soft small'}, 'The line marks where other programs’ use makes eef leave this PC alone.'));
+  return h('div', {class: 'stack'}, row('CPU', u.cpu_percent, l.cpu_percent), row('GPU', u.gpu_percent, l.gpu_percent), row('Memory', u.ram_percent, l.ram_percent), h('p', {class: 'soft small'}, l.enabled !== false && [l.cpu_percent, l.gpu_percent, l.ram_percent, l.vram_mb].some(v => v > 0) ? 'The line marks where other programs’ use makes eef leave this PC alone.' : 'Use by other programs never makes it count as in use.'));
 }
 // A job that waits for a yes: who asks, all it would do, and the two answers.
 // A module by the title of its page, as people know it.
@@ -435,10 +435,10 @@ function chatPage() {
   if (c.error) return none(`Chat is not available: ${c.error}`);
   if (!c.enabled) return h('div', {class: 'stack'}, h('p', null, 'Chat is off on this PC.'), h('p', {class: 'soft'}, 'It is an optional module, and works between nodes that both have it on. Turn on eef.chat on the Modules page.'), h('div', null, h('a', {class: 'btn main', href: '#modules'}, 'Open Modules')));
   const list = chatList(c), talk = list.find(x => x.id === state.talk) ?? list[0], messages = state.messages[talk.id]?.messages ?? [], person = (c.people ?? []).find(p => `pc:${p.node_id}` === talk.id);
-  const shut = person && person.chat !== 'ready' ? {off: 'Chat is off there.', needs_update: 'That node needs an update to chat.', pair_again: 'Pair that node again to chat.', key_changed: 'That node has a new key. Check it in the default dashboard before you write.'}[person.chat] ?? 'That node cannot chat now.' : null;
+  const shut = person && person.chat !== 'ready' ? {off: 'Chat is off there.', needs_update: 'That node needs an update to chat.', pair_again: 'Pair that node again to chat.', key_changed: 'That node has a new key. Check it in eef.dashboard before you write.'}[person.chat] ?? 'That node cannot chat now.' : null;
   const from = m => m.from_node === c.node_id ? 'You' : (c.people ?? []).find(p => p.node_id === m.from_node)?.name ?? m.from_name ?? 'someone';
   return h('div', {class: 'chat'}, h('nav', {class: 'talks', 'aria-label': 'Conversations'}, list.map(x => h('button', {type: 'button', 'data-do': 'talk', 'data-id': x.id, 'data-key': x.id, 'aria-pressed': String(x.id === talk.id)}, h('span', {class: 'between'}, h('strong', null, x.name), x.unread ? h('span', {class: 'warn'}, String(x.unread)) : null), h('small', null, x.last?.deleted ? 'message deleted' : x.last?.text || x.last?.file?.name || (x.kind === 'room' ? 'Room' : 'No messages yet'))))),
-    h('section', {class: 'talk', 'data-key': `talk-${talk.id}`}, h('ol', {class: 'log', 'data-key': 'log'}, messages.length ? messages.map(m => m.kind === 'room' ? h('li', {class: 'event', 'data-key': m.id}, m.text) : h('li', {class: m.from_node === c.node_id ? 'mine' : null, 'data-key': m.id}, h('small', null, `${from(m)}, ${clock(m.at_ms)}`), m.deleted ? h('span', {class: 'soft'}, 'message deleted') : m.text, m.file ? h('small', null, `File: ${m.file.name} (save it in the default dashboard)`) : null)) : h('li', {class: 'event'}, 'No messages yet.')),
+    h('section', {class: 'talk', 'data-key': `talk-${talk.id}`}, h('ol', {class: 'log', 'data-key': 'log'}, messages.length ? messages.map(m => m.kind === 'room' ? h('li', {class: 'event', 'data-key': m.id}, m.text) : h('li', {class: m.from_node === c.node_id ? 'mine' : null, 'data-key': m.id}, h('small', null, `${from(m)}, ${clock(m.at_ms)}`), m.deleted ? h('span', {class: 'soft'}, 'message deleted') : m.text, m.file ? h('small', null, `File: ${m.file.name} (save it in eef.dashboard)`) : null)) : h('li', {class: 'event'}, 'No messages yet.')),
       shut ? h('p', {class: 'warn'}, shut) : h('form', {class: 'say', 'data-form': 'say', 'data-id': talk.id}, h('textarea', {name: 'text', rows: 1, maxlength: 4096, required: true, 'aria-label': `Message ${talk.name}`, placeholder: `Message ${talk.name}`}), h('button', {class: 'btn main'}, 'Send'))));
 }
 ACT.talk = async el => { state.talk = el.dataset.id; render(); await readChat(); };
@@ -518,7 +518,7 @@ ACT['principal-revoke'] = async el => { if (confirm('Remove this identity? Its r
 // level above, like a channel in its category. Reset follows the level above.
 function settingRow(target, own, section_, [id, label, kind, range]) {
   const at = `${target}/${section_}/${id}`, mine = own?.[section_]?.[id], above = inherited(state.groups, target, section_, id);
-  const say = v => (Array.isArray(kind) ? kind.find(([k]) => k === String(v))?.[1] : null) ?? String(v), from = above.group ? `From the group ${above.group}` : above.from === 'network' ? 'From every node' : 'Default';
+  const say = v => (Array.isArray(kind) ? kind.find(([k]) => k === String(v))?.[1] : null) ?? String(v), from = above.group ? `From the group ${above.group}` : above.from === 'network' ? 'From every node' : null;
   const has = target.startsWith('node:') && section_ === 'busy' ? limitOf(device(target.slice(5))?.telemetry?.local_usage?.limits, id) : undefined, counts = mine ?? above.value;
   const props = {'data-on': 'setting', 'data-section': section_, 'data-id': id, 'data-key': at, 'aria-label': label};
   return h('div', {class: 'option', 'data-key': `row-${at}`}, h('span', null, label, range ? h('small', null, kind) : null,
@@ -548,7 +548,7 @@ function commandSections(target) {
   const l = state.lists;
   if (!l?.nodes) return null;
   const node = target.startsWith('node:') ? target.slice(5) : null, set = target === 'network' ? l.everyone : node ? l.node_lists[node] : l.groups[target], id = mayKey(target);
-  const from = {default: () => 'Default', nodes: () => 'Not set: each node keeps what it has', group: a => `From the group ${a.name}`, everyone: () => 'From every node', borrowed: () => 'Borrowed: off until you open it'};
+  const from = {default: () => null, nodes: () => 'Not set: each node keeps what it has', group: a => `From the group ${a.name}`, everyone: () => 'From every node', borrowed: () => 'Borrowed: off until you open it'};
   const modules = [...new Set([...Object.keys(l.modules ?? {}), ...Object.keys(set ?? {})])].sort();
   if (!modules.length) return null;
   const row = (module, command) => {

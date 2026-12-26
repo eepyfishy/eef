@@ -22,6 +22,8 @@ try { writeFileSync(join(scratch, 'app.mjs'), app); execFileSync(process.execPat
 for (const [name, body] of Object.entries({html, app, lib, css})) assert(!/https?:\/\//.test(body.replaceAll("'http://www.w3.org/2000/svg'", '')), `${name} must not reach another host`);
 assert(!/<script(?![^>]*\bsrc=)[^>]*>|\son[a-z]+=|\sstyle=/i.test(html), 'no inline scripts, handlers or styles');
 assert(!/innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function|setAttribute\('style'/.test(app + lib), 'text is set as text, never as markup');
+// A choice shows its plain value, never the word "default".
+for (const body of [app, readFileSync(new URL('../modules/eef.dashboard/app.js', import.meta.url), 'utf8')]) assert.doesNotMatch(body, /'Default'|, the default'|['`]default: |’s default/);
 const routes = JSON.parse(readFileSync(new URL('../docs/api/v1/routes.json', import.meta.url), 'utf8')).routes;
 const called = [...app.matchAll(/\b(get|post)\([`']([^`'?$]+)/g)].map(([, method, path]) => [method.toUpperCase(), path]);
 assert(called.length > 15);
