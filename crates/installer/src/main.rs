@@ -953,11 +953,18 @@ fn launch_installed(executable: &Path, config: &Path) -> Result<()> {
 
 fn launch_with(executable: &Path, arguments: &[std::ffi::OsString]) -> Result<()> {
     let mut command = Command::new(executable);
-    command.args(arguments).current_dir(
-        executable
-            .parent()
-            .context("installed executable has no directory")?,
-    );
+    // Its own output would be this program's, which ends; and the uninstaller
+    // has none left once it asked another program to stop.
+    command
+        .args(arguments)
+        .current_dir(
+            executable
+                .parent()
+                .context("installed executable has no directory")?,
+        )
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
