@@ -144,7 +144,8 @@ const replies = {
   '/api/commands/modules': moduleReply,
   '/api/v1/settings/devices': call => {
     if (call.use) chosen[call.use.kind] = call.use.name;
-    return call.try ? {kind: 'microphone', loudness: 40} : devices();
+    // It listens for a while, and the page may be drawn again meanwhile.
+    return call.try ? sleep(700).then(() => ({kind: 'microphone', loudness: 40})) : devices();
   },
   '/api/v1/settings/dev-mode': ({enabled}) => dev = {...dev, enabled, takes: 'stable, test and nightly builds', note: 'No key yet.'},
   '/api/update/check': () => feedError ? {success: false, error: feedError} : ({update_available: true, latest_version: '0.5.1', test_build: true, test_feed_error: null}),
@@ -674,10 +675,14 @@ try {
   // Which camera and microphone: the missing one is shown as such, never swapped.
   const devRow = kind => `document.querySelector('#view [data-key="${kind}"]')`;
   await until(() => run(`${devRow('camera')}?.querySelector('select')?.selectedOptions[0].textContent === 'Doorbell (not connected)'`), 'the chosen camera that is not there');
-  await run(`(() => { const s = ${devRow('camera')}.querySelector('select'); s.value = 'Phone'; s.dispatchEvent(new Event('change', {bubbles: true})); })()`);
-  await until(() => chosen.camera === 'Phone', 'the phone to be chosen');
+  const pick = name => run(`(() => { const s = ${devRow('camera')}.querySelector('select'); s.value = '${name}'; s.dispatchEvent(new Event('change', {bubbles: true})); })()`);
+  await pick('Phone');
   await run(`${devRow('microphone')}.querySelector('button').click()`);
+  await until(() => chosen.camera === 'Phone', 'the phone to be chosen');
   await until(() => run(`${devRow('microphone')}.textContent.includes('40 of 100')`), 'how loud it was');
+  await pick('Desk');
+  await until(() => run(`!${devRow('camera')}.textContent.includes('not connected') && ${devRow('camera')}.querySelector('select').value === 'Desk'`), 'the desk camera to be chosen');
+  assert(await run(`${devRow('microphone')}.textContent.includes('40 of 100')`), 'choosing a camera keeps what the test showed');
   // Settings in a link: joining is ticked, the rest is the person's choice.
   const joins = () => posts.filter(([path]) => path === '/api/commands/connection/join');
   await run(`location.hash = '#settings?name=From+a+link&start=on&camera=on&invite=${inviteCode}'`);

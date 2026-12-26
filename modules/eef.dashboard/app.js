@@ -3042,28 +3042,32 @@ const PERMISSION_GROUPS = [
 const PRIVATE = '/api/v1/settings/private-folders';
 async function privateDo(action, folder) { NODE.private = await local(PRIVATE, 'PUT', {[action]: {folder}}); rebuild(); }
 const DEVICES = '/api/v1/settings/devices';
-async function devicesDo(action) { NODE.devices = await local(DEVICES, 'PUT', action); rebuild(); }
+async function devicesDo(action) { NODE.devices = await local(DEVICES, 'PUT', action); render(); }
+// What a test shows, kept while the page is drawn again and gone with the page.
+let tried = {};
 // Which camera and microphone, by name. Listing the names opens none of them.
 function devicePick(kind, usual) {
   const {chosen, found, why_not} = NODE.devices[kind], pick = element('select'), result = element('div');
+  const show = (...nodes) => { if (state.page !== 'permissions') return; tried[kind] = nodes; render(); };
   if (!found) return keyRow(kind, field(kind, smallP(why_not)));
   const add = (value, words) => { const o = element('option', '', words); o.value = value; pick.append(o); };
+  result.append(...tried[kind] ?? []);
   add('', usual);
   for (const name of found) add(name, name);
   if (chosen && !found.includes(chosen)) add(chosen, `${chosen} (not connected)`);
   pick.value = chosen ?? '';
   hear(pick, 'change', attempt(() => devicesDo({use: {kind, name: pick.value || null}})));
   return keyRow(kind, field(kind, pick), button('test', async () => {
-    result.replaceChildren(smallP(kind === 'camera' ? 'Taking one picture…' : 'Say something. Listening for 3 seconds…'));
+    show(smallP(kind === 'camera' ? 'Taking one picture…' : 'Say something. Listening for 3 seconds…'));
     try {
       const r = await local(DEVICES, 'PUT', {try: {kind}});
       if (kind === 'camera') {
         const picture = element('img', 'tried');
         picture.alt = 'what the camera sees';
         picture.src = `data:image/jpeg;base64,${r.picture}`;
-        result.replaceChildren(picture, ...(r.still ? [smallP('This picture does not move. Is the camera on and connected?')] : []), button('close', () => result.replaceChildren()));
-      } else result.replaceChildren(smallP(r.loudness < 2 ? 'Heard nothing. Is it muted, or the wrong one?' : `It hears you: ${r.loudness} of 100 at the loudest.`));
-    } catch (error) { result.replaceChildren(); throw error; }
+        show(picture, ...(r.still ? [smallP('This picture does not move. Is the camera on and connected?')] : []), button('close', () => show()));
+      } else show(smallP(r.loudness < 2 ? 'Heard nothing. Is it muted, or the wrong one?' : `It hears you: ${r.loudness} of 100 at the loudest.`));
+    } catch (error) { show(); throw error; }
   }), result);
 }
 function permissionsPage() {
@@ -3407,6 +3411,7 @@ async function nodeRefresh() {
     if (NODE.config === null) await nodeLoadConfig();
     if (NODE.startup === null) NODE.startup = await local('/api/startup').catch(() => ({supported: false}));
     const page = state.page;
+    if (page !== 'permissions') tried = {};
     const loads = [readShows()];
     if (page === 'chat' || slow) loads.push(readChat());
     if (page === 'requests' || (page === 'pc' && slow)) loads.push(local('/api/v1/settings/remote').then(r => { NODE.remote = r; }));
