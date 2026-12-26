@@ -1365,9 +1365,20 @@ impl NodeEngine {
                 if !self.policy().filesystem.read {
                     bail!("filesystem.list is not enabled on this node")
                 }
+                let newest = match params.get("newest") {
+                    None | Some(Value::Null) => None,
+                    Some(count) => Some(
+                        count
+                            .as_u64()
+                            .and_then(|count| usize::try_from(count).ok())
+                            .filter(|count| *count > 0)
+                            .context("newest is how many entries to name, from 1")?,
+                    ),
+                };
                 let private = self.private_folders()?;
                 let mut directory = tokio::fs::read_dir(&path).await?;
                 let mut entries = Vec::new();
+                let mut dated = Vec::new();
                 let mut truncated = false;
                 while let Some(entry) = directory.next_entry().await? {
                     if entries.len() >= self.policy().filesystem.max_list_entries {
@@ -1381,7 +1392,28 @@ impl NodeEngine {
                     {
                         continue;
                     }
-                    entries.push(entry.path().to_string_lossy().into_owned());
+                    let name = entry.path().to_string_lossy().into_owned();
+                    if newest.is_some() {
+                        let changed = entry.metadata().await.ok();
+                        let changed = changed.and_then(|data| data.modified().ok());
+                        let changed = changed
+                            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map_or(0, |since| since.as_millis() as u64);
+                        dated.push((std::cmp::Reverse(changed), name));
+                    } else {
+                        entries.push(name);
+                    }
+                }
+                if let Some(newest) = newest {
+                    dated.sort();
+                    truncated |= dated.len() > newest;
+                    dated.truncate(newest);
+                    let (times, names): (Vec<_>, Vec<_>) = dated
+                        .into_iter()
+                        .map(|(changed, name)| (changed.0, name))
+                        .unzip();
+                    return Ok(json!({"path": path, "entries": names, "modified_ms": times,
+                        "truncated": truncated}));
                 }
                 entries.sort();
                 Ok(json!({"path": path, "entries": entries, "truncated": truncated}))
@@ -3374,6 +3406,26 @@ mod tests {
             seen.contains("open.txt") && !seen.contains("diary"),
             "{seen}"
         );
+        // The newest first, and how many of them.
+        let now = std::time::SystemTime::now();
+        for (name, days) in [("old.txt", 9), ("new.txt", 0), ("older.txt", 20)] {
+            let file = std::fs::File::create(home.join(name)).unwrap();
+            let at = now + Duration::from_secs(60) - Duration::from_secs(days * 86_400);
+            file.set_modified(at).unwrap();
+        }
+        let newest = |count: Value| {
+            let params = json!({"path": home, "newest": count});
+            engine.execute("filesystem", "list", params)
+        };
+        let seen = newest(json!(1)).await.unwrap();
+        assert!(seen["entries"][0].as_str().unwrap().ends_with("new.txt"));
+        assert!(seen["modified_ms"][0].as_u64().unwrap() > 1_600_000_000_000);
+        assert_eq!(seen["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(seen["truncated"], true);
+        let seen = newest(json!(100)).await.unwrap();
+        assert_eq!(seen["truncated"], false);
+        assert!(!seen["entries"].to_string().contains("diary"));
+        assert!(newest(json!(0)).await.is_err() && newest(json!("all")).await.is_err());
         let public = crate::private_folders::Action::Remove { folder };
         crate::private_folders::change(&config, &public, 2).unwrap();
         ask("read", "diary/today.txt").await.unwrap();
