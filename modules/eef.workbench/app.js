@@ -96,7 +96,7 @@ const BLOCKS = {
   nodes: {title: 'Nodes', places: ['home'], width: 6, build: () => devices().length ? h('div', {class: 'cards'}, devices().map(d => h('a', {class: `card${d.connected ? '' : ' away'}`, href: nodeLink(d.node_id), 'data-key': d.node_id},
     h('div', {class: 'between'}, h('h2', null, d.name || d.node_id), h('span', {class: 'soft'}, nodeState(d))), useChart(d),
     h('div', {class: 'figures'}, d.connected ? mainFigures(d) : h('span', {class: 'soft'}, `Last heard ${ago(d.last_seen_ms, Date.now())}`))))) : none('No node has joined yet. Add one from the Network page.')},
-  jobs: {title: 'Activity', places: ['home'], width: 6, build: () => table(JOB_HEADS, jobRows(jobs().slice(0, 6)), 'Nothing yet. What eve and your apps do on your PCs shows here.')},
+  jobs: {title: 'Activity', places: ['home'], width: 6, build: () => table(JOB_HEADS, jobRows(jobs().slice(0, 6)), 'Nothing yet. What eve and your apps do on your nodes shows here.')},
   waiting: {title: 'Waiting for you', places: ['home'], width: 6, build: () => { const list = waiting(); return list.length ? h('ul', {class: 'cards'}, list.map(w => h('li', {class: 'panel stack', 'data-key': w.key}, h('strong', null, w.title), h('span', {class: 'soft'}, w.text), w.act))) : none('Nothing needs you right now.'); }},
   activity: {title: 'Activity', places: ['home'], width: 3, build: () => feed(state.feed.slice(-8).reverse())},
   models: {title: 'Models', places: ['home'], width: 3, build: () => { const list = [...new Set((state.status?.models ?? []).map(m => m.model_id))]; return list.length ? facts(list.slice(0, 8).map(id => [id, listed((state.status.models).filter(m => m.model_id === id).map(m => `${nameOf(m.node_id)}${m.status === 'loaded' ? ', loaded' : ''}`))])) : none('No node offers a model yet.'); }},
@@ -109,11 +109,11 @@ const BLOCKS = {
     ['Memory', t.ram_total_bytes ? `${gib(t.ram_used_bytes)} of ${gib(t.ram_total_bytes)}` : null], ['Disk free', diskText(t)], ['Displays', (t.displays ?? []).map(x => `${x.bounds?.width}×${x.bounds?.height}`).join(', ')], ['Link', linkText(d)], ['Strength', strength(d.node_id)], ['eefn version', t.version], ['Bypass everything', t.bypass === true ? 'on' : t.bypass === false ? 'off' : null], ['Online since', d.connected && d.connected_since_ms ? when(d.connected_since_ms) : null]]),
     d.connected ? h('div', null, btn(busy ? 'Updating…' : 'Look for an update', 'node-update', {'data-id': d.node_id, disabled: Boolean(state.updating)})) : null); }},
   limits: {title: 'When it counts as in use', places: ['node'], width: 3, build: d => limits(d)},
-  nodeModels: {title: 'Models here', places: ['node'], width: 3, build: d => { const list = (state.status?.models ?? []).filter(m => m.node_id === d.node_id); return list.length ? facts(list.map(m => [m.model_id, m.status === 'loaded' ? 'loaded' : 'on disk'])) : none('None. Add one in the eef node app on that PC.'); }},
+  nodeModels: {title: 'Models here', places: ['node'], width: 3, build: d => { const list = (state.status?.models ?? []).filter(m => m.node_id === d.node_id); return list.length ? facts(list.map(m => [m.model_id, m.status === 'loaded' ? 'loaded' : 'on disk'])) : none('None. Add one on the node itself, on its Models page.'); }},
 };
 const USUAL = {home: ['waiting', 'nodes', 'jobs'], node: ['use', 'hardware', 'offers', 'working', 'nodeModels', 'limits']};
 const CAN = {'llm.infer': 'Run text models', 'vlm.analyze': 'Understand pictures', filesystem: 'Files', 'process.exec': 'Run programs', 'application.control': 'Control apps', launch_application: 'Open apps', 'http.request': 'Web requests', 'stt.transcribe': 'Speech to text',
-  'network.wol': 'Wake other PCs', 'audio.capture': 'Microphone', 'audio.play': 'Speakers', 'tts.speak': 'Speak', 'camera.capture': 'Camera', 'screen.capture': 'Screen', 'input.control': 'Mouse and keyboard', 'notify.show': 'Show notices', 'chat.message': 'Chat', 'system.info': 'PC information', 'pipeline.run': 'Run steps'};
+  'network.wol': 'Wake other nodes', 'audio.capture': 'Microphone', 'audio.play': 'Speakers', 'tts.speak': 'Speak', 'camera.capture': 'Camera', 'screen.capture': 'Screen', 'input.control': 'Mouse and keyboard', 'notify.show': 'Show notices', 'chat.message': 'Chat', 'system.info': 'Node information', 'pipeline.run': 'Run steps'};
 const offeredBy = c => (state.catalogue ?? []).find(m => (m.capabilities ?? []).includes(c))?.id ?? 'eefn';
 const strength = id => { const r = (state.ratings?.nodes ?? []).find(x => x.node_id === id); return r?.tier ? {high: 'Strong', mid: 'Medium', low: 'Light'}[r.tier] : null; };
 function linkText(d) {
@@ -204,7 +204,7 @@ function nodeActions(id) {
   const d = device(id);
   if (!d) return [];
   const held = d.telemetry?.local_usage?.override?.mode === 'busy';
-  return [btn('Arrange', 'edit'), btn('Rename', 'rename', {'data-id': id}), d.connected ? btn(held ? 'Give it back to eef' : 'I need this PC now', 'busy', {'data-id': id, 'data-held': held ? 'yes' : 'no'}, 'main') : null];
+  return [btn('Arrange', 'edit'), btn('Rename', 'rename', {'data-id': id}), d.connected ? btn(held ? 'Give it back to eef' : 'I need this node now', 'busy', {'data-id': id, 'data-held': held ? 'yes' : 'no'}, 'main') : null];
 }
 ACT.rename = el => dialog('Rename this node', h('form', {class: 'form', 'data-form': 'rename', 'data-id': el.dataset.id}, h('label', {class: 'field'}, 'Name', h('input', {name: 'name', maxlength: 64, placeholder: device(el.dataset.id)?.node_name, value: nameOf(el.dataset.id)}), h('small', {class: 'soft'}, 'Leave it empty for the name it came with.')), h('div', {class: 'row'}, h('button', {class: 'btn main'}, 'Rename'), btn('Cancel', 'close'))));
 ACT.busy = async el => {
@@ -271,7 +271,7 @@ function networkPage() {
     }))) : null,
     h('div', {class: 'columns'}, section('Joining and leaving', feed(state.feed.filter(e => e[2] === 'link').slice(-6).reverse())), section('This coordinator', coordinatorFacts())));
 }
-const coordinatorFacts = () => { const c = state.status?.coordinator ?? {}, up = state.status?.world?.uptime; return facts([['PC', c.pc], ['State', words(c.state)], ['Version', state.status?.version], ['Nodes connected', c.connected_nodes], ['Running since', Number.isFinite(up) ? when(Date.now() - up * 1000) : null]]); };
+const coordinatorFacts = () => { const c = state.status?.coordinator ?? {}, up = state.status?.world?.uptime; return facts([['Runs on', c.pc], ['State', words(c.state)], ['Version', state.status?.version], ['Nodes connected', c.connected_nodes], ['Running since', Number.isFinite(up) ? when(Date.now() - up * 1000) : null]]); };
 // Opens the Settings page of the eef node on the PC where it is clicked.
 ACT['copy-link'] = async () => { await navigator.clipboard.writeText(`${location.protocol}//127.0.0.1:51336/#settings?invite=${$('code').value.replace(/\s+/g, '').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`); toast('Copied. It works on a PC that has eef.'); };
 ACT.copy = async el => { await navigator.clipboard.writeText($('code').value); toast('Copied.'); };
@@ -279,7 +279,7 @@ ACT.copy = async el => { await navigator.clipboard.writeText($('code').value); t
 // ---- jobs
 const FILTERS = {all: ['All', () => true], running: ['Running', g => ['running', 'approved'].includes(g.status)], waiting: ['Waiting for you', g => g.status === 'proposed'], bad: ['Did not finish', g => jobBad(g.status)], done: ['Finished', g => g.status === 'succeeded']};
 const jobsPage = () => h('div', {class: 'page'}, h('div', {class: 'tabs', role: 'group', 'aria-label': 'Show'}, Object.entries(FILTERS).map(([k, [t, f]]) => h('button', {type: 'button', 'data-do': 'jobs', 'data-id': k, 'aria-pressed': String(k === state.jobFilter)}, `${t} (${jobs().filter(f).length})`))),
-  table(JOB_HEADS, jobRows(jobs().filter(FILTERS[state.jobFilter][1]).slice(0, 200)), jobs().length ? 'Nothing here.' : 'Nothing yet. What eve and your apps do on your PCs shows here.'),
+  table(JOB_HEADS, jobRows(jobs().filter(FILTERS[state.jobFilter][1]).slice(0, 200)), jobs().length ? 'Nothing here.' : 'Nothing yet. What eve and your apps do on your nodes shows here.'),
   refused().length ? section('Refused', feed(refused().reverse())) : null);
 // ---- log: what happened, newest first, in words the coordinator makes
 const KINDS = {all: 'All', nodes: 'Nodes', roles: 'Roles', jobs: 'Jobs', modules: 'Modules', settings: 'Settings', eef: 'eef'};
@@ -327,7 +327,7 @@ const askable = () => (state.status?.models ?? []).filter(m => device(m.node_id)
 ACT['new-job'] = () => {
   const list = askable();
   dialog('Ask a model', list.length ? h('form', {class: 'form', 'data-form': 'ask'}, h('label', {class: 'field'}, 'Model', h('select', {name: 'model'}, list.map((m, i) => h('option', {value: i}, `${m.model_id} on ${nameOf(m.node_id)}${m.status === 'loaded' ? ' (loaded)' : ''}`)))),
-    h('label', {class: 'field'}, 'What do you want to ask?', h('textarea', {name: 'prompt', rows: 4, required: true, maxlength: 20000})), h('div', {class: 'row'}, h('button', {class: 'btn main'}, 'Ask'), btn('Close', 'close')), h('p', {class: 'soft small'}, 'It also shows on the Activity page. A model that is not loaded takes longer the first time.')) : none('No connected node offers a text model yet. Add one in the eef node app on that PC, under Models.'), list.length ? null : btn('Close', 'close'));
+    h('label', {class: 'field'}, 'What do you want to ask?', h('textarea', {name: 'prompt', rows: 4, required: true, maxlength: 20000})), h('div', {class: 'row'}, h('button', {class: 'btn main'}, 'Ask'), btn('Close', 'close')), h('p', {class: 'soft small'}, 'It also shows on the Activity page. A model that is not loaded takes longer the first time.')) : none('No connected node offers a text model yet. Add one on the node itself, on its Models page.'), list.length ? null : btn('Close', 'close'));
 };
 async function askModel(form) {
   const m = askable()[Number(form.elements.model.value)], prompt = form.elements.prompt.value.trim(), name = `model-run-${Date.now()}`, seconds = 300, out = h('pre', {class: 'answer', 'aria-live': 'polite'}, 'Starting…');
@@ -365,7 +365,7 @@ function modelsPage() {
     if (!m) return {text: 'not here'};
     const on = m.status === 'loaded';
     return {on, state: on ? 'loaded' : 'not loaded', text: on ? 'Unload' : 'Load', will: on ? 'will unload' : 'will load', to: ['ollama', 'llamacpp'].includes(m.backend) ? on ? 'off' : 'on' : undefined};
-  }) : none('No node offers a model yet. Add one in the eef node app on that PC, under Models.'), plan('models', `${plural(state.models.size, 'change')} ready.`), h('p', {class: 'soft'}, 'A model that is not loaded loads by itself when it is first used.'));
+  }) : none('No node offers a model yet. Add one on the node itself, on its Models page.'), plan('models', `${plural(state.models.size, 'change')} ready.`), h('p', {class: 'soft'}, 'A model that is not loaded loads by itself when it is first used.'));
 }
 async function changeModel({node, id, on}) {
   const key = `${node}|${id}`, m = (state.status?.models ?? []).find(x => x.node_id === node && x.model_id === id), llama = m?.backend === 'llamacpp', mark = t => { state.working.set(key, t); render(); };
@@ -389,7 +389,7 @@ ACT['apply-models'] = async () => { const list = [...state.models.values()]; sta
 function moduleList() {
   const known = state.catalogue ?? [], extra = new Set(devices().flatMap(d => d.telemetry?.modules ?? []));
   for (const m of known) extra.delete(m.id);
-  return [...known, ...[...extra].sort().map(id => ({id, description: 'Added at a PC', requires: [], capabilities: [], permissions: []}))];
+  return [...known, ...[...extra].sort().map(id => ({id, description: 'Added on a node', requires: [], capabilities: [], permissions: []}))];
 }
 const modulesOnNode = (node, id) => { const d = device(node), m = moduleList().find(x => x.id === id); return Boolean(d && m && moduleOn(d, m)); };
 const modulesPlan = () => modulePlan([...state.modules.values()], moduleList(), modulesOnNode);
@@ -453,7 +453,7 @@ function chatPage() {
   const c = state.chat;
   if (!c) return none('Reading…');
   if (c.error) return none(`Chat is not available: ${c.error}`);
-  if (!c.enabled) return h('div', {class: 'stack'}, h('p', null, 'Chat is off on this PC.'), h('p', {class: 'soft'}, 'It is an optional module, and works between nodes that both have it on. Turn on eef.chat on the Modules page.'), h('div', null, h('a', {class: 'btn main', href: '#modules'}, 'Open Modules')));
+  if (!c.enabled) return h('div', {class: 'stack'}, h('p', null, 'Chat is off on this node.'), h('p', {class: 'soft'}, 'It is an optional module, and works between nodes that both have it on. Turn on eef.chat on the Modules page.'), h('div', null, h('a', {class: 'btn main', href: '#modules'}, 'Open Modules')));
   const list = chatList(c), talk = list.find(x => x.id === state.talk) ?? list[0], messages = state.messages[talk.id]?.messages ?? [], person = (c.people ?? []).find(p => `pc:${p.node_id}` === talk.id);
   const shut = person && person.chat !== 'ready' ? {off: 'Chat is off there.', needs_update: 'That node needs an update to chat.', pair_again: 'Pair that node again to chat.', key_changed: 'That node has a new key. Check it in eef.dashboard before you write.'}[person.chat] ?? 'That node cannot chat now.' : null;
   const from = m => m.from_node === c.node_id ? 'You' : (c.people ?? []).find(p => p.node_id === m.from_node)?.name ?? m.from_name ?? 'someone';
@@ -860,7 +860,7 @@ function card(d) {
     state.roles?.roles.length ? roleChips(d.node_id) : null,
     isHub(d) || !d.connected ? null : h('div', {class: 'between'}, h('span', {class: 'soft'}, 'Connection'), h('span', null, linkText(d))),
     h('div', {class: 'row'}, h('a', {class: 'btn main slim', href: nodeLink(d.node_id)}, 'Open'), talk ? btn('Message', 'write', {'data-id': d.node_id}, 'slim') : null,
-      d.connected ? btn(held ? 'Give it back to eef' : 'I need this PC now', 'busy', {'data-id': d.node_id, 'data-held': held ? 'yes' : 'no'}, 'slim') : null));
+      d.connected ? btn(held ? 'Give it back to eef' : 'I need this node now', 'busy', {'data-id': d.node_id, 'data-held': held ? 'yes' : 'no'}, 'slim') : null));
 }
 ACT.card = el => { state.card = state.card === el.dataset.id ? null : el.dataset.id; state.cardAt = el.getBoundingClientRect().top; };
 ACT.write = el => { state.talk = `pc:${el.dataset.id}`; state.card = null; location.hash = '#chat'; };
