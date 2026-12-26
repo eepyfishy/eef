@@ -1,0 +1,47 @@
+name: New PC
+
+# Installs, uninstalls and removes eef like a person would, with the real
+# folders, Start menu, sign-in and installed apps of a throwaway PC
+# (tools/test-new-pc.ps1). The installers come from a run of "Windows
+# application build": the one that calls this, or, to try the test alone, the
+# one a branch validation/new-pc/<run id> names.
+on:
+  workflow_call:
+    inputs:
+      run:
+        type: string
+        required: true
+  push:
+    branches: ['validation/new-pc/**']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  new-pc:
+    name: Install and remove on a new PC
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Get the installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run || github.ref_name }}
+        run: |
+          $run = ($env:RUN -split '/')[-1]
+          if ($run -notmatch '^[0-9]+$') { throw "Not a run: $run" }
+          gh run download $run --repo $env:GITHUB_REPOSITORY --pattern 'windows-installers-*' --dir installers
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path release | Out-Null
+          Get-ChildItem installers -Recurse -File | Move-Item -Destination release
+          Get-ChildItem release | Format-Table Name, Length
+      - name: Install, uninstall and remove eef
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tools/test-new-pc.ps1 -ReleaseDir release

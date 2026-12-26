@@ -254,6 +254,12 @@ try {
     [IO.File]::WriteAllText((Join-Path $scratch 'results.json'), (ConvertTo-Json -InputObject $results -Depth 4), [Text.UTF8Encoding]::new($false))
     Write-Host "Installer validation passed. Evidence: $scratch"
 } finally {
+    # Setup lists what it installs in Windows; these folders are only for the test.
+    foreach ($name in 'eef', 'eefn') {
+        $listed = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$name"
+        $place = [string](Get-ItemProperty -LiteralPath $listed -ErrorAction SilentlyContinue).InstallLocation
+        if ($place.StartsWith($scratch + '\', 'OrdinalIgnoreCase')) { Remove-Item -LiteralPath $listed -Recurse }
+    }
     $env:APPDATA = $savedAppData
     $env:EEF_INSTALLER_ERROR_LOG = $savedErrorLog
 }

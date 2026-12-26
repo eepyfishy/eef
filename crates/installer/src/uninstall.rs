@@ -260,7 +260,8 @@ mod on_windows {
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Registry::{
-        HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RegDeleteTreeW, RegSetKeyValueW,
+        HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RRF_RT_REG_SZ, RegDeleteTreeW, RegGetValueW,
+        RegSetKeyValueW,
     };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
@@ -277,6 +278,37 @@ mod on_windows {
         ))
     }
 
+    /// The folder that Windows' installed apps name for this product.
+    fn listed_folder(product: &Product) -> Option<PathBuf> {
+        let mut text = vec![0_u16; 32768];
+        let mut bytes = (text.len() * 2) as u32;
+        // SAFETY: terminated names and a buffer of the length given.
+        let result = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key(product).as_ptr(),
+                wide("InstallLocation").as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                text.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        let length = text.iter().position(|unit| *unit == 0)?;
+        (result == 0 && length > 0).then(|| String::from_utf16_lossy(&text[..length]).into())
+    }
+
+    /// Whether the entry is for another folder that still has eef in it.
+    fn listed_elsewhere(folder: &Path, product: &Product) -> bool {
+        listed_folder(product).is_some_and(|listed| {
+            let same = match (listed.canonicalize(), folder.canonicalize()) {
+                (Ok(listed), Ok(folder)) => listed == folder,
+                _ => false,
+            };
+            !same && installed(&listed).is_ok_and(|found| found.directory == product.directory)
+        })
+    }
+
     /// Setup's own program, without the files it carries.
     fn own_program() -> Result<Vec<u8>> {
         let mut bytes = fs::read(std::env::current_exe()?)?;
@@ -289,6 +321,11 @@ mod on_windows {
     pub(in super::super) fn add(folder: &Path, product: &Product, version: &str) -> Result<()> {
         let program = folder.join(EXECUTABLE);
         crate::atomic_file::write(&program, &own_program()?).context("Write the uninstaller")?;
+        // A second copy in another folder has its uninstaller there, and leaves
+        // the entry of the first one alone.
+        if listed_elsewhere(folder, product) {
+            return Ok(());
+        }
         let place = folder.display().to_string();
         let command = format!("\"{}\" --uninstall", program.display());
         let size = program_files(folder, product)?
@@ -567,8 +604,10 @@ mod on_windows {
         drop(in_use);
         drop(update);
         let left = finish(&folder)?;
-        // SAFETY: a terminated name. A missing key is as good.
-        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key(product).as_ptr()) };
+        if !listed_elsewhere(&folder, product) {
+            // SAFETY: a terminated name. A missing key is as good.
+            unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key(product).as_ptr()) };
+        }
         if ended_tray {
             bring_back_trays();
         }
