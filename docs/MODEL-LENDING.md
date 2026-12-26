@@ -5,7 +5,7 @@ eve without a model of their own: small PC, small download, and your PC does
 the thinking.
 
 **Status:** built (`crates/eefn/src/model_lending.rs`, `crates/eef/src/lend_relay.rs`);
-not yet tried between two real PCs. The dashboard does not show it yet.
+not yet tried between two real PCs.
 
 Both people choose, each at their own PC:
 
@@ -15,7 +15,7 @@ eefn lend from <node id>     on the PC that asks
 eefn lend show
 ```
 
-`--off` takes either back. The choice is in `model-lending.json` beside the node's
+The node's dashboard has the same on its Models page. `--off` takes either back. The choice is in `model-lending.json` beside the node's
 settings. No settings change from another PC carries it, no job can write it, and
 a file that cannot be read lends to nobody. `POST /api/v1/lending` does the same for
 the person at the PC.

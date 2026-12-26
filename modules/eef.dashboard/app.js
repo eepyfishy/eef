@@ -2703,6 +2703,21 @@ function pcPage() {
   return page;
 }
 
+const nodeCalled = id => chatPeople().find(p => p.node_id === id)?.name || id;
+// Whose model asks whom (docs/MODEL-LENDING.md). Counts right away.
+const LENDING = '/api/v1/lending';
+async function lendDo(way, node, off) { NODE.lending = await local(LENDING, 'POST', {[way]: {node, off}}); rebuild(); }
+function lendingBoxes() {
+  const {lends_to, asks} = NODE.lending;
+  const ids = [...new Set([...chatPeople().map(p => p.node_id), ...lends_to, ...(asks ? [asks] : [])])].filter(id => id !== NODE.status?.node_id);
+  const rows = make => ids.length ? h('div', {class: 'table'}, ids.map(id => keyRow(id, titled(nodeCalled(id)), ...make(id)))) : empty('No other nodes known yet. They show up here through chat.');
+  return [box('lend your model', 'Nodes that may ask the model on this PC. They get answers and nothing else, and wait while you need this PC, such as for a game.', [
+    rows(id => lends_to.includes(id) ? [element('span', 'status ok', 'may ask'), button('take it back', () => lendDo('to', id, true), 'remove')] : [button('let it ask', () => lendDo('to', id, false))])]),
+  box('ask another node’s model', 'Used when no model on this PC can answer.', [
+    rows(id => asks === id ? [element('span', 'status ok', 'asked'), button('stop asking it', () => lendDo('from', id, true), 'remove')]
+      : [button('ask this one', () => confirm(`Ask the model on ${nodeCalled(id)}? What modules here ask it, such as your conversation with eve, can be read on that PC.`) && lendDo('from', id, false))]),
+    smallP('Its owner has to let this node ask too, and that PC has to be on.')])];
+}
 function nodeModelsPage() {
   const m = NODE.models;
   const page = nodePage('page cols');
@@ -2736,6 +2751,7 @@ function nodeModelsPage() {
     [installed.length ? list : empty('No models yet. Install one below or add your own file.'),
       dimP(m.storage ? `${m.storage.free_bytes != null ? `${gb(m.storage.free_bytes)} free. ` : ''}${m.storage.message ?? ''}` : '')],
     {actions: [button('check again', nodeLoadModels)]}));
+  if (NODE.lending) page.append(...lendingBoxes());
   // Catalogue: nothing downloads until Install.
   const search = entry({type: 'search', placeholder: 'find a model', value: NODE.modelSearch});
   hear(search, 'input', () => { NODE.modelSearch = search.value; render(); });
@@ -2826,7 +2842,7 @@ async function saveMemory(module) {
   rebuild();
 }
 // Another node of yours that had all of it within the last days counts.
-const copiesOf = m => Object.entries(m.copies ?? {}).filter(([, at]) => Date.now() - at < 7 * 864e5).map(([id]) => NODE.chat?.people?.find(p => p.node_id === id)?.name ?? id);
+const copiesOf = m => Object.entries(m.copies ?? {}).filter(([, at]) => Date.now() - at < 7 * 864e5).map(([id]) => nodeCalled(id));
 function memoryBox() {
   const key = element('p', 'mono'), typed = entry({autocomplete: 'off', placeholder: 'only when it was saved on another PC'});
   return box('what modules remember', 'Only this Windows account can open it on this disk. Save a locked file on another disk, so it survives when this PC doesn’t. Opening that file elsewhere takes the recovery key. Another node of yours with the same module turned on keeps a copy by itself.', [
@@ -3217,6 +3233,7 @@ async function nodeRefresh() {
     }));
     if (page === 'permissions' && !NODE.private) loads.push(local(PRIVATE).then(r => { NODE.private = r; rebuild(); }));
     if (page === 'modules' && !NODE.memory) loads.push(askMemory({list: {}}).then(r => { NODE.memory = r; rebuild(); }));
+    if (page === 'models' && !NODE.lending) loads.push(local(LENDING, 'POST', {show: {}}).then(r => { NODE.lending = r; rebuild(); }));
     if (page === 'jobs' && slow) loads.push(nodeLoadJobs());
     if (page === 'models' && (slow || !NODE.models)) loads.push(local('/api/models').then(m => { NODE.models = m; }));
     if (['models', 'modules'].includes(page) && !NODE.modules) loads.push(nodeLoadModules());

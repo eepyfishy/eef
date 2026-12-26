@@ -102,6 +102,13 @@ function chatReply(body) {
     settings: {notices: 'all', show_text: true, seen: true, keep_days: null}};
 }
 let memories = null;
+let lending = null;
+function lendingReply(call) {
+  if (!lending) return {error: 'an older eef node'};
+  if (call.to) lending.lends_to = [...lending.lends_to.filter(id => id !== call.to.node), ...(call.to.off ? [] : [call.to.node])];
+  if (call.from) lending.asks = call.from.off ? null : call.from.node;
+  return {schema_version: 1, ...lending};
+}
 const memoryCalls = [];
 function memoryReply(call) {
   if (!memories) return {error: 'an older eef node'};
@@ -125,6 +132,7 @@ const replies = {
   '/api/v1/settings/dev-mode': ({enabled}) => dev = {...dev, enabled, takes: 'stable, test and nightly builds', note: 'No key yet.'},
   '/api/update/check': () => feedError ? {success: false, error: feedError} : ({update_available: true, latest_version: '0.5.1', test_build: true, test_feed_error: null}),
   '/api/v1/memory': memoryReply,
+  '/api/v1/lending': lendingReply,
   '/api/pick': ({kind}) => ({path: kind === 'folder' ? 'D:\\' : 'D:\\old.eef'}),
   '/api/v1/settings/bypass': ({enabled}) => bypass = {...bypass, enabled, restart_needed: false},
   '/api/commands/chat/file': text => ({file: `upload-${text}`}),
@@ -594,12 +602,30 @@ try {
   await picture('node-memory');
   await press('save a copy');
   await until(() => run(`document.querySelector('#view').textContent.includes('last saved')`), 'when it was saved');
+  assert(await run(`document.querySelector('#view').textContent.includes(${JSON.stringify(`also on ${names['node-b']}`)})`), 'by its name');
   assert(await run(`(t => t.includes('also on') && !t.includes('only on this PC'))(document.querySelector('#view').textContent)`), 'where else it is');
   assert.match(memoryCalls.find(call => call.save).save.file, /^D:\\someone\.memory-\d{4}-\d\d-\d\d\.eef$/);
   await run(`(() => { const f = document.querySelector('#view input[placeholder^="only when it was saved"]'); f.value = ' ABCD '; f.dispatchEvent(new Event('input', {bubbles: true})); })()`);
   await press('put a saved file back');
   await until(() => memoryCalls.some(call => call.restore), 'the file to be put back');
   assert.deepEqual(memoryCalls.at(-1), {restore: {file: 'D:\\old.eef', key: 'ABCD'}});
+  // A model lent to another node, and another node's asked.
+  lending = {lends_to: [], asks: null};
+  await run(`location.hash = '#models'`);
+  await until(() => run(`document.querySelector('#view').textContent.includes('lend your model')`), 'who may ask the model');
+  await press('let it ask');
+  await until(() => lending.lends_to.length === 1, 'the node to be let in');
+  await until(() => run(`document.querySelector('#view').textContent.includes('may ask')`), 'that it may ask');
+  await run(`window.confirm = text => { window.asked = text; return true; }`);
+  await press('ask this one');
+  await until(() => lending.asks, 'the other model to be chosen');
+  assert(await run(`window.asked.includes('can be read on that PC')`), 'who can read it is said first');
+  await run(`[...document.querySelectorAll('#view button')].find(b => b.textContent === 'take it back').scrollIntoView({block: 'center'})`);
+  await picture('node-lending');
+  await press('take it back');
+  await until(() => lending.lends_to.length === 0, 'the node to be shut out');
+  await press('stop asking it');
+  await until(() => lending.asks === null, 'the other model not to be asked');
   // Joining a network with an invite.
   await run(`location.hash = '#network'`);
   await until(() => run(`Boolean(document.querySelector('#view textarea[placeholder="invite"]'))`), 'the invite box');
