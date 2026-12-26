@@ -189,8 +189,13 @@ impl GraphSpec {
                 bail!("part '{}' needs a capability name", part.part_id)
             }
             // The same checks an eef node applies to the part's grant.
-            part_grant(part, &GrantIdentity::shape_check())
-                .with_context(|| format!("part '{}' is not a grantable operation", part.part_id))?;
+            part_grant(part, &GrantIdentity::shape_check()).map_err(|why| {
+                // Whoever asked sees only one line, so the reason is in it.
+                anyhow::anyhow!(
+                    "part '{}' is not a grantable operation: {why:#}",
+                    part.part_id
+                )
+            })?;
             if serde_json::to_vec(&part.params)?.len() > MAX_PARAMS_BYTES {
                 bail!(
                     "part '{}' parameters exceed {MAX_PARAMS_BYTES} bytes",
@@ -793,6 +798,26 @@ pub(crate) mod tests {
             alternates: Vec::new(),
             requires_cuda: None,
         }
+    }
+
+    #[test]
+    fn a_job_may_list_and_close_apps_and_hears_why_a_part_is_refused() {
+        let with = |capability: &str, action: &str| {
+            let mut one = part("one", A, &[]);
+            one.capability = capability.into();
+            one.action = action.into();
+            GraphSpec { parts: vec![one] }.validate()
+        };
+        for action in ["launch", "list", "terminate"] {
+            with("application.control", action).unwrap();
+        }
+        let why = with("application.control", "format")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            why.contains("cannot do \"format\" with \"application.control\""),
+            "{why}"
+        );
     }
 
     /// split, then a continuous `watch` on A, then merge.

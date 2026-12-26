@@ -367,7 +367,7 @@ impl OperationShape<'_> {
             ("system.info" | "system.ping", "run")
                 | ("filesystem", "read" | "write" | "list")
                 | ("process.exec", "run")
-                | ("application.control", "launch")
+                | ("application.control", "launch" | "list" | "terminate")
                 | ("http.request", "send")
                 | ("stt.transcribe", "transcribe")
                 | ("network.wol", "wake")
@@ -383,7 +383,11 @@ impl OperationShape<'_> {
                     "type" | "press" | "move" | "click" | "scroll"
                 )
         ) {
-            bail!("Unsupported granted operation contract")
+            bail!(
+                "A job cannot do {:?} with {:?}",
+                self.action,
+                self.capability
+            )
         }
         if let Some(resource) = self.resource_id {
             let owned = match executor {

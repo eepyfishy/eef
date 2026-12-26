@@ -132,7 +132,16 @@ function Assert-HostedRuntimeInventory {
     }
     [void]$allowed.Add('application-build.json')
     [void]$allowed.Add('.package-use.lock')
-    foreach ($file in Get-ChildItem -LiteralPath $Directory -Force) {
+    # Their own logs (docs/LOGS.md): a plain folder with nothing but those files.
+    $logs=Get-Item -LiteralPath (Join-Path $Directory 'logs') -Force -ErrorAction SilentlyContinue
+    if ($logs) {
+        if (-not $logs.PSIsContainer -or ($logs.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected hosted log folder' }
+        foreach ($file in Get-ChildItem -LiteralPath $logs.FullName -Force) {
+            if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $file.Name -cnotmatch '^eefn?\.log(\.1)?$') { throw 'Unexpected hosted log folder contents' }
+        }
+    }
+    foreach ($file in Get-ChildItem -LiteralPath $Directory -Force | Where-Object { $_.Name -cne 'logs' }) {
         if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $allowed.Contains($file.Name)) { throw 'Unexpected hosted runtime contents' }
     }
     $guard=Get-Item -LiteralPath (Join-Path $Directory '.package-use.lock') -Force
