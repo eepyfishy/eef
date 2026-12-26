@@ -2549,22 +2549,25 @@ function cfgSelect(label, path, list, help) {
   hear(select, 'change', () => nodeEdit(path, select.value));
   return field(label, select, help);
 }
-// A permission switch; some also hold a full grant of their feature.
-const FEATURE_GRANTS = {'filesystem.read': 'filesystem.read', 'filesystem.write': 'filesystem.write', 'process.enabled': 'process.exec',
-  'applications.enabled': 'application.control', 'http.enabled': 'http.request', 'wake_on_lan.enabled': 'network.wol'};
-function cfgSwitch(label, path, help, risk = false) {
-  const row = element('label', 'switch');
-  const tick = entry({type: 'checkbox', checked: pathGet(NODE.config, path) === true});
-  const grant = FEATURE_GRANTS[path.replace(/^permissions\./, '')];
-  hear(tick, 'change', () => {
-    nodeEdit(path, tick.checked);
-    if (grant) {
-      const grants = new Set(pathGet(NODE.config, 'permissions.full_access') ?? []);
-      if (tick.checked) grants.add(grant); else grants.delete(grant);
-      nodeEdit('permissions.full_access', [...grants]);
-    }
-  });
-  const words = element('span');
+// A permission switch. It counts at once, apart from the settings that wait
+// for Save, so those keep their edits.
+async function permit(feature, enabled) {
+  const {runtime_id} = await local('/api/diagnostics');
+  const ask = command => local('/api/commands/permissions', 'POST', {schema_version: 1, expected_node_id: NODE.config.node_id, expected_runtime_id: runtime_id, command});
+  const {saved_digest} = await ask({operation: 'show'});
+  const done = await ask({operation: 'set', feature, enabled, expected_digest: saved_digest});
+  const {config} = await local('/api/config');
+  for (const path of [PERMITS[feature], 'permissions.full_access']) for (const copy of [NODE.config, NODE.saved]) pathSet(copy, path, structuredClone(pathGet(config, path)));
+  saveBar();
+  const waits = done.features.some(f => f.feature === feature && f.saved !== f.applied);
+  toast(waits ? 'Saved. A restart applies it.' : enabled ? 'Allowed now.' : 'Off now.');
+}
+const PERMITS = {filesystem_read: 'permissions.filesystem.read', filesystem_write: 'permissions.filesystem.write', process_execution: 'permissions.process.enabled', applications: 'permissions.applications.enabled',
+  http_requests: 'permissions.http.enabled', wake_on_lan: 'permissions.wake_on_lan.enabled', microphone: 'permissions.media.microphone', audio_output: 'permissions.media.audio_output', text_to_speech: 'permissions.media.tts',
+  speech_to_text: 'permissions.stt.enabled', camera: 'permissions.media.camera', screen_capture: 'permissions.media.screen_capture', input_control: 'permissions.media.input_control', remote_updates: 'permissions.remote_updates'};
+function permitSwitch(feature, label, help, risk = false) {
+  const row = element('label', 'switch'), tick = entry({type: 'checkbox', checked: pathGet(NODE.config, PERMITS[feature]) === true}), words = element('span');
+  hear(tick, 'change', attempt(async () => { tick.disabled = true; try { await permit(feature, tick.checked); } catch (error) { tick.checked = !tick.checked; throw error; } finally { tick.disabled = false; } }));
   words.append(element('b', '', label), element('small', risk ? 'risk' : 'dim', help));
   row.append(tick, words);
   return row;
@@ -3019,16 +3022,16 @@ async function nodeLoadModules() {
 }
 
 const PERMISSION_GROUPS = [
-  ['files and apps', [['filesystem.read', 'read files', 'Any file this Windows account can read.'],
-    ['filesystem.write', 'change files', 'Create or change files this account can write.', true],
-    ['process.enabled', 'run programs', 'Programs and commands with this account’s access.', true],
-    ['applications.enabled', 'control apps', 'List, start and close apps.', true]]],
-  ['network', [['http.enabled', 'websites and APIs', 'HTTP requests to internet and local services.', true],
-    ['wake_on_lan.enabled', 'wake other PCs', 'Send Wake-on-LAN signals.']]],
-  ['sound', [['media.microphone', 'microphone', 'Record audio when asked.', true], ['media.audio_output', 'speakers', 'Play audio here.'],
-    ['media.tts', 'voice', 'Read text aloud with the system voice.'], ['stt.enabled', 'speech recognition', 'Send audio to the speech service you choose.', true]]],
-  ['camera and screen', [['media.camera', 'camera', 'Take pictures with this PC’s camera.', true], ['media.screen_capture', 'screen', 'Capture what is on screen.', true]]],
-  ['mouse and keyboard', [['media.input_control', 'mouse and keyboard', 'Click and type on this PC. Other PCs also need the person here to accept a session, unless set to Always on the requests page.', true]]],
+  ['files and apps', [['filesystem_read', 'read files', 'Any file this Windows account can read.'],
+    ['filesystem_write', 'change files', 'Create or change files this account can write.', true],
+    ['process_execution', 'run programs', 'Programs and commands with this account’s access.', true],
+    ['applications', 'control apps', 'List, start and close apps.', true]]],
+  ['network', [['http_requests', 'websites and APIs', 'HTTP requests to internet and local services.', true],
+    ['wake_on_lan', 'wake other PCs', 'Send Wake-on-LAN signals.']]],
+  ['sound', [['microphone', 'microphone', 'Record audio when asked.', true], ['audio_output', 'speakers', 'Play audio here.'],
+    ['text_to_speech', 'voice', 'Read text aloud with the system voice.'], ['speech_to_text', 'speech recognition', 'Send audio to the speech service you choose.', true]]],
+  ['camera and screen', [['camera', 'camera', 'Take pictures with this PC’s camera.', true], ['screen_capture', 'screen', 'Capture what is on screen.', true]]],
+  ['mouse and keyboard', [['input_control', 'mouse and keyboard', 'Click and type on this PC. Other PCs also need the person here to accept a session, unless set to Always on the requests page.', true]]],
   ['updates', [['remote_updates', 'remote updates', 'Let eef install updates from your update feed.', true]]],
 ];
 const PRIVATE = '/api/v1/settings/private-folders';
@@ -3037,10 +3040,10 @@ function permissionsPage() {
   const page = nodePage('page cols');
   if (!NODE.config) { page.append(box('permissions', 'reading…')); return page; }
   const hw = NODE.status?.hardware ?? {};
-  page.append(box('what this PC may do for eef', 'Each switch allows its feature with your Windows account’s access, never administrator rights. Changes apply after saving and a restart.', [
+  page.append(box('what this PC may do for eef', 'Each switch allows its feature with your Windows account’s access, never administrator rights. A change counts right away.', [
     dimP(hw.inventory_available ? `Found here: ${(hw.devices ?? []).map(d => d.Name).join(' · ') || 'no camera, microphone or screen reported'}.` : 'This PC did not report its cameras and microphones.')], {className: 'wide'}));
   for (const [name, switches] of PERMISSION_GROUPS) {
-    page.append(box(name, '', switches.map(([key, label, help, risk]) => cfgSwitch(label, `permissions.${key}`, help, risk))));
+    page.append(box(name, '', switches.map(s => permitSwitch(...s))));
   }
   if (NODE.private) page.append(box('private folders', 'eef never reads, lists or changes anything in these for anyone, with every switch above on too. This counts right away.', [
     ...NODE.private.folders.map(folder => keyRow(folder, titled(folder), button('open it again', () => confirm(`Let eef use ${folder} again?`) && privateDo('remove', folder), 'remove'))),

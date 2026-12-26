@@ -146,6 +146,15 @@ const replies = {
   '/api/update/check': () => feedError ? {success: false, error: feedError} : ({update_available: true, latest_version: '0.5.1', test_build: true, test_feed_error: null}),
   '/api/v1/memory': memoryReply,
   '/api/v1/lending': lendingReply,
+  '/api/config': body => { nodeConfig = body.config; return {saved: true}; },
+  '/api/startup': body => ({supported: true, enabled: body.enabled}),
+  '/api/commands/connection/join': () => ({success: true}),
+  // As eefn does it: only for the runtime and the permissions that were read.
+  '/api/commands/permissions': ({expected_runtime_id, command}) => {
+    if (expected_runtime_id !== 'run-1' || (command.operation === 'set' && command.expected_digest !== 'seen')) return {error: 'inspect again'};
+    if (command.operation === 'set') { if (command.feature !== 'camera') return {error: 'not in this test'}; nodeConfig = {...nodeConfig, permissions: {...nodeConfig.permissions, media: {camera: command.enabled}}}; }
+    return {saved_digest: 'seen', features: [{feature: 'camera', saved: 'feature_wide', applied: 'feature_wide'}]};
+  },
   '/api/commands/module-views': showReply,
   '/api/pick': ({kind}) => ({path: kind === 'folder' ? 'D:\\' : 'D:\\old.eef'}),
   '/api/v1/settings/bypass': ({enabled}) => bypass = {...bypass, enabled, restart_needed: false},
@@ -160,7 +169,7 @@ const replies = {
 // This PC's eef node (eefn on port 51336) serves the same module at /.
 let onBackup = false;
 let nodeCalls = 0, nodePaused = false;
-const nodeConfig = {node_id: 'n1', name: 'Laptop', psk: 'x'.repeat(16), endpoints: [{address: '10.0.0.2:51335', priority: 100}],
+let nodeConfig = {node_id: 'n1', name: 'Laptop', psk: 'x'.repeat(16), endpoints: [{address: '10.0.0.2:51335', priority: 100}],
   metadata: {area: ['Home'], resources: []}, permissions: {filesystem: {read: true}, full_access: []}, models: {provider: 'auto'}, update: {policy: 'prompt'}};
 let feedError = '';
 let dev = {schema_version: 1, enabled: false, takes: 'stable releases only', test_feed_ready: true, note: null, keeps: ['Your update setting stays']};
@@ -187,6 +196,7 @@ const nodeApi = {
   '/api/ui': () => ({role: 'device'}),
   '/api/status': () => { nodeCalls += 1; return {name: 'Laptop', version: '0.5.0-test', connection: {state: nodePaused ? 'paused' : 'connected', ...(onBackup ? {backup: true} : {})},
     hardware: {cpu_name: `CPU ${nodeCalls}`, ram_mb: 8192}, models: [], permissions: {filesystem: {read: true}}}; },
+  '/api/diagnostics': () => ({runtime_id: 'run-1'}),
   '/api/config': () => ({config: nodeConfig}),
   '/api/startup': () => ({supported: true, enabled: false}),
   '/api/v1/settings/remote': () => ({mode: 'prompt', disruptive_mode: 'prompt', waiting: [], recent_changes: []}),
@@ -643,6 +653,29 @@ try {
   await until(() => lending.lends_to.length === 0, 'the node to be shut out');
   await press('stop asking it');
   await until(() => lending.asks === null, 'the other model not to be asked');
+  // A permission counts at once: nothing is left to save.
+  await run(`location.hash = '#permissions'`);
+  const flip = name => run(`[...document.querySelectorAll('#view .switch')].find(s => s.querySelector('b').textContent.toLowerCase() === '${name}').querySelector('input').click()`);
+  await until(() => run(`document.querySelectorAll('#view .switch').length === 14`), 'the permission switches');
+  await flip('camera');
+  await until(() => nodeConfig.permissions.media?.camera === true, 'the camera to be allowed');
+  await until(() => run(`document.querySelector('#toasts').textContent.includes('Allowed now.')`), 'that it counts');
+  assert(!await run(`Boolean(document.querySelector('#node-save:not([hidden])'))`), 'nothing to save');
+  await flip('speakers');
+  await until(() => run(`document.querySelector('#toasts').textContent.includes('not in this test')`), 'why it was refused');
+  assert(!await run(`[...document.querySelectorAll('#view .switch')].find(s => s.querySelector('b').textContent.toLowerCase() === 'speakers').querySelector('input').checked`), 'a refused switch goes back');
+  // Settings in a link: joining is ticked, the rest is the person's choice.
+  const joins = () => posts.filter(([path]) => path === '/api/commands/connection/join');
+  await run(`location.hash = '#settings?name=From+a+link&start=on&camera=on&invite=${inviteCode}'`);
+  await until(() => run(`document.querySelector('#view').textContent.toLowerCase().includes('settings from a link')`), 'the settings of the link');
+  assert.deepEqual(await run(`[...document.querySelectorAll('#view .box.wide input[type=checkbox]')].slice(0, 3).map(t => t.checked)`), [true, false, false]);
+  assert(await run(`document.querySelector('#view').textContent.includes('they stay as they are: camera.')`), 'what a link cannot set');
+  assert.equal(joins().length, 0, 'nothing happens by itself');
+  await press('apply');
+  await until(() => joins().length === 1, 'to join');
+  assert.equal(joins()[0][1].code, inviteCode.replace(/=+$/, ''));
+  assert.notEqual(nodeConfig.name, 'From a link', 'what was not ticked stays');
+  await until(() => run(`location.hash === '#settings'`), 'the invite to leave the address');
   // A new PC: the first page asks for the invite, then what a module wants, and opens its page.
   showing(talkPage(['you', 'hi'], ['Pal', 'Hello.']));
   nodePaused = true;
