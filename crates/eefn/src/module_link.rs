@@ -254,6 +254,30 @@ enum Role {
     Assistant,
 }
 
+/// Whether a recording (WAV, 16 bit, 16000 a second) can have words in it. Speech is loud and
+/// quiet in turn; an empty room and a fan stay the same.
+pub(crate) fn someone_speaks(wav: &[u8]) -> bool {
+    const FRAME: usize = 16_000 * 2 / 33;
+    const HEADER: usize = 44;
+    let sound = wav.get(HEADER..).unwrap_or_default();
+    let mut loud = sound
+        .chunks_exact(FRAME & !1)
+        .map(|frame| {
+            let samples = frame.chunks_exact(2);
+            let count = samples.len() as f64;
+            let samples = samples.map(|s| f64::from(i16::from_le_bytes([s[0], s[1]])));
+            (samples.map(|s| s * s).sum::<f64>() / count).sqrt()
+        })
+        .collect::<Vec<_>>();
+    if loud.len() < 10 {
+        return false;
+    }
+    loud.sort_by(f64::total_cmp);
+    let at = |part: f64| loud[((loud.len() - 1) as f64 * part) as usize];
+    // One short word is some 5% of the time she listens.
+    at(0.97) > 120.0 && at(0.97) > 3.0 * at(0.2)
+}
+
 fn short() -> u32 {
     512
 }
@@ -1239,6 +1263,36 @@ mod tests {
         );
         asks.shutdown().await.unwrap();
         served.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn silence_and_a_fan_are_not_speech() {
+        // `level` says how loud it is at a moment, in seconds.
+        let wav = |level: &dyn Fn(f64) -> f64| {
+            let mut wav = vec![0; 44];
+            for at in 0..16_000 * 8 {
+                let time = f64::from(at) / 16_000.0;
+                let tone = (time * 200.0 * std::f64::consts::TAU).sin();
+                wav.extend(((tone * level(time)) as i16).to_le_bytes());
+            }
+            wav
+        };
+        assert!(!someone_speaks(&[]));
+        assert!(!someone_speaks(&wav(&|_| 0.0)));
+        assert!(!someone_speaks(&wav(&|_| 20.0)));
+        assert!(!someone_speaks(&wav(&|_| 3000.0)));
+        let word = |from: f64, long: f64, loud: f64| {
+            move |time: f64| {
+                if (from..from + long).contains(&time) {
+                    loud
+                } else {
+                    30.0
+                }
+            }
+        };
+        assert!(someone_speaks(&wav(&word(2.0, 0.5, 2000.0))));
+        assert!(someone_speaks(&wav(&word(0.5, 5.0, 600.0))));
+        assert!(!someone_speaks(&wav(&word(2.0, 0.05, 2000.0))));
     }
 
     #[tokio::test]

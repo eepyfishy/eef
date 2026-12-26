@@ -106,6 +106,7 @@ a second model. `thinking` as in [JOB-GRAPHS.md](JOB-GRAPHS.md).
   `camera.capture`, `audio.capture`), its media permission and a llama.cpp model
   that takes pictures or sound. The picture or sound goes to that model only: the
   module does not get it, it never goes to another node, and it is not kept.
+  When nobody speaks, `text` is empty and no model is asked.
 - eefn picks the model: one that is in memory first, else the first one it can
   load. The module does not name one.
 - The question goes straight to the model on the same node. It does not pass

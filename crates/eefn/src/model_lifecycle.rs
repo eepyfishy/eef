@@ -274,6 +274,14 @@ impl crate::NodeService {
             let (action, how) = sense.action();
             let taken = engine.execute(sense.command(), action, how).await?;
             let data = taken["data_base64"].as_str().context("nothing was taken")?;
+            if sense == crate::module_link::Sense::Microphone {
+                use base64::Engine;
+                let wav = base64::engine::general_purpose::STANDARD.decode(data)?;
+                // A model that is given silence makes words up.
+                if !crate::module_link::someone_speaks(&wav) {
+                    return Ok(json!({"content": "", "completion_complete": true}));
+                }
+            }
             params[sense.parameter()] = json!([data]);
             drop(taken);
             engine
