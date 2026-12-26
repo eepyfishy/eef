@@ -679,9 +679,9 @@ try {
   await pick('Phone');
   await run(`${devRow('microphone')}.querySelector('button').click()`);
   await until(() => chosen.camera === 'Phone', 'the phone to be chosen');
-  await until(() => run(`${devRow('microphone')}.textContent.includes('40 of 100')`), 'how loud it was');
+  await until(() => run(`${devRow('microphone')}?.textContent.includes('40 of 100')`), 'how loud it was');
   await pick('Desk');
-  await until(() => run(`!${devRow('camera')}.textContent.includes('not connected') && ${devRow('camera')}.querySelector('select').value === 'Desk'`), 'the desk camera to be chosen');
+  await until(() => run(`${devRow('camera')}?.textContent.includes('not connected') === false && ${devRow('camera')}.querySelector('select').value === 'Desk'`), 'the desk camera to be chosen');
   assert(await run(`${devRow('microphone')}.textContent.includes('40 of 100')`), 'choosing a camera keeps what the test showed');
   // Settings in a link: joining is ticked, the rest is the person's choice.
   const joins = () => posts.filter(([path]) => path === '/api/commands/connection/join');
