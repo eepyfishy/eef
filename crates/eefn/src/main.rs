@@ -4781,7 +4781,10 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
                     } else {
                         println!("{}", serde_json::to_string_pretty(&value)?);
                     }
-                } else if value.get("nodes").is_some() || value.get("report_type").is_some() {
+                } else if value.get("nodes").is_some()
+                    || value.get("report_type").is_some()
+                    || !value["node_id"].is_string()
+                {
                     println!("{}", serde_json::to_string_pretty(&value)?);
                 } else {
                     println!(

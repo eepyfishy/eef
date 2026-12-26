@@ -304,18 +304,18 @@ try {
     params: {messages: [{role: 'user', content: 'asked a friend'}], waited_for: true}}))).error;
   const lend = (node, ...args) => cli('eefn', node.config, ['lend', ...args]);
   await cli('eefn', lent.config, ['modules', 'permit', MODULE, 'models']);
-  assert.doesNotMatch(await thinks(lent), /lends/, 'by itself it asks nobody else');
+  assert.doesNotMatch(await thinks(lent), /the PC with the model/, 'by itself it asks nobody else');
   await lend(lent, 'from', mika.id);
-  assert.match(await thinks(lent), /does not lend it to you/);
+  assert.match(await thinks(lent), /off or not connected/);
   await lend(mika, 'to', desk.id);
   await new Promise(done => setTimeout(done, 8000));
-  assert.match(await thinks(lent), /does not lend it to you/, 'only whom the person there named');
+  assert.match(await thinks(lent), /off or not connected/, 'only whom the person there named');
   assert.deepEqual(await lend(mika, 'to', lent.id), {schema_version: 1, lends_to: [desk.id, lent.id].sort(), asks: null});
   let said;
-  await until(async () => /the PC that lends its model says: .*model/.test(said = await thinks(lent)), 'the other node answers', async () => said);
+  await until(async () => /the PC with the model says: .*model/.test(said = await thinks(lent)), 'the other node answers', async () => said);
   await lend(mika, 'to', lent.id, '--off');
-  assert.match(await thinks(lent), /not lent to that eef node|does not lend it to you/, 'a no comes at once');
-  await until(async () => /does not lend it to you/.test(said = await thinks(lent)), 'and not when it is taken back', async () => said);
+  assert.match(await thinks(lent), /has not let you use it/, 'a no comes at once');
+  await until(async () => /off or not connected/.test(said = await thinks(lent)), 'and not when it is taken back', async () => said);
   await lend(lent, 'from', mika.id, '--off');
 
   // A friend joins with an invite that lets them ask the model of the node that made it.
@@ -336,7 +336,7 @@ try {
   assert.equal(joined.asks_model_of, mika.id);
   await connected(friend);
   await cli('eefn', friend.config, ['modules', 'permit', MODULE, 'models']);
-  await until(async () => /the PC that lends its model says: .*model/.test(said = await thinks(friend)), 'the friend may ask', async () => said);
+  await until(async () => /the PC with the model says: .*model/.test(said = await thinks(friend)), 'the friend may ask', async () => said);
   assert.deepEqual((await lend(mika, 'show')).lends_to, [desk.id, friend.id].sort(), 'and nobody else was let in');
   const trusted = (await cli('eef', eefConfig, ['nodes', 'show'])).nodes.find(n => n.node_id === friend.id);
   assert.equal(trusted.trust, 'borrowed', 'a friend is a guest');

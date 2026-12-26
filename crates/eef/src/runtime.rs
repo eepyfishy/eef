@@ -317,7 +317,7 @@ impl Runtime {
                 let push = json!({"type":eefn::model_lending::WANT,"want":want});
                 if self.node_server.send_to_node(&of, push).await.is_err() {
                     self.lending.drop_ask(node, &id);
-                    bail!("the PC that lends its model is not connected")
+                    bail!("the PC with the model is not connected")
                 }
                 Ok(json!({"success":true}))
             }

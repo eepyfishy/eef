@@ -33,7 +33,7 @@ const INVITE_MINUTES: u32 = 24 * 60;
 const MAX_INVITES: usize = 32;
 /// This PC may be off when a friend joins, and hear of it later.
 const INVITE_KEPT_MS: u64 = 7 * 24 * 3_600_000;
-const NOT_LENT: &str = "the model here is not lent to that eef node";
+const NOT_LENT: &str = "its owner has not let you use it";
 /// How often the coordinator hears again who may ask here.
 const EVERY: Duration = Duration::from_secs(60);
 /// How soon a change of that is noticed.
@@ -376,7 +376,7 @@ impl Lending {
         let place = place("answer", &lender.node_id, me, id);
         match self.unseal(&place, sealed, lender)? {
             Answer::Result(result) => Ok(result),
-            Answer::Error(why) => bail!("the PC that lends its model says: {why}"),
+            Answer::Error(why) => bail!("the PC with the model says: {why}"),
         }
     }
 
@@ -455,11 +455,12 @@ impl Lending {
         let network = network(service).context("this eef node has no credential of its own")?;
         let me = &service.node_id;
         let lender = self.look(service, &network, &choice).await?.lender;
-        let lender = lender
-            .context("the PC that lends its model is not connected, or does not lend it to you")?;
+        let lender = lender.context(
+            "the PC with the model is off or not connected, or its owner has not let you use it",
+        )?;
         ensure!(
             known(&lender, &asks, &network),
-            "the PC that lends its model has a wrong card"
+            "the PC with the model could not be checked"
         );
         let mut params = params;
         if let Some(params) = params.as_object_mut() {
@@ -473,8 +474,8 @@ impl Lending {
         submit(service, ASK, json!(want)).await?;
         let sealed = tokio::time::timeout(THINK_WITHIN, &mut waiting.answer)
             .await
-            .context("the PC that lends its model did not answer")?
-            .context("the PC that lends its model did not answer")?;
+            .context("the PC with the model did not answer")?
+            .context("the PC with the model did not answer")?;
         self.read(me, &lender, &waiting.id, &sealed)
     }
 
