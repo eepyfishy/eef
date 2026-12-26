@@ -3451,7 +3451,7 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
         return eefn::memory_backup::run(&args.config, command, now);
     }
     if let Some(Commands::Lend { command }) = &args.command {
-        let settings: Value = serde_json::from_slice(&std::fs::read(&args.config)?)?;
+        let settings: serde_json::Value = serde_json::from_slice(&std::fs::read(&args.config)?)?;
         let me = settings["node_id"].as_str().unwrap_or_default();
         return eefn::model_lending::run(&args.config, me, command);
     }
