@@ -162,7 +162,7 @@ a line without an `id`; it can come between a question and its answer.
 | `time` | a moment it asked for with `wake.at` has come | `person`, `name`, `at_ms` |
 | `store` | another node added something to one of its stores | `person`, null for its own; without the field, look at all of them |
 | `job` | work it proposed was allowed, refused, finished or failed | `job`, `person`, `state`, `parts` |
-| `status` | once a minute, if the person at this PC allowed `status` | `nodes`, `turn` |
+| `status` | once a minute and within seconds after a node came or went, if the person at this PC allowed `status` | `nodes`, `turn` |
 | `page` | the person pressed a button on its page or sent what they wrote | `name`, `value` |
 | `person` (not built) | someone came back to the PC or left it, if they allowed that | |
 

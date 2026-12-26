@@ -2373,6 +2373,7 @@ impl Runtime {
             && !kind.starts_with("store.")
             && !kind.starts_with("lend.")
             && kind != eefn::submission::LOG
+            && kind != eefn::module_link::NODES
         {
             self.bus
                 .publish(

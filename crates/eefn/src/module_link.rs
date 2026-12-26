@@ -31,12 +31,30 @@ const MAX_SCHEMA_BYTES: usize = 16 * 1024;
 const MAX_NOTICES: usize = 20;
 /// Asks the coordinator how the owner's own nodes are.
 pub const NODES: &str = "nodes.status";
+/// Which nodes there are, and which of them are connected.
+fn there(status: &Value) -> Vec<(String, bool)> {
+    let nodes = status["nodes"].as_array().into_iter().flatten();
+    let mut there = nodes
+        .map(|node| {
+            let id = node["node"].as_str().unwrap_or_default().to_owned();
+            (id, node["connected"] == true)
+        })
+        .collect::<Vec<_>>();
+    there.sort();
+    there
+}
+
 /// How often a module that may know it hears how the nodes are, and how soon
-/// after the person's yes the first time.
+/// after the person's yes the first time. One that came or went is told sooner.
 const TELL_NODES: Duration = if cfg!(test) {
     Duration::from_millis(600)
 } else {
     Duration::from_secs(60)
+};
+const LOOK_AT_NODES: Duration = if cfg!(test) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(10)
 };
 const LOOK_FOR_YES: Duration = if cfg!(test) {
     Duration::from_millis(100)
@@ -974,19 +992,28 @@ impl Link {
         let (config, module) = (self.config.clone(), self.module.clone());
         let look = self.host.nodes.clone();
         async move {
+            let mut told: Option<(tokio::time::Instant, Vec<(String, bool)>)> = None;
             loop {
                 let may = crate::module_uses::given(&config, &module)
                     .contains(crate::module_uses::STATUS);
                 if !may {
+                    told = None;
                     tokio::time::sleep(LOOK_FOR_YES).await;
                     continue;
                 }
                 match look().await {
                     Ok(status) => {
-                        if tell.send(status).await.is_err() {
-                            return;
+                        let there = there(&status);
+                        let known = told.as_ref().is_some_and(|(when, before)| {
+                            when.elapsed() < TELL_NODES && *before == there
+                        });
+                        if !known {
+                            if tell.send(status).await.is_err() {
+                                return;
+                            }
+                            told = Some((tokio::time::Instant::now(), there));
                         }
-                        tokio::time::sleep(TELL_NODES).await;
+                        tokio::time::sleep(LOOK_AT_NODES).await;
                     }
                     // Not connected, or an older coordinator.
                     Err(error) => {
@@ -1380,6 +1407,28 @@ mod tests {
             .think(json!({"messages": with("screen")["messages"]}))
             .unwrap();
         assert_eq!(answer.await.unwrap()["text"], "what is this");
+    }
+
+    #[tokio::test]
+    async fn a_node_that_went_is_told_soon() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.json");
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mut link = link(folder.path(), "someone.one");
+        let there = on.clone();
+        link.host.nodes = Arc::new(move || {
+            let on = there.load(std::sync::atomic::Ordering::Relaxed);
+            Box::pin(async move { Ok(json!({"nodes": [{"node": "b", "connected": on}]})) })
+        });
+        crate::module_uses::set(&config, "someone.one", "status", true).unwrap();
+        let (tell, mut told) = tokio::sync::mpsc::channel(8);
+        let watch = tokio::spawn(link.watch_nodes(tell));
+        assert_eq!(told.recv().await.unwrap()["nodes"][0]["connected"], true);
+        let start = tokio::time::Instant::now();
+        on.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(told.recv().await.unwrap()["nodes"][0]["connected"], false);
+        assert!(start.elapsed() < TELL_NODES);
+        watch.abort();
     }
 
     #[tokio::test]
