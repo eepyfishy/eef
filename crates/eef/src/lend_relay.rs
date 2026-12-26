@@ -82,7 +82,7 @@ impl LendRelay {
             lock(&self.lenders)
                 .get(&of)
                 .is_some_and(|lender| lender.to.contains(node)),
-            "that eef node does not lend its model to this one"
+            "that node does not lend its model to this one, or is offline"
         );
         let mut asks = lock(&self.asks);
         asks.retain(|_, (_, since)| since.elapsed() < ANSWER_WITHIN);

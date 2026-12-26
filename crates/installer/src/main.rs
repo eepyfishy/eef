@@ -32,6 +32,8 @@ mod setup_state;
 #[allow(dead_code)] // The tray reads the role names; setup writes the shortcuts.
 mod startup_link;
 mod transaction;
+#[cfg_attr(not(windows), allow(dead_code))] // Only Windows lists installed apps.
+mod uninstall;
 #[cfg(windows)]
 mod wizard;
 type Progress = Option<std::sync::Arc<dyn Fn(u32, &str) + Send + Sync>>;
@@ -57,6 +59,11 @@ struct Options {
     firewall_only: Option<firewall::Change>,
     #[cfg(windows)]
     elevated: bool,
+    /// Take eef off this PC again; its data only when that is asked for too.
+    #[cfg(windows)]
+    uninstall: bool,
+    #[cfg(windows)]
+    delete_data: bool,
 }
 
 struct Product {
@@ -70,7 +77,15 @@ struct Product {
 
 fn main() {
     if let Err(error) = run() {
-        let message = format!("eef installation failed:\n\n{error:#}");
+        #[cfg(windows)]
+        let failed = if is_uninstaller() {
+            "eef could not be removed"
+        } else {
+            "eef installation failed"
+        };
+        #[cfg(not(windows))]
+        let failed = "eef installation failed";
+        let message = format!("{failed}:\n\n{error:#}");
         if let Some(path) = std::env::var_os("EEF_INSTALLER_ERROR_LOG") {
             let _ = fs::write(path, &message);
         }
@@ -190,6 +205,9 @@ fn run() -> Result<()> {
     let options = parse_options()?;
     #[cfg(windows)]
     {
+        if options.uninstall && options.firewall_only.is_none() {
+            return uninstall::run(options);
+        }
         if let Some(change) = options.firewall_only {
             let (folder, product) = installed_place(options.install_dir)?;
             return firewall::change(&folder, product, change, options.elevated);
@@ -207,9 +225,25 @@ fn run() -> Result<()> {
     install(options, None).map(|_| ())
 }
 
+/// Setup leaves itself in the folder under this name, without its files.
+#[cfg(windows)]
+fn is_uninstaller() -> bool {
+    std::env::args_os().any(|argument| argument == "--uninstall")
+        || std::env::current_exe().is_ok_and(|path| {
+            path.file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(uninstall::EXECUTABLE))
+        })
+}
+
 /// The folder this installer installs to, and what it installs.
 #[cfg(windows)]
 fn installed_place(folder: Option<PathBuf>) -> Result<(PathBuf, &'static Product)> {
+    // The uninstaller carries no files; the folder says what it holds.
+    if is_uninstaller() {
+        let folder = absolute(folder.context("--install-dir is missing")?)?;
+        let product = uninstall::installed(&folder)?;
+        return Ok((folder, product));
+    }
     let manifest = read_manifest(&read_payload(&std::env::current_exe()?)?)?;
     let product = product(&manifest.name)?;
     let folder = match folder {
@@ -262,9 +296,14 @@ fn install(options: Options, progress: Progress) -> Result<Option<String>> {
     if let Some(legacy) = &legacy {
         cleanup_warnings.extend(retire_legacy_launchers(legacy));
     }
+    // eef works without it, so a refusal does not undo the installation.
+    #[cfg(windows)]
+    if let Err(error) = uninstall::add(&install_dir, product, &manifest.version) {
+        cleanup_warnings.push(format!("{error:#}"));
+    }
     let warning = (!cleanup_warnings.is_empty()).then(|| {
         format!(
-            "Installation completed. Some previous-file backups could not be removed:\n{}",
+            "Installation completed, but not everything went as planned:\n{}",
             cleanup_warnings.join("\n")
         )
     });
@@ -302,6 +341,10 @@ fn install(options: Options, progress: Progress) -> Result<Option<String>> {
 
 fn parse_options() -> Result<Options> {
     let mut options = Options::default();
+    #[cfg(windows)]
+    {
+        options.uninstall = is_uninstaller();
+    }
     let mut args = std::env::args_os().skip(1);
     while let Some(argument) = args.next() {
         match argument.to_string_lossy().as_ref() {
@@ -323,6 +366,10 @@ fn parse_options() -> Result<Options> {
             "--remove-firewall" => options.firewall_only = Some(firewall::Change::Remove),
             #[cfg(windows)]
             "--elevated" => options.elevated = true,
+            #[cfg(windows)]
+            "--uninstall" => (),
+            #[cfg(windows)]
+            "--delete-data" => options.delete_data = true,
             "--help" | "-h" => {
                 show_info(
                     "Options:\n  --install-dir PATH\n  --startup | --no-startup\n  --launch | --no-launch\n  --quiet (does not launch; preserves startup unless explicitly changed)\n  --firewall (also lets other PCs through Windows Firewall)\n  --allow-firewall | --remove-firewall (changes only the firewall rules)",
@@ -468,6 +515,11 @@ fn product(name: &str) -> Result<&'static Product> {
 fn prepare_extraction(payload: &[u8], destination: &Path) -> Result<(File, u64)> {
     let required = verified_unpacked_size(payload)?;
     fs::create_dir_all(destination)?;
+    Ok((lock_folder(destination)?, required))
+}
+
+/// Only one setup, update, repair or removal at a time.
+fn lock_folder(destination: &Path) -> Result<File> {
     let mut lock_options = fs::OpenOptions::new();
     lock_options
         .read(true)
@@ -482,7 +534,7 @@ fn prepare_extraction(payload: &[u8], destination: &Path) -> Result<(File, u64)>
     let installation_lock = lock_options.open(destination.join(INSTALL_LOCK))?;
     fs2::FileExt::try_lock_exclusive(&installation_lock)
         .context("Another setup, update or repair is using this folder. Wait for it to finish before retrying")?;
-    Ok((installation_lock, required))
+    Ok(installation_lock)
 }
 
 struct Shortcuts {
@@ -1055,15 +1107,28 @@ fn wide(value: &str) -> Vec<u16> {
 
 #[cfg(windows)]
 fn ask_yes_no(title: &str, message: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONQUESTION;
+    ask(title, message, MB_ICONQUESTION)
+}
+
+/// A question where pressing Enter means no.
+#[cfg(windows)]
+fn ask_no_yes(title: &str, message: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_ICONWARNING};
+    ask(title, message, MB_ICONWARNING | MB_DEFBUTTON2)
+}
+
+#[cfg(windows)]
+fn ask(title: &str, message: &str, style: u32) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO, MessageBoxW,
+        IDYES, MB_SETFOREGROUND, MB_YESNO, MessageBoxW,
     };
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
             wide(message).as_ptr(),
             wide(title).as_ptr(),
-            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
+            MB_YESNO | style | MB_SETFOREGROUND,
         ) == IDYES
     }
 }

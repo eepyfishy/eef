@@ -130,6 +130,15 @@ jobs:
           $scratch = Join-Path $env:RUNNER_TEMP 'eef-installer-tests'
           New-Item -ItemType Directory -Path $scratch | Out-Null
           & ./tools/test-windows-installers.ps1 -ReleaseDir 'release/hosted-installers' -ScratchBase $scratch
+      # The same installers as a person uses them: the real folders, sign-in,
+      # Start menu and installed apps of this throwaway PC.
+      - name: Install, uninstall and remove eef like a person on a new PC
+        if: ${{ inputs.build_installers }}
+        shell: powershell
+        timeout-minutes: 12
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tools/test-new-pc.ps1 -ReleaseDir 'release/hosted-installers'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: ${{ inputs.build_installers }}
         with:

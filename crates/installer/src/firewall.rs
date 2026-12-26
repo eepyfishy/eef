@@ -48,7 +48,7 @@ fn prepare(install_dir: &Path, product: &Product) -> Result<()> {
 }
 
 /// The folder's full name: Windows stores that in a rule, not a short `ABCDEF~1`.
-fn full_name(folder: &Path) -> PathBuf {
+pub(super) fn full_name(folder: &Path) -> PathBuf {
     let Ok(full) = std::fs::canonicalize(folder) else {
         return folder.into();
     };
@@ -175,6 +175,11 @@ fn apply(programs: &[Program], change: Change) -> Result<()> {
     Ok(())
 }
 
+/// Whether the rules can be changed without asking anyone.
+pub(super) fn may_change() -> bool {
+    unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+}
+
 /// `elevated` marks the copy Windows started with approval, which never asks again.
 pub(super) fn change(
     install_dir: &Path,
@@ -193,7 +198,7 @@ pub(super) fn change(
     {
         return Ok(());
     }
-    if unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } != 0 {
+    if may_change() {
         return apply(&programs, change);
     }
     if elevated {
