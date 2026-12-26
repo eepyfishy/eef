@@ -264,11 +264,8 @@ try {
   const before = await laptop.saved();
   await laptopPage.go('#permissions');
   await laptopPage.press('websites and APIs');
-  await laptopPage.sees('unsaved changes on this PC');
-  await laptopPage.press('save', '#node-save');
-  await laptopPage.sees('restart needed');
-  assert(!(await laptop.status()).permissions.http.enabled, 'not before the restart');
-  await laptopPage.press('restart now');
+  // It counts right away, without saving or a restart.
+  await laptopPage.sees('Allowed now.');
   await until(async () => { const s = await laptop.status(); return s.permissions.http.enabled && s.connection.state === 'connected'; }, 'the permission applies');
   const after = await laptop.saved();
   assert.deepEqual(after.permissions, {...before.permissions, http: {...before.permissions.http, enabled: true},
