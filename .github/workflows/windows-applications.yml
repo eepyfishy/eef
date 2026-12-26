@@ -85,7 +85,11 @@ jobs:
               }
           }
           Set-MpPreference -DisableRealtimeMonitoring $false
-          Update-MpSignature
+          # Defender may still be starting on a fresh runner; try a few times.
+          for ($try = 1; ; $try++) {
+              try { Update-MpSignature; break }
+              catch { if ($try -ge 5) { throw }; Write-Output "Signature update failed ($($_.Exception.Message)); retrying"; Start-Sleep -Seconds 20 }
+          }
           $deadline = (Get-Date).AddSeconds(60)
           do { Start-Sleep -Seconds 3; $status = Get-MpComputerStatus } while (-not $status.RealTimeProtectionEnabled -and (Get-Date) -lt $deadline)
           $status | Select-Object AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion, AMEngineVersion | Format-List
