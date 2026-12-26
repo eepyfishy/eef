@@ -490,3 +490,45 @@ async fn a_helper_moves_on_from_a_port_another_program_has() {
     let (_engine, _events) = start(&store, None, &lookup).await;
     assert_ne!(store.load().unwrap().port, port);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invite_for_several_lets_in_the_next_pc_soon() {
+    let (_network, lookup) = network();
+    let (host, first, second) = (memory(), memory(), memory());
+    let (shared, own): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
+    invite(&host, "invite", shared, 120_000);
+    let (_host, mut at_host) = start(&host, Some(echo().await), &lookup).await;
+    accept_invite(&first, id(&host), shared, free_port().await, vec![]);
+    let (_first, mut at_first) = start(&first, None, &lookup).await;
+    assert!(until(&mut at_first, 40, connected).await);
+    // eef moves the first PC to a place of its own before that PC knows. It
+    // comes back with the old secret, and its record is still in the network.
+    host.change(|state| {
+        state.confirm("invite", Some(id(&first)), now_ms())?;
+        state.rekey("invite", "invite-1", own)
+    })
+    .unwrap();
+    invite(&host, "invite", shared, 120_000);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    first
+        .change(|state| {
+            state.confirm("coordinator", None, now_ms())?;
+            state.rekey("coordinator", "coordinator", own)
+        })
+        .unwrap();
+    assert!(
+        until(
+            &mut at_host,
+            40,
+            |event| matches!(event, Event::Connected { peer, .. } if peer == "invite-1")
+        )
+        .await
+    );
+    accept_invite(&second, id(&host), shared, free_port().await, vec![]);
+    let (_second, mut at_second) = start(&second, None, &lookup).await;
+    assert!(until(&mut at_second, 40, connected).await);
+    let places = host.load().unwrap().peers;
+    let holder = |name: &str| places.iter().find(|peer| peer.name == name).unwrap().id;
+    assert_eq!(holder("invite-1"), Some(id(&first)));
+    assert_eq!(holder("invite"), Some(id(&second)));
+}

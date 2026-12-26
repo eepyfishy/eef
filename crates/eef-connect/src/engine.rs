@@ -133,6 +133,9 @@ struct Shared {
     port: u16,
     paths: Mutex<HashMap<String, Vec<Connection>>>,
     found: Mutex<HashMap<String, Record>>,
+    /// Records that already took an invite's place, by invite and PC. They stay
+    /// in the lookup network for hours, and must not take it again.
+    counted: Mutex<HashMap<(String, EndpointId), u64>>,
     tunnels: Mutex<HashMap<String, Arc<Semaphore>>>,
     mapped: Mutex<Option<SocketAddrV4>>,
     handshakes: Semaphore,
@@ -247,6 +250,7 @@ impl Engine {
             port: state.port,
             paths: Mutex::default(),
             found: Mutex::default(),
+            counted: Mutex::default(),
             tunnels: Mutex::default(),
             mapped: Mutex::new(mapped),
             handshakes: Semaphore::new(HANDSHAKES),
@@ -511,7 +515,18 @@ async fn supervise(shared: Arc<Shared>) {
     let mut tasks = JoinSet::new();
     loop {
         match shared.options.store.load() {
-            Ok(state) => {
+            Ok(mut state) => {
+                let live = |name: &str| shared.live(name).is_some();
+                if state.release_moved(live)
+                    && let Err(error) = shared
+                        .options
+                        .store
+                        .change(|state| Ok(state.release_moved(live)))
+                {
+                    shared.emit(Event::Problem {
+                        detail: format!("{error:#}"),
+                    });
+                }
                 if let Err(error) = shared.options.store.offer_endpoint(&state) {
                     shared.emit(Event::Problem {
                         detail: format!("{error:#}"),
@@ -1128,24 +1143,47 @@ async fn look(shared: Arc<Shared>, mut ready: JoinSet<Result<Client>>) {
     }
 }
 
-/// Only the invited PC can write this record, so it also counts as joining.
+/// Only an invited PC can write this record, so it also counts as joining, but
+/// only once: after an invite for several PCs, the old one is still around.
 fn learned(shared: &Shared, peer: &Peer, record: Record) {
     let known = shared.peer(&peer.name).and_then(|known| known.id);
     let accepted = match known {
         Some(id) => id == record.id,
-        None => peer.role == Role::Host && shared.claim(&peer.name, record.id),
+        None => {
+            peer.role == Role::Host
+                && unused(shared, peer, &record)
+                && shared.claim(&peer.name, record.id)
+        }
     };
     let mut found = shared.found.lock().unwrap();
     // The lookup network may hand back an older record, but never undo a newer one.
     let newer = found
         .get(&peer.name)
-        .is_none_or(|known| known.written_ms < record.written_ms);
+        .is_none_or(|known| known.id != record.id || known.written_ms < record.written_ms);
     if accepted && newer {
         found.insert(peer.name.clone(), record.clone());
         drop(found);
         shared.remember(&peer.name, record.id, &record.addresses);
         shared.learned.notify_waiters();
     }
+}
+
+/// Whether this record may still take the place of an open invite.
+fn unused(shared: &Shared, peer: &Peer, record: &Record) -> bool {
+    let has_own = shared
+        .options
+        .store
+        .load()
+        .is_ok_and(|state| state.own_place(&peer.name, record.id).is_some());
+    let mut counted = shared.counted.lock().unwrap();
+    // Not cleared with the invite: eef takes its place away and adds it anew.
+    if counted.len() > 4096 {
+        counted.clear();
+    }
+    let last = counted.entry((peer.name.clone(), record.id)).or_default();
+    let new = *last < record.written_ms;
+    *last = record.written_ms.max(*last);
+    new && !has_own
 }
 
 /// Follows a changed public address after a reconnect at the provider.

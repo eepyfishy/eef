@@ -151,6 +151,43 @@ impl State {
         Some(peer.name.clone())
     }
 
+    /// Whether this PC already has a place of its own from an invite for
+    /// several, named after that invite (`<invite>-<n>`).
+    pub fn own_place(&self, invite: &str, id: EndpointId) -> Option<&str> {
+        self.peers
+            .iter()
+            .filter(|peer| peer.role == Role::Host && peer.id == Some(id))
+            .map(|peer| peer.name.as_str())
+            .find(|name| {
+                name.strip_prefix(invite)
+                    .is_some_and(|rest| rest.starts_with('-'))
+            })
+    }
+
+    /// Frees invites whose place is held by a PC that is connected through a
+    /// place of its own. It took the invite's again while it did not know its
+    /// new secret yet. Returns whether anything changed.
+    pub fn release_moved(&mut self, live: impl Fn(&str) -> bool) -> bool {
+        let moved: Vec<String> = self
+            .peers
+            .iter()
+            .filter(|peer| peer.role == Role::Host && peer.expires_ms.is_some())
+            .filter(|peer| {
+                peer.id
+                    .and_then(|id| self.own_place(&peer.name, id))
+                    .is_some_and(&live)
+            })
+            .map(|peer| peer.name.clone())
+            .collect();
+        for peer in &mut self.peers {
+            if moved.contains(&peer.name) {
+                peer.id = None;
+                peer.hints.clear();
+            }
+        }
+        !moved.is_empty()
+    }
+
     /// Puts addresses a known PC was reached at, or named, before the older
     /// ones. Returns whether anything changed.
     pub fn remember(&mut self, name: &str, id: EndpointId, addresses: &[SocketAddr]) -> bool {
