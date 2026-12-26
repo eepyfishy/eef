@@ -121,7 +121,8 @@ fn save(config: &Path, choice: &Choice) -> Result<()> {
     crate::atomic_file::write(
         &config.with_file_name(FILE),
         &serde_json::to_vec_pretty(choice)?,
-    )
+    )?;
+    Ok(())
 }
 
 /// What the person at this PC asks for, making an invite included.

@@ -103,6 +103,18 @@ function chatReply(body) {
 }
 let memories = null;
 let lending = null;
+// A page a module's program shows, such as eve's; a change answers who waits.
+let show = null, showWaits = [];
+const showing = view => { show = {revision: (show?.revision ?? 0) + 1, view}; for (const answer of showWaits.splice(0)) answer(show); };
+const talkPage = (...said) => ({title: 'Pal', badge: '', blocks: [{type: 'thread', entries: said.map(([from, text], i) => ({id: `t${i}`, from, mine: from === 'you', text, at_ms: T0 + i * 1000}))},
+  {type: 'ask', name: 'say', label: 'Write to Pal', button: 'Send'}, {type: 'heading', text: 'What I know'}, {type: 'list', items: [{id: 'a', title: 'Likes tea', text: 'told today', buttons: [{name: 'forget', label: 'Forget', value: 'a', kind: 'remove'}]}]}]});
+function showReply({operation, module, after}) {
+  if (!show) return {schema_version: 1, pages: []};
+  if (operation === 'list') return {schema_version: 1, pages: [{module: 'someone.pal', title: show.view.title, badge: show.view.badge, revision: show.revision}]};
+  if (operation === 'do') return {schema_version: 1, sent: true};
+  const page = () => ({schema_version: 1, module, ...show});
+  return after === show.revision ? new Promise(done => showWaits.push(() => done(page()))) : page();
+}
 function lendingReply(call) {
   if (!lending) return {error: 'an older eef node'};
   if (call.to) lending.lends_to = [...lending.lends_to.filter(id => id !== call.to.node), ...(call.to.off ? [] : [call.to.node])];
@@ -134,6 +146,7 @@ const replies = {
   '/api/update/check': () => feedError ? {success: false, error: feedError} : ({update_available: true, latest_version: '0.5.1', test_build: true, test_feed_error: null}),
   '/api/v1/memory': memoryReply,
   '/api/v1/lending': lendingReply,
+  '/api/commands/module-views': showReply,
   '/api/pick': ({kind}) => ({path: kind === 'folder' ? 'D:\\' : 'D:\\old.eef'}),
   '/api/v1/settings/bypass': ({enabled}) => bypass = {...bypass, enabled, restart_needed: false},
   '/api/commands/chat/file': text => ({file: `upload-${text}`}),
@@ -163,6 +176,7 @@ function moduleReply(body) {
   if (['get', 'allow', 'install'].includes(action) && fields.full_access !== id) return {success: false, applied: false, needs_full_access: {name: id, version: '1.0.0', description: 'What it says about itself', warning, type_to_continue: id}};
   if (action === 'get') nodeModules.push({id, description: 'Weather', installed: true, enabled: false, level: 'full_access', needs_full_access: false});
   if (action === 'allow' || action === 'disallow') nodeModules.find(m => m.id === id).needs_full_access = action === 'disallow';
+  if (action === 'permit') { const m = nodeModules.find(m => m.id === id); m.permitted = [...(m.permitted ?? []).filter(w => w !== fields.what), ...(fields.off ? [] : [fields.what])]; }
   if (action === 'enable' || action === 'disable') nodeModules.find(m => m.id === id).enabled = action === 'enable';
   if (action === 'uninstall') nodeModules.splice(nodeModules.findIndex(m => m.id === id), 1);
   return {success: true, modules: nodeModules};
@@ -194,10 +208,10 @@ function serve(prefix, routes) {
     }
     if (['POST', 'PUT'].includes(request.method) && replies[url.pathname]) {
       let text = '';
-      request.on('data', chunk => { text += chunk; }).on('end', () => {
+      request.on('data', chunk => { text += chunk; }).on('end', async () => {
         const body = request.headers['content-type'] === 'application/octet-stream' ? text : JSON.parse(text || '{}');
         if (url.pathname !== '/api/commands/chat') posts.push([url.pathname, body]);
-        const reply = replies[url.pathname](body);
+        const reply = await replies[url.pathname](body);
         response.writeHead(reply?.error ? 400 : 200, {'content-type': 'application/json'});
         response.end(JSON.stringify(reply));
       });
@@ -629,6 +643,38 @@ try {
   await until(() => lending.lends_to.length === 0, 'the node to be shut out');
   await press('stop asking it');
   await until(() => lending.asks === null, 'the other model not to be asked');
+  // A new PC: the first page asks for the invite, then what a module wants, and opens its page.
+  nodeModules.push({id: 'someone.pal', description: 'Someone to talk to', installed: true, enabled: true, level: 'sandboxed', needs_full_access: false, permissions: ['models', 'notices'], permitted: []});
+  showing(talkPage(['you', 'hi'], ['Pal', 'Hello.']));
+  nodePaused = true;
+  await run(`location.hash = '#modules'`);
+  await until(() => run(`document.querySelector('#view').textContent.includes('modules on this PC') || document.querySelectorAll('#view .trow').length > 0`), 'the modules page');
+  await press('check again');
+  await run(`location.hash = '#pc'`);
+  await until(() => run(`Boolean(document.querySelector('#view textarea[placeholder="invite"]'))`), 'the invite box on the first page');
+  await until(() => run(`document.querySelector('#view').textContent.includes('Pal would like to ask the model')`), 'what the module asks');
+  await run(`$('view').scrollTop = 0`).catch(() => {});
+  await picture('node-first-steps');
+  await press('allow');
+  await until(() => nodeModules.at(-1).permitted.length === 1, 'the yes to be kept');
+  await until(() => run(`!document.querySelector('#view').textContent.includes('Pal would like to ask the model')`), 'the answered one to go');
+  await press('not now');
+  await until(() => run(`!document.querySelector('#view').textContent.includes('would like to')`), 'the rest to go');
+  assert.deepEqual(nodeModules.at(-1).permitted, ['models'], 'not now is not a yes');
+  nodePaused = false;
+  await run(`[...document.querySelectorAll('nav a')].find(a => a.textContent === 'Pal').click()`);
+  await until(() => run(`document.querySelector('.show-log')?.textContent.includes('Hello.')`), 'its page');
+  await until(() => showWaits.length > 0, 'the page to wait for news');
+  await run(`(() => { const t = document.querySelector('.show-form textarea'); t.focus(); t.value = 'half a'; t.dispatchEvent(new Event('input', {bubbles: true})); })()`);
+  showing(talkPage(['you', 'hi'], ['Pal', 'Hello.'], ['Pal', 'Still there?']));
+  await until(() => run(`document.querySelector('.show-log').textContent.includes('Still there?')`), 'news to show by itself');
+  assert.equal(await run(`document.querySelector('.show-form textarea').value`), 'half a', 'what is being written stays');
+  await picture('node-show');
+  await run(`document.querySelector('.show-form').requestSubmit()`);
+  await until(() => posts.some(([path, b]) => path === '/api/commands/module-views' && b.operation === 'do' && b.name === 'say' && b.value === 'half a'), 'what was written to be sent');
+  await until(() => run(`document.querySelector('.show-form textarea').value === ''`), 'the field to be empty');
+  await press('forget');
+  await until(() => posts.some(([, b]) => b.operation === 'do' && b.name === 'forget' && b.value === 'a'), 'the button to be told');
   // Joining a network with an invite.
   await run(`location.hash = '#network'`);
   await until(() => run(`Boolean(document.querySelector('#view textarea[placeholder="invite"]'))`), 'the invite box');

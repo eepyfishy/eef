@@ -178,11 +178,12 @@ const OLD_IDS = {overview: 'home', nodes: 'pcs', notifications: 'notices'};
 function parseRoute(hash) {
   let [page, ...rest] = String(hash ?? '').replace(/^#\/?/, '').split('/');
   page = OLD_IDS[page] ?? page;
+  if (page === 'now' && rest.length) page = `now/${rest.shift()}`;
   if (page === 'x' && rest.length >= 2) page = `x/${rest.splice(0, 2).join('/')}`;
   const [kind, ...ids] = rest;
   let id = '';
   try { id = decodeURIComponent(ids.join('/')); } catch { /* not a link of ours */ }
-  return {page: PAGE_IDS.includes(page) || page.startsWith('x/') ? page : PAGE_IDS[0],
+  return {page: PAGE_IDS.includes(page) || /^(x|now)\//.test(page) ? page : PAGE_IDS[0],
     panel: ['node', 'job', 'module', 'add', 'talk'].includes(kind) && id ? {kind, id} : null};
 }
 function routeHash(page, panel) {
@@ -961,6 +962,8 @@ const dot = id => h('i', {class: 'dot', vars: {background: jobColour(id)}});
 const views = () => moduleViews(state.ui);
 function pageOf(id) {
   if (PAGES[id]) return PAGES[id];
+  const show = NODE.shows.find(p => p.key === id);
+  if (show) return [show.title, () => showPage(show.module), 'var(--p5)'];
   const own = views().pages.find(p => p.key === id);
   return own ? [own.title, () => modulePage(own), 'var(--p5)'] : null;
 }
@@ -969,11 +972,11 @@ function pageOf(id) {
 function menu() {
   const tab = (id, title) => {
     const a = h('a', {href: `#${id}`, 'data-page': id, 'data-key': id, class: state.page === id ? 'on' : '', 'aria-current': state.page === id ? 'page' : null}, h('span', null, title));
-    const unread = id === 'chat' ? state.unread : id === 'requests' ? NODE.remote?.waiting?.length : 0;
+    const unread = id === 'chat' ? state.unread : id === 'requests' ? NODE.remote?.waiting?.length : NODE.shows.find(p => p.key === id)?.badge;
     if (unread) a.append(h('i', {class: 'n'}, String(unread)));
     return a;
   };
-  const own = views().pages, shown = own.filter(p => !look.hidden.includes(p.key) || p.key === state.page);
+  const own = [...NODE.shows, ...views().pages], shown = own.filter(p => !look.hidden.includes(p.key) || p.key === state.page);
   const rest = own.filter(p => !shown.includes(p));
   const nav = h('nav', null, Object.entries(PAGES).map(([id, [title]]) => tab(id, title)),
     shown.length ? h('i', {class: 'sep', 'data-key': 'sep'}) : null, shown.map(p => tab(p.key, p.title)),
@@ -2326,7 +2329,7 @@ function morphChildren(from, to) {
 // Pages with settings are built once (again when the first data arrives), so
 // typing is never lost; the others follow every refresh.
 const LIVE = new Set(['home', 'pcs', 'network', 'jobs', 'models', 'modules', 'chat', 'notices']);
-const isLive = page => LIVE.has(page) || page.startsWith('x/');
+const isLive = page => LIVE.has(page) || /^(x|now)\//.test(page);
 let builtPage = null, builtWithData = false;
 function render(force = true) {
   let def = pageOf(state.page);
@@ -2440,7 +2443,7 @@ function schedule() {
 // API. Settings are edited in a working copy and saved together.
 const NODE = {on: false, status: null, config: null, saved: null, models: null, modules: null, offers: null,
   llama: null, remote: null, chat: null, jobs: null, job: null, jobId: null, startup: null, bypass: null, dev: null, reply: '',
-  asking: null, update: '', found: null, modelSearch: '', pending: false};
+  shows: [], shown: null, asking: null, update: '', found: null, modelSearch: '', pending: false};
 async function local(path, method, body) {
   const response = await reach(path, method, body);
   let reply;
@@ -2646,6 +2649,72 @@ function nodePage(name) {
   page.append(...banners());
   return page;
 }
+// ---- what programs of modules on this PC show, such as eve. They describe it
+// in blocks (docs/MODULE-LINK.md) and this draws it; none of it is their code.
+const askShows = (operation, fields = {}) => local('/api/commands/module-views', 'POST', {operation, ...fields});
+const readShows = () => askShows('list').then(({pages}) => { NODE.shows = (pages ?? []).map(p => ({...p, key: `now/${p.module}`})); }).catch(() => {});
+const pressShow = (module, b) => button(b.label, () => askShows('do', {module, name: b.name, value: b.value ?? ''}), {main: 'chip on', remove: 'remove'}[b.kind] ?? 'chip');
+function sayForm(module, b) {
+  const form = h('form', {class: 'show-form', 'data-key': `ask-${b.name}`}), text = h('textarea', {rows: 1, maxlength: 4096, 'aria-label': b.label, placeholder: b.label});
+  hear(text, 'input', () => form.classList.toggle('editing', text.value !== ''));
+  hear(text, 'keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); form.requestSubmit(); } });
+  hear(form, 'submit', attempt(async () => {
+    const value = text.value.trim();
+    if (!value) return;
+    await askShows('do', {module, name: b.name, value});
+    text.value = '';
+    form.classList.remove('editing');
+  }));
+  form.append(text, h('button', {type: 'submit', class: 'btn main'}, b.button));
+  return form;
+}
+const SHOWN = {
+  heading: b => h('h2', null, b.text),
+  text: b => h('p', {class: b.quiet ? 'dim' : null}, b.text),
+  thread: b => h('ol', {class: 'chat-log show-log', 'data-key': 'log'}, b.entries.length ? b.entries.map(e => h('li', {class: e.mine ? 'mine' : e.from ? null : 'event', 'data-key': e.id},
+    e.from ? h('small', null, [e.from, e.at_ms ? new Date(e.at_ms).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : null].filter(Boolean).join(', ')) : null, e.text)) : h('li', {class: 'event'}, 'Nothing yet.')),
+  list: (b, m) => h('div', {class: 'table'}, b.items.map(i => keyRow(i.id, h('div', {class: 'title'}, i.title, i.text ? h('small', {class: 'dim'}, i.text) : null), ...i.buttons.map(x => pressShow(m, x))))),
+  buttons: (b, m) => actsRow(b.buttons.map(x => pressShow(m, x))),
+  ask: (b, m) => sayForm(m, b),
+};
+function showPage(module) {
+  follow();
+  const page = nodePage('page shows'), s = NODE.shown?.module === module ? NODE.shown : null;
+  const asks = asksOf().filter(m => m.id === module);
+  if (asks.length) page.append(asksBox(asks));
+  if (!s?.view) page.append(empty(s ? 'It is not running now.' : 'reading…'));
+  // It opens at the newest line.
+  queueMicrotask(() => {
+    const log = document.querySelector('.show-log');
+    if (log && !bottom.has(log)) { log.scrollTop = log.scrollHeight; bottom.add(log); }
+  });
+  if (s?.view) page.append(...s.view.blocks.map(b => SHOWN[b.type]?.(b, module) ?? empty('This needs a newer dashboard.')));
+  return page;
+}
+const showing = () => state.page?.startsWith('now/') && document.visibilityState === 'visible' ? state.page.slice(4) : null;
+// While such a page is open, one question stays open until there is news.
+let following = null;
+async function follow() {
+  const module = showing();
+  if (!module || following === module) return;
+  following = module;
+  while (showing() === module) {
+    const after = NODE.shown?.module === module ? NODE.shown.revision : null;
+    try {
+      const next = await askShows('show', {module, after});
+      if (showing() !== module) break;
+      if (next.revision !== after) { NODE.shown = next; render(false); }
+    } catch { await new Promise(done => setTimeout(done, 3000)); }
+  }
+  if (following === module) following = null;
+}
+// What a module that is on would like to use, until the person here answered.
+const LATER = 'eef.modules.later';
+const asksOf = () => (NODE.modules ?? []).filter(m => m.enabled && !stored(LATER, []).includes(m.id)).map(m => ({id: m.id, uses: usesOf(m).filter(u => !u.on)})).filter(m => m.uses.length);
+const shownAs = id => NODE.shows.find(p => p.module === id)?.title ?? id;
+const asksBox = asks => box('a module asks', 'It works without these, but can do less. You can change each one later on the Modules page.', asks.map(({id, uses}) => h('div', {class: 'table', 'data-key': id},
+  uses.map(u => keyRow(u.what, titled(`${shownAs(id)} would like to ${USES[u.what]}`), button('allow', () => moduleDo('permit', {module: id, what: u.what, off: false}, 'Allowed.'), 'chip on'))),
+  button('not now', async () => { store(LATER, [...stored(LATER, []), id]); rebuild(); }))), {className: 'wide'});
 function pcPage() {
   const s = NODE.status ?? {};
   const page = nodePage('page cols');
@@ -2653,6 +2722,11 @@ function pcPage() {
   const hw = s.hardware ?? {};
   const on = Object.values(s.permissions ?? {}).flatMap(v => Object.values(v ?? {})).filter(v => v === true).length;
   const paused = s.connection?.state === 'paused';
+  // First things first: joining, then what modules ask, then their pages.
+  if (NODE.config && NODE.config.auth_mode !== 'node_credential' && s.connection?.state !== 'connected') page.append(joinBox());
+  const asks = asksOf();
+  if (asks.length) page.append(asksBox(asks));
+  if (NODE.shows.length) page.append(box('on this PC', '', NODE.shows.map(p => h('a', {class: 'btn main', href: `#${p.key}`}, `Open ${p.title}`))));
   page.append(box(title, help, [
     line('name', s.name || 'not named'),
     line('coordinator', s.coordinator_name || pathGet(NODE.config, 'coordinator_name') || s.connection?.address || 'not chosen'),
@@ -2829,7 +2903,7 @@ async function moduleDo(action, fields, done) {
   return true;
 }
 // What a module may use here, of what its manifest asks for (docs/MODULE-LINK.md).
-const USES = {models: 'ask the models on this PC', notices: 'show notices on this screen', status: 'see how your nodes are', jobs: 'ask eef to do things; your lists and your yes still decide each one'};
+const USES = {models: 'ask the model this PC uses, here or on the node you chose', notices: 'show notices on this screen', status: 'see how your nodes are', jobs: 'ask eef to do things; your lists and your yes still decide each one'};
 const usesOf = m => m.installed && !m.needs_full_access ? Object.keys(USES).filter(w => m.permissions?.includes(w)).map(what => ({id: m.id, what, on: !!m.permitted?.includes(what)})) : [];
 // Everything a module remembers in one locked file (docs/SHARED-STORE.md).
 const askMemory = body => local('/api/v1/memory', 'POST', body);
@@ -2945,30 +3019,12 @@ function permissionsPage() {
   return page;
 }
 
-function nodeNetworkPage() {
-  const s = NODE.status ?? {};
-  const page = nodePage('page cols');
-  const [title, help] = connectionWords(s);
-  const paused = s.connection?.state === 'paused';
-  const details = element('details');
-  details.append(element('summary', '', 'connection details'), element('pre', 'dim', JSON.stringify(s.connection ?? {}, null, 2)));
-  page.append(box(title, help, [details], {actions: [
-    button(paused ? 'resume' : 'stop connection', async () => {
-      if (nodeDirty()) throw new Error('Save or discard your changes first.');
-      await local('/api/network/pause', 'POST', {paused: !paused});
-      await nodeLoadConfig();
-    }),
-    button('connect to eef on this PC', async () => {
-      if (nodeDirty() && !confirm('Discard unsaved changes?')) return;
-      await local('/api/network/local', 'POST', {});
-      await nodeLoadConfig();
-      toast('Looking for eef on this PC.');
-    })]}));
+function joinBox() {
   const code = element('textarea');
   code.rows = 3;
   code.spellcheck = false;
   code.placeholder = 'invite';
-  page.append(box('join a network', 'On the network’s main PC open PCs, Add a PC, and make an invite. Paste it here.', [code,
+  return box('join a network', 'Paste the invite you got. For your own network, make one on its main PC: PCs, Add a PC.', [code,
     button('join', async () => {
       if (nodeDirty()) throw new Error('Save or discard your changes first.');
       const {kind, value, modelFrom} = codeKind(code.value);
@@ -2989,7 +3045,28 @@ function nodeNetworkPage() {
       code.value = '';
       await nodeLoadConfig().catch(() => {});
       toast('Joined. This PC connects in a moment.');
-    }, 'chip on')]));
+    }, 'chip on')]);
+}
+function nodeNetworkPage() {
+  const s = NODE.status ?? {};
+  const page = nodePage('page cols');
+  const [title, help] = connectionWords(s);
+  const paused = s.connection?.state === 'paused';
+  const details = element('details');
+  details.append(element('summary', '', 'connection details'), element('pre', 'dim', JSON.stringify(s.connection ?? {}, null, 2)));
+  page.append(box(title, help, [details], {actions: [
+    button(paused ? 'resume' : 'stop connection', async () => {
+      if (nodeDirty()) throw new Error('Save or discard your changes first.');
+      await local('/api/network/pause', 'POST', {paused: !paused});
+      await nodeLoadConfig();
+    }),
+    button('connect to eef on this PC', async () => {
+      if (nodeDirty() && !confirm('Discard unsaved changes?')) return;
+      await local('/api/network/local', 'POST', {});
+      await nodeLoadConfig();
+      toast('Looking for eef on this PC.');
+    })]}));
+  page.append(joinBox());
   if (!NODE.config) return page;
   const endpoints = NODE.config.endpoints ?? [];
   const rows = endpoints.map((e, i) => {
@@ -3225,7 +3302,7 @@ async function nodeRefresh() {
     if (NODE.config === null) await nodeLoadConfig();
     if (NODE.startup === null) NODE.startup = await local('/api/startup').catch(() => ({supported: false}));
     const page = state.page;
-    const loads = [];
+    const loads = [readShows()];
     if (page === 'chat' || slow) loads.push(readChat());
     if (page === 'requests' || (page === 'pc' && slow)) loads.push(local('/api/v1/settings/remote').then(r => { NODE.remote = r; }));
     if (slow) loads.push(local('/api/v1/settings/bypass').then(v => {
@@ -3240,7 +3317,7 @@ async function nodeRefresh() {
     if (page === 'models' && !NODE.lending) loads.push(local(LENDING, 'POST', {show: {}}).then(r => { NODE.lending = r; rebuild(); }));
     if (page === 'jobs' && slow) loads.push(nodeLoadJobs());
     if (page === 'models' && (slow || !NODE.models)) loads.push(local('/api/models').then(m => { NODE.models = m; }));
-    if (['models', 'modules'].includes(page) && !NODE.modules) loads.push(nodeLoadModules());
+    if ((['pc', 'models', 'modules'].includes(page) || page.startsWith('now/')) && !NODE.modules) loads.push(nodeLoadModules());
     await Promise.allSettled(loads);
     answering('');
   } catch {
