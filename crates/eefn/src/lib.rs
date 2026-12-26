@@ -161,6 +161,7 @@ pub mod runtime_layout;
 pub mod saved_input;
 pub mod server;
 pub mod service;
+pub mod service_log;
 mod session_output;
 #[cfg(test)]
 mod settings_storage_tests;

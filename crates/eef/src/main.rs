@@ -5125,13 +5125,7 @@ fn main() -> Result<()> {
 }
 
 fn eef_main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "eef=info,eefn=info,tower_http=info".into()),
-        )
-        .init();
+    eefn::service_log::init("eef=info,eefn=info,tower_http=info");
     let executable = std::env::current_exe()?;
     let install_root = eefn::updater::installation_root(&executable)?;
     let parsed = Args::try_parse();
@@ -5143,7 +5137,13 @@ fn eef_main() -> Result<()> {
     } else {
         None
     };
-    run_application(executable, install_root, parsed)
+    if !service {
+        return run_application(executable, install_root, parsed);
+    }
+    eefn::service_log::start(&install_root, "eef");
+    let result = run_application(executable, install_root, parsed);
+    eefn::service_log::end("eef", &result);
+    result
 }
 
 #[tokio::main]

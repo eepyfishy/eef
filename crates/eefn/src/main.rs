@@ -4438,13 +4438,7 @@ fn main() -> Result<()> {
     if let Some(code) = eefn::module_sandbox::launcher(std::env::args_os()) {
         std::process::exit(code);
     }
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "eefn=info".into()),
-        )
-        .init();
+    eefn::service_log::init("eefn=info");
     let executable = std::env::current_exe()?;
     let install_dir = eefn::updater::installation_root(&executable)?;
     startup_phase("parse");
@@ -4493,7 +4487,13 @@ fn main() -> Result<()> {
     if let Some(path) = &args.panic_report {
         eefn::panic_report::install(path, "eefn")?;
     }
-    run(args, install_dir)
+    if !service {
+        return run(args, install_dir);
+    }
+    eefn::service_log::start(&install_dir, "eefn");
+    let result = run(args, install_dir);
+    eefn::service_log::end("eefn", &result);
+    result
 }
 
 fn run(args: Args, install_dir: PathBuf) -> Result<()> {
