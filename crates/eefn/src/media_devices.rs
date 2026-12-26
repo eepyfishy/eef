@@ -42,7 +42,7 @@ impl Kind {
         }
     }
 
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Self::Camera => "camera",
             Self::Microphone => "microphone",

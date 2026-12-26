@@ -50,9 +50,11 @@ Every `store.*` call takes a `person` too and then uses that person's own store
 | `model.run` | ask a model on this node, or the one another node [lends](MODEL-LENDING.md) | the person at this PC said yes once |
 | `job.propose`, `job.withdraw` | ask for any other work | the person at this PC lets it ask, and its [commands](MODULE-COMMANDS.md) say whether the owner is asked each time |
 | `job.commands` | what it can ask for from here, by node | like `job.propose` |
+| `settings.show`, `settings.change` | see and change [some settings](MODULE-SETTINGS.md) of this node | the person at this PC said yes once, and a change only right after they did something on the module's page |
 
-- A module can never approve its own work, change permissions, grants or roles,
-  or read another module's data.
+- A module can never approve its own work, change grants, roles or its own
+  commands, or read another module's data. Permissions it can change only as
+  [MODULE-SETTINGS.md](MODULE-SETTINGS.md) says.
 - A refused call says why, so the module can tell the person instead of
   pretending the work was done.
 - Lines are at most 1 MiB and are answered in order, except `model.run`. A program that

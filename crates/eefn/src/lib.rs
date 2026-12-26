@@ -102,6 +102,7 @@ pub mod module_offers;
 pub mod module_pages;
 pub mod module_sandbox;
 pub mod module_services;
+pub mod module_settings;
 pub mod module_storage;
 pub mod module_uses;
 pub mod module_views;

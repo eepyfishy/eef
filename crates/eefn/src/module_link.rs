@@ -2,6 +2,7 @@
 //! JSON lines over the program's own input and output. eefn started the
 //! program and holds both ends, so it knows which module is asking, and a
 //! sandboxed one needs no network or port for it.
+use crate::module_settings;
 use crate::module_views::{View, Views};
 use crate::module_work::{self, Ask, Open, OpenJobs, Proposal};
 use crate::shared_store::{Id, RESERVED, SharedStore};
@@ -311,6 +312,17 @@ pub type Nodes = Arc<dyn Fn() -> BoxFuture<'static, Result<Value>> + Send + Sync
 
 pub type Works = Arc<dyn Fn(Ask) -> BoxFuture<'static, Result<Value>> + Send + Sync>;
 
+/// Shows what a module may change here, after a change if there is one.
+pub type Settings = Arc<
+    dyn Fn(
+            String,
+            module_settings::Show,
+            Option<module_settings::Change>,
+        ) -> BoxFuture<'static, Result<Value>>
+        + Send
+        + Sync,
+>;
+
 /// The parts of this eef node a line leads to.
 #[derive(Clone)]
 pub struct Host {
@@ -321,6 +333,7 @@ pub struct Host {
     pub nodes: Nodes,
     /// Asks the owner for work, at the coordinator.
     pub works: Works,
+    pub settings: Settings,
 }
 
 impl Host {
@@ -329,6 +342,7 @@ impl Host {
         // The service holds the helpers, which hold this.
         let nodes = Arc::downgrade(service);
         let works = nodes.clone();
+        let settings = nodes.clone();
         Self {
             stores: service.stores.clone(),
             thinks: Arc::new(move |params| {
@@ -348,6 +362,13 @@ impl Host {
                 Box::pin(async move {
                     let service = works.upgrade().context("this eef node is closing")?;
                     crate::chat::driver::submit(&service, module_work::WORK, json!(ask)).await
+                })
+            }),
+            settings: Arc::new(move |module, show, change| {
+                let settings = settings.clone();
+                Box::pin(async move {
+                    let service = settings.upgrade().context("this eef node is closing")?;
+                    service.module_settings(&module, show, change).await
                 })
             }),
         }
@@ -413,6 +434,7 @@ pub struct Link {
     node: String,
     module: String,
     notices: std::sync::Mutex<Vec<std::time::Instant>>,
+    present: std::sync::Mutex<module_settings::Present>,
 }
 
 impl Link {
@@ -430,6 +452,7 @@ impl Link {
             node: node.to_owned(),
             module: module.to_owned(),
             notices: Default::default(),
+            present: Default::default(),
         })
     }
 
@@ -662,6 +685,27 @@ impl Link {
         }))
     }
 
+    fn did_something(&self) {
+        let mut present = self.present.lock().unwrap_or_else(|p| p.into_inner());
+        present.did_something();
+    }
+
+    /// What it may change here for the person, and with `change` that change.
+    fn settings(&self, id: u64, params: Value, change: bool) -> Result<BoxFuture<'static, Asked>> {
+        self.allowed(crate::module_uses::SETTINGS)?;
+        let (show, change) = if change {
+            let change: module_settings::Change = serde_json::from_value(params)?;
+            change.validate()?;
+            let mut present = self.present.lock().unwrap_or_else(|p| p.into_inner());
+            present.take()?;
+            (Default::default(), Some(change))
+        } else {
+            (serde_json::from_value(params)?, None)
+        };
+        let now = (self.host.settings)(self.module.clone(), show, change);
+        Ok(Box::pin(async move { (id, None, now.await) }))
+    }
+
     /// What it can ask for from here. eef decides again when it does.
     fn commands(&self, id: u64, params: Value) -> Result<BoxFuture<'static, Asked>> {
         self.allowed(crate::module_uses::JOBS)?;
@@ -855,6 +899,7 @@ impl Link {
                     continue;
                 }
                 Some(event) = page.done.recv() => {
+                    self.did_something();
                     send(&mut to, &event).await?;
                     continue;
                 }
@@ -871,16 +916,24 @@ impl Link {
             ensure!(line.len() <= MAX_LINE_BYTES, "a line was too long");
             if !line.trim_ascii().is_empty() {
                 let request = request(&line)?;
-                let answer = if ["job.propose", "job.withdraw", "job.commands"]
-                    .contains(&request.call.as_str())
+                let answer = if [
+                    "job.propose",
+                    "job.withdraw",
+                    "job.commands",
+                    "settings.show",
+                    "settings.change",
+                ]
+                .contains(&request.call.as_str())
                 {
                     let (id, params) = (request.id, request.params);
                     let work = if asked.len() >= module_work::MAX_WAITING {
-                        Err(anyhow::anyhow!("too many jobs at once"))
+                        Err(anyhow::anyhow!("too many things at once"))
                     } else if request.call == "job.propose" {
                         self.propose(id, params)
                     } else if request.call == "job.commands" {
                         self.commands(id, params)
+                    } else if request.call.starts_with("settings.") {
+                        self.settings(id, params, request.call == "settings.change")
                     } else {
                         self.withdraw(id, params)
                     };
@@ -1001,6 +1054,9 @@ mod tests {
                 Box::pin(async { Ok(json!({"nodes": [{"node": "here", "cpu": 0.5}]})) })
             }),
             works: Arc::new(|_| Box::pin(async { anyhow::bail!("no coordinator") })),
+            settings: Arc::new(|_, _, change| {
+                Box::pin(async move { Ok(json!({"changed": change.is_some()})) })
+            }),
         };
         Link::open(&config, host, module).unwrap()
     }
@@ -1516,6 +1572,59 @@ mod tests {
         served.await.unwrap().unwrap();
         let pages = views.execute(Command::List {}).await.unwrap();
         assert_eq!(pages["pages"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn settings_change_only_after_the_person_did_something() {
+        use crate::module_uses::{SETTINGS, set};
+        use crate::module_views::Command;
+        let folder = tempfile::tempdir().unwrap();
+        let link = link(folder.path(), "someone.one");
+        let (views, config) = (link.host.views.clone(), link.config.clone());
+        let (program, here) = tokio::io::duplex(1 << 16);
+        let (from, to) = tokio::io::split(here);
+        let served = tokio::spawn(link.serve(from, to));
+        let (answers, mut asks) = tokio::io::split(program);
+        let mut answers = BufReader::new(answers).lines();
+        let mut ask = async |call: &str, params: Value| {
+            let line = json!({"id": 1, "call": call, "params": params});
+            asks.write_all(format!("{line}\n").as_bytes())
+                .await
+                .unwrap();
+            let line = answers.next_line().await.unwrap().unwrap();
+            let mut line: Value = serde_json::from_str(&line).unwrap();
+            // What the person did comes before the answer.
+            if line["event"] == "page" {
+                let next = answers.next_line().await.unwrap().unwrap();
+                line = serde_json::from_str(&next).unwrap();
+            }
+            line
+        };
+        let camera = json!({"what": {"permission": {"feature": "camera", "on": true}},
+            "why": "needed"});
+        let refused = ask("settings.show", json!({})).await;
+        assert!(refused["error"].as_str().unwrap().contains("not allowed"));
+        set(&config, "someone.one", SETTINGS, true).unwrap();
+        let shown = ask("settings.show", json!({})).await;
+        assert_eq!(shown["result"]["changed"], false);
+        let alone = ask("settings.change", camera.clone()).await;
+        assert!(alone["error"].as_str().unwrap().contains("the person"));
+        let say = Command::Do {
+            module: "someone.one".into(),
+            name: "say".into(),
+            value: "look through my camera".into(),
+        };
+        views.execute(say).await.unwrap();
+        // It reaches the program first.
+        ask("about", json!({})).await;
+        let changed = ask("settings.change", camera).await;
+        assert_eq!(changed["result"]["changed"], true);
+        let writes = json!({"what": {"permission": {"feature": "filesystem_write", "on": true}},
+            "why": "asked"});
+        assert!(ask("settings.change", writes).await["error"].is_string());
+        drop(ask);
+        asks.shutdown().await.unwrap();
+        served.await.unwrap().unwrap();
     }
 
     #[tokio::test]

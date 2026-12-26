@@ -2942,7 +2942,7 @@ async function moduleDo(action, fields, done) {
   return true;
 }
 // What a module may use here, of what its manifest asks for (docs/MODULE-LINK.md).
-const USES = {models: 'ask the model this PC uses, here or on the node you chose', notices: 'show notices on this screen', status: 'see how your nodes are', jobs: 'ask eef to do things; your lists and your yes still decide each one'};
+const USES = {models: 'ask the model this PC uses, here or on the node you chose', notices: 'show notices on this screen', status: 'see how your nodes are', jobs: 'ask eef to do things; your lists and your yes still decide each one', settings: 'change some permissions, the camera and the microphone here, only after you ask it for something'};
 const usesOf = m => m.installed && !m.needs_full_access ? Object.keys(USES).filter(w => m.permissions?.includes(w)).map(what => ({id: m.id, what, on: !!m.permitted?.includes(what)})) : [];
 // Everything a module remembers in one locked file (docs/SHARED-STORE.md).
 const askMemory = body => local('/api/v1/memory', 'POST', body);

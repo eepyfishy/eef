@@ -18,7 +18,9 @@ pub const NOTICES: &str = "notices";
 pub const STATUS: &str = "status";
 /// Ask the owner for work (crate::module_work). Each job still needs a yes.
 pub const JOBS: &str = "jobs";
-pub const KNOWN: &[&str] = &[MODELS, NOTICES, STATUS, JOBS];
+/// Change some settings here, when the person asked (crate::module_settings).
+pub const SETTINGS: &str = "settings";
+pub const KNOWN: &[&str] = &[MODELS, NOTICES, STATUS, JOBS, SETTINGS];
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
