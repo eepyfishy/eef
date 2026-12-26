@@ -179,8 +179,9 @@ restart and every node with that store knows it.
   be told on both.
 - `status` has how the owner's own nodes are: `node`, `name`, `connected`,
   `last_seen_ms` and, as far as measured, `cpu` (0 to 1), `ram_used_bytes`,
-  `ram_total_bytes`, `disks` and `gpus`. No programs, windows or hardware names
-  beyond the graphics card. The coordinator gives it only to the owner's own
+  `ram_total_bytes`, `disks`, `gpus` and `hardware` (the processor's name
+  and threads, the graphics card's name, the size of each screen and the
+  system). No programs, windows, serial numbers or the PC's own name in Windows. The coordinator gives it only to the owner's own
   nodes ([NODE-TRUST.md](NODE-TRUST.md)) and leaves borrowed ones out. `turn` is
   true on the one node that should act on it when several have the module.
 - An event only informs. Whatever the module does about it goes through the

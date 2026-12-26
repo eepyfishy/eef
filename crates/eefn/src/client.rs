@@ -1702,7 +1702,7 @@ fn specs_for(system: &System) -> Value {
         "cpu_cores": system.cpus().len(),
         "cpu_freq_mhz": system.cpus().first().map(|cpu| cpu.frequency()).unwrap_or(0),
         "ram_mb": system.total_memory() / 1024 / 1024,
-        "gpu_model": "",
+        "gpu_model": crate::setup::GRAPHICS.get().map_or("", String::as_str),
         "gpu_vram_mb": 0,
         "gpu_family": "",
         "storage_gb": storage_bytes / 1024 / 1024 / 1024,

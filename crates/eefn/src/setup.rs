@@ -13,6 +13,10 @@ pub fn hostname() -> String {
         .unwrap_or_else(|| "This PC".into())
 }
 
+/// The names of the graphics cards once they are known: asking takes a while,
+/// so what the node reports each time takes them from here.
+pub static GRAPHICS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// Enumerate hardware metadata without opening a camera or recording audio.
 pub async fn hardware() -> Value {
     let mut value = crate::system_specs();
@@ -38,6 +42,7 @@ pub async fn hardware() -> Value {
                             .join(", "))
                         .unwrap_or_default()
                 );
+                let _ = GRAPHICS.set(value["gpu_model"].as_str().unwrap_or_default().to_owned());
                 value["devices"] = extra["devices"].clone();
                 value["inventory_available"] = json!(true);
             }

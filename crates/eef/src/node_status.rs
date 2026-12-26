@@ -35,6 +35,25 @@ fn node(node: &Value) -> Value {
     if !cards.is_empty() {
         shown["gpus"] = json!(cards);
     }
+    let specs = &node["specs"];
+    let mut hardware = serde_json::Map::new();
+    for field in ["cpu_name", "cpu_cores", "gpu_model", "platform"] {
+        if let Some(value) = specs.get(field) {
+            hardware.insert(field.into(), value.clone());
+        }
+    }
+    let displays = telemetry["displays"].as_array().into_iter().flatten();
+    let displays = displays.map(|display| {
+        json!({"width": display["bounds"]["width"], "height": display["bounds"]["height"],
+            "refresh_hz": display["refresh_hz"]})
+    });
+    let displays = displays.collect::<Vec<_>>();
+    if !displays.is_empty() {
+        hardware.insert("displays".into(), json!(displays));
+    }
+    if !hardware.is_empty() {
+        shown["hardware"] = json!(hardware);
+    }
     shown
 }
 
@@ -46,7 +65,9 @@ mod tests {
     fn only_own_nodes_and_only_figures_are_shown() {
         let world = json!({"clipboard": "private", "devices": [
             {"node_id": "mine", "name": "Desk", "connected": true, "last_seen_ms": 5,
-             "specs": {"hostname": "private"}, "telemetry": {"cpu": 0.5, "bypass": true,
+             "specs": {"hostname": "private", "cpu_name": "Chip", "cpu_cores": 8},
+             "telemetry": {"cpu": 0.5, "bypass": true,
+                "displays": [{"bounds": {"x": 1, "width": 1920, "height": 1080}, "refresh_hz": 60}],
                 "disks": [{"name": "C:", "total_bytes": 10, "free_bytes": 4}],
                 "gpus": {"driver_version": "1", "gpus": [{"name": "Card", "temp_c": 60.0, "power_w": 9.0}]}}},
             {"node_id": "lent", "name": "Private", "connected": true}]});
@@ -54,6 +75,11 @@ mod tests {
         assert_eq!(shown["nodes"].as_array().unwrap().len(), 1);
         assert_eq!(shown["nodes"][0]["disks"][0]["free_bytes"], 4);
         assert_eq!(shown["nodes"][0]["gpus"][0]["temp_c"], 60.0);
+        assert_eq!(
+            shown["nodes"][0]["hardware"],
+            json!({"cpu_name": "Chip", "cpu_cores": 8,
+                "displays": [{"width": 1920, "height": 1080, "refresh_hz": 60}]})
+        );
         let text = shown.to_string();
         for hidden in ["rivate", "bypass", "power_w", "driver"] {
             assert!(!text.contains(hidden), "{hidden}");
