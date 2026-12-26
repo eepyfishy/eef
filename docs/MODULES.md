@@ -58,6 +58,12 @@ turns it on. `shipped-modules.json` beside the config records which version a PC
 was given. A newer one replaces it on an update, a module that was turned off
 stays off, and one that was taken out stays out.
 
+`node tools/add-module-to-installer.mjs <eefn-installer.exe> <module.zip> <new.exe>`
+makes one installer that brings another module the same way, such as eve for a
+friend who should not have to look for two files. The setup program stays the
+same. It works on unsigned installers only, so sign the new one afterwards. What
+the module may use here is still asked on this PC.
+
 ## Fresh installs and upgrades
 
 A fresh eef node is core-only: its installer carries no Python runtime, so an
