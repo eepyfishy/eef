@@ -65,6 +65,9 @@ pub const KINDS: &[&str] = &[
     crate::store_sync::SYNC,
     crate::store_sync::ASK,
     crate::store_sync::GIVE,
+    crate::model_lending::LOOK,
+    crate::model_lending::ASK,
+    crate::model_lending::GIVE,
     "notices.answer",
     crate::module_link::NODES,
     crate::module_work::WORK,
@@ -157,12 +160,15 @@ impl SubmissionMailbox {
         if let Some(id) = &operation_id {
             crate::job_commands::validate_operation_id(id)?;
         }
-        // Only a sealed piece of a chat file and sealed records are larger.
-        let limit = if [crate::chat::PIECE, crate::store_sync::GIVE].contains(&kind) {
-            256
-        } else {
-            64
-        };
+        // Only a sealed piece of a chat file, sealed records and what a model
+        // is asked or answers are larger.
+        let large = [
+            crate::chat::PIECE,
+            crate::store_sync::GIVE,
+            crate::model_lending::ASK,
+            crate::model_lending::GIVE,
+        ];
+        let limit = if large.contains(&kind) { 256 } else { 64 };
         if !KINDS.contains(&kind) || serde_json::to_vec(&payload)?.len() > limit * 1024 {
             bail!("Unsupported or oversized node request")
         }

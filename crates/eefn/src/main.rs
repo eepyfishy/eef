@@ -204,6 +204,12 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::memory_backup::Action,
     },
+    /// Let another eef node ask the model on this PC, or ask the model of
+    /// another one (docs/MODEL-LENDING.md). Only at this PC.
+    Lend {
+        #[command(subcommand)]
+        command: eefn::model_lending::Action,
+    },
     /// Folders eef never reads, lists or changes for anyone
     /// (docs/PRIVATE-FOLDERS.md). Changed only at this PC.
     PrivateFolders {
@@ -3444,6 +3450,11 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
         let now = eefn::notifications::now_ms();
         return eefn::memory_backup::run(&args.config, command, now);
     }
+    if let Some(Commands::Lend { command }) = &args.command {
+        let settings: Value = serde_json::from_slice(&std::fs::read(&args.config)?)?;
+        let me = settings["node_id"].as_str().unwrap_or_default();
+        return eefn::model_lending::run(&args.config, me, command);
+    }
     if let Some(Commands::PrivateFolders { command }) = &args.command {
         let now = eefn::notifications::now_ms();
         eefn::private_folders::change(&args.config, command, now)?;
@@ -4857,6 +4868,8 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
         tokio::spawn(async move { service.chat.run(&service).await });
         let service = dashboard.clone();
         tokio::spawn(async move { service.stores.run(&service).await });
+        let service = dashboard.clone();
+        tokio::spawn(async move { service.lending.run(&service).await });
         let service = dashboard.clone();
         tokio::spawn(async move { service.join_on_this_pc().await });
     }

@@ -47,7 +47,7 @@ Every `store.*` call takes a `person` too and then uses that person's own store
 | `page.show` | show a page and hear what the person does there | always, only its own page |
 | `about` | its own id, this node's id, and what it may use here (`uses`) | always |
 | `notice.show` | show a notice with a `title` and `body` on this PC, at most 20 an hour; answers `shown: false` and shows nothing while the module's page is open in front of someone | the person at this PC said yes once |
-| `model.run` | ask a model on this node | the person at this PC said yes once |
+| `model.run` | ask a model on this node, or the one another node [lends](MODEL-LENDING.md) | the person at this PC said yes once |
 | `job.propose`, `job.withdraw` | ask for any other work | the person at this PC lets it ask, and its [commands](MODULE-COMMANDS.md) say whether the owner is asked each time |
 | `job.commands` | what it can ask for from here, by node | like `job.propose` |
 
@@ -104,8 +104,8 @@ a second model. `thinking` as in [JOB-GRAPHS.md](JOB-GRAPHS.md).
   load. The module does not name one.
 - The question goes straight to the model on the same node. It does not pass
   through the coordinator and is in no job history, since it may hold what a
-  person told the module. A node without a model cannot answer yet; asking
-  another node's model is not built.
+  person told the module. A node without a model can ask one that another node
+  [lends](MODEL-LENDING.md); then it goes there sealed.
 - While the person needs the PC, such as for a game, the answer is only
   `{"busy": true}`, also when that starts halfway. The module tries again later.
   With `"waited_for": true` it is answered anyway: for when a person is waiting

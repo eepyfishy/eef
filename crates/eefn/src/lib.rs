@@ -79,6 +79,7 @@ pub mod model_activation;
 pub mod model_bootstrap;
 pub mod model_cli;
 pub mod model_downloads;
+pub mod model_lending;
 pub mod model_lifecycle;
 pub mod model_lifecycle_policy;
 pub mod model_manager;

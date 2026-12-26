@@ -128,6 +128,7 @@ impl NodeService {
                 get(dev_mode_settings).put(dev_mode_settings_set),
             )
             .route("/api/v1/memory", axum::routing::post(memory))
+            .route("/api/v1/lending", axum::routing::post(lending))
             .route(
                 "/api/v1/settings/private-folders",
                 get(private_folders).put(private_folders_set),
@@ -698,6 +699,19 @@ async fn memory(
     let done =
         tokio::task::spawn_blocking(move || crate::memory_backup::run(&config, &action, now));
     Ok(Json(done.await.map_err(anyhow::Error::from)??))
+}
+async fn lending(
+    State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
+    Json(action): Json<crate::model_lending::Action>,
+) -> Result<Json<Value>, ApiError> {
+    by_the_person_here(peer, port, "who may ask the model is changed")?;
+    Ok(Json(crate::model_lending::run(
+        &state.config_path,
+        &state.node_id,
+        &action,
+    )?))
 }
 async fn private_folders(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
     Ok(Json(crate::private_folders::report(&state.config_path)?))

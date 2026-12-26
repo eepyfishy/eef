@@ -1,0 +1,44 @@
+# Lending a model
+
+One eef node can let another ask its model. So a friend can use a module such as
+eve without a model of their own: small PC, small download, and your PC does
+the thinking.
+
+**Status:** built (`crates/eefn/src/model_lending.rs`, `crates/eef/src/lend_relay.rs`);
+not yet tried between two real PCs. The dashboard does not show it yet.
+
+Both people choose, each at their own PC:
+
+```
+eefn lend to <node id>       on the PC with the model
+eefn lend from <node id>     on the PC that asks
+eefn lend show
+```
+
+`--off` takes either back. The choice is in `model-lending.json` beside the node's
+settings. No settings change from another PC carries it, no job can write it, and
+a file that cannot be read lends to nobody. `POST /api/v1/lending` does the same for
+the person at the PC.
+
+## What the other node gets
+
+- Answers to questions, nothing else: no files, no jobs, no memory, no choice of
+  the model. It does not have to be one of the owner's own nodes
+  ([NODE-TRUST.md](NODE-TRUST.md)), and stays borrowed.
+- Its questions never go before the person at the lending PC. While that PC is
+  needed, such as for a game, the answer is `{"busy": true}`.
+- One question at a time, at most 8 waiting.
+- A node with a model of its own that can answer uses that one.
+
+## Who can read it
+
+- Questions and answers are sealed on one PC for the other and signed. The
+  coordinator passes them on through its memory and keeps nothing. It sees who
+  asks whom, when, and roughly how much.
+- **The lending PC reads the question**, since its model has to. With eve that is
+  the conversation and what she knows about the person asking. eefn there keeps
+  none of it, but whoever controls that PC could. Tell your friends.
+- The coordinator says which key belongs to which node, as for
+  [shared stores](SHARED-STORE.md).
+- Each node needs a credential of its own; the old shared network key is not
+  enough. The lending PC and the coordinator have to be on.

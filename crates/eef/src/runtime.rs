@@ -83,6 +83,7 @@ pub struct Runtime {
     /// Node chat: sealed messages on their way (docs/CHAT.md).
     chat: Arc<crate::chat::Relay>,
     stores: crate::store_relay::StoreRelay,
+    lending: crate::lend_relay::LendRelay,
     /// The network's default notice sound (crate::network_sound).
     pub network_sound: Arc<crate::network_sound::Store>,
     /// Node groups and presets (crate::node_groups).
@@ -269,6 +270,56 @@ impl Runtime {
                 Ok(json!({"success":true}))
             }
             _ => bail!("Invalid shared store request"),
+        }
+    }
+
+    /// One node asks another's model (docs/MODEL-LENDING.md). Whether it may
+    /// is for the person at the other one to say; here only who is who.
+    async fn lend_submission(
+        &self,
+        kind: &str,
+        node: &str,
+        credential_transport: bool,
+        payload: Value,
+    ) -> Result<Value> {
+        let policy = self.node_server.authentication_policy();
+        let own = matches!(policy.credentials.get(node), Some(Some(_)));
+        let network = policy
+            .tls
+            .as_ref()
+            .map(|tls| tls.fingerprint())
+            .transpose()?;
+        let (true, Some(network)) = (credential_transport && own, network) else {
+            bail!("asking another node's model needs a credential of its own")
+        };
+        let malformed = |_| anyhow::anyhow!("Invalid question to another node's model");
+        match kind {
+            eefn::model_lending::LOOK => {
+                let look = serde_json::from_value(payload).map_err(malformed)?;
+                let connected = self.node_server.connected_nodes().await;
+                let present = |id: &str| connected.contains_key(id);
+                Ok(json!(self.lending.look(node, &network, look, present)?))
+            }
+            eefn::model_lending::ASK => {
+                let want = serde_json::from_value(payload).map_err(malformed)?;
+                let (of, want) = self.lending.ask(node, &network, want)?;
+                let id = want.question.id.clone();
+                let push = json!({"type":eefn::model_lending::WANT,"want":want});
+                if self.node_server.send_to_node(&of, push).await.is_err() {
+                    self.lending.drop_ask(node, &id);
+                    bail!("the PC that lends its model is not connected")
+                }
+                Ok(json!({"success":true}))
+            }
+            eefn::model_lending::GIVE => {
+                let answer = serde_json::from_value(payload).map_err(malformed)?;
+                if let Some((to, answer)) = self.lending.give(node, answer) {
+                    let push = json!({"type":eefn::model_lending::GIVEN,"answer":answer});
+                    let _ = self.node_server.send_to_node(&to, push).await;
+                }
+                Ok(json!({"success":true}))
+            }
+            _ => bail!("Invalid question to another node's model"),
         }
     }
 
@@ -741,6 +792,7 @@ impl Runtime {
             ui_modules,
             chat,
             stores: Default::default(),
+            lending: Default::default(),
             network_sound,
             node_groups,
             node_names,
@@ -901,6 +953,7 @@ impl Runtime {
     ) -> Result<()> {
         // Nothing more is sealed to it, and what waits for it goes.
         self.stores.forget(node);
+        self.lending.forget(node);
         for other in self.chat.forget(node)? {
             self.chat_wake(&other).await;
         }
@@ -2277,7 +2330,8 @@ impl Runtime {
             .unwrap_or("message");
         // Who chats when is nobody else's to see, and a file or a shared store
         // is many of these.
-        if !kind.starts_with("chat.") && !kind.starts_with("store.") {
+        // Nor who asks whose model when.
+        if !kind.starts_with("chat.") && !kind.starts_with("store.") && !kind.starts_with("lend.") {
             self.bus
                 .publish(
                     "node.submission",
@@ -2717,6 +2771,15 @@ impl Runtime {
                     }
                 }
                 Ok(answer)
+            }
+            kind if kind.starts_with("lend.") => {
+                self.lend_submission(
+                    kind,
+                    node_id,
+                    credential_transport,
+                    message["payload"].clone(),
+                )
+                .await
             }
             kind if kind.starts_with("store.") => {
                 self.store_submission(

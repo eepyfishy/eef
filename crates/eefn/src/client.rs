@@ -1247,6 +1247,18 @@ impl NodeClient {
                 }
                 continue;
             }
+            if message["type"] == crate::model_lending::WANT {
+                if let Ok(want) = serde_json::from_value(message["want"].clone()) {
+                    self.engine.lend_want(want);
+                }
+                continue;
+            }
+            if message["type"] == crate::model_lending::GIVEN {
+                if let Ok(answer) = serde_json::from_value(message["answer"].clone()) {
+                    self.engine.lend_given(answer);
+                }
+                continue;
+            }
             if message["type"] == crate::store_sync::WAKE {
                 self.engine.store_wake();
                 continue;

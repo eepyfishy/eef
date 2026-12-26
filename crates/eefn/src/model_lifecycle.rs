@@ -204,6 +204,25 @@ impl Drop for ModelRuntimeGuard {
     }
 }
 impl crate::NodeService {
+    fn model_engine(&self) -> Option<Arc<crate::NodeEngine>> {
+        let runtime = self.model_runtime.lock().unwrap();
+        runtime.as_ref()?.engine.upgrade()
+    }
+
+    /// Ask a model for a module: the one here, or without one that of the node
+    /// the person here chose (crate::model_lending).
+    pub async fn think_somewhere(&self, params: Value) -> Result<Value> {
+        let own = self.model_engine().and_then(|engine| engine.text_model());
+        if own.is_none()
+            && crate::model_lending::choice(&self.config_path)
+                .asks
+                .is_some()
+        {
+            return self.lending.think(self, params).await;
+        }
+        self.think(params).await
+    }
+
     /// Ask a model on this PC directly, for a module with the person's yes
     /// (crate::module_uses). Nothing of it leaves this PC or is kept.
     pub async fn think(&self, mut params: Value) -> Result<Value> {
@@ -217,11 +236,7 @@ impl crate::NodeService {
             return Ok(json!({"busy": true}));
         }
         let engine = self
-            .model_runtime
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|runtime| runtime.engine.upgrade())
+            .model_engine()
             .context("models are not ready on this PC yet")?;
         let (model, backend) = engine
             .text_model()

@@ -45,6 +45,8 @@ pub struct NodeService {
     pub chat: Arc<crate::chat::Driver>,
     /// The shared stores of modules here (crate::store_sync).
     pub stores: Arc<crate::store_sync::Stores>,
+    /// Other nodes' models, and this one's for them (crate::model_lending).
+    pub lending: Arc<crate::model_lending::Lending>,
     /// What modules here show (crate::module_views).
     pub views: Arc<crate::module_views::Views>,
     pub(crate) local_enrollment: Arc<tokio::sync::Mutex<()>>,
@@ -176,6 +178,7 @@ impl NodeService {
             chat: Default::default(),
             views: Default::default(),
             stores: Default::default(),
+            lending: Default::default(),
             local_enrollment: Arc::new(tokio::sync::Mutex::new(())),
             installed_selection: Arc::new(tokio::sync::Mutex::new(())),
             download_receipts: Arc::new(std::sync::Mutex::new(download_receipts)),

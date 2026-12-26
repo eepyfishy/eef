@@ -1534,6 +1534,20 @@ impl NodeEngine {
         }
     }
 
+    /// Another node asks the model here (crate::model_lending).
+    pub(crate) fn lend_want(&self, want: crate::model_lending::Want) {
+        if let Some(service) = &self.service {
+            service.lending.want(want);
+        }
+    }
+
+    /// The answer of another node's model.
+    pub(crate) fn lend_given(&self, answer: crate::model_lending::Passed) {
+        if let Some(service) = &self.service {
+            service.lending.given(answer);
+        }
+    }
+
     /// Another PC asks for a piece of a file this PC sent in chat.
     pub(crate) fn chat_want(&self, want: crate::chat::Want) {
         if let Some(service) = &self.service {
@@ -2710,6 +2724,7 @@ fn is_personal_choice(path: &Path, config: &Path) -> bool {
                 crate::module_access::FILE,
                 crate::dev_mode::FILE,
                 crate::private_folders::FILE,
+                crate::model_lending::FILE,
                 crate::memory_backup::KEY_FILE,
                 crate::module_commands::FILE,
                 crate::module_uses::FILE,
@@ -3302,6 +3317,7 @@ mod tests {
             "module-commands.json",
             "module-uses.json",
             "private-folders.json",
+            "model-lending.json",
             "elsewhere/module-commands.json",
         ] {
             let file = json!({"path":home.join(name),"content":"x"});

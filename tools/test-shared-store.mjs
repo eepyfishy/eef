@@ -19,7 +19,7 @@ const suffix = process.platform === 'win32' ? '.exe' : '';
 const env = {...process.env, EEF_NODE_PSK: '', APPDATA: join(scratch, 'appdata'),
   EEF_DISCOVERY_DIR: join(scratch, 'discovery')};
 const children = [];
-const SECRETS = ['likes tea', 'works at night', 'favourite-drink', 'only once', 'while away', 'after borrowing', 'someone private'];
+const SECRETS = ['likes tea', 'works at night', 'favourite-drink', 'only once', 'while away', 'after borrowing', 'someone private', 'asked a friend'];
 const MODULE = 'someone.memory';
 
 function launch(name, args, extra = {}) {
@@ -103,7 +103,7 @@ try {
     join(root, 'tools/shared-store-helper.rs')], {stdio: 'inherit'});
   const engine = (await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^version\s*=\s*"([^"]+)"/m)[1];
   const manifest = {schema_version: 1, id: MODULE, version: '1.0.0', kind: 'runtime', description: 'Keeps notes for a test',
-    min_engine: engine, level: 'sandboxed', permissions: ['status', 'jobs'], service: {command, args: ['{data}'], restart: 'always', link: true}};
+    min_engine: engine, level: 'sandboxed', permissions: ['status', 'jobs', 'models'], service: {command, args: ['{data}'], restart: 'always', link: true}};
   const archive = join(scratch, 'memory.zip');
   const packed = zip([['module.json', Buffer.from(JSON.stringify(manifest))], [command, await readFile(program)]]);
   await writeFile(archive, packed);
@@ -297,6 +297,25 @@ try {
 
   // It may not think with a model before someone says yes.
   assert.match(JSON.parse(await line(mika, JSON.stringify({id: ++id, call: 'model.run', params: {messages: [{role: 'user', content: 'hello'}]}}))).error, /not allowed yet/);
+
+  // A node without a model asks one that lends its own, once both people chose
+  // that. There is no model here, so what comes back is what that node says.
+  const thinks = async node => JSON.parse(await line(node, JSON.stringify({id: ++id, call: 'model.run',
+    params: {messages: [{role: 'user', content: 'asked a friend'}], waited_for: true}}))).error;
+  const lend = (node, ...args) => cli('eefn', node.config, ['lend', ...args]);
+  await cli('eefn', lent.config, ['modules', 'permit', MODULE, 'models']);
+  assert.doesNotMatch(await thinks(lent), /lends/, 'by itself it asks nobody else');
+  await lend(lent, 'from', mika.id);
+  assert.match(await thinks(lent), /does not lend it to you/);
+  await lend(mika, 'to', desk.id);
+  await new Promise(done => setTimeout(done, 8000));
+  assert.match(await thinks(lent), /does not lend it to you/, 'only whom the person there named');
+  assert.deepEqual(await lend(mika, 'to', lent.id), {schema_version: 1, lends_to: [desk.id, lent.id].sort(), asks: null});
+  let said;
+  await until(async () => /the PC that lends its model says: .*model/.test(said = await thinks(lent)), 'the other node answers', async () => said);
+  await lend(mika, 'to', lent.id, '--off');
+  await until(async () => /does not lend it to you/.test(said = await thinks(lent)), 'and not when it is taken back', async () => said);
+  await lend(lent, 'from', mika.id, '--off');
 
   // Forgotten on one, gone on both.
   await call(desk, 'store.forget', {note: once});

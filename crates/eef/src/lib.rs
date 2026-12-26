@@ -33,6 +33,7 @@ pub mod invites;
 pub mod job_graph;
 mod job_graph_driver;
 pub mod jobs;
+pub mod lend_relay;
 pub mod link_quality;
 pub mod memory;
 pub mod microphone_submission;

@@ -22,7 +22,7 @@ pub const MAX_LINE_BYTES: usize = 1 << 20;
 const MAX_NOTES_BYTES: usize = MAX_LINE_BYTES - 64 * 1024;
 const MAX_NOTES: u32 = 1000;
 /// The longest an answer of a model may take, loading it included.
-const THINK_WITHIN: Duration = Duration::from_secs(600);
+pub(crate) const THINK_WITHIN: Duration = Duration::from_secs(600);
 const MAX_MESSAGES: usize = 200;
 const MAX_ANSWER_TOKENS: u32 = 8192;
 const MAX_SCHEMA_BYTES: usize = 16 * 1024;
@@ -234,7 +234,7 @@ pub(crate) async fn unless<T>(
     }
 }
 
-/// Asks a model on this PC.
+/// Asks a model on this PC, or the one another node lends.
 pub type Thinks = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Value>> + Send + Sync>;
 
 pub type Nodes = Arc<dyn Fn() -> BoxFuture<'static, Result<Value>> + Send + Sync>;
@@ -263,7 +263,7 @@ impl Host {
             stores: service.stores.clone(),
             thinks: Arc::new(move |params| {
                 let models = models.clone();
-                Box::pin(async move { models.think(params).await })
+                Box::pin(async move { models.think_somewhere(params).await })
             }),
             views: service.views.clone(),
             nodes: Arc::new(move || {
@@ -304,6 +304,33 @@ fn newest(store: &SharedStore, kind: Option<&str>, limit: u32) -> Result<Value> 
     }
     notes.reverse();
     Ok(json!({"notes": notes}))
+}
+
+/// What a model is asked, checked. The model itself is not the module's to
+/// choose.
+pub(crate) fn question(params: Value) -> Result<Value> {
+    let think: Think = serde_json::from_value(params)?;
+    ensure!(
+        (1..=MAX_MESSAGES).contains(&think.messages.len()),
+        "ask with 1 to {MAX_MESSAGES} messages"
+    );
+    ensure!(
+        (1..=MAX_ANSWER_TOKENS).contains(&think.max_tokens),
+        "an answer has 1 to {MAX_ANSWER_TOKENS} tokens"
+    );
+    let mut params = json!({"messages": think.messages, "max_tokens": think.max_tokens,
+        "timeout": THINK_WITHIN.as_secs(), "waited_for": think.waited_for});
+    if let Some(thinking) = think.thinking {
+        params["thinking"] = json!(thinking);
+    }
+    if let Some(schema) = think.schema {
+        ensure!(
+            schema.is_object() && serde_json::to_vec(&schema)?.len() <= MAX_SCHEMA_BYTES,
+            "a schema is a JSON object of at most {MAX_SCHEMA_BYTES} bytes"
+        );
+        params["schema"] = schema;
+    }
+    Ok(params)
 }
 
 /// What a module can reach: only its own things.
@@ -466,27 +493,7 @@ impl Link {
     /// comes later; the program can go on with other things.
     fn think(&self, params: Value) -> Result<BoxFuture<'static, Result<Value>>> {
         self.allowed(crate::module_uses::MODELS)?;
-        let think: Think = serde_json::from_value(params)?;
-        ensure!(
-            (1..=MAX_MESSAGES).contains(&think.messages.len()),
-            "ask with 1 to {MAX_MESSAGES} messages"
-        );
-        ensure!(
-            (1..=MAX_ANSWER_TOKENS).contains(&think.max_tokens),
-            "an answer has 1 to {MAX_ANSWER_TOKENS} tokens"
-        );
-        let mut params = json!({"messages": think.messages, "max_tokens": think.max_tokens,
-            "timeout": THINK_WITHIN.as_secs(), "waited_for": think.waited_for});
-        if let Some(thinking) = think.thinking {
-            params["thinking"] = json!(thinking);
-        }
-        if let Some(schema) = think.schema {
-            ensure!(
-                schema.is_object() && serde_json::to_vec(&schema)?.len() <= MAX_SCHEMA_BYTES,
-                "a schema is a JSON object of at most {MAX_SCHEMA_BYTES} bytes"
-            );
-            params["schema"] = schema;
-        }
+        let params = question(params)?;
         let answer = (self.host.thinks)(params);
         Ok(Box::pin(async move {
             tokio::time::timeout(THINK_WITHIN, answer)
