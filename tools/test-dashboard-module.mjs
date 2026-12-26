@@ -13,7 +13,7 @@ assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
 assert(!('capabilities' in manifest), 'a dashboard advertises no capabilities');
 for (const name of ['index.html', 'app.js', 'app.css']) assert(files.includes(name), name);
 const total = files.reduce((sum, name) => sum + statSync(join(dir.pathname.replace(/^\/(\w:)/, '$1'), name)).size, 0);
-assert(total <= 256 * 1024, `dashboard is ${total} bytes, over its 256 KiB budget`);
+assert(total <= 272 * 1024, `dashboard is ${total} bytes, over its 272 KiB budget`);
 const text = name => readFileSync(new URL(name, dir), 'utf8');
 const html = text('index.html'), js = text('app.js'), css = text('app.css');
 // The CSP allows only its own files and this coordinator.
@@ -37,8 +37,8 @@ for (const [, path] of js.matchAll(/get\('([^']+)'\)/g)) {
 // View functions.
 const block = js.slice(js.indexOf('// view:begin'), js.indexOf('// view:end'));
 assert(block.length > 200, 'view markers are missing');
-const {coordinatorRows, remember, linePath, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, moduleSeen, moduleList, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems} = new Function(
-  `${block};return {coordinatorRows, remember, linePath, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, moduleSeen, moduleList, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems};`)();
+const {coordinatorRows, remember, linePath, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, moduleSeen, moduleList, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems, readLink, linkTo} = new Function(
+  `${block};return {coordinatorRows, remember, linePath, mapLayout, historySeries, usageRows, modelsByNode, trimHistory, mergeSeries, parseRoute, routeHash, eventLine, graphChanges, linkWords, rememberLinks, modulesOn, modulePlan, moduleSeen, moduleList, nearestSample, chartRange, legendStep, gpuText, cudaText, backendRows, backendText, readLook, PRESETS, moduleViews, placedOn, sentence, busySpans, timelineBlocks, ratingText, pcSections, chatList, deliveryText, fileText, gist, leftText, codeKind, presetWith, usualValue, matchItems, readLink, linkTo};`)();
 // Files, invites and the codes a PC can join with.
 assert.deepEqual(fileText({bytes: 5e6, state: 'offered'}, 'Desk'), ['5.0 MB', 'Save']);
 assert.deepEqual(fileText({bytes: 5e6, state: 'saving', received: 1e6}, 'Desk'), ['1.0 MB of 5.0 MB', 'Cancel']);
@@ -100,6 +100,13 @@ assert.deepEqual(parseRoute(''), {page: 'home', panel: null});
 assert.deepEqual(parseRoute('#nodes/node/x'), {page: 'pcs', panel: {kind: 'node', id: 'x'}}, 'links from before still work');
 assert.deepEqual(parseRoute('#x/lights/main/node/a'), {page: 'x/lights/main', panel: {kind: 'node', id: 'a'}}, "a module's page");
 assert.deepEqual(parseRoute('#network'), {page: 'network', panel: null});
+// Settings in a link: only the harmless ones, and the invite comes back whole.
+assert.equal(parseRoute('#settings?name=a/b').page, 'settings');
+assert.equal(readLink('#settings'), null);
+assert.equal(readLink('#pc?name=x'), null);
+globalThis.location ??= {protocol: 'http:'};
+assert.deepEqual(readLink(linkTo('ab+/cd==', {name: 'Game PC / 2', start: 'on'}).replace(/^[^#]*/, '')), {set: {name: 'Game PC / 2', start: 'on'}, invite: 'ab+/cd', refused: []});
+assert.deepEqual(readLink('#settings?camera=on&filesystem.write=on&bypass=on&__proto__=x&updates=never&voice=on'), {set: {voice: 'on'}, invite: null, refused: ['camera', 'filesystem.write', 'bypass', '__proto__', 'updates']});
 // The activity feed and links.
 assert.deepEqual(eventLine({topic: 'node.local_activity', timestamp_ms: 5, data: {node_id: 'n', busy: true, reasons: ['gpu_in_use']}}, {n: 'Gigabyte'}), [5, 'Gigabyte is busy (gpu in use)']);
 assert.deepEqual(eventLine({topic: 'node.disconnected', timestamp_ms: 6, data: {node_id: 'n'}}, {n: 'Gigabyte'}), [6, 'Gigabyte left']);

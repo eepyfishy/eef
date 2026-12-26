@@ -271,6 +271,8 @@ function networkPage() {
     h('div', {class: 'columns'}, section('Joining and leaving', feed(state.feed.filter(e => e[2] === 'link').slice(-6).reverse())), section('This coordinator', coordinatorFacts())));
 }
 const coordinatorFacts = () => { const c = state.status?.coordinator ?? {}, up = state.status?.world?.uptime; return facts([['PC', c.pc], ['State', words(c.state)], ['Version', state.status?.version], ['Nodes connected', c.connected_nodes], ['Running since', Number.isFinite(up) ? when(Date.now() - up * 1000) : null]]); };
+// Opens the Settings page of the eef node on the PC where it is clicked.
+ACT['copy-link'] = async () => { await navigator.clipboard.writeText(`${location.protocol}//127.0.0.1:51336/#settings?invite=${$('code').value.replace(/\s+/g, '').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`); toast('Copied. It works on a PC that has eef.'); };
 ACT.copy = async el => { await navigator.clipboard.writeText($('code').value); toast('Copied.'); };
 
 // ---- jobs
@@ -709,7 +711,7 @@ ACT.invite = () => dialog('Invite people', h('form', {class: 'form', 'data-form'
   h('label', {class: 'field'}, 'Expires after', h('select', {name: 'minutes'}, options(LASTS, '1440'))), h('label', {class: 'field'}, 'Max uses', h('select', {name: 'uses'}, options(TIMES, '1'))),
   state.roles?.roles.length ? h('label', {class: 'field'}, 'Role they get', h('select', {name: 'role'}, options([['', 'No role'], ...state.roles.roles.map(r => [r.id, r.name])], ''))) : null,
   h('label', {class: 'field'}, 'Name of this invite (only you see it)', h('input', {name: 'label', maxlength: 64})),
-  h('p', {class: 'soft small'}, 'They install the eef node, open it and paste the invite on its Network page. A new node starts as borrowed: nothing runs on it unless you name it.'),
+  h('p', {class: 'soft small'}, 'They install the eef node, then open the link there, or paste the invite on its Network page. A new node starts as borrowed: nothing runs on it unless you name it.'),
   h('div', {class: 'row'}, h('button', {class: 'btn main'}, 'Make the invite'), btn('Cancel', 'close'))));
 ACT['invite-cancel'] = async el => { state.invites = await command('/api/commands/invites', {operation: 'cancel', id: el.dataset.id}); toast('Revoked.'); };
 const light = matchMedia('(prefers-color-scheme: light)');
@@ -860,7 +862,7 @@ const FORMS = {
     if (to && roleOf(to)?.permissions.work === 'allow' && !goAhead('Whoever joins with this invite')) return;
     const r = await command('/api/commands/invites', {operation: 'create', minutes: Number(minutes.value), ...(many === 1 ? {} : {uses: many}), ...(to ? {role: to} : {}), ...(note ? {label: note} : {})});
     state.invites = r;
-    dialog('Your invite', h('textarea', {id: 'code', readonly: true, rows: 5, 'aria-label': 'Invite', value: r.code}), h('p', null, `${many === 0 ? 'Works for any number of nodes' : many > 1 ? `Works for ${many} nodes` : 'Works once'}, until ${ends(r.created) === 'never' ? 'you revoke it' : when(r.created.expires_ms)}.`), h('p', {class: 'soft'}, 'Anyone who has it can join, so share it only with them. Keep a copy: eef cannot show it again.'), h('div', {class: 'row'}, btn('Copy it', 'copy', {}, 'main'), btn('Close', 'close')));
+    dialog('Your invite', h('textarea', {id: 'code', readonly: true, rows: 5, 'aria-label': 'Invite', value: r.code}), h('p', null, `${many === 0 ? 'Works for any number of nodes' : many > 1 ? `Works for ${many} nodes` : 'Works once'}, until ${ends(r.created) === 'never' ? 'you revoke it' : when(r.created.expires_ms)}.`), h('p', {class: 'soft'}, 'Anyone who has it can join, so share it only with them. Keep a copy: eef cannot show it again.'), h('div', {class: 'row'}, btn('Copy as a link', 'copy-link', {}, 'main'), btn('Copy it', 'copy'), btn('Close', 'close')));
   },
   show: async f => { const field = f.elements.text, value = field.value; if (!value.trim()) return; await ask('do', {module: f.dataset.module, name: f.dataset.name, value}); field.value = ''; forget(field); },
   ask: askModel, notice: sendNotice,

@@ -676,6 +676,8 @@ mod tests {
         config["permissions"]["filesystem"]["max_write_bytes"] = json!(8192);
         config["permissions"]["future"] = json!({"PRIVATE":true});
         core.save_configuration(config.clone()).unwrap();
+        // As after the restart that a whole saved configuration waits for.
+        core.live.lock().unwrap()["pending_restart"] = json!(false);
         let show = core.permission_command(request.clone(), false).unwrap();
         assert!(confirmed(&show, &request));
         assert!(!show.to_string().contains("PRIVATE"));

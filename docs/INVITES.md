@@ -46,6 +46,32 @@ refuses to join another one unless you add `--replace`.
 The same commands are at `/api/commands/invites` on the coordinator and
 `/api/commands/connection/join` on the eef node, for the owner on that PC only.
 
+## Settings in a link
+
+An invite can be sent as a link to the other PC's own Settings page, together
+with settings you suggest:
+
+`http://127.0.0.1:51336/#settings?name=Game%20PC&start=on&invite=<code>`
+
+It works on a PC that already has the eef node. The page lists what is in the
+link. Joining is ticked, everything else is left for the person there to tick,
+and nothing changes until they press **Apply**.
+
+| In the link | |
+| --- | --- |
+| `invite` | The code, with `-` for `+` and `_` for `/` |
+| `name`, `area` | Up to 100 characters; an area as `Home / Office` |
+| `start` | `on` or `off`: start with Windows |
+| `updates` | `ask`, `auto` or `off` |
+| `speakers`, `voice` | `on` or `off`: play sound, read text aloud |
+| `model` | `on`: ask the model on the PC that the invite names |
+
+Anything else is refused and named on the page, also everything that reaches
+into the PC, such as files, programs, camera, microphone, screen, mouse and
+keyboard, or the bypass. The part after `#` is not sent to any server, but
+whoever has the link has the invite, so send it privately. **Copy as a link** on
+the Invites page and **Copy the link** under **Invite a friend** make one.
+
 ## Removing a PC
 
 `eef credentials revoke --node <id>` takes effect at once: its connection ends

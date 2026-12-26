@@ -176,7 +176,7 @@ function modelsByNode(status) {
 const PAGE_IDS = ['home', 'pcs', 'network', 'jobs', 'models', 'modules', 'chat', 'notices', 'settings'];
 const OLD_IDS = {overview: 'home', nodes: 'pcs', notifications: 'notices'};
 function parseRoute(hash) {
-  let [page, ...rest] = String(hash ?? '').replace(/^#\/?/, '').split('/');
+  let [page, ...rest] = String(hash ?? '').replace(/^#\/?/, '').split('?')[0].split('/');
   page = OLD_IDS[page] ?? page;
   if (page === 'now' && rest.length) page = `now/${rest.shift()}`;
   if (page === 'x' && rest.length >= 2) page = `x/${rest.splice(0, 2).join('/')}`;
@@ -189,6 +189,24 @@ function parseRoute(hash) {
 function routeHash(page, panel) {
   return `#${page}${panel ? `/${panel.kind}/${encodeURIComponent(panel.id)}` : ''}`;
 }
+
+// Settings in a link: #settings?name=…&start=on&invite=…. It only suggests
+// them; the person at the PC applies them. Nothing that reaches into the PC,
+// such as its files or camera, can be in a link.
+const ON_OFF = ['on', 'off'], LINK_SETS = {name: null, area: null, start: ON_OFF, updates: ['ask', 'auto', 'off'], speakers: ON_OFF, voice: ON_OFF, model: ON_OFF};
+function readLink(hash) {
+  const at = String(hash ?? '').match(/^#\/?settings\?(.+)$/s);
+  if (!at) return null;
+  const out = {set: {}, invite: null, refused: []};
+  for (const [key, raw] of new URLSearchParams(at[1])) {
+    const v = raw.trim();
+    if (key === 'invite') out.invite = v.replace(/-/g, '+').replace(/_/g, '/');
+    else if (Object.hasOwn(LINK_SETS, key) && v && v.length <= 100 && (LINK_SETS[key]?.includes(v) ?? true)) out.set[key] = v;
+    else out.refused.push(key.slice(0, 40));
+  }
+  return out;
+}
+const linkTo = (code, set) => `${location.protocol}//127.0.0.1:51336/#settings?${new URLSearchParams({...set, invite: code.replace(/\s+/g, '').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')})}`;
 
 // The coordinator's event stream as plain lines: [ms, text]. Topics that
 // say nothing to a person return null.
@@ -2785,14 +2803,23 @@ const nodeCalled = id => chatPeople().find(p => p.node_id === id)?.name || id;
 // Whose model asks whom (docs/MODEL-LENDING.md). Counts right away.
 const LENDING = '/api/v1/lending';
 async function lendDo(way, node, off) { NODE.lending = await local(LENDING, 'POST', {[way]: {node, off}}); rebuild(); }
+// The settings go into the link, so a friend only installs and presses Apply.
+function friendLink(code) {
+  const name = entry({placeholder: 'their PC’s own name', maxLength: 100}), tick = (text, on) => { const t = entry({type: 'checkbox', checked: on}), l = element('label', 'inline', text); l.prepend(t); return [t, l]; };
+  const [start, a] = tick('suggest starting eef when they sign in', false), [sound, b] = tick('suggest letting eve make sound', false), updates = h('select', null, options([['', 'suggest nothing'], ['ask', 'ask them before updating'], ['auto', 'install updates by itself']]));
+  const copy = async text => { await navigator.clipboard.writeText(text); toast('Copied.'); };
+  return [field('name for their PC', name), a, b, field('updates', updates),
+    h('textarea', {readonly: true, rows: 3, value: code, 'aria-label': 'Invite for a friend'}),
+    button('copy the link', () => copy(linkTo(code, {...(name.value.trim() ? {name: name.value.trim()} : {}), ...(start.checked ? {start: 'on'} : {}), ...(updates.value ? {updates: updates.value} : {}), ...(sound.checked ? {speakers: 'on', voice: 'on'} : {}), model: 'on'})), 'chip on'),
+    button('copy only the invite', () => copy(code)), smallP('They install eef first, then open the link on that PC. They tick the settings they want and press Apply.')];
+}
 function lendingBoxes() {
   const {lends_to, asks} = NODE.lending, invite = NODE.friendInvite;
   const ids = [...new Set([...chatPeople().map(p => p.node_id), ...lends_to, ...(asks ? [asks] : [])])].filter(id => id !== NODE.status?.node_id);
   const rows = make => ids.length ? h('div', {class: 'table'}, ids.map(id => keyRow(id, titled(nodeCalled(id)), ...make(id)))) : empty('No other nodes known yet. They show up here through chat.');
   return [box('lend your model', 'Nodes that may ask the model on this PC. They get answers and nothing else, and wait while you need this PC, such as for a game.', [
     rows(id => lends_to.includes(id) ? [element('span', 'status ok', 'may ask'), button('take it back', () => lendDo('to', id, true), 'remove')] : [button('let it ask', () => lendDo('to', id, false))]),
-    invite ? h('div', null, h('h3', null, 'For your friend'), h('textarea', {readonly: true, rows: 4, value: invite.code, 'aria-label': 'Invite for a friend'}),
-      button('copy it', async () => { await navigator.clipboard.writeText(invite.code); toast('Copied.'); }), smallP(`Send it privately: whoever uses it first joins your network as a borrowed node and may ask your model. It works once, until ${new Date(invite.expires_ms).toLocaleString()}.`))
+    invite ? h('div', null, h('h3', null, 'For your friend'), ...friendLink(invite.code), smallP(`Send it privately: whoever uses it first joins your network as a borrowed node and may ask your model. It works once, until ${new Date(invite.expires_ms).toLocaleString()}.`))
       : button('invite a friend', async () => { const {invite: made, ...lending} = await local(LENDING, 'POST', {invite: {}}); NODE.friendInvite = made; NODE.lending = lending; rebuild(); })]),
   box('ask another node’s model', 'Used when no model on this PC can answer.', [
     rows(id => asks === id ? [element('span', 'status ok', 'asked'), button('stop asking it', () => lendDo('from', id, true), 'remove')]
@@ -3023,6 +3050,17 @@ function permissionsPage() {
   return page;
 }
 
+// True once joined, false when the person stays in the network they are in.
+async function joinWith(code, ask_model) {
+  const join = replace => local('/api/commands/connection/join', 'POST', {schema_version: 1, expected_node_id: NODE.config.node_id, code, replace, ...(ask_model ? {ask_model} : {})});
+  try { await join(false); } catch (error) {
+    if (!/already belongs to a network/.test(error.message)) throw error;
+    if (!confirm('This PC is already in a network. Leave it and join this one?')) return false;
+    await join(true);
+  }
+  await nodeLoadConfig().catch(() => {});
+  return true;
+}
 function joinBox() {
   const code = element('textarea');
   code.rows = 3;
@@ -3040,14 +3078,8 @@ function joinBox() {
         return;
       }
       const ask_model = !!modelFrom && confirm('This invite also lets modules here, such as eve, ask the model on your friend’s PC. What you write to them can then be read on that PC. Use it? Cancel joins without it.');
-      const join = replace => local('/api/commands/connection/join', 'POST', {schema_version: 1, expected_node_id: NODE.config.node_id, code: code.value, replace, ...(ask_model ? {ask_model} : {})});
-      try { await join(false); } catch (error) {
-        if (!/already belongs to a network/.test(error.message)) throw error;
-        if (!confirm('This PC is already in a network. Leave it and join this one?')) return;
-        await join(true);
-      }
+      if (!await joinWith(code.value, ask_model)) return;
       code.value = '';
-      await nodeLoadConfig().catch(() => {});
       toast('Joined. This PC connects in a moment.');
     }, 'chip on')]);
 }
@@ -3187,10 +3219,38 @@ async function nodeLoadJobs() {
   render();
 }
 
+const LINK_WORDS = {name: 'Name of this PC', area: 'Where it is', start: 'Start eef when you sign in', updates: 'Updates of eef', speakers: 'Play sound here', voice: 'Read text aloud here', model: 'Let modules here, such as eve, ask the model on your friend’s PC. What you write to them can then be read there. Without a model on this PC they cannot answer otherwise'};
+function linkBox() {
+  const {set, invite, refused} = NODE.link, kind = invite ? codeKind(invite) : null, joins = kind?.kind === 'invite', ticks = {};
+  const row = (key, text) => { ticks[key] = entry({type: 'checkbox', checked: key === 'invite'}); const l = element('label', 'inline', text); l.prepend(ticks[key]); return l; };
+  const done = () => { NODE.link = null; history.replaceState(null, '', '#settings'); rebuild(); };
+  return box('settings from a link', 'Someone sent you these. Tick what you want. Nothing changes until you press Apply.', [
+    joins ? row('invite', 'Join the network of whoever sent it') : invite ? element('p', 'risk', 'The invite in this link is not complete. Ask for the link again.') : null,
+    ...Object.entries(set).filter(([key]) => key !== 'model' || (joins && kind.modelFrom)).map(([key, v]) => row(key, `${LINK_WORDS[key]}${key === 'model' ? '' : `: ${v}`}`)),
+    refused.length ? smallP(`A link cannot set these, so they stay as they are: ${refused.join(', ')}.`) : null,
+    button('apply', async () => {
+      if (nodeDirty()) throw new Error('Save or discard your changes first.');
+      const want = key => ticks[key]?.checked ? set[key] : undefined, next = structuredClone(NODE.config);
+      if (want('name')) next.name = want('name');
+      if (want('area')) pathSet(next, 'metadata.area', want('area').split('/').map(s => s.trim()).filter(Boolean));
+      if (want('updates')) pathSet(next, 'update.policy', want('updates') === 'ask' ? 'prompt' : want('updates'));
+      if (want('speakers')) pathSet(next, 'permissions.media.audio_output', want('speakers') === 'on');
+      if (want('voice')) pathSet(next, 'permissions.media.tts', want('voice') === 'on');
+      const changed = JSON.stringify(next) !== JSON.stringify(NODE.config);
+      if (changed) { await local('/api/config', 'PUT', {config: next}); await nodeLoadConfig(); }
+      if (want('start')) NODE.startup = await local('/api/startup', 'PUT', {enabled: want('start') === 'on'});
+      const joining = joins && ticks.invite.checked;
+      if (joining && !await joinWith(invite, want('model') === 'on')) return;
+      done();
+      if (joining) toast('Joined. This PC connects in a moment.'); else if (changed) await nodeRestart(); else toast('Done.');
+    }, 'chip on'), button('ignore it', done)].filter(Boolean), {className: 'wide'});
+}
+
 const RESOURCE_TYPES = [['camera.capture', 'camera'], ['audio.capture', 'microphone'], ['screen.capture', 'screen'], ['audio.play', 'speakers'], ['tts.speak', 'voice']];
 function nodeSettingsPage() {
   const page = nodePage('page cols');
   if (!NODE.config) { page.append(box('settings', 'reading…')); return page; }
+  if (NODE.link) page.append(linkBox());
   page.append(box('this PC', 'Renaming keeps the same identity and permissions.', [
     cfgText('name', 'name', {max: 100}),
     cfgText('area', 'metadata.area', {area: true, placeholder: 'Home / Upstairs / Office', help: 'Building / floor / room. Nearby resources are preferred.'}),
@@ -3356,7 +3416,8 @@ async function start() {
   searchBox();
   const route = () => {
     const {page, panel} = parseRoute(location.hash);
-    const changed = page !== state.page;
+    const changed = page !== state.page, link = NODE.on ? readLink(location.hash) : null;
+    if (link || NODE.link) { NODE.link = link; builtPage = null; }
     state.page = page;
     state.panel = NODE.on && panel?.kind !== 'talk' ? null : panel;
     if (panel || changed) lookOpen = false;

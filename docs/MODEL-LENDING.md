@@ -26,7 +26,8 @@ the person at the PC.
 works on the PC that has the model and the network's coordinator. It makes an
 [invite](INVITES.md) that also names this node:
 
-1. Send the code privately. It works once, for a day unless `--minutes` says else.
+1. Send the code, or a [link](INVITES.md#settings-in-a-link) with settings you
+   suggest, privately. It works once, for a day unless `--minutes` says else.
 2. Your friend pastes it on their Network page, or runs
    `eefn connection join --ask-model`. eefn says first that what they write can be
    read on your PC; they can join without it.
