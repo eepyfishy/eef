@@ -497,7 +497,15 @@ impl NodeService {
         )
     }
 
-    pub fn save_configuration(&self, value: Value) -> Result<Value> {
+    pub fn save_configuration(&self, mut value: Value) -> Result<Value> {
+        // Without a name of its own it has that of the PC again, as at first;
+        // other nodes would see only its id.
+        if value["name"]
+            .as_str()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            value["name"] = json!(crate::setup::hostname());
+        }
         self.save_config(value)?;
         self.live.lock().unwrap()["pending_restart"] = json!(true);
         Ok(json!({"saved":true,"restart_required":true}))
@@ -2050,6 +2058,22 @@ mod model_reference_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_emptied_name_is_the_one_of_the_pc_again() {
+        let root = tempfile::tempdir().unwrap();
+        let service = crate::installed_selection::tests::fixture(root.path());
+        for (given, kept) in [
+            ("Desk", "Desk".to_owned()),
+            ("", crate::setup::hostname()),
+            ("  ", crate::setup::hostname()),
+        ] {
+            let mut config = service.read_config().unwrap();
+            config["name"] = json!(given);
+            service.save_configuration(config).unwrap();
+            assert_eq!(service.read_config().unwrap()["name"], kept);
+        }
+    }
+
     #[tokio::test]
     async fn installed_selection_commit_rechecks_snapshots_index_and_current_remote_approval() {
         use crate::model_selection::{ModelCommand, ModelCommandRequest};

@@ -27,7 +27,7 @@ const types = {js: 'text/javascript', css: 'text/css', html: 'text/html', svg: '
 let statusCalls = 0;
 const posts = [], moduleCalls = [];
 const MB = 1024 ** 2, GB = 1024 ** 3, T0 = Date.now();
-const names = {'node-a': 'Laptop', 'node-b': 'Desk', 'node-c': 'Old PC'};
+const names = {'node-a': 'Laptop', 'node-b': 'Desk', 'node-c': 'Old PC'}, own = {...names};
 const device = (id, connected, cpu, ram) => ({node_id: id, name: names[id], connected, last_seen_ms: Date.now() - (connected ? 0 : 9e6), capabilities: ['system.info', 'notify.show'],
   telemetry: connected ? {cpu, ram_total_bytes: ram * GB, ram_used_bytes: ram * GB * 0.6, disk_free_gb: 32} : null});
 const part = (part_id, placed_on, state, from, to, depends_on = []) => ({part_id, node_id: placed_on, placed_on, status: state, depends_on, capability: 'http.request',
@@ -133,7 +133,7 @@ function memoryReply(call) {
 }
 const replies = {
   '/api/chat': () => ({reply: 'Done.'}),
-  '/api/commands/node-names': body => { names[body.node_id] = body.name; return {ok: true}; },
+  '/api/commands/node-names': body => { names[body.node_id] = body.name ?? own[body.node_id]; return {ok: true}; },
   '/api/commands/node-groups': body => {
     if (body.create) groups.groups.push({...body.create, members: [], preset: {}});
     if (body.add) groups.groups.find(g => g.id === body.add.id).members.push(body.add.node);
@@ -422,6 +422,14 @@ try {
   await cdp('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
   await until(() => run(`document.querySelector('#view').textContent.includes('Upstairs')`), 'the new name');
   assert.deepEqual(posts.at(-1), ['/api/commands/node-names', {node_id: 'node-a', name: 'Upstairs'}]);
+  // Emptied, it is called what it was called first.
+  await click('#view [data-key$="/node-a"] [data-do="rename"]');
+  await until(() => run(`document.activeElement?.classList.contains('rename')`), 'the name field again');
+  await run(`document.activeElement.value = ''`);
+  await cdp('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r'});
+  await cdp('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+  await until(() => run(`document.querySelector('#view [data-key$="/node-a"]').textContent.includes('Laptop')`), 'its first name');
+  assert.deepEqual(posts.at(-1), ['/api/commands/node-names', {node_id: 'node-a'}]);
   // Asking is not doing: a PC that asks first has changed nothing yet.
   await run(`location.hash = '#pcs/node/node-a'`);
   await until(() => run(`Boolean(document.querySelector('#panel [data-do="busy"]'))`), 'the PC panel');

@@ -206,7 +206,7 @@ function nodeActions(id) {
   const held = d.telemetry?.local_usage?.override?.mode === 'busy';
   return [btn('Arrange', 'edit'), btn('Rename', 'rename', {'data-id': id}), d.connected ? btn(held ? 'Give it back to eef' : 'I need this PC now', 'busy', {'data-id': id, 'data-held': held ? 'yes' : 'no'}, 'main') : null];
 }
-ACT.rename = el => dialog('Rename this node', h('form', {class: 'form', 'data-form': 'rename', 'data-id': el.dataset.id}, h('label', {class: 'field'}, 'Name', h('input', {name: 'name', maxlength: 64, required: true, value: nameOf(el.dataset.id)})), h('div', {class: 'row'}, h('button', {class: 'btn main'}, 'Rename'), btn('Cancel', 'close'))));
+ACT.rename = el => dialog('Rename this node', h('form', {class: 'form', 'data-form': 'rename', 'data-id': el.dataset.id}, h('label', {class: 'field'}, 'Name', h('input', {name: 'name', maxlength: 64, placeholder: device(el.dataset.id)?.node_name, value: nameOf(el.dataset.id)}), h('small', {class: 'soft'}, 'Leave it empty for the name it came with.')), h('div', {class: 'row'}, h('button', {class: 'btn main'}, 'Rename'), btn('Cancel', 'close'))));
 ACT.busy = async el => {
   const held = el.dataset.held === 'yes';
   told(await post('/api/commands/node/busy', {schema_version: 1, node_id: el.dataset.id, command: held ? {clear: {}} : {set: {mode: 'busy', reason: 'asked from the dashboard'}}}), held ? 'eef may use it again.' : 'Its work moves to a free node, until you give it back.');
@@ -231,7 +231,7 @@ const kindWord = d => ({gone: 'Offline', used: usedWord(d).replace(/^./, c => c.
 const circleLabel = d => `${d.name}, ${(kindWord(d) ?? 'Free').toLowerCase()}`;
 // A click on a name turns it into a field, right where it is.
 const nameTag = d => state.naming === d.node_id
-  ? h('form', {class: 'naming', 'data-form': 'name', 'data-id': d.node_id}, h('input', {name: 'name', maxlength: 64, 'aria-label': 'Name', autocomplete: 'off', value: d.name}))
+  ? h('form', {class: 'naming', 'data-form': 'name', 'data-id': d.node_id}, h('input', {name: 'name', maxlength: 64, 'aria-label': 'Name', autocomplete: 'off', placeholder: d.node_name, value: d.name}))
   : h('strong', null, h('button', {type: 'button', class: 'name', 'data-do': 'name', 'data-id': d.node_id, title: `${d.name}: click to rename`}, d.name));
 const stopNaming = () => { const id = state.naming; state.naming = null; render(); if (id) document.querySelector(`[data-do=name][data-id="${CSS.escape(id)}"]`)?.focus(); };
 ACT.name = el => { state.naming = el.dataset.id; render(); const field = document.querySelector('.naming input'); field?.focus(); field?.select(); };
@@ -894,14 +894,20 @@ function render() {
 }
 function dialog(title, ...body) { const d = $('dialog'); d.replaceChildren(h('div', {class: 'stack'}, h('h2', null, title), body)); if (!d.open) d.showModal(); }
 ACT.close = () => $('dialog').close();
+// An empty name brings back the one the node came with.
+async function giveName(id, name) {
+  const own = device(id)?.node_name;
+  await post('/api/commands/node-names', name ? {node_id: id, name} : {node_id: id});
+  toast(name ? `Renamed to ${name}.` : `Back to its own name${own ? `, ${own}` : ''}.`);
+}
 const FORMS = {
   name: async f => {
     const id = f.dataset.id, name = f.elements.name.value.trim();
     if (state.naming !== id) return;
     stopNaming();
-    if (name && name !== nameOf(id)) { await post('/api/commands/node-names', {node_id: id, name}); toast('Renamed.'); }
+    if (name !== nameOf(id)) await giveName(id, name);
   },
-  rename: async f => { await post('/api/commands/node-names', {node_id: f.dataset.id, name: f.elements.name.value.trim()}); ACT.close(); toast('Renamed.'); },
+  rename: async f => { await giveName(f.dataset.id, f.elements.name.value.trim()); ACT.close(); },
   invite: async f => {
     const {label, minutes, uses, role} = f.elements, to = role?.value, note = label.value.trim(), many = Number(uses.value);
     if (to && roleOf(to)?.permissions.work === 'allow' && !goAhead('Whoever joins with this invite')) return;

@@ -66,7 +66,8 @@ eef nodes clear-name <node-id>
 ```
 
 `GET /api/commands/node-names` lists them; `POST /api/commands/node-names`
-with `{"node_id":…,"name":…}` sets one, or clears it with `"name":null`.
+with `{"node_id":…,"name":…}` sets one, or clears it with `"name":null`; in the
+dashboards an emptied name does that.
 Names are 1 to 64 characters, trimmed. Each change is a `node.renamed` event.
 
 ## Groups eef forms

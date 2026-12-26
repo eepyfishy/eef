@@ -1193,15 +1193,16 @@ async function endRename(field, save) {
   const {kind, id, name} = renaming, next = field.value.trim();
   renaming = null;
   try {
-    if (save && next && next !== name) {
+    // An empty name brings back the one the node came with; a group needs one.
+    if (save && next !== name && (next || kind === 'node')) {
       if (kind === 'node') {
-        await post('/api/commands/node-names', {node_id: id, name: next});
+        await post('/api/commands/node-names', next ? {node_id: id, name: next} : {node_id: id});
         const device = deviceOf(id);
-        if (device) device.name = next;
+        if (device) device.name = next || device.node_name || device.name;
       } else {
         await changeGroups({rename: {id, name: next}});
       }
-      toast(`Renamed to ${next}.`);
+      toast(next ? `Renamed to ${next}.` : 'Back to the name it came with.');
     }
   } catch (error) { toast(error.message, 'bad'); }
   field.blur();
@@ -3302,7 +3303,7 @@ function nodeSettingsPage() {
   if (!NODE.config) { page.append(box('settings', 'reading…')); return page; }
   if (NODE.link) page.append(linkBox());
   page.append(box('this node', 'Renaming keeps the same identity and permissions.', [
-    cfgText('name', 'name', {max: 100}),
+    cfgText('name', 'name', {max: 100, placeholder: NODE.status?.hostname, help: 'Leave it empty for the name of this PC.'}),
     cfgText('area', 'metadata.area', {area: true, placeholder: 'Home / Upstairs / Office', help: 'Building / floor / room. Nearby resources are preferred.'}),
     cfgText('kind of PC', 'metadata.hardware_type', {placeholder: 'desktop, laptop or sensor'})]));
   const resources = NODE.config.metadata?.resources ?? [];
