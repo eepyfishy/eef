@@ -11,7 +11,7 @@ No language model is needed. Lighting changes can count as motion, and an unknow
 observation is not proof that a room is empty.
 
 Keep both apps running and use the installation folders as described in the
-[user guide](../USER_GUIDE.md#how-commands-and-the-dashboard-fit-together).
+[user guide](../USER_GUIDE.md#commands).
 Examples below use the same node for input and capture. Another connected source
 node can be selected explicitly with `--source-node NODE_ID` when submitting.
 

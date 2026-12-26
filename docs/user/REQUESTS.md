@@ -123,7 +123,7 @@ be lost after execution was admitted.
 
 ## Ask in ordinary language
 
-First [configure exactly one request interpreter](USING_NODES.md#choose-a-model).
+First [configure exactly one request interpreter](USING_NODES.md#models).
 Then submit input through the running node:
 
 ```powershell

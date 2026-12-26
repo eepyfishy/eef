@@ -3,162 +3,82 @@
 [User guide](../USER_GUIDE.md) | [Installation](INSTALLATION.md) |
 [Using nodes](USING_NODES.md) | [Requests](REQUESTS.md)
 
-Most commands here require development builds after alpha.6. Check `--version`
-and `--help` before using them on an older installed alpha.
+Run the commands in `%LOCALAPPDATA%\eefn` (the node) or `%LOCALAPPDATA%\eef` (the
+coordinator), with `.\` in front of the name.
 
-## The command is not found
+## The page does not open
 
-In PowerShell, open a terminal in the app's installation folder and include the
-current-folder prefix: `.\eefn.exe setup`, rather than just `eefn setup` unless
-you explicitly added it to PATH. Use the coordinator folder for `eef.exe`.
-An "unrecognized subcommand" error usually means this executable predates the
-feature. A local command working while a remote command is unsupported can mean
-the other role is older. Use matching builds; do not use a legacy execution
-path to bypass the missing feature.
+Look for the eef icon near the clock, also behind the small arrow. If it is not
+there, start eef from the Start menu. If it says that eef needs attention, choose
+**Open logs** there.
 
-## The node is not running or the local service cannot be reached
+## A node shows as offline
 
-Launch the installed node app, then run `.\eefn.exe connection show`.
-Commands target the running node; they do not normally start a replacement node.
-If you use a custom configuration, pass the same full `--config` path that the
-service uses. Do not change a port number or start duplicate app copies to fix
-local discovery. If an app just restarted, wait for it to return before checking.
+1. Is the PC on and awake, and is its eef icon there? A node comes back by itself,
+   usually within seconds.
+2. Is it paused? The icon's menu shows **Resume eef node** then.
+3. On that PC, `.\eefn.exe connection show` says what it tries and why it fails.
+4. On the same PC as the coordinator: restart both. On another PC: make a
+   [new invite](INSTALLATION.md#another-pc) and use that.
 
-## Capture a disappearing service's failure location
+A different network, a VPN or a firewall rule for an older copy of eef are the
+usual reasons. Windows Firewall asks about the exact program file; see
+[firewall](../WINDOWS-FIREWALL.md).
 
-Matching development builds add an optional `--panic-report` service flag.
-Its scoped hosted checks pass at `50741ad`; it is absent from published alpha.6
-installers. From the app's installation folder, launch the
-intended service with a new local report filename:
+## An action is refused
 
-```powershell
-.\eefn.exe --panic-report .\node-panic.json --no-ui
-```
+The PC that should do it decides. Look at the **Permissions** page *there*, and
+whether it says that a restart is needed. For the camera and the microphone,
+Windows has its own switches under Privacy and security. What a node may do to the
+network is set by its [role](../ROLES.md) in the dashboard.
 
-For eef, use `eef.exe` and a different filename. Keep your usual `--config` and
-other service options if customized. Existing report files are refused; choose
-a new name when making a separate diagnostic launch. Do not launch a duplicate
-service while the original is running.
+## A model does not answer
 
-If a Rust panic is observed, the small report identifies its process, startup
-phase and source location without recording request text or the panic message.
-The report is local and is not uploaded automatically. An empty or missing report
-does not prove that startup succeeded. This option does not fix, retry or restart
-the service. See [startup investigation and limits](../SERVICE-STARTUP.md#quiet-startup-investigation-development).
+- The first answer after a pause takes longer, because the model loads.
+- `.\eefn.exe models show` says which model is selected and on which backend.
+- `.\eefn.exe models fit` compares models with the memory and the space there is.
+- While the PC is in use, for example by a game, questions wait.
+- A PC that asks another one's model needs that PC to be on.
 
-## eef is waiting for a node, or the node is disconnected
+## A download fails or the disk is full
 
-1. Confirm eef and the intended node app are running.
-2. Inspect `.\eefn.exe connection show` and `.\eefn.exe network diagnose`.
-3. If the connection is paused and you want it active, run
-   `.\eefn.exe connection resume`.
-4. On one PC both find each other by themselves; restart both if they do not.
-   On two PCs, make a [new invite](INSTALLATION.md#another-pc) and use that.
-5. From eef, run `.\eef.exe diagnostics --node NODE_ID --samples 1` to probe an
-   already-connected node. This tests authenticated control traffic, not a model.
+`.\eefn.exe models download-status` says how far it got and why it stopped. The
+space needed is the size of the model, and a little more for a moment. Do not
+delete files from eef's folder to make room; remove models you no longer need on
+the **Models** page.
 
-A successful Windows ping does not establish pairing or protocol support.
-Network reachability, credentials, TLS trust, and version compatibility can fail
-separately. Do not replace certificate trust or delete node identity as an
-automatic repair. Preserve the error and use [credential guidance](../NODE-CREDENTIALS.md).
+## Setup says that eef is in use
 
-## Connected, but ordinary-language requests fail
+Quit eef at its icon near the clock, then try again. If setup was interrupted, run
+the same installer once more for the same folder.
 
-Run `.\eefn.exe setup` and `.\eefn.exe models show`. Check that:
+## A job says unknown or interrupted
 
-- A text-capable model is selected and installed on the node doing interpretation.
-- Exactly one active selection has the `request_interpreter` role.
-- The chosen provider activates that model's backend.
-- Saved changes have been applied by an intentional app restart.
+eef cannot tell how it ended, for example because a PC went off in the middle. It
+may have been done. Look before you start it again; eef never repeats it by
+itself.
 
-Follow [model setup](USING_NODES.md#choose-a-model). Connection does not prove
-model health or quality. An explicit `system_info` template can help distinguish
-model interpretation problems from the reviewed execution path.
-
-If interpretation times out or reports incomplete output, keep its receipt and
-inspect history. Do not assume the model's internal reasoning is a usable answer.
-Development commands offer an explicit `--inference-timeout-seconds` option;
-see [inference timing](../INFERENCE-TIMING.md). Increasing a wait is not a model
-quality fix or permission to repeat an uncertain action.
-
-## A permission was enabled, but the action is refused
-
-Inspect `.\eefn.exe permissions show` on the actual executor, not just the origin
-node. Compare saved and applied values. Review pending settings, restart that
-node if appropriate, and inspect again. Also check the request's current plan
-and approval, required service/model, and Windows camera/microphone privacy
-settings. Feature permission and exact request approval are separate.
-
-Whole-feature access does not bypass Windows account rights or install drivers.
-Old scoped grants do not silently become unrestricted on upgrade; use an
-explicit feature `allow` only if you want broader access.
-
-## Remote settings or restart is refused
-
-The target node owner must allow `remote-management` locally. eef cannot enable
-its own management permission. Remote updates need their separate consent and
-an explicitly approved artifact. After an uncertain settings or restart reply,
-inspect current settings and the runtime ID before requesting another mutation.
-Check [using nodes](USING_NODES.md#manage-a-node-from-eef).
-
-## A request says review, awaiting approval, or unknown
-
-`review` can need clarification or preparation. `awaiting_approval` needs the
-local eef owner's exact plan approval. `approved` still needs a separate explicit
-execution request. See the [complete walkthrough](REQUESTS.md).
-
-For `unknown`, `interrupted`, or an unconfirmed reply, keep the request, grant,
-and operation IDs. Inspect `jobs get`, `requests receipt`, or `requests result`
-as appropriate. An error or missing result is not proof that nothing happened.
-Do not blindly repeat execution, erase history, or resume via an older command.
-Explicit result recovery or tracking abandonment are separate advanced decisions.
-
-## Downloads fail or storage is low
-
-Use `models install-plan` before a new model download, then inspect its exact
-download status. Keep enough room for the payload and temporary installation
-work; the app cannot guarantee that other programs leave that space available.
-There is no mandatory fixed 5 GB reserve.
-
-Removing a model selection does not delete weights. Avoid deleting app settings,
-node identities, job databases, or installed runtime files to free space. Stop
-unneeded downloads by their exact ID and inspect the outcome. Shared Ollama
-layers may remain. Clearing a developer checkout's compiler output only applies
-to rebuildable build files, not an installed app's data or runtime payload.
-
-## Firewall or antivirus prompts recur
-
-Firewall rules refer to executable paths. A new version or temporary development
-copy may use a different path. Use the installed copy and review the actual
-listener/network scope; keep dashboards local. See [firewall guidance](../WINDOWS-FIREWALL.md).
-
-If Defender reports a threat, keep the file quarantined. Collect the release
-version, filename, detection name, and hash when available, then follow the
-[antivirus investigation guide](../ANTIVIRUS.md). A clean scan on another PC
-does not clear the detection on this PC.
-
-## Collect a useful problem report
-
-For development builds, basic inspection can include:
+## Files are damaged
 
 ```powershell
-.\eefn.exe --version
-.\eefn.exe setup
-.\eefn.exe network diagnose --json
+.\eefn.exe doctor          # compares the installed files with the package
+.\eefn.exe repair --check  # looks for a way to repair them
 ```
 
-From the coordinator folder, `.\eef.exe diagnostics --json` provides its
-diagnostic report. Package checks use `eef doctor` or `eefn doctor`; their default
-inspection does not launch runtime probes. An unpackaged source build may not
-have the package inventory those checks expect.
+Running the installer again also puts back missing or damaged files and keeps
+your settings.
 
-Include what you tried, the expected result, the observed result, versions of
-both roles, and whether the test used one or two physical PCs. For a Windows
-crash, include its time and stop code if available; that alone does not identify
-the cause. Preserve crash evidence and avoid heavy repeat tests until investigated.
+## Your antivirus reports eef
 
-Review reports before sharing them. Do not post private invitations, raw
-configuration, credentials, database files, full request inspections, personal
-paths, or model prompts to a public issue. Diagnostic IDs can also identify your
-network; share only what is needed. eef does not automatically upload these
-reports.
+Leave the file in quarantine. Tell us the version, the file and the name of the
+detection: [what is known](../ANTIVIRUS.md).
+
+## Tell us
+
+[Open an issue](https://github.com/eepyfishy/eef/issues) with what you did, what
+you expected, what happened, and the versions from `.\eefn.exe --version` and
+`.\eef.exe --version`. `.\eefn.exe network diagnose --json` helps with connections.
+
+Read a report before you share it. Never post an invite, `config.json`, a file
+ending in `.key`, or a database: they let others into your network. eef sends no
+reports by itself.

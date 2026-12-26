@@ -111,7 +111,7 @@ pub enum ModelsAction {
         #[arg(long)]
         clear_roles: bool,
     },
-    /// Choose which configured backend activates on restart (auto prefers Ollama).
+    /// Choose which configured backend activates on restart (auto uses llama.cpp when a model file is selected for it, otherwise Ollama).
     Provider {
         #[arg(value_parser=["auto","ollama","llamacpp"])]
         provider: String,
