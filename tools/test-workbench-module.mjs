@@ -27,7 +27,8 @@ for (const body of [app, readFileSync(new URL('../modules/eef.dashboard/app.js',
 const routes = JSON.parse(readFileSync(new URL('../docs/api/v1/routes.json', import.meta.url), 'utf8')).routes;
 const called = [...app.matchAll(/\b(get|post)\([`']([^`'?$]+)/g)].map(([, method, path]) => [method.toUpperCase(), path]);
 assert(called.length > 15);
-for (const [method, path] of called) assert(routes.some(r => r.method === method && r.path === path), `${method} ${path} is not a documented route`);
+// '/api/node/' before a value in the middle stands for '/api/node/{node_id}/…'.
+for (const [method, path] of called) assert(routes.some(r => r.method === method && (r.path === path || path.endsWith('/') && r.path.startsWith(`${path}{`))), `${method} ${path} is not a documented route`);
 // Every button and field that names an action has one.
 const actions = new Set([...app.matchAll(/ACT(?:\.([\w]+)|\['([\w-]+)'\]) = /g)].map(m => m[1] ?? m[2]));
 for (const [, name] of app.matchAll(/btn\((?:'[^']*'|[^,()]+), '([\w-]+)'/g)) assert(actions.has(name), `no action ${name}`);

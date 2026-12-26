@@ -105,8 +105,9 @@ const BLOCKS = {
     u.vram ? figure(`${u.vram[0].toFixed(1)} of ${u.vram[1].toFixed(0)} GB`, 'Video memory') : null, u.temp === null ? null : figure(`${Math.round(u.temp)} °C`, 'GPU temperature')) : none(`Offline. Last heard ${ago(d.last_seen_ms, Date.now())}.`), useChart(d, true)); }},
   working: {title: 'Working on', places: ['node'], width: 3, build: d => { const list = runningOn(d.node_id); return list.length ? h('ul', {class: 'list'}, list.map(r => h('li', null, h('a', {href: routeTo('jobs', r.job)}, r.job), h('span', null, r.part)))) : none('Nothing right now.'); }},
   offers: {title: 'What it offers', places: ['node'], width: 3, build: d => { const list = (d.capabilities ?? []).filter(c => !/^(pipeline|node|system)\./.test(c)); return list.length ? facts(list.map(c => [CAN[c] ?? c, offeredBy(c)])) : none('It has not reported anything.'); }},
-  hardware: {title: 'This PC', places: ['node'], width: 3, build: d => { const t = d.telemetry ?? {}, s = d.specs ?? {}; return facts([['System', words(s.platform)], ['Processor', s.cpu_name?.trim() ? `${s.cpu_name.trim()}, ${s.cpu_cores} threads` : null], ['Graphics', (t.gpus?.gpus ?? []).map(g => g.name).join(', ') || s.gpu_model],
-    ['Memory', t.ram_total_bytes ? `${gib(t.ram_used_bytes)} of ${gib(t.ram_total_bytes)}` : null], ['Disk free', diskText(t)], ['Displays', (t.displays ?? []).map(x => `${x.bounds?.width}×${x.bounds?.height}`).join(', ')], ['Link', linkText(d)], ['Strength', strength(d.node_id)], ['eefn version', t.version], ['Bypass everything', t.bypass === true ? 'on' : t.bypass === false ? 'off' : null], ['Online since', d.connected && d.connected_since_ms ? when(d.connected_since_ms) : null]]); }},
+  hardware: {title: 'About this node', places: ['node'], width: 3, build: d => { const t = d.telemetry ?? {}, s = d.specs ?? {}, busy = state.updating === d.node_id; return h('div', {class: 'stack'}, facts([['System', words(s.platform)], ['Processor', s.cpu_name?.trim() ? `${s.cpu_name.trim()}, ${s.cpu_cores} threads` : null], ['Graphics', (t.gpus?.gpus ?? []).map(g => g.name).join(', ') || s.gpu_model],
+    ['Memory', t.ram_total_bytes ? `${gib(t.ram_used_bytes)} of ${gib(t.ram_total_bytes)}` : null], ['Disk free', diskText(t)], ['Displays', (t.displays ?? []).map(x => `${x.bounds?.width}×${x.bounds?.height}`).join(', ')], ['Link', linkText(d)], ['Strength', strength(d.node_id)], ['eefn version', t.version], ['Bypass everything', t.bypass === true ? 'on' : t.bypass === false ? 'off' : null], ['Online since', d.connected && d.connected_since_ms ? when(d.connected_since_ms) : null]]),
+    d.connected ? h('div', null, btn(busy ? 'Updating…' : 'Look for an update', 'node-update', {'data-id': d.node_id, disabled: Boolean(state.updating)})) : null); }},
   limits: {title: 'When it counts as in use', places: ['node'], width: 3, build: d => limits(d)},
   nodeModels: {title: 'Models here', places: ['node'], width: 3, build: d => { const list = (state.status?.models ?? []).filter(m => m.node_id === d.node_id); return list.length ? facts(list.map(m => [m.model_id, m.status === 'loaded' ? 'loaded' : 'on disk'])) : none('None. Add one in the eef node app on that PC.'); }},
 };
@@ -511,6 +512,28 @@ const after = async (el, restart) => { forget(el); if (restart) state.restart = 
 ACT.startup = async el => { await send('PUT', '/api/startup', {enabled: el.value === 'true'}); await after(el); };
 ACT.restart = async () => { if (!confirm('Restart the coordinator? Work that runs now may be interrupted. Nodes connect again by themselves.')) return; await post('/api/restart', {}); state.restart = false; toast('Restarting. This page comes back by itself.'); };
 ACT['update-check'] = async () => { state.set.update = await post('/api/update/check', {}); toast(state.set.update.last_error ? 'It could not look for updates.' : state.set.update.update_available ? 'There is a new version.' : 'You have the newest version.'); };
+// Another node's own eefn looks, checks and installs; it refuses when its
+// owner does not let others update it.
+ACT['node-update'] = async el => {
+  const id = el.dataset.id, name = nameOf(id);
+  const ask = async (action, timeout) => {
+    try { return (await post(`/api/node/${encodeURIComponent(id)}/invoke`, {capability: 'node.update', action, params: {}, timeout})).data; }
+    catch (error) { throw /updates are not allowed/.test(error.message) ? new Error(`${name} does not let other nodes update it. Its own Permissions page has a switch for that.`) : error; }
+  };
+  state.updating = id; render();
+  try {
+    const now = await ask('status', 15);
+    let ready = now.restart_required ? now.installed_version : null;
+    if (!ready) {
+      const found = await ask('check', 40);
+      if (!found.update_available) return toast(found.test_feed_error ? `${name} found nothing newer than ${found.current_version}. Test builds are not announced to it yet.` : `${name} has the newest version, ${found.current_version}.`);
+      if (!confirm(`Install eefn ${found.latest_version} on ${name}? It has ${found.current_version} now, and is gone for a moment while it restarts.`)) return;
+      ready = (await ask('apply', 130)).new_version;
+    } else if (!confirm(`eefn ${ready} is installed on ${name} and waits for a restart. Restart eefn there now?`)) return;
+    const back = await post('/api/commands/node/restart', {node_id: id, wait_seconds: 60});
+    toast(back.completed ? `${name} runs eefn ${ready} now.` : `eefn ${ready} is installed on ${name}, but it did not come back within a minute.`);
+  } finally { state.updating = null; render(); }
+};
 ACT['update-apply'] = async () => { if (confirm('Install the new version? eef restarts to finish.')) { await post('/api/update/apply', {}); await readSettings(); } };
 // The whole file goes back with one value changed. Keys stay out of it: the
 // coordinator puts its own back in.
