@@ -3318,6 +3318,8 @@ async function nodeRefresh() {
     if (page === 'jobs' && slow) loads.push(nodeLoadJobs());
     if (page === 'models' && (slow || !NODE.models)) loads.push(local('/api/models').then(m => { NODE.models = m; }));
     if ((['pc', 'models', 'modules'].includes(page) || page.startsWith('now/')) && !NODE.modules) loads.push(nodeLoadModules());
+    // On its first start eefn is still adding what came with the installer.
+    else if (page === 'pc' && slow) loads.push(askModules({list: {}}).then(r => { NODE.modules = r.modules ?? NODE.modules; }));
     await Promise.allSettled(loads);
     answering('');
   } catch {

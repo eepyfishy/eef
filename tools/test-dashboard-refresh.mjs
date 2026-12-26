@@ -644,14 +644,12 @@ try {
   await press('stop asking it');
   await until(() => lending.asks === null, 'the other model not to be asked');
   // A new PC: the first page asks for the invite, then what a module wants, and opens its page.
-  nodeModules.push({id: 'someone.pal', description: 'Someone to talk to', installed: true, enabled: true, level: 'sandboxed', needs_full_access: false, permissions: ['models', 'notices'], permitted: []});
   showing(talkPage(['you', 'hi'], ['Pal', 'Hello.']));
   nodePaused = true;
-  await run(`location.hash = '#modules'`);
-  await until(() => run(`document.querySelector('#view').textContent.includes('modules on this PC') || document.querySelectorAll('#view .trow').length > 0`), 'the modules page');
-  await press('check again');
   await run(`location.hash = '#pc'`);
   await until(() => run(`Boolean(document.querySelector('#view textarea[placeholder="invite"]'))`), 'the invite box on the first page');
+  // eefn adds it only now: the page notices by itself.
+  nodeModules.push({id: 'someone.pal', description: 'Someone to talk to', installed: true, enabled: true, level: 'sandboxed', needs_full_access: false, permissions: ['models', 'notices'], permitted: []});
   await until(() => run(`document.querySelector('#view').textContent.includes('Pal would like to ask the model')`), 'what the module asks');
   await run(`$('view').scrollTop = 0`).catch(() => {});
   await picture('node-first-steps');
