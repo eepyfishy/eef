@@ -142,6 +142,10 @@ const replies = {
   '/api/commands/ui/module-token': () => ({token: 'page-token', expires_ms: Date.now() + 600e3, principal_id: 'p', header: 'x-eef-module-token'}),
   '/api/commands/chat': chatReply,
   '/api/commands/modules': moduleReply,
+  '/api/v1/settings/devices': call => {
+    if (call.use) chosen[call.use.kind] = call.use.name;
+    return call.try ? {kind: 'microphone', loudness: 40} : devices();
+  },
   '/api/v1/settings/dev-mode': ({enabled}) => dev = {...dev, enabled, takes: 'stable, test and nightly builds', note: 'No key yet.'},
   '/api/update/check': () => feedError ? {success: false, error: feedError} : ({update_available: true, latest_version: '0.5.1', test_build: true, test_feed_error: null}),
   '/api/v1/memory': memoryReply,
@@ -190,9 +194,12 @@ function moduleReply(body) {
   if (action === 'uninstall') nodeModules.splice(nodeModules.findIndex(m => m.id === id), 1);
   return {success: true, modules: nodeModules};
 }
+const chosen = {camera: 'Doorbell', microphone: null};
+const devices = () => ({camera: {chosen: chosen.camera, found: ['Desk', 'Phone']}, microphone: {chosen: chosen.microphone, found: ['Headset']}});
 const nodeApi = {
   '/api/v1/settings/bypass': () => bypass,
   '/api/v1/settings/dev-mode': () => dev,
+  '/api/v1/settings/devices': () => devices(),
   '/api/ui': () => ({role: 'device'}),
   '/api/status': () => { nodeCalls += 1; return {name: 'Laptop', version: '0.5.0-test', connection: {state: nodePaused ? 'paused' : 'connected', ...(onBackup ? {backup: true} : {})},
     hardware: {cpu_name: `CPU ${nodeCalls}`, ram_mb: 8192}, models: [], permissions: {filesystem: {read: true}}}; },
@@ -664,6 +671,13 @@ try {
   await flip('speakers');
   await until(() => run(`document.querySelector('#toasts').textContent.includes('not in this test')`), 'why it was refused');
   assert(!await run(`[...document.querySelectorAll('#view .switch')].find(s => s.querySelector('b').textContent.toLowerCase() === 'speakers').querySelector('input').checked`), 'a refused switch goes back');
+  // Which camera and microphone: the missing one is shown as such, never swapped.
+  const devRow = kind => `document.querySelector('#view [data-key="${kind}"]')`;
+  await until(() => run(`${devRow('camera')}?.querySelector('select')?.selectedOptions[0].textContent === 'Doorbell (not connected)'`), 'the chosen camera that is not there');
+  await run(`(() => { const s = ${devRow('camera')}.querySelector('select'); s.value = 'Phone'; s.dispatchEvent(new Event('change', {bubbles: true})); })()`);
+  await until(() => chosen.camera === 'Phone', 'the phone to be chosen');
+  await run(`${devRow('microphone')}.querySelector('button').click()`);
+  await until(() => run(`${devRow('microphone')}.textContent.includes('40 of 100')`), 'how loud it was');
   // Settings in a link: joining is ticked, the rest is the person's choice.
   const joins = () => posts.filter(([path]) => path === '/api/commands/connection/join');
   await run(`location.hash = '#settings?name=From+a+link&start=on&camera=on&invite=${inviteCode}'`);

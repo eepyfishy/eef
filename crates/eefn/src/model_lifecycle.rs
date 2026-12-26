@@ -204,7 +204,7 @@ impl Drop for ModelRuntimeGuard {
     }
 }
 impl crate::NodeService {
-    fn model_engine(&self) -> Option<Arc<crate::NodeEngine>> {
+    pub(crate) fn model_engine(&self) -> Option<Arc<crate::NodeEngine>> {
         let runtime = self.model_runtime.lock().unwrap();
         runtime.as_ref()?.engine.upgrade()
     }

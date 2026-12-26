@@ -129,6 +129,7 @@ impl NodeService {
             )
             .route("/api/v1/memory", axum::routing::post(memory))
             .route("/api/v1/lending", axum::routing::post(lending))
+            .route("/api/v1/settings/devices", get(devices).put(devices_set))
             .route(
                 "/api/v1/settings/private-folders",
                 get(private_folders).put(private_folders_set),
@@ -709,6 +710,24 @@ async fn lending(
     by_the_person_here(peer, port, "who may ask the model is changed")?;
     let done = crate::model_lending::act(&state.config_path, &state.node_id, &action);
     Ok(Json(done.await?))
+}
+async fn devices(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
+    let engine = state.model_engine();
+    Ok(Json(
+        crate::media_devices::report(&state.config_path, engine.as_deref()).await?,
+    ))
+}
+async fn devices_set(
+    State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
+    Json(action): Json<crate::media_devices::Action>,
+) -> Result<Json<Value>, ApiError> {
+    by_the_person_here(peer, port, "the camera and microphone are chosen")?;
+    let engine = state.model_engine();
+    Ok(Json(
+        crate::media_devices::act(&state.config_path, engine.as_deref(), &action).await?,
+    ))
 }
 async fn private_folders(State(state): State<Arc<NodeService>>) -> Result<Json<Value>, ApiError> {
     Ok(Json(crate::private_folders::report(&state.config_path)?))

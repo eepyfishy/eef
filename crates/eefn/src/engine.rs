@@ -1373,6 +1373,9 @@ impl NodeEngine {
             "llm.infer" | "vlm.analyze" => self.infer(capability, params).await,
             "node.update" => self.node_update(action, params).await,
             other => {
+                if let Some(service) = &self.service {
+                    crate::media_devices::choose(&service.config_path, other, action, &mut params)?;
+                }
                 let side = self.python_side();
                 let plugin = side
                     .plugins
@@ -1521,6 +1524,11 @@ impl NodeEngine {
             }
             _ => bail!("unknown filesystem action '{action}'"),
         }
+    }
+
+    /// Whether the person here lets eef use this kind of device now.
+    pub(crate) fn allows_media(&self, capability: &str) -> bool {
+        self.media_allowed(capability)
     }
 
     /// The folders the person here keeps private, as they are now.
@@ -2851,6 +2859,7 @@ fn is_personal_choice(path: &Path, config: &Path) -> bool {
                 crate::module_access::FILE,
                 crate::dev_mode::FILE,
                 crate::private_folders::FILE,
+                crate::media_devices::FILE,
                 crate::model_lending::FILE,
                 crate::memory_backup::KEY_FILE,
                 crate::module_commands::FILE,
@@ -3444,6 +3453,7 @@ mod tests {
             "module-commands.json",
             "module-uses.json",
             "private-folders.json",
+            "media-devices.json",
             "model-lending.json",
             "elsewhere/module-commands.json",
         ] {

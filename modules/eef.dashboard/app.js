@@ -1011,6 +1011,10 @@ ACT.more = el => {
   box.style.left = `${Math.min(at.left, innerWidth - box.offsetWidth - 8)}px`;
   box.style.top = `${at.bottom + 6}px`;
 };
+// On a phone the pages are behind this button.
+const openMenu = open => { $('nav').classList.toggle('open', open); $('menu').setAttribute('aria-expanded', String(open)); };
+$('menu').addEventListener('click', () => openMenu(!$('nav').classList.contains('open')));
+$('nav').addEventListener('click', () => openMenu(false));
 addEventListener('click', event => { if (!event.target.closest('[data-do=more]')) $('more').hidden = true; }, true);
 
 // A module's file in a frame of its own. Without allow-same-origin it cannot
@@ -2556,6 +2560,7 @@ async function permit(feature, enabled) {
   const ask = command => local('/api/commands/permissions', 'POST', {schema_version: 1, expected_node_id: NODE.config.node_id, expected_runtime_id: runtime_id, command});
   const {saved_digest} = await ask({operation: 'show'});
   const done = await ask({operation: 'set', feature, enabled, expected_digest: saved_digest});
+  if (NODE.devices?.[feature]) NODE.devices = null;
   const {config} = await local('/api/config');
   for (const path of [PERMITS[feature], 'permissions.full_access']) for (const copy of [NODE.config, NODE.saved]) pathSet(copy, path, structuredClone(pathGet(config, path)));
   saveBar();
@@ -3036,6 +3041,31 @@ const PERMISSION_GROUPS = [
 ];
 const PRIVATE = '/api/v1/settings/private-folders';
 async function privateDo(action, folder) { NODE.private = await local(PRIVATE, 'PUT', {[action]: {folder}}); rebuild(); }
+const DEVICES = '/api/v1/settings/devices';
+async function devicesDo(action) { NODE.devices = await local(DEVICES, 'PUT', action); rebuild(); }
+// Which camera and microphone, by name. Listing the names opens none of them.
+function devicePick(kind, usual) {
+  const {chosen, found, why_not} = NODE.devices[kind], pick = element('select'), result = element('div');
+  if (!found) return keyRow(kind, field(kind, smallP(why_not)));
+  const add = (value, words) => { const o = element('option', '', words); o.value = value; pick.append(o); };
+  add('', usual);
+  for (const name of found) add(name, name);
+  if (chosen && !found.includes(chosen)) add(chosen, `${chosen} (not connected)`);
+  pick.value = chosen ?? '';
+  hear(pick, 'change', attempt(() => devicesDo({use: {kind, name: pick.value || null}})));
+  return keyRow(kind, field(kind, pick), button('test', async () => {
+    result.replaceChildren(smallP(kind === 'camera' ? 'Taking one picture…' : 'Say something. Listening for 3 seconds…'));
+    try {
+      const r = await local(DEVICES, 'PUT', {try: {kind}});
+      if (kind === 'camera') {
+        const picture = element('img', 'tried');
+        picture.alt = 'what the camera sees';
+        picture.src = `data:image/jpeg;base64,${r.picture}`;
+        result.replaceChildren(picture, button('close', () => result.replaceChildren()));
+      } else result.replaceChildren(smallP(r.loudness < 2 ? 'Heard nothing. Is it muted, or the wrong one?' : `It hears you: ${r.loudness} of 100 at the loudest.`));
+    } catch (error) { result.replaceChildren(); throw error; }
+  }), result);
+}
 function permissionsPage() {
   const page = nodePage('page cols');
   if (!NODE.config) { page.append(box('permissions', 'reading…')); return page; }
@@ -3045,6 +3075,8 @@ function permissionsPage() {
   for (const [name, switches] of PERMISSION_GROUPS) {
     page.append(box(name, '', switches.map(s => permitSwitch(...s))));
   }
+  if (NODE.devices) page.append(box('which camera and microphone', 'eef and eve use these. One that is not connected is never replaced by another.', [
+    devicePick('camera', 'the first one'), devicePick('microphone', 'the one Windows uses'), smallP('A test shows only here, and nothing of it is kept.')]));
   if (NODE.private) page.append(box('private folders', 'eef never reads, lists or changes anything in these for anyone, with every switch above on too. This counts right away.', [
     ...NODE.private.folders.map(folder => keyRow(folder, titled(folder), button('open it again', () => confirm(`Let eef use ${folder} again?`) && privateDo('remove', folder), 'remove'))),
     button('add a folder…', async () => { const {path} = await local('/api/pick', 'POST', {kind: 'folder'}); if (path) await privateDo('add', path); }), smallP(NODE.private.limits)]));
@@ -3379,6 +3411,7 @@ async function nodeRefresh() {
       if (NODE.dev?.enabled !== v.enabled) builtPage = null;
       NODE.dev = v;
     }));
+    if (page === 'permissions' && !NODE.devices) loads.push(local(DEVICES).then(r => { NODE.devices = r; rebuild(); }));
     if (page === 'permissions' && !NODE.private) loads.push(local(PRIVATE).then(r => { NODE.private = r; rebuild(); }));
     if (page === 'modules' && !NODE.memory) loads.push(askMemory({list: {}}).then(r => { NODE.memory = r; rebuild(); }));
     if (page === 'models' && !NODE.lending) loads.push(local(LENDING, 'POST', {show: {}}).then(r => { NODE.lending = r; rebuild(); }));

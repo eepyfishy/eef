@@ -73,6 +73,7 @@ pub mod local_commands;
 pub mod local_enrollment;
 pub mod local_peer;
 pub mod local_setup;
+pub mod media_devices;
 pub mod memory_backup;
 pub mod microphone_submission;
 pub mod model_activation;

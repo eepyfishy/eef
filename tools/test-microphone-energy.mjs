@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,stat} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {verifyCameraMotion} from './camera-motion-checks.mjs';
 import {verifyCameraVision} from './camera-vision-checks.mjs';
@@ -21,5 +21,7 @@ assert.equal(code,0,'Fake-device tests failed; retain '+scratch);assert.match(st
 assert.equal(await stat(join(root,'python/streams/__pycache__')).then(()=>true,()=>false),false);
 await writeFile(join(scratch,'results.json'),JSON.stringify({passed:true,tests:11,real_interpreter:true,device_api_fake:true,single_open_and_close_tested:true,gap_uncertainty_and_hysteresis_tested:true,parameters_and_block_sizes_bounded:true,raw_media_emitted:false,physical_capture:false,workload_admission_integrated:false,ambient_capture_enabled:false,continuous_workloads_accepted:false,stable_release_accepted:false},null,2),{flag:'wx'});
 console.log('Microphone energy fake-device validation passed: '+scratch);
+const names=spawnSync(python,['-I','-B','-X','utf8','python/tests/test_device_names.py'],{cwd:root,windowsHide:true,encoding:'utf8',timeout:10000});
+assert.equal(names.status,0,names.stderr);assert.match(names.stderr,/Ran 7 tests/);
 await verifyCameraMotion({root,python});
 await verifyCameraVision({root,python});

@@ -210,6 +210,12 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::model_lending::Action,
     },
+    /// Which camera and microphone eef uses, by name (docs/DEVICES.md).
+    /// Changed only at this PC.
+    Devices {
+        #[command(subcommand)]
+        command: eefn::media_devices::Action,
+    },
     /// Folders eef never reads, lists or changes for anyone
     /// (docs/PRIVATE-FOLDERS.md). Changed only at this PC.
     PrivateFolders {
@@ -770,6 +776,44 @@ async fn execute_dev_mode(
             value["error"]
                 .as_str()
                 .unwrap_or("the dev mode command failed")
+        )
+    }
+    Ok(value)
+}
+
+async fn execute_devices(
+    args: &Args,
+    action: &eefn::media_devices::Action,
+) -> Result<serde_json::Value> {
+    if let Some(_offline_lock) = eefn::setup::instance_lock(&args.config)? {
+        return eefn::media_devices::act(&args.config, None, action).await;
+    }
+    let file = load_file(&args.config)?;
+    let local = file.dashboard.unwrap_or_default();
+    let address = eefn::local_commands::endpoint(
+        &args.config,
+        &file.node_id,
+        &local.host,
+        local.port,
+        local.enabled,
+    )?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .put(format!("http://{address}/api/v1/settings/devices"))
+        .json(action)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await?;
+    let ok = response.status().is_success();
+    let value = eefn::model_manager::bounded_json(response).await?;
+    if !ok {
+        bail!(
+            "{}",
+            value["error"]
+                .as_str()
+                .unwrap_or("the devices command failed")
         )
     }
     Ok(value)
@@ -3462,6 +3506,9 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
         let settings: serde_json::Value = serde_json::from_slice(&std::fs::read(&args.config)?)?;
         let me = settings["node_id"].as_str().unwrap_or_default();
         return eefn::model_lending::act(&args.config, me, command).await;
+    }
+    if let Some(Commands::Devices { command }) = &args.command {
+        return execute_devices(args, command).await;
     }
     if let Some(Commands::PrivateFolders { command }) = &args.command {
         let now = eefn::notifications::now_ms();
