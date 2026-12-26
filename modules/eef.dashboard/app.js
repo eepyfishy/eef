@@ -3061,7 +3061,7 @@ function devicePick(kind, usual) {
         const picture = element('img', 'tried');
         picture.alt = 'what the camera sees';
         picture.src = `data:image/jpeg;base64,${r.picture}`;
-        result.replaceChildren(picture, button('close', () => result.replaceChildren()));
+        result.replaceChildren(picture, ...(r.still ? [smallP('This picture does not move. Is the camera on and connected?')] : []), button('close', () => result.replaceChildren()));
       } else result.replaceChildren(smallP(r.loudness < 2 ? 'Heard nothing. Is it muted, or the wrong one?' : `It hears you: ${r.loudness} of 100 at the loudest.`));
     } catch (error) { result.replaceChildren(); throw error; }
   }), result);

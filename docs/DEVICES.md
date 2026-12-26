@@ -24,6 +24,10 @@ It is kept in `media-devices.json` beside the node's settings, which cannot be
 written through eef's file access. If it cannot be read, no camera or microphone
 is opened.
 
+Programs that pass a camera on first show a picture of their own. eef waits up to
+five seconds for one that moves; if none comes, the result has `"still": true`
+and Test says that the picture does not move.
+
 ## What it does not do
 
 - It is a choice, not a lock: whoever may use the camera can ask for another by

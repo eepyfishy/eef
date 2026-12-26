@@ -73,6 +73,37 @@ class Cameras(unittest.TestCase):
                          ["Webcam", "Webcam (2)", "Camera", "Webcam (3)"])
 
 
+class Frame(bytes):
+    def tobytes(self):
+        return bytes(self)
+
+
+class Pictures(unittest.TestCase):
+    def take(self, frames, seconds=5.0):
+        left = [None if frame is None else Frame(frame) for frame in frames]
+
+        def read():
+            if len(left) > 1:
+                frame = left.pop(0)
+            else:
+                frame = left[0]
+            return frame is not None, frame
+        return camera.live_frame(types.SimpleNamespace(read=read), seconds)
+
+    def test_the_waiting_picture_is_not_taken(self):
+        frames = [b"wait"] * 9 + [b"%d" % n for n in range(20)]
+        self.assertEqual(self.take(frames), (b"5", False))
+
+    def test_a_real_camera_is_quick(self):
+        self.assertEqual(self.take([b"%d" % n for n in range(20)]), (b"6", False))
+
+    def test_one_that_never_moves_says_so(self):
+        self.assertEqual(self.take([b"wait"], 0.05), (b"wait", True))
+
+    def test_none_at_all(self):
+        self.assertEqual(self.take([None], 0.05), (None, True))
+
+
 class Microphones(unittest.TestCase):
     def test_whole_names_without_the_mapper_and_speakers(self):
         sound = FakeSound(["MME", "Windows DirectSound"], [

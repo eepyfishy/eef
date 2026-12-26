@@ -199,7 +199,10 @@ pub async fn act(
     let mut report = json!({"schema_version": 1, "report_type": "media_device_try",
         "success": true, "kind": kind, "name": taken["name"]});
     match kind {
-        Kind::Camera => report["picture"] = taken["data_base64"].clone(),
+        Kind::Camera => {
+            report["picture"] = taken["data_base64"].clone();
+            report["still"] = taken["still"].clone();
+        }
         Kind::Microphone => {
             use base64::Engine;
             let data = taken["data_base64"].as_str().context("nothing was heard")?;
