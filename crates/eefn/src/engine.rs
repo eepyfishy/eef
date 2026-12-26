@@ -178,7 +178,7 @@ pub struct WakeOnLanPolicy {
     pub ports: Vec<u16>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaPolicy {
     #[serde(default)]
     pub microphone: bool,
@@ -359,9 +359,43 @@ impl PythonSide {
     }
 }
 
+/// What the person at this PC allows, and the same with the bypass on.
+struct Policies {
+    own: NodePolicy,
+    open: NodePolicy,
+}
+
+impl Policies {
+    fn new(policy: NodePolicy) -> Result<RwLock<Arc<Self>>> {
+        let own = normalize_policy(policy)?;
+        Ok(RwLock::new(Arc::new(Self {
+            open: crate::bypass::open(&own),
+            own,
+        })))
+    }
+}
+
+/// The permissions as they are at this moment.
+pub(crate) struct Allowed {
+    policies: Arc<Policies>,
+    open: bool,
+}
+
+impl std::ops::Deref for Allowed {
+    type Target = NodePolicy;
+
+    fn deref(&self) -> &NodePolicy {
+        if self.open {
+            &self.policies.open
+        } else {
+            &self.policies.own
+        }
+    }
+}
+
 pub struct NodeEngine {
-    policy: NodePolicy,
-    open_policy: NodePolicy,
+    /// Replaced as a whole when the person changes a permission (`permit`).
+    policies: RwLock<Arc<Policies>>,
     pub model_server: Option<Arc<ModelServer>>,
     /// Replaced as a whole when modules change (`replace_python`).
     python: RwLock<Arc<PythonSide>>,
@@ -444,8 +478,7 @@ impl NodeEngine {
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| crate::VERSION.into());
         Ok(Self {
-            open_policy: crate::bypass::open(&policy),
-            policy: normalize_policy(policy)?,
+            policies: Policies::new(policy)?,
             model_server: None,
             python: Default::default(),
             llama_binary: Default::default(),
@@ -478,23 +511,45 @@ impl NodeEngine {
     }
 
     pub fn with_policy(mut self, policy: NodePolicy) -> Result<Self> {
-        self.policy = normalize_policy(policy)?;
-        self.open_policy = crate::bypass::open(&self.policy);
+        self.policies = Policies::new(policy)?;
         self.peer_slots = Arc::new(tokio::sync::Semaphore::new(usize::from(
-            self.policy.peer_transfers.max_sessions,
+            self.applied_permissions().peer_transfers.max_sessions,
         )));
         Ok(self)
+    }
+
+    /// Changed permissions count from the next check on. Work that already runs
+    /// goes on. What is set up once at the start, transfers between nodes and
+    /// sharing the interpreter, stays as it is until eefn starts again.
+    pub(crate) fn permit(&self, mut policy: NodePolicy) -> Result<()> {
+        let now = self.applied_permissions();
+        policy.peer_transfers = now.peer_transfers.clone();
+        policy.interpreter_sharing = now.interpreter_sharing;
+        policy.interpreter_sharing_revision = now.interpreter_sharing_revision;
+        let next = Policies::new(policy)?.into_inner();
+        let next = next.unwrap_or_else(|poison| poison.into_inner());
+        *self
+            .policies
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = next;
+        Ok(())
+    }
+
+    /// Which of microphone, camera and the like are allowed now.
+    pub fn media_permissions(&self) -> MediaPolicy {
+        self.applied_permissions().media.clone()
     }
 
     /// Applied opt-in metadata only; current local checks still gate every grant.
     pub(crate) fn interpreter_service_advertisement(
         &self,
     ) -> Option<crate::interpreter_service::Advertisement> {
-        self.policy
+        let policy = self.applied_permissions();
+        policy
             .interpreter_sharing
             .then_some(crate::interpreter_service::Advertisement {
                 schema_version: 1,
-                permission_revision: self.policy.interpreter_sharing_revision,
+                permission_revision: policy.interpreter_sharing_revision,
             })
     }
 
@@ -506,7 +561,7 @@ impl NodeEngine {
         self
     }
     pub(crate) fn peer_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
-        if !self.peer_admission_enabled || !self.policy.peer_transfers.enabled {
+        if !self.peer_admission_enabled || !self.applied_permissions().peer_transfers.enabled {
             bail!("Peer grant runtime is unavailable")
         }
         self.peer_slots
@@ -515,7 +570,7 @@ impl NodeEngine {
             .map_err(|_| anyhow::anyhow!("Node peer session capacity is full"))
     }
     pub(crate) fn peer_runtime_enabled(&self) -> bool {
-        self.peer_admission_enabled && self.policy.peer_transfers.enabled
+        self.peer_admission_enabled && self.applied_permissions().peer_transfers.enabled
     }
     pub fn with_peer_receive_address(
         mut self,
@@ -540,15 +595,27 @@ impl NodeEngine {
     }
     /// What this eef node allows now. `applied_permissions` stays the owner's
     /// own settings, whatever the bypass switch says.
-    fn policy(&self) -> &NodePolicy {
-        if self.bypassed() {
-            &self.open_policy
-        } else {
-            &self.policy
+    fn policy(&self) -> Allowed {
+        Allowed {
+            open: self.bypassed(),
+            ..self.applied_permissions()
         }
     }
-    pub(crate) fn applied_permissions(&self) -> &NodePolicy {
-        &self.policy
+    pub(crate) fn applied_permissions(&self) -> Allowed {
+        let policies = self
+            .policies
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner());
+        Allowed {
+            policies: policies.clone(),
+            open: false,
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn change_policy(&self, change: impl FnOnce(&mut NodePolicy)) {
+        let mut policy = self.applied_permissions().clone();
+        change(&mut policy);
+        self.permit(policy).unwrap();
     }
     pub(crate) fn applied_resources(&self) -> &[crate::context::Resource] {
         &self.resources
@@ -1117,8 +1184,12 @@ impl NodeEngine {
                     )?;
                     let current = normalize_policy(current)?;
                     if !self.bypassed()
-                        && grant_policy_scope(&self.policy, g.capability, g.action, section)
-                            != grant_policy_scope(&current, g.capability, g.action, section)
+                        && grant_policy_scope(
+                            &self.applied_permissions(),
+                            g.capability,
+                            g.action,
+                            section,
+                        ) != grant_policy_scope(&current, g.capability, g.action, section)
                     {
                         bail!("Relevant local permissions changed; restart/replan required")
                     }
@@ -3463,7 +3534,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node.json");
         let service = crate::NodeService::new(path.clone(), "fixture-node".into());
-        let mut engine = NodeEngine::new(false, vec![], dir.path().into())
+        let engine = NodeEngine::new(false, vec![], dir.path().into())
             .unwrap()
             .with_service(service);
         let mut request = json!({"schema_version":1,"expected_node_id":"fixture-node",
@@ -3478,7 +3549,7 @@ mod tests {
                 .to_string()
                 .contains("not allowed")
         );
-        engine.policy.remote_updates = true;
+        engine.change_policy(|policy| policy.remote_updates = true);
         request["expected_node_id"] = json!("another-node");
         assert!(
             engine
@@ -3525,7 +3596,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node.json");
         let service = crate::NodeService::new(path.clone(), "fixture-node".into());
-        let mut engine = NodeEngine::new(false, vec![], dir.path().into())
+        let engine = NodeEngine::new(false, vec![], dir.path().into())
             .unwrap()
             .with_service(service);
         let mut request = json!({"schema_version":1,"expected_node_id":"fixture-node",
@@ -3540,7 +3611,7 @@ mod tests {
                 .to_string()
                 .contains("not allowed")
         );
-        engine.policy.remote_updates = true;
+        engine.change_policy(|policy| policy.remote_updates = true);
         request["expected_node_id"] = json!("other-node");
         assert!(
             engine
@@ -3582,7 +3653,7 @@ mod tests {
             .with_update_manifest(Some(
                 dir.path().join("absent-feed.json").to_str().unwrap().into(),
             ));
-        engine.policy.remote_updates = true;
+        engine.change_policy(|policy| policy.remote_updates = true);
         let error = engine.node_update("apply", json!({})).await.unwrap_err();
         assert!(
             error
@@ -3612,7 +3683,7 @@ mod tests {
     #[tokio::test]
     async fn remote_update_requires_grant_and_cannot_choose_feed() {
         let dir = tempfile::tempdir().unwrap();
-        let mut engine = NodeEngine::new(false, vec![], dir.path().into())
+        let engine = NodeEngine::new(false, vec![], dir.path().into())
             .unwrap()
             .with_update_manifest(Some("https://example.invalid/owner-feed.json".into()));
         assert!(
@@ -3623,7 +3694,7 @@ mod tests {
                 .to_string()
                 .contains("not allowed")
         );
-        engine.policy.remote_updates = true;
+        engine.change_policy(|policy| policy.remote_updates = true);
         assert!(
             engine
                 .node_update(
@@ -4207,7 +4278,7 @@ mod tests {
     #[tokio::test]
     async fn installed_media_plugins_cannot_bypass_disabled_feature_switches() {
         let dir = tempfile::tempdir().unwrap();
-        let mut engine = NodeEngine::new(false, vec![], dir.path().into()).unwrap();
+        let engine = NodeEngine::new(false, vec![], dir.path().into()).unwrap();
         for (cap, action) in [
             ("audio.capture", "record"),
             ("audio.play", "play"),
@@ -4226,7 +4297,7 @@ mod tests {
             let error = engine.execute(cap, action, json!({})).await.unwrap_err();
             assert!(error.to_string().contains("Local media permission"));
         }
-        engine.policy.media.microphone = true;
+        engine.change_policy(|policy| policy.media.microphone = true);
         assert!(engine.capabilities().contains(&"audio.capture".into()));
         assert!(!engine.capabilities().contains(&"audio.play".into()));
     }

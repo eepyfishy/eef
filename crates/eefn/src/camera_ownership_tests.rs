@@ -67,9 +67,9 @@ fn replacing_service_rebinds_camera_ownership_without_inheriting_another_nodes_p
 async fn busy_camera_is_refused_by_actual_one_shot_dispatch_before_plugin_or_interpreter_use() {
     let dir = tempfile::tempdir().unwrap();
     let service = crate::NodeService::new(dir.path().join("node.json"), "node".into());
-    let mut engine = make_engine(dir.path(), service.clone());
-    engine.policy.media.camera = true;
-    engine.policy.media.microphone = true;
+    let engine = make_engine(dir.path(), service.clone());
+    engine.change_policy(|policy| policy.media.camera = true);
+    engine.change_policy(|policy| policy.media.microphone = true);
     for capability in ["camera.capture", "audio.capture"] {
         engine.insert_plugin(PythonPlugin {
             capability: capability.into(),
@@ -125,9 +125,8 @@ def handle(action,params):
 "#).unwrap();
     let runtime = PythonRuntime::discover(Some(executable)).unwrap();
     let service = crate::NodeService::new(dir.path().join("node.json"), "node".into());
-    let mut engine =
-        make_engine(dir.path(), service.clone()).with_python_runtime(Arc::new(runtime));
-    engine.policy.media.camera = true;
+    let engine = make_engine(dir.path(), service.clone()).with_python_runtime(Arc::new(runtime));
+    engine.change_policy(|policy| policy.media.camera = true);
     engine.insert_plugin(PythonPlugin {
         capability: "camera.capture".into(),
         actions: vec!["capture".into()],

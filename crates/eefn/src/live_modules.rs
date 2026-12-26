@@ -10,8 +10,8 @@ use eefn::service::StartupIssue;
 
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 
-/// The settings this runtime started with. Only modules, full access and the
-/// bypass are followed; changed settings still wait for a restart.
+/// The settings this runtime started with. Only modules, full access, the
+/// bypass and media permissions are followed; other settings wait for a restart.
 pub struct Settings {
     pub config: PathBuf,
     pub python: Option<PathBuf>,
@@ -37,6 +37,7 @@ pub struct Wanted {
     input: bool,
     interpreter: Option<PathBuf>,
     full_access: Vec<bool>,
+    allowed: eefn::engine::MediaPolicy,
 }
 
 /// The llama-server to use, and the folders its libraries are in.
@@ -79,6 +80,7 @@ impl Settings {
                     eefn::module_access::plugin_given(&self.config, &path)
                 })
                 .collect(),
+            allowed: self.permissions.media.clone(),
         })
     }
 
@@ -91,6 +93,7 @@ impl Settings {
             input: false,
             interpreter: None,
             full_access: Vec::new(),
+            allowed: self.permissions.media.clone(),
         }
     }
 
@@ -104,7 +107,7 @@ impl Settings {
         let media = if wanted.bypass {
             eefn::bypass::open(&self.permissions).media
         } else {
-            self.permissions.media.clone()
+            wanted.allowed.clone()
         };
         let builtin_plugins = [
             (wanted.media && media.microphone, "microphone.py"),
@@ -258,9 +261,10 @@ impl Settings {
         loop {
             tokio::time::sleep(LOOK_EVERY).await;
             // An unreadable record changes nothing: it may be half written.
-            let Ok(wanted) = self.wanted() else {
+            let Ok(mut wanted) = self.wanted() else {
                 continue;
             };
+            wanted.allowed = engine.media_permissions();
             let build = self.llama();
             let other_build = build != llama;
             if other_build {

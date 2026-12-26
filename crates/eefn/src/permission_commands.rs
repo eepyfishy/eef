@@ -419,11 +419,28 @@ impl crate::NodeService {
                             feature,
                             Feature::RemoteManagement | Feature::RemoteRepairSetupPolicy
                         ) {
-                            live["pending_restart"] = json!(true);
+                            // Only this one: other saved changes may wait for
+                            // a restart on purpose.
+                            let mut now = json!({"permissions": &*engine.applied_permissions()});
+                            apply(&mut now, *feature, *enabled)?;
+                            let applied = serde_json::from_value(now["permissions"].take())
+                                .map_err(anyhow::Error::from)
+                                .and_then(|policy| engine.permit(policy));
+                            let same = mode(
+                                &json!({"permissions": &*engine.applied_permissions()}),
+                                *feature,
+                            ) == mode(&next, *feature);
+                            if applied.is_ok() && same {
+                                live["permissions"] = json!(&*engine.applied_permissions());
+                                live["capabilities"] = json!(engine.capabilities());
+                                self.offers_changed();
+                            } else {
+                                live["pending_restart"] = json!(true);
+                            }
                         }
                     }
                 }
-                let mut applied = json!({"permissions":engine.applied_permissions()});
+                let mut applied = json!({"permissions": &*engine.applied_permissions()});
                 for feature in [Feature::RemoteManagement, Feature::RemoteRepairSetupPolicy] {
                     set_field(
                         &mut applied,
@@ -667,8 +684,14 @@ mod tests {
             .unwrap();
         let row = &allowed["features"][1];
         assert_eq!(row["saved"], "feature_wide");
-        assert_eq!(row["applied"], "disabled");
-        assert_eq!(allowed["restart_required"], true);
+        assert_eq!(row["applied"], "feature_wide");
+        assert_eq!(allowed["restart_required"], false);
+        let offers = |what: &str| {
+            let live = core.live.lock().unwrap();
+            let offered = live["capabilities"].as_array().unwrap();
+            offered.contains(&json!(what))
+        };
+        assert!(offers("filesystem"));
         let saved = core.read_config().unwrap();
         for field in ["node_id", "name", "psk", "models", "custom"] {
             assert_eq!(saved[field], config[field]);
@@ -689,6 +712,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(denied["features"][1]["saved"], "disabled");
+        assert_eq!(denied["features"][1]["applied"], "disabled");
+        assert_eq!(denied["restart_required"], false);
         assert_eq!(denied["restart_requested"], false);
         assert_eq!(
             core.read_config().unwrap()["permissions"]["filesystem"]["roots"],

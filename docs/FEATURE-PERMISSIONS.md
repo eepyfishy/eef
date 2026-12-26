@@ -72,17 +72,20 @@ scoped permissions validates them again. Invalid **active** legacy configuration
 can still require explicit correction; commands do not silently repair it or
 discard its scopes.
 
-Except current remote-management approval, preferences apply to the executor on
-explicit node restart. The report lists saved and applied `disabled`, `scoped`
+A change counts at once, without a restart: what is turned off is refused from
+the next check on, and what is turned on is offered to the coordinator right away
+(a media part takes a few seconds to load). Only `peer-transfers` and
+`interpreter-sharing` are set up once and wait for a restart; `restart_required`
+says when something does. The report lists saved and applied `disabled`, `scoped`
 or `feature_wide` modes, not installed capability readiness. Current management
 approval is read from saved config on every remote mutation, so revocation is
 immediate and cannot be re-enabled through a stale remote approval snapshot.
-Other already-pending settings can also apply on restart. No restart is sent by
-permission commands.
+Other saved settings that wait for a restart are left waiting. No restart is sent
+by permission commands.
 
 Reviewed execution rechecks relevant saved versus applied policy. Saved changes
-therefore refuse new/pending affected operations even before restart; broadening
-does not immediately broaden the old executor. In-flight operations can have
+that could not be applied therefore still refuse new/pending affected operations.
+In-flight operations can have
 already produced effects. Revocation is not a general acknowledged Stop, undo or
 guarantee against external services/process effects.
 
