@@ -1,7 +1,7 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, jobTitle, paramsText, differs, inherited, jobState, limitOf, linePath, mayDiffers, mayInherit, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
+import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, busyWord, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, jobTitle, paramsText, differs, inherited, jobState, limitOf, linePath, mayDiffers, mayInherit, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
   moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, store, stored, svg, toast, tookText, useOf, words, commandDiffers, commandInherit, commandsOf} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
@@ -22,7 +22,8 @@ const colour = id => `var(--c${Math.max(0, [...devices()].sort((a, b) => isHub(b
 const views = () => moduleViews(state.ui);
 const jobs = () => state.graphs.filter(g => !isNotice(g)).sort((a, b) => b.created_ms - a.created_ms);
 const runningOn = id => jobs().filter(g => g.status === 'running').flatMap(g => (g.parts ?? []).filter(p => p.status === 'running' && placedOn(p) === id).map(p => ({job: g.graph_id, part: p.part_id})));
-const nodeState = d => [isHub(d) ? 'Coordinator' : null, !d.connected ? 'offline' : about(d.node_id).busy ? 'in use' : 'free', about(d.node_id).trust === 'borrowed' ? 'borrowed' : null].filter(Boolean).join(', ').replace(/^./, c => c.toUpperCase());
+const usedWord = d => busyWord(about(d.node_id).busy_reasons);
+const nodeState = d => [isHub(d) ? 'Coordinator' : null, !d.connected ? 'offline' : about(d.node_id).busy ? usedWord(d) : 'free', about(d.node_id).trust === 'borrowed' ? 'borrowed' : null].filter(Boolean).join(', ').replace(/^./, c => c.toUpperCase());
 const history = (id, at) => (about(id).history ?? []).filter(p => Array.isArray(p) && Number.isFinite(p[at])).map(p => [p[0], p[at]]);
 const asked = r => [r, r?.data, r?.result].some(x => x?.prompt_required);
 const told = (r, text) => toast(asked(r) ? 'Asked the person at that PC. It happens only if they accept within 15 minutes.' : text);
@@ -223,7 +224,7 @@ ACT.member = async el => {
 // ---- network
 // Rings show how the PC is, lines how its connection is.
 const kind = d => !d.connected ? 'gone' : about(d.node_id).busy ? 'used' : 'free';
-const kindWord = d => ({gone: 'Offline', used: 'In use', free: null})[kind(d)];
+const kindWord = d => ({gone: 'Offline', used: usedWord(d).replace(/^./, c => c.toUpperCase()), free: null})[kind(d)];
 const circleLabel = d => `${d.name}, ${(kindWord(d) ?? 'Free').toLowerCase()}`;
 // A click on a name turns it into a field, right where it is.
 const nameTag = d => state.naming === d.node_id
@@ -233,14 +234,14 @@ const stopNaming = () => { const id = state.naming; state.naming = null; render(
 ACT.name = el => { state.naming = el.dataset.id; render(); const field = document.querySelector('.naming input'); field?.focus(); field?.select(); };
 const wire = d => !d.connected ? 'gone' : {good: 'good', degraded: 'ok', bad: 'poor'}[about(d.node_id).link?.grade] ?? 'unknown';
 const pingText = ms => `${ms < 10 ? Math.round(ms * 10) / 10 : Math.round(ms)} ms`;
-const KEYS = [['free', 'free'], ['used', 'in use'], ['gone', 'offline']], WIRES = [['good', 'good'], ['ok', 'OK'], ['poor', 'poor'], ['gone', 'none']];
+const KEYS = [['free', 'free'], ['used', 'in use or low on memory'], ['gone', 'offline']], WIRES = [['good', 'good'], ['ok', 'OK'], ['poor', 'poor'], ['gone', 'none']];
 const mapKey = () => h('p', {class: 'key', 'data-key': 'key'}, h('span', null, 'Ring: the node'), KEYS.map(([k, t]) => h('span', null, h('i', {class: `ring ${k}`}), t)), h('span', null, 'Line: the connection'), WIRES.map(([k, t]) => h('span', null, h('i', {class: `wire ${k}`}), t)));
 // One or two nodes: the page is the o-v-o, with a node in each eye.
 function owl(hub, other) {
   const link = other && about(other.node_id).link, on = other?.connected, ping = on && Number.isFinite(link?.rtt_ms) ? link.rtt_ms : null;
   const inside = d => { const u = useOf(d); return d.connected ? [h('b', null, percent(u.cpu)), h('span', null, 'CPU'), h('small', null, [u.gpu === null ? null : `GPU ${percent(u.gpu)}`, u.memory === null ? null : `Memory ${percent(u.memory)}`].filter(Boolean).join('  '))] : h('span', null, 'Offline'); };
   const eye = (d, side) => d ? h('a', {'data-key': side, class: `eye ${side}`, href: nodeLink(d.node_id), 'aria-label': circleLabel(d)}, inside(d)) : side === 'right' ? h('button', {type: 'button', 'data-key': side, class: `eye ${side}`, 'data-do': 'add-node'}, h('b', null, '+'), h('span', null, 'Add a node')) : null;
-  const under = d => h('div', null, nameTag(d), h('span', null, isHub(d) ? ['Coordinator', about(d.node_id).busy ? 'in use' : null].filter(Boolean).join(', ') : kindWord(d)));
+  const under = d => h('div', null, nameTag(d), h('span', null, isHub(d) ? ['Coordinator', about(d.node_id).busy ? usedWord(d) : null].filter(Boolean).join(', ') : kindWord(d)));
   const tone = other ? wire(other) : 'none', ring = d => d ? kind(d) : 'none';
   return h('div', {class: 'owl', 'data-key': 'owl'},
     h('div', {class: 'face'}, svg('svg', {viewBox: '8 82 240 81', 'aria-hidden': 'true'}, svg('path', {class: tone, d: LOGO_MIDDLE}), svg('path', {class: `ring ${ring(hub)}`, d: LOGO.eyes[0]}), svg('path', {class: `ring ${ring(other)}`, d: LOGO.eyes[1]})), eye(hub, 'left'), eye(other, 'right')),
@@ -534,7 +535,7 @@ function maySection(target) {
   const own = target === 'network' ? r.everyone : target.startsWith('node:') ? r.node_permissions[target.slice(5)] : r.group_permissions[target], id = mayKey(target);
   return section('What it may do on the network', h('div', null, r.permissions.filter(p => MAY[p.id]).map(p => {
     const mine = own?.[p.id], above = mayInherit(r, state.groups?.groups?.groups, target, p.id), at = `${id}/${p.id}`, value = mine ?? above.value;
-    const from = {default: 'Default', roles: 'Not set: the roles of each node decide', group: `From the group ${above.name}`, role: `From the role ${above.name}`, everyone: 'From every node'}[above.from];
+    const from = {default: null, roles: 'Not set: the roles of each node decide', group: `From the group ${above.name}`, role: `From the role ${above.name}`, everyone: 'From every node'}[above.from];
     return h('div', {class: 'option', 'data-key': `may-${at}`}, h('span', null, MAY[p.id][0], h('small', null, mine === undefined ? from : h('span', null, 'Set here ', h('button', {type: 'button', class: 'link', 'data-do': 'may-reset', 'data-id': id, 'data-permission': p.id, 'data-key': `may-reset-${at}`, 'aria-label': `Reset ${MAY[p.id][0]}`}, 'Reset')))),
       h('select', {'data-on': 'role-set', 'data-id': id, 'data-permission': p.id, 'data-key': `may-set-${at}`, 'aria-label': MAY[p.id][0]}, options([...(value === undefined ? [['', '']] : []), ...p.choices.map(c => [c, SAYS[c]])], value ?? '')));
   })), h('p', {class: 'soft small'}, 'This counts at once. What may happen on a node itself, such as its camera, files and programs, is set only at that node.'));
@@ -637,7 +638,7 @@ function rolesPage() {
   return h('div', {class: 'page roles'}, h('div', {class: 'stack'}, h('nav', {class: 'talks', 'aria-label': 'Roles'}, r.roles.map(x => pick(x, x.name, x.members.length)), pick(null, 'Everyone', devices().length)), h('p', {class: 'soft small'}, 'The highest role that says something decides. Everyone comes last.')),
     h('div', {class: 'stack', 'data-key': `role-${id}`}, h('div', {class: 'between'}, h('h2', null, role?.name ?? 'Everyone'), role ? h('div', {class: 'row'}, btn('Up', 'role-move', {'data-id': id, 'data-place': at - 1, disabled: at === 0}, 'slim'), btn('Down', 'role-move', {'data-id': id, 'data-place': at + 1, disabled: at === r.roles.length - 1}, 'slim'), btn('Edit', 'role-edit', {'data-id': id}, 'slim'), btn('Delete', 'role-delete', {'data-id': id}, 'slim')) : null),
       h('div', null, r.permissions.filter(p => MAY[p.id]).map(p => h('label', {class: 'option', 'data-key': `${id}/${p.id}`}, h('span', null, MAY[p.id][0], h('small', null, MAY[p.id][1])),
-        h('select', {'data-on': 'role-set', 'data-id': id, 'data-permission': p.id}, options([['', role ? 'as the roles below' : `default: ${SAYS[p.default]}`], ...p.choices.map(c => [c, SAYS[c]])], set[p.id] ?? ''))))),
+        h('select', {'data-on': 'role-set', 'data-id': id, 'data-permission': p.id}, options([...(role ? [['', 'as the roles below']] : []), ...p.choices.map(c => [c, SAYS[c]])], set[p.id] ?? (role ? '' : p.default)))))),
       role ? section('Nodes with this role', h('div', null, devices().map(d => h('label', {class: 'tick', 'data-key': d.node_id}, h('input', {type: 'checkbox', 'data-on': 'role-node', 'data-id': id, 'data-node': d.node_id, checked: role.members.includes(d.node_id)}), d.name)))) : h('p', {class: 'soft small'}, 'This counts for every node without a role that says otherwise, the one on the coordinator too.'),
       h('p', {class: 'soft small'}, 'Each node still decides what may happen on it. A role never opens its camera, files or settings.')));
 }
@@ -859,7 +860,7 @@ addEventListener('message', async e => {
 });
 
 // ---- refresh
-const EVENTS = {'node.connected': (d, n) => [`${n} joined`, 'link'], 'node.disconnected': (d, n) => [`${n} left`, 'link'], 'node.local_activity': (d, n) => [d.busy ? `${n} is in use` : `${n} is free`], 'runtime.started': () => ['The coordinator started', 'link'], 'update.available': d => [`Update available: ${d.version ?? ''}`],
+const EVENTS = {'node.connected': (d, n) => [`${n} joined`, 'link'], 'node.disconnected': (d, n) => [`${n} left`, 'link'], 'node.local_activity': (d, n) => [d.busy ? `${n} is ${busyWord(d.reasons)}` : `${n} is free`], 'runtime.started': () => ['The coordinator started', 'link'], 'update.available': d => [`Update available: ${d.version ?? ''}`],
   'update.installed': d => [`Update installed: ${d.version ?? ''}`], 'config.saved': () => ['Settings saved'], 'node.notice_answered': (d, n) => [`${n} answered “${d.title ?? 'a notice'}”${d.choice ? `: ${d.choice}` : ''}${d.text ? ` (${d.text})` : ''}`], 'node.remote_request': (d, n) => [`${n}: ${d.summary ?? words(d.action)}, ${words(d.state)}`]};
 async function readEvents() {
   if (state.eventSeq === null) state.eventSeq = Math.max(0, ((await get('/api/events?limit=1')).latest_seq ?? 0) - 200);

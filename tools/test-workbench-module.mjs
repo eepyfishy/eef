@@ -109,6 +109,8 @@ assert.deepEqual(v.inherited(levels, 'network', 'busy', 'cpu'), {value: 80, from
 assert.deepEqual(v.inherited(levels, 'node:n', 'busy', 'gpu'), {value: 60, from: 'default'});
 assert.equal(v.inherited({groups: {}}, 'network', 'busy', 'cpu').value, undefined, 'an older coordinator gives no defaults');
 assert.equal(v.limitOf({cpu_percent: 50}, 'cpu'), 50);
+// Full memory alone is not someone at the PC, and an older coordinator gives no reason.
+assert.deepEqual([['ram_in_use'], ['cpu_in_use', 'ram_in_use'], ['override_busy'], [], undefined].map(v.busyWord), ['low on memory', 'in use', 'in use', 'in use', 'in use']);
 const may = {permissions: [{id: 'work', default: 'ask'}, {id: 'chat', default: 'allow'}], everyone: {chat: 'no'}, roles: [{name: 'High', members: ['n'], permissions: {work: 'no'}}, {name: 'Low', members: ['n'], permissions: {work: 'allow', chat: 'allow'}}], group_permissions: {a: {work: 'allow'}, b: {work: 'ask'}}, node_permissions: {n: {work: 'no', chat: 'allow'}}}, in_ = levels.groups.groups;
 assert.deepEqual(v.mayInherit(may, in_, 'node:n', 'work'), {value: 'ask', from: 'group', name: 'B'});
 assert.deepEqual(v.mayInherit(may, in_, 'node:n', 'chat'), {value: 'allow', from: 'role', name: 'Low'});

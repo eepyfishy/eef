@@ -25,6 +25,8 @@ export function differs(reply, node, limits) {
     return has !== undefined && above !== undefined && has !== above;
   }).map(f => f.join('.'));
 }
+// Full memory alone does not mean that someone is at the PC.
+export const busyWord = reasons => reasons?.length && reasons.every(r => r === 'ram_in_use') ? 'low on memory' : 'in use';
 // What a node may do on the network when nothing is set for it alone, in the
 // coordinator's order: its groups (the last id first), its roles, everyone.
 // A group itself gives no value here: each of its nodes' roles decide.

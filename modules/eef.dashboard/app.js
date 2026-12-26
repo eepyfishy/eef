@@ -390,18 +390,20 @@ function moduleViews(ui) {
 const isNotice = graph => String(graph?.graph_id ?? '').startsWith('notice-');
 const placedOn = part => part.placed_on || part.node_id;
 const listed = words => words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`;
+// Full memory alone does not mean that someone is at the PC.
+const busyWord = reasons => reasons?.length && reasons.every(r => r === 'ram_in_use') ? 'low on memory' : 'in use';
 // Home's one sentence and the line under it.
 function sentence(status, trust, graphs) {
   const devices = status?.world?.devices ?? [];
   const running = (graphs ?? []).filter(g => g.status === 'running' && !isNotice(g));
   const on = new Set(running.flatMap(g => (g.parts ?? []).filter(p => p.status === 'running').map(placedOn))).size;
-  const busy = new Set((trust?.nodes ?? []).filter(n => n.busy).map(n => n.node_id));
+  const busy = new Map((trust?.nodes ?? []).filter(n => n.busy).map(n => [n.node_id, busyWord(n.busy_reasons)]));
   const named = list => listed(list.map(d => d.name || d.node_id));
-  const used = devices.filter(d => d.connected && busy.has(d.node_id)), gone = devices.filter(d => !d.connected);
+  const used = word => devices.filter(d => d.connected && busy.get(d.node_id) === word), says = ['in use', 'low on memory'].map(w => [w, used(w)]).filter(([, list]) => list.length), gone = devices.filter(d => !d.connected);
   const title = !devices.length ? 'No PC has joined yet' : !running.length ? 'Nothing is running'
     : `${running.length} job${running.length === 1 ? ' is' : 's are'} running${on ? ` on ${on} PC${on === 1 ? '' : 's'}` : ''}`;
   if (!devices.length) return [title, 'Add one from the PCs page.'];
-  return [title, [used.length ? `${named(used)} ${used.length === 1 ? 'is' : 'are'} in use.` : gone.length < devices.length ? 'Every PC online is free.' : '',
+  return [title, [...says.map(([w, list]) => `${named(list)} ${list.length === 1 ? 'is' : 'are'} ${w}.`), !says.length && gone.length < devices.length ? 'Every PC online is free.' : '',
     gone.length ? `${named(gone)} ${gone.length === 1 ? 'is' : 'are'} offline.` : ''].filter(Boolean).join(' ')];
 }
 // When each PC was in use, from the events and what holds now:
@@ -411,8 +413,9 @@ function busySpans(events, trust) {
   for (const e of events ?? []) {
     if (e?.topic !== 'node.local_activity' || !e.data?.node_id) continue;
     const list = spans[e.data.node_id] ??= [], open = list.at(-1)?.[1] === null;
-    if (e.data.busy && !open) list.push([e.timestamp_ms, null]);
-    if (!e.data.busy && open) list.at(-1)[1] = e.timestamp_ms;
+    const used = e.data.busy && busyWord(e.data.reasons) === 'in use';
+    if (used && !open) list.push([e.timestamp_ms, null]);
+    if (!used && open) list.at(-1)[1] = e.timestamp_ms;
   }
   for (const n of trust?.nodes ?? []) if (!n.busy && spans[n.node_id]?.at(-1)?.[1] === null) spans[n.node_id].pop();
   return spans;
@@ -1198,8 +1201,9 @@ const runningOn = id => state.graphs.filter(g => g.status === 'running' && !isNo
   .filter(p => p.status === 'running' && placedOn(p) === id).map(p => ({job: g.graph_id, part: p.part_id})));
 const stateText = d => {
   const trust = trustOf(d.node_id);
-  return [isHub(d) ? 'coordinator' : null, !d.connected ? 'offline' : trust.busy ? 'in use' : 'free', trust.trust === 'borrowed' ? 'borrowed' : null].filter(Boolean).join(', ');
+  return [isHub(d) ? 'coordinator' : null, !d.connected ? 'offline' : trust.busy ? busyWord(trust.busy_reasons) : 'free', trust.trust === 'borrowed' ? 'borrowed' : null].filter(Boolean).join(', ');
 };
+const stateWord = d => { const w = busyWord(trustOf(d.node_id).busy_reasons); return w === 'in use' ? 'in use by the person there' : w; };
 const stateMark = d => h('span', {class: `state${!d.connected ? ' gone' : trustOf(d.node_id).busy ? ' inuse' : ''}`}, stateText(d));
 function useBar(value, text = value === null ? '–' : `${Math.round(value * 100)}%`) {
   return h('span', {class: 'use'}, value === null ? null : h('i', {class: 'bar'}, h('b', {vars: {width: `${Math.min(100, value * 100)}%`}})), text);
@@ -1233,7 +1237,7 @@ const BLOCK_VIEWS = {
     const jobs = [...new Set(runningOn(d.node_id).map(r => r.job))];
     return h('li', {'data-key': d.node_id, vars: pcVars(d.node_id), class: d.connected ? '' : 'away', 'data-do': 'open', 'data-kind': 'node', 'data-id': d.node_id, tabindex: 0},
       h('span', {class: 'who'}, ring(), nameOf('node', d.node_id, d.name || d.node_id)),
-      h('span', {class: 'doing'}, !d.connected ? 'offline' : jobs.length ? jobs.map(j => h('span', {class: 'job'}, dot(j), j)) : trustOf(d.node_id).busy ? 'in use by the person there' : 'free'),
+      h('span', {class: 'doing'}, !d.connected ? 'offline' : jobs.length ? jobs.map(j => h('span', {class: 'job'}, dot(j), j)) : trustOf(d.node_id).busy ? stateWord(d) : 'free'),
       d.connected ? useBar(useOf(d).cpu[0]) : h('span'));
   })) : empty('No PC has joined yet. Add one from the PCs page.')),
   tracks: () => tracks(),
