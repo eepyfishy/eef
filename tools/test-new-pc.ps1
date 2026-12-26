@@ -81,7 +81,7 @@ try {
     Check 'its settings are still there' (Test-Path -LiteralPath (Join-Path $places.eefn 'config.json'))
     Check 'other files are still there' ((Get-Content -LiteralPath $mine) -eq 'mine')
     Check 'the coordinator still answers' (Status 51334)
-    Check 'the coordinator has its tray' (Get-Process eef-tray -ErrorAction SilentlyContinue)
+    Wait-Until 'the coordinator has its tray again' { Running $places.eef | Where-Object ProcessName -eq 'eef-tray' } 20 | Out-Null
     Check 'the node is out of the Start menu' (@(Get-ChildItem -LiteralPath $menu -Filter '*.lnk').Count -eq 1)
 
     Install $NodeInstaller
