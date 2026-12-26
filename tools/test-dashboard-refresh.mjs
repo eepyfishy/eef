@@ -731,7 +731,7 @@ try {
   }
   await run(`(() => { const t = document.querySelector('#view textarea[placeholder="invite"]'); t.value = ${JSON.stringify(inviteCode)}; [...document.querySelectorAll('#view button')].find(b => b.textContent === 'join').click(); })()`);
   await until(() => posts.some(([path]) => path === '/api/commands/connection/join'), 'the PC to join');
-  assert.deepEqual(posts.at(-1)[1], {schema_version: 1, expected_node_id: 'n1', code: inviteCode, replace: false});
+  assert.deepEqual(posts.find(([path]) => path === '/api/commands/connection/join')[1], {schema_version: 1, expected_node_id: 'n1', code: inviteCode, replace: false});
   // One from a friend also offers a model; what that means is said first.
   await until(() => run(`[...document.querySelectorAll('#view button')].some(b => b.textContent === 'join' && !b.disabled) && document.querySelector('#view textarea[placeholder="invite"]').value === ''`), 'the first invite to be done');
   const friendly = btoa(JSON.stringify({schema_version: 3, invite_id: 'i-2', secret: 's', model_from: 'node-b'}));
