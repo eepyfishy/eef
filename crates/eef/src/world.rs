@@ -40,6 +40,17 @@ impl WorldState {
         })
     }
 
+    /// Whether this node already said the same a moment ago.
+    pub(crate) async fn leaves(&self, id: &str, leaving: &eefn::leaving::Leaving) -> bool {
+        let state = self.state.read().await;
+        let said = state.nodes.get(id).map_or(&Value::Null, |n| &n["leaving"]);
+        let at = eefn::protocol::now_ms() + u64::from(leaving.in_s) * 1000;
+        let same = said["at_ms"]
+            .as_u64()
+            .is_some_and(|old| at.abs_diff(old) < 30_000);
+        same && said["why"] == json!(leaving.why)
+    }
+
     pub fn start(self: &Arc<Self>, bus: &EventBus) -> JoinHandle<()> {
         self.event_listener(bus.subscribe())
     }
@@ -86,12 +97,22 @@ impl WorldState {
                 if let Some(id) = event.data.get("node_id").and_then(Value::as_str) {
                     let own = event.data["name"].as_str().unwrap_or(id);
                     let name = state.display_names.get(id).map_or(own, String::as_str);
-                    let node = json!({
+                    // Still to come, when it only connected again meanwhile.
+                    let old = state.nodes.get(id).map(|node| node["leaving"].clone());
+                    let soon = |leaving: &Value| {
+                        let at = leaving["at_ms"].as_u64();
+                        at.is_some_and(|at| at > eefn::protocol::now_ms())
+                    };
+                    let leaving = old.filter(soon);
+                    let mut node = json!({
                         "node_id": id, "name": name, "node_name": own,
                         "network":event.data.get("network"),
                         "capabilities": event.data.get("capabilities").cloned().unwrap_or_else(|| json!([])), "connected": true,
                         "last_seen_ms":eefn::protocol::now_ms(),"connected_since_ms":eefn::protocol::now_ms(),"specs":event.data.get("specs"),"models":event.data.get("models"),"metadata":event.data.get("metadata"),
                     });
+                    if let Some(leaving) = leaving {
+                        node["leaving"] = leaving;
+                    }
                     state.nodes.insert(id.into(), node);
                 }
             }
@@ -104,7 +125,13 @@ impl WorldState {
             "node.updated" => {
                 if let Some(id) = event.data.get("node_id").and_then(Value::as_str) {
                     if let Some(node) = state.nodes.get_mut(id) {
-                        node["last_seen_ms"] = json!(eefn::protocol::now_ms());
+                        let now = eefn::protocol::now_ms();
+                        node["last_seen_ms"] = json!(now);
+                        // It was called off: a minute after its time it is still here.
+                        let at = node["leaving"]["at_ms"].as_u64();
+                        if at.is_some_and(|at| now > at + 60_000) {
+                            node.as_object_mut().map(|node| node.remove("leaving"));
+                        }
                         if let Some(load) = event.data.get("load") {
                             node["load"] = load.clone();
                         }
@@ -115,6 +142,14 @@ impl WorldState {
                             node["capabilities"] = caps.clone();
                         }
                     }
+                }
+            }
+            eefn::leaving::LEAVING => {
+                let id = event.data["node_id"].as_str().unwrap_or_default();
+                if let Some(node) = state.nodes.get_mut(id) {
+                    let in_s = event.data["in_s"].as_u64().unwrap_or(0);
+                    let now = eefn::protocol::now_ms();
+                    node["leaving"] = json!({"why": event.data["why"], "at_ms": now + in_s * 1000});
                 }
             }
             "node.disconnected" => {
@@ -408,6 +443,39 @@ mod tests {
         );
     }
     use super::*;
+
+    #[tokio::test]
+    async fn a_node_that_goes_is_known_until_it_is_back() {
+        use eefn::leaving::{Leaving, Why};
+        let world = WorldState::new();
+        let event = |topic: &str, data: Value| Event {
+            topic: topic.into(),
+            data,
+            timestamp_ms: 1,
+        };
+        let here = || event("node.connected", json!({"node_id": "pc-1", "name": "Desk"}));
+        let going = |why, in_s| {
+            let data = json!({"node_id": "pc-1", "why": why, "in_s": in_s});
+            event("node.leaving", data)
+        };
+        let said = |summary: Value| summary["devices"][0]["leaving"]["why"].clone();
+        world.apply(here()).await;
+        assert_eq!(said(world.summary().await), Value::Null);
+        world.apply(going("restart", 0)).await;
+        let away = event("node.disconnected", json!({"node_id": "pc-1"}));
+        world.apply(away).await;
+        assert_eq!(said(world.summary().await), "restart");
+        let again = |why, in_s| Leaving { why, in_s };
+        assert!(world.leaves("pc-1", &again(Why::Restart, 0)).await);
+        assert!(!world.leaves("pc-1", &again(Why::Computer, 0)).await);
+        assert!(!world.leaves("pc-2", &again(Why::Restart, 0)).await);
+        world.apply(here()).await;
+        assert_eq!(said(world.summary().await), Value::Null);
+        // A new connection before the time has come changes nothing.
+        world.apply(going("computer", 60)).await;
+        world.apply(here()).await;
+        assert_eq!(said(world.summary().await), "computer");
+    }
 
     #[tokio::test]
     async fn the_owners_display_name_shows_over_the_eef_nodes_own() {

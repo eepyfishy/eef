@@ -388,12 +388,24 @@ try {
   // It looks once a minute.
   await same(desk, ['works at night', 'while away', 'after borrowing'], 'and hears it once it is the owner\'s own again', 90000);
 
+  // A node says that it restarts before it goes.
+  const announced = async () => (await get(base + '/api/events?after_seq=0&topics=node.leaving&limit=100')).events
+    .filter(e => e.data.node_id === lent.id).map(e => [e.data.why, e.data.in_s]);
+  assert.deepEqual(await announced(), []);
+  await cli('eefn', lent.config, ['restart', '--wait-seconds', '20']);
+  await connected(lent);
+  assert.deepEqual(await announced(), [['restart', 0]], 'the restart was announced once');
+  const back = (await get(base + '/api/status')).world.devices.find(d => d.node_id === lent.id);
+  assert.equal(back.leaving, undefined, 'and is over when it is back');
+
   // The sandbox: no way to this PC's ports, only the line.
   if (process.platform === 'win32')
     assert.equal(await line(mika, `connect 127.0.0.1:${mika.apiPort}`), 'refused');
 
   // Nothing readable in any API, log or file outside the module's own folder.
-  const shown = JSON.stringify([await get(base + '/api/events?limit=500'), await get(base + '/api/logs?limit=500'), await diagnostics()]);
+  const logged = await get(base + '/api/events?after_seq=0&limit=500');
+  assert(logged.events.length > 0);
+  const shown = JSON.stringify([logged, await get(base + '/api/logs?limit=500'), await diagnostics()]);
   const output = children.filter(c => c.spawnargs.includes('--no-ui')).map(c => c.output).join('\n');
   for (const text of SECRETS) {
     assert(!shown.includes(text), `the coordinator's API shows "${text}"`);

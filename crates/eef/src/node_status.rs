@@ -14,6 +14,9 @@ fn node(node: &Value) -> Value {
     let telemetry = &node["telemetry"];
     let mut shown = json!({"node": node["node_id"], "name": node["name"],
         "connected": node["connected"] == true, "last_seen_ms": node["last_seen_ms"]});
+    if let Some(why) = node["leaving"]["why"].as_str() {
+        shown["leaving"] = json!(why);
+    }
     for field in ["cpu", "ram_total_bytes", "ram_used_bytes", "disks"] {
         if let Some(value) = telemetry.get(field) {
             shown[field] = value.clone();

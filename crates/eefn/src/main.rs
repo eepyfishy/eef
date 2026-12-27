@@ -5033,8 +5033,22 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
             loop {
                 tokio::select! {
                     biased;
-                    _ = &mut interrupted => {dashboard.cancel_model_activation();break StopReason::Exit},
-                    _ = dashboard.restart.notified() => {dashboard.cancel_model_activation();break StopReason::Restart},
+                    _ = &mut interrupted => {
+                        dashboard.cancel_model_activation();
+                        eefn::leaving::tell(&dashboard.submissions, eefn::leaving::Why::Stop, 0).await;
+                        break StopReason::Exit
+                    },
+                    _ = dashboard.restart.notified() => {
+                        dashboard.cancel_model_activation();
+                        let update = eefn::updater::restart_required(&install_dir, eefn::VERSION, "eefn");
+                        let why = if update.unwrap_or(false) {
+                            eefn::leaving::Why::Update
+                        } else {
+                            eefn::leaving::Why::Restart
+                        };
+                        eefn::leaving::tell(&dashboard.submissions, why, 0).await;
+                        break StopReason::Restart
+                    },
                     _ = dashboard.model_activation_ready.notified()=>match dashboard.claim_model_activation() {
                         Ok(Some(configuration))=>{*next_startup.lock().unwrap()=Some(configuration);break StopReason::ModelActivation},
                         Ok(None)=>{},

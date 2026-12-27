@@ -72,6 +72,7 @@ pub const KINDS: &[&str] = &[
     crate::model_lending::ASK,
     crate::model_lending::GIVE,
     "notices.answer",
+    crate::leaving::LEAVING,
     crate::module_link::NODES,
     crate::module_work::WORK,
     LOG,

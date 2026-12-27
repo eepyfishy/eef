@@ -23,7 +23,7 @@ const views = () => moduleViews(state.ui);
 const jobs = () => state.graphs.filter(g => !isNotice(g)).sort((a, b) => b.created_ms - a.created_ms);
 const runningOn = id => jobs().filter(g => g.status === 'running').flatMap(g => (g.parts ?? []).filter(p => p.status === 'running' && placedOn(p) === id).map(p => ({job: g.graph_id, part: p.part_id})));
 const usedWord = d => busyWord(about(d.node_id).busy_reasons);
-const nodeState = d => [isHub(d) ? 'Coordinator' : null, !d.connected ? 'offline' : about(d.node_id).busy ? usedWord(d) : 'free', about(d.node_id).trust === 'borrowed' ? 'borrowed' : null].filter(Boolean).join(', ').replace(/^./, c => c.toUpperCase());
+const nodeState = d => [isHub(d) ? 'Coordinator' : null, goes(d) ?? (!d.connected ? 'offline' : about(d.node_id).busy ? usedWord(d) : 'free'), about(d.node_id).trust === 'borrowed' ? 'borrowed' : null].filter(Boolean).join(', ').replace(/^./, c => c.toUpperCase());
 const history = (id, at) => (about(id).history ?? []).filter(p => Array.isArray(p) && Number.isFinite(p[at])).map(p => [p[0], p[at]]);
 const asked = r => [r, r?.data, r?.result].some(x => x?.prompt_required);
 const told = (r, text) => toast(asked(r) ? 'Asked the person at that PC. It happens only if they accept within 15 minutes.' : text);
@@ -227,7 +227,10 @@ ACT.member = async el => {
 // ---- network
 // Rings show how the PC is, lines how its connection is.
 const kind = d => !d.connected ? 'gone' : about(d.node_id).busy ? 'used' : 'free';
-const kindWord = d => ({gone: 'Offline', used: usedWord(d).replace(/^./, c => c.toUpperCase()), free: null})[kind(d)];
+// A node says before it goes. One that is not back after five minutes is offline.
+const goes = d => { const l = d.leaving, now = Date.now(); if (!l || now > l.at_ms + 300000) return null;
+  return l.why === 'stop' ? (d.connected ? 'closing' : null) : d.connected && l.at_ms > now + 5000 ? 'restarts soon' : l.why === 'update' ? 'updating' : 'restarting'; };
+const kindWord = d => goes(d)?.replace(/^./, c => c.toUpperCase()) ?? ({gone: 'Offline', used: usedWord(d).replace(/^./, c => c.toUpperCase()), free: null})[kind(d)];
 const circleLabel = d => `${d.name}, ${(kindWord(d) ?? 'Free').toLowerCase()}`;
 // A click on a name turns it into a field, right where it is.
 const nameTag = d => state.naming === d.node_id
@@ -844,7 +847,7 @@ $('menu').addEventListener('click', () => menu(!$('side').classList.contains('op
 const statusDot = d => h('i', {class: `state ${kind(d)}`});
 const doing = d => {
   const work = d.connected ? [...new Set(runningOn(d.node_id).map(r => r.job))] : [];
-  return !d.connected ? `Last heard ${ago(d.last_seen_ms, Date.now())}` : work.length ? `Working on ${work.length === 1 ? work[0] : `${work.length} things`}` : [isHub(d) ? 'Coordinator' : null, kindWord(d)].filter(Boolean).join(', ');
+  return goes(d) ? kindWord(d) : !d.connected ? `Last heard ${ago(d.last_seen_ms, Date.now())}` : work.length ? `Working on ${work.length === 1 ? work[0] : `${work.length} things`}` : [isHub(d) ? 'Coordinator' : null, kindWord(d)].filter(Boolean).join(', ');
 };
 function flock() {
   const here = route().page === 'nodes' ? route().rest[0] : null;

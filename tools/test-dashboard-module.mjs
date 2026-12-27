@@ -110,6 +110,8 @@ assert.deepEqual(readLink('#settings?camera=on&filesystem.write=on&bypass=on&__p
 // The activity feed and links.
 assert.deepEqual(eventLine({topic: 'node.local_activity', timestamp_ms: 5, data: {node_id: 'n', busy: true, reasons: ['gpu_in_use']}}, {n: 'Gigabyte'}), [5, 'Gigabyte is busy (gpu in use)']);
 assert.deepEqual(eventLine({topic: 'node.disconnected', timestamp_ms: 6, data: {node_id: 'n'}}, {n: 'Gigabyte'}), [6, 'Gigabyte left']);
+assert.deepEqual(eventLine({topic: 'node.leaving', timestamp_ms: 6, data: {node_id: 'n', why: 'update', in_s: 0}}, {n: 'Gigabyte'}), [6, 'Gigabyte is updating']);
+assert.deepEqual(eventLine({topic: 'node.leaving', timestamp_ms: 6, data: {node_id: 'n', why: 'computer', in_s: 60}}, {n: 'Gigabyte'}), [6, 'Gigabyte restarts in 60 s']);
 // Charts: nearest reading, zoom window, legend cycle; NVIDIA text.
 assert.deepEqual(nearestSample([[0, 1], [10000, 2], [20000, 3]], 12000), [10000, 2]);
 assert.equal(nearestSample([[0, 1]], 60000), null, 'too far away');

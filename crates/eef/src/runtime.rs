@@ -2382,6 +2382,7 @@ impl Runtime {
             && !kind.starts_with("store.")
             && !kind.starts_with("lend.")
             && kind != eefn::submission::LOG
+            && kind != eefn::leaving::LEAVING
             && kind != eefn::module_link::NODES
         {
             self.bus
@@ -2779,6 +2780,21 @@ impl Runtime {
                     .await;
                 if status.state == "asked" {
                     self.alert_owner(node_id, &status).await;
+                }
+                Ok(json!({"schema_version":1,"received":true}))
+            }
+            // Shown until it is back, or until the time has passed and it is still here.
+            eefn::leaving::LEAVING => {
+                let leaving: eefn::leaving::Leaving =
+                    serde_json::from_value(message["payload"].clone())?;
+                leaving.validate()?;
+                if !self.world.leaves(node_id, &leaving).await {
+                    self.bus
+                        .publish(
+                            eefn::leaving::LEAVING,
+                            json!({"node_id": node_id, "why": leaving.why, "in_s": leaving.in_s}),
+                        )
+                        .await;
                 }
                 Ok(json!({"schema_version":1,"received":true}))
             }

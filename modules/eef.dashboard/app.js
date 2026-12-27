@@ -216,6 +216,7 @@ function eventLine(event, names) {
   const short = id => String(id ?? '').slice(0, 8);
   const text = {
     'node.connected': () => `${who} joined`,
+    'node.leaving': () => d.why === 'computer' && d.in_s ? `${who} restarts in ${d.in_s} s` : `${who} is ${{stop: 'closing', update: 'updating'}[d.why] ?? 'restarting'}`,
     'node.disconnected': () => `${who} left`,
     'node.local_activity': () => d.busy
       ? `${who} is busy (${(d.reasons ?? []).join(', ').replaceAll('_', ' ') || 'override'})` : `${who} is free`,
@@ -1224,9 +1225,12 @@ const hubName = () => state.status?.coordinator?.pc;
 const isHub = d => Boolean(hubName()) && (d.specs?.hostname === hubName() || d.name === hubName());
 const runningOn = id => state.graphs.filter(g => g.status === 'running' && !isNotice(g)).flatMap(g => (g.parts ?? [])
   .filter(p => p.status === 'running' && placedOn(p) === id).map(p => ({job: g.graph_id, part: p.part_id})));
+// A node says before it goes. One that is not back after five minutes is offline.
+const goes = d => { const l = d.leaving, now = Date.now(); if (!l || now > l.at_ms + 300000) return null;
+  return l.why === 'stop' ? (d.connected ? 'closing' : null) : d.connected && l.at_ms > now + 5000 ? 'restarts soon' : l.why === 'update' ? 'updating' : 'restarting'; };
 const stateText = d => {
   const trust = trustOf(d.node_id);
-  return [isHub(d) ? 'coordinator' : null, !d.connected ? 'offline' : trust.busy ? busyWord(trust.busy_reasons) : 'free', trust.trust === 'borrowed' ? 'borrowed' : null].filter(Boolean).join(', ');
+  return [isHub(d) ? 'coordinator' : null, goes(d) ?? (!d.connected ? 'offline' : trust.busy ? busyWord(trust.busy_reasons) : 'free'), trust.trust === 'borrowed' ? 'borrowed' : null].filter(Boolean).join(', ');
 };
 const stateWord = d => { const w = busyWord(trustOf(d.node_id).busy_reasons); return w === 'in use' ? 'in use by the person there' : w; };
 const stateMark = d => h('span', {class: `state${!d.connected ? ' gone' : trustOf(d.node_id).busy ? ' inuse' : ''}`}, stateText(d));
@@ -1262,7 +1266,7 @@ const BLOCK_VIEWS = {
     const jobs = [...new Set(runningOn(d.node_id).map(r => r.job))];
     return h('li', {'data-key': d.node_id, vars: pcVars(d.node_id), class: d.connected ? '' : 'away', 'data-do': 'open', 'data-kind': 'node', 'data-id': d.node_id, tabindex: 0},
       h('span', {class: 'who'}, ring(), nameOf('node', d.node_id, d.name || d.node_id)),
-      h('span', {class: 'doing'}, !d.connected ? 'offline' : jobs.length ? jobs.map(j => h('span', {class: 'job'}, dot(j), j)) : trustOf(d.node_id).busy ? stateWord(d) : 'free'),
+      h('span', {class: 'doing'}, goes(d) ? goes(d) : !d.connected ? 'offline' : jobs.length ? jobs.map(j => h('span', {class: 'job'}, dot(j), j)) : trustOf(d.node_id).busy ? stateWord(d) : 'free'),
       d.connected ? useBar(useOf(d).cpu[0]) : h('span'));
   })) : empty('No PC has joined yet. Add one from the PCs page.')),
   tracks: () => tracks(),

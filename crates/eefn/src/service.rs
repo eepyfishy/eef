@@ -1111,6 +1111,24 @@ impl NodeService {
         Ok(self.queue_restart())
     }
 
+    /// The other nodes hear that this computer restarts, and how soon.
+    fn announce_restart(&self, action: &str, result: &Result<Value>) {
+        if action != crate::disruptive::RESTART_PC {
+            return;
+        }
+        let Some(in_s) = result
+            .as_ref()
+            .ok()
+            .and_then(|r| r["restart_in_s"].as_u64())
+        else {
+            return;
+        };
+        let mailbox = self.submissions.clone();
+        tokio::spawn(async move {
+            crate::leaving::tell(&mailbox, crate::leaving::Why::Computer, in_s as u32).await;
+        });
+    }
+
     /// Existing local-owner and approved remote restart share one runtime operation.
     pub fn queue_restart(self: &Arc<Self>) -> Value {
         let current = self.live.lock().unwrap()["runtime_id"].clone();
@@ -1274,6 +1292,7 @@ impl NodeService {
                     let result = crate::disruptive::run(&self.config_path, action, &params);
                     let how = if bypass { "bypass" } else { "always" };
                     self.log_remote(action, &params, how, &result);
+                    self.announce_restart(action, &result);
                     result
                 }
             };
@@ -1422,7 +1441,10 @@ impl NodeService {
             bail!("remote settings modes are changed only on this PC, not by accepting a request")
         }
         let result = if crate::disruptive::is_disruptive(&pending.action) {
-            crate::disruptive::run(&self.config_path, &pending.action, &pending.params)
+            let result =
+                crate::disruptive::run(&self.config_path, &pending.action, &pending.params);
+            self.announce_restart(&pending.action, &result);
+            result
         } else {
             Box::pin(self.dispatch_remote(&pending.action, pending.params.clone(), false)).await
         };

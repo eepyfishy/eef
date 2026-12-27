@@ -13,8 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_LINES: usize = 200;
 
 /// The events that can become a line.
-const TOPICS: [&str; 19] = [
+const TOPICS: [&str; 20] = [
     "node.connected",
+    "node.leaving",
     "node.disconnected",
     "node.invite_used",
     "node.renamed",
@@ -124,12 +125,25 @@ fn tone(event: &LoggedEvent) -> Option<&'static str> {
     }
 }
 
+fn leaving(data: &Value, node: &str) -> Option<String> {
+    let soon = data["in_s"].as_u64().filter(|seconds| *seconds > 0);
+    Some(match (data["why"].as_str()?, soon) {
+        ("restart", _) => format!("{node} is restarting eef."),
+        ("update", _) => format!("{node} is restarting to update eef."),
+        ("stop", _) => format!("{node} is closing eef."),
+        ("computer", None) => format!("{node} is restarting."),
+        ("computer", Some(seconds)) => format!("{node} restarts in {seconds} seconds."),
+        _ => return None,
+    })
+}
+
 /// Kind, node and sentence.
 fn words(event: &LoggedEvent, names: &Names) -> Option<(&'static str, String)> {
     let data = &event.data;
     let node = || names.node(&data["node_id"]);
     Some(match event.topic.as_str() {
         "node.connected" => ("nodes", format!("{} connected.", node())),
+        "node.leaving" => ("nodes", leaving(data, &node())?),
         "node.disconnected" => ("nodes", format!("{} went offline.", node())),
         "node.invite_used" => ("nodes", format!("{} joined with an invite.", node())),
         "node.renamed" => ("nodes", format!("{} got its name.", node())),
@@ -231,6 +245,22 @@ mod tests {
     fn texts(page: &Value) -> Vec<&str> {
         let lines = page["lines"].as_array().unwrap().iter();
         lines.map(|line| line["text"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_node_that_goes_says_why() {
+        let going = |why, in_s| json!({"node_id": "n1", "why": why, "in_s": in_s});
+        let log = log(&[
+            ("node.leaving", going("computer", 60)),
+            ("node.leaving", going("update", 0)),
+            ("node.leaving", going("PRIVATE", 0)),
+        ]);
+        let page = read(&log, &Query::default(), &names()).unwrap();
+        let wanted = [
+            "Desk is restarting to update eef.",
+            "Desk restarts in 60 seconds.",
+        ];
+        assert_eq!(texts(&page), wanted);
     }
 
     #[test]
