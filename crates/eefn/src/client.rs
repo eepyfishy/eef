@@ -453,7 +453,9 @@ impl NodeClient {
             status["connection"]["backup"] = json!(true);
         }
         status["registration_observation"] = Value::Null;
-        if state != "connected" {
+        if state == "connected" {
+            status["coordinator_leaving_ms"] = Value::Null;
+        } else {
             status["peer_transfer"] = Value::Null;
             status["control_local_ip"] = Value::Null;
         }
@@ -1235,6 +1237,11 @@ impl NodeClient {
                 {
                     warn!(%error, "coordinator epoch not recorded");
                 }
+                continue;
+            }
+            if message["type"] == crate::leaving::COORDINATOR {
+                self.status.lock().expect("connection status")["coordinator_leaving_ms"] =
+                    json!(crate::protocol::now_ms());
                 continue;
             }
             if message["type"] == crate::chat::WANT {

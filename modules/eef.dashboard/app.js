@@ -216,7 +216,7 @@ function eventLine(event, names) {
   const short = id => String(id ?? '').slice(0, 8);
   const text = {
     'node.connected': () => `${who} joined`,
-    'node.leaving': () => d.why === 'computer' && d.in_s ? `${who} restarts in ${d.in_s} s` : `${who} is ${{stop: 'closing', update: 'updating'}[d.why] ?? 'restarting'}`,
+    'node.leaving': () => d.why === 'computer' && d.in_s ? `${who} restarts in ${d.in_s} s` : `${who} is ${{stop: 'closing', update: 'updating', windows: 'shutting down or restarting'}[d.why] ?? 'restarting'}`,
     'node.disconnected': () => `${who} left`,
     'node.local_activity': () => d.busy
       ? `${who} is busy (${(d.reasons ?? []).join(', ').replaceAll('_', ' ') || 'override'})` : `${who} is free`,
@@ -1227,7 +1227,7 @@ const runningOn = id => state.graphs.filter(g => g.status === 'running' && !isNo
   .filter(p => p.status === 'running' && placedOn(p) === id).map(p => ({job: g.graph_id, part: p.part_id})));
 // A node says before it goes. One that is not back after five minutes is offline.
 const goes = d => { const l = d.leaving, now = Date.now(); if (!l || now > l.at_ms + 300000) return null;
-  return l.why === 'stop' ? (d.connected ? 'closing' : null) : d.connected && l.at_ms > now + 5000 ? 'restarts soon' : l.why === 'update' ? 'updating' : 'restarting'; };
+  return l.why === 'stop' || l.why === 'windows' ? (d.connected ? {stop: 'closing', windows: 'shutting down'}[l.why] : null) : d.connected && l.at_ms > now + 5000 ? 'restarts soon' : l.why === 'update' ? 'updating' : 'restarting'; };
 const stateText = d => {
   const trust = trustOf(d.node_id);
   return [isHub(d) ? 'coordinator' : null, goes(d) ?? (!d.connected ? 'offline' : trust.busy ? busyWord(trust.busy_reasons) : 'free'), trust.trust === 'borrowed' ? 'borrowed' : null].filter(Boolean).join(', ');
@@ -2610,11 +2610,13 @@ const CONNECTION = {
   connecting: ['connecting', 'Signing in to the coordinator.'],
   retrying: ['reconnecting', 'The coordinator is not reachable; retrying in the background.'],
   disconnected: ['disconnected', 'The connection was lost. Retry, or choose another coordinator on the network page.'],
+  leaving: ['the coordinator is restarting', 'It said so before it went. This node connects again by itself.'],
   waiting: ['waiting for a coordinator', 'Join with an invite on the Network page.'],
   starting: ['starting', 'Preparing this eef node.'],
   error: ['needs attention', 'Something could not start. The details are on the network page.'],
 };
-const connectionWords = s => CONNECTION[s?.connection?.state === 'connected' && s.connection.backup ? 'backup' : s?.connection?.state] ?? ['not reachable', 'This eef node is not answering. It may be restarting.'];
+const connectionWords = s => CONNECTION[s?.connection?.state === 'connected' && s.connection.backup ? 'backup'
+  : ['retrying', 'checking', 'connecting', 'disconnected'].includes(s?.connection?.state) && Date.now() < (s.coordinator_leaving_ms || 0) + 300000 ? 'leaving' : s?.connection?.state] ?? ['not reachable', 'This eef node is not answering. It may be restarting.'];
 function nodeRole() {
   const s = NODE.status;
   return s ? `${s.name || 'This node'} · ${connectionWords(s)[0]} · eefn ${s.version ?? '?'}` : 'connecting…';

@@ -131,6 +131,7 @@ fn leaving(data: &Value, node: &str) -> Option<String> {
         ("restart", _) => format!("{node} is restarting eef."),
         ("update", _) => format!("{node} is restarting to update eef."),
         ("stop", _) => format!("{node} is closing eef."),
+        ("windows", _) => format!("{node} is shutting down or restarting."),
         ("computer", None) => format!("{node} is restarting."),
         ("computer", Some(seconds)) => format!("{node} restarts in {seconds} seconds."),
         _ => return None,
@@ -254,9 +255,11 @@ mod tests {
             ("node.leaving", going("computer", 60)),
             ("node.leaving", going("update", 0)),
             ("node.leaving", going("PRIVATE", 0)),
+            ("node.leaving", going("windows", 0)),
         ]);
         let page = read(&log, &Query::default(), &names()).unwrap();
         let wanted = [
+            "Desk is shutting down or restarting.",
             "Desk is restarting to update eef.",
             "Desk restarts in 60 seconds.",
         ];

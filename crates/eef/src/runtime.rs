@@ -3124,6 +3124,7 @@ impl Runtime {
         if !self.initialized.swap(false, Ordering::SeqCst) {
             return;
         }
+        self.node_server.announce_leaving().await;
         // Reject new engine work before yielding to the timer drain. Keeping
         // the async executor responsive must not open a shutdown-admission gap.
         self.engine.begin_shutdown();

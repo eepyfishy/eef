@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
 
 pub const LEAVING: &str = "node.leaving";
+/// The other way round: the coordinator is about to stop or restart.
+pub const COORDINATOR: &str = "coordinator_leaving";
 /// The longest warning Windows gives before a restart.
 const MAX_IN_S: u32 = 3600;
 /// A restart does not wait longer than this for its announcement.
@@ -24,6 +26,9 @@ pub enum Why {
     Stop,
     /// The whole computer restarts.
     Computer,
+    /// Windows is shutting down or restarting, or the person signs out; it does
+    /// not say which.
+    Windows,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +47,13 @@ impl Leaving {
         }
         Ok(())
     }
+}
+
+/// What the tray may say for this node when Windows ends the session, which
+/// eefn itself is not told.
+pub fn session_ends(mailbox: &Arc<crate::submission::SubmissionMailbox>) {
+    let mailbox = mailbox.clone();
+    tokio::spawn(async move { tell(&mailbox, Why::Windows, 0).await });
 }
 
 /// Tell the coordinator, if there is one now. Never fails and never holds a

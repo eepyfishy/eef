@@ -451,7 +451,7 @@ impl NodeService {
             "startup_issues":startup_issues(&live),
             "python_startup":python_startup(&live),
             "name":config["name"],"hostname":crate::setup::hostname(),"coordinator_name":config["coordinator_name"],"metadata":live["metadata"],
-            "connection":live["connection"],"input_channel":self.submissions.state(),"hardware":live["hardware"],"permissions":live["permissions"],"models":live["models"],
+            "connection":live["connection"],"coordinator_leaving_ms":live["coordinator_leaving_ms"],"input_channel":self.submissions.state(),"hardware":live["hardware"],"permissions":live["permissions"],"models":live["models"],
             "capabilities":live["capabilities"],"last_activity":live["last_activity"],"last_request_context":live["last_request_context"],
             "last_resource_id":live["last_resource_id"],"pending_restart":live["pending_restart"],"download":live["download"],"update":live["update"],
             "request_limits":live["request_limits"],"busy_rejections":live["busy_rejections"].as_u64().unwrap_or(0),

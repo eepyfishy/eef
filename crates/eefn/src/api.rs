@@ -326,6 +326,7 @@ impl NodeService {
             .route("/api/config", get(config_get).put(config_save))
             .route("/api/startup", get(startup_get).put(startup_set))
             .route("/api/restart", post(restart))
+            .route("/api/session-ends", post(session_ends))
             .route("/api/chat", post(chat))
             .route("/api/jobs", get(jobs_list).post(jobs_create))
             .route("/api/log", get(network_log))
@@ -1377,6 +1378,11 @@ async fn pause_connection(
         .as_bool()
         .context("paused must be true or false")?;
     Ok(Json(state.set_connection_paused(paused)?))
+}
+
+async fn session_ends(State(state): State<Arc<NodeService>>) -> Json<Value> {
+    crate::leaving::session_ends(&state.submissions);
+    Json(json!({"schema_version":1,"success":true}))
 }
 
 async fn restart(State(state): State<Arc<NodeService>>) -> Json<Value> {

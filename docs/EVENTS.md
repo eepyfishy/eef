@@ -12,7 +12,7 @@ follow them and pick up where it left off after a disconnect or a restart.
 | `job.changes_missed` | The coordinator could not publish some job changes; read the job list again |
 | `approval.recorded` / `approval.cleared` | A job's approval changed: `job_id`, `revision`, `approval_sha256` |
 | `node.connected`, `node.disconnected`, ... | Node registration and connection changes (not heartbeats) |
-| `node.leaving` | A node said that it goes: `why` is `restart`, `update`, `stop` or `computer` (Windows restarts), `in_s` the seconds until then |
+| `node.leaving` | A node said that it goes: `why` is `restart`, `update`, `stop`, `computer` (a restart of Windows asked through eef) or `windows` (it shuts down, restarts or signs out), `in_s` the seconds until then |
 | `node.local_activity` | The person at an eef node became busy or idle (see NODE-TRUST.md) |
 | `model.state*` | Model state reported by nodes (when available) |
 | `update.*`, `runtime.*` | Updates and coordinator start/stop |

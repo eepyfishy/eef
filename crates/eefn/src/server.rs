@@ -367,6 +367,14 @@ impl NodeServer {
             .filter(|connection| connection.sender.try_send(frame.clone()).is_ok())
             .count()
     }
+    /// Tell every connected eef node that this coordinator stops or restarts,
+    /// so that nobody takes it for a fault.
+    pub async fn announce_leaving(&self) {
+        let frame = json!({"type":crate::leaving::COORDINATOR});
+        for connection in self.inner.connections.read().await.values() {
+            let _ = connection.sender.try_send(frame.clone());
+        }
+    }
     pub fn coordinator_epoch(&self) -> Option<(String, u64)> {
         self.inner.epoch.lock().expect("epoch").clone()
     }

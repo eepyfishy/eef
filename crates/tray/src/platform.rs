@@ -761,6 +761,7 @@ unsafe extern "system" fn window_proc(
             WM_ENDSESSION => {
                 if wparam != 0 {
                     SESSION_ENDING.store(true, Ordering::Relaxed);
+                    say_session_ends();
                 }
                 0
             }
@@ -1029,6 +1030,17 @@ fn probe_loop(targets: Targets, probes: Probes) {
         }
         *probes.lock().unwrap() = results;
         std::thread::sleep(Duration::from_secs(3));
+    }
+}
+
+/// The other nodes hear why this one goes. Windows waits a few seconds for the
+/// answer to its message, so this one is short.
+fn say_session_ends() {
+    for config in local_api::advertised_node_config() {
+        if let Some(address) = local_api::node_address(&config) {
+            let timeout = Duration::from_millis(800);
+            let _ = local_api::json(address, "POST", "/api/session-ends", None, timeout);
+        }
     }
 }
 

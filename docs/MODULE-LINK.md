@@ -205,7 +205,7 @@ restart and every node with that store knows it.
   be told on both.
 - `status` has how the owner's own nodes are: `node`, `name`, `connected`,
   `last_seen_ms`, `leaving` when it said why it goes (`restart`, `update`,
-  `stop` or `computer`) and, as far as measured, `cpu` (0 to 1), `ram_used_bytes`,
+  `stop`, `computer` or `windows`) and, as far as measured, `cpu` (0 to 1), `ram_used_bytes`,
   `ram_total_bytes`, `disks`, `gpus` and `hardware` (the processor's name
   and threads, the graphics card's name, the size of each screen and the
   system). No programs, windows, serial numbers or the PC's own name in Windows. The coordinator gives it only to the owner's own

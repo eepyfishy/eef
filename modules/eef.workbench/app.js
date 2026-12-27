@@ -229,7 +229,7 @@ ACT.member = async el => {
 const kind = d => !d.connected ? 'gone' : about(d.node_id).busy ? 'used' : 'free';
 // A node says before it goes. One that is not back after five minutes is offline.
 const goes = d => { const l = d.leaving, now = Date.now(); if (!l || now > l.at_ms + 300000) return null;
-  return l.why === 'stop' ? (d.connected ? 'closing' : null) : d.connected && l.at_ms > now + 5000 ? 'restarts soon' : l.why === 'update' ? 'updating' : 'restarting'; };
+  return l.why === 'stop' || l.why === 'windows' ? (d.connected ? {stop: 'closing', windows: 'shutting down'}[l.why] : null) : d.connected && l.at_ms > now + 5000 ? 'restarts soon' : l.why === 'update' ? 'updating' : 'restarting'; };
 const kindWord = d => goes(d)?.replace(/^./, c => c.toUpperCase()) ?? ({gone: 'Offline', used: usedWord(d).replace(/^./, c => c.toUpperCase()), free: null})[kind(d)];
 const circleLabel = d => `${d.name}, ${(kindWord(d) ?? 'Free').toLowerCase()}`;
 // A click on a name turns it into a field, right where it is.

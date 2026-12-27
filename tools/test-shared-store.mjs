@@ -397,6 +397,16 @@ try {
   assert.deepEqual(await announced(), [['restart', 0]], 'the restart was announced once');
   const back = (await get(base + '/api/status')).world.devices.find(d => d.node_id === lent.id);
   assert.equal(back.leaving, undefined, 'and is over when it is back');
+  // The tray says it when Windows ends, and the coordinator when it restarts.
+  assert.equal((await request(lent.api + '/api/session-ends', {method: 'POST', signal: AbortSignal.timeout(5000)})).status, 200);
+  await until(async () => (await announced()).some(([why]) => why === 'windows'), 'the end of Windows is announced');
+  const heard = async () => (await get(lent.api + '/api/status')).coordinator_leaving_ms;
+  assert.equal(await heard(), null);
+  await cli('eef', eefConfig, ['restart']);
+  await until(async () => Number.isFinite(await heard()), 'the node hears that the coordinator restarts');
+  await connected(lent);
+  await until(async () => (await heard()) === null, 'and that it is back');
+  for (const node of [mika, desk]) await connected(node);
 
   // The sandbox: no way to this PC's ports, only the line.
   if (process.platform === 'win32')
