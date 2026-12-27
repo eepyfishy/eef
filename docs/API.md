@@ -237,6 +237,11 @@ requiring source changes.
 Errors use a uniform JSON object with `success: false`, `error`, and
 `error_type`. Node responses preserve the same shape.
 
+On the PC with the coordinator, `http://127.0.0.1:51334/this-node/` shows the
+pages of that PC's own eef node, and `/this-node/api/…` is its local API. eef
+passes these on for the same Windows account only, never for a module's page,
+and only while a dashboard that came with eef is chosen.
+
 Each eefn also serves this PC's eef node pages on `http://127.0.0.1:51336` by
 default: the same dashboard module as the coordinator (`modules/eef.dashboard`),
 which sees `/api/ui` answer `device` and shows this PC's connection, chat,

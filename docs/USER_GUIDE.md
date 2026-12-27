@@ -28,9 +28,10 @@ turns it on.
 ## Two pages in your browser
 
 - `http://127.0.0.1:51334` is the dashboard of the network. It exists on the PC
-  with the coordinator.
-- `http://127.0.0.1:51336` is the page of the node you sit at: its permissions,
-  models, modules and settings. Every PC with a node has it.
+  with the coordinator. **This node** there leads to that PC's own permissions,
+  models, modules and settings.
+- `http://127.0.0.1:51336` shows the same for the node you sit at. Every PC with
+  a node has it.
 
 Neither can be opened from another PC. Closing them stops nothing; eef keeps
 running until you choose Quit at the eef icon near the clock.

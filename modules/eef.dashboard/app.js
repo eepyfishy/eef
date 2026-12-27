@@ -712,9 +712,11 @@ function saveHistory() {
   } catch { /* storage full or blocked: charts still work for this visit */ }
 }
 
+// The coordinator on this PC shows these pages as well, under /this-node/.
+const BASE = location.pathname.startsWith('/this-node/') ? '/this-node' : '';
 async function reach(path, method = 'GET', body) {
   try {
-    return await fetch(path, {method, headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: body === undefined ? undefined : JSON.stringify(body)});
+    return await fetch(BASE + path, {method, headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: body === undefined ? undefined : JSON.stringify(body)});
   } catch { throw new Error(`${NODE.on ? 'This PC’s eef node' : 'The coordinator'} is not answering. Try again in a moment.`); }
 }
 async function get(path) {
@@ -759,7 +761,7 @@ function networkSoundForm() {
     smallP('A PC whose person chose their own sound keeps it; sound turned off on a PC stays off.'));
 }
 async function putConfig(config) {
-  const response = await fetch('/api/config', {method: 'PUT', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify({config})});
+  const response = await fetch(`${BASE}/api/config`, {method: 'PUT', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify({config})});
   const value = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(value.error || `/api/config answered ${response.status}`);
   return value;
@@ -999,7 +1001,7 @@ function menu() {
   };
   const own = [...NODE.shows, ...views().pages], shown = own.filter(p => !look.hidden.includes(p.key) || p.key === state.page);
   const rest = own.filter(p => !shown.includes(p));
-  const nav = h('nav', null, Object.entries(PAGES).filter(([id]) => id !== 'log' || NODE.log?.allowed || state.page === 'log').map(([id, [title]]) => tab(id, title)),
+  const nav = h('nav', null, BASE ? h('a', {href: '/', 'data-key': 'network-link'}, h('span', null, 'Whole network')) : null, Object.entries(PAGES).filter(([id]) => id !== 'log' || NODE.log?.allowed || state.page === 'log').map(([id, [title]]) => tab(id, title)),
     shown.length ? h('i', {class: 'sep', 'data-key': 'sep'}) : null, shown.map(p => tab(p.key, p.title)),
     rest.length ? h('button', {type: 'button', 'data-do': 'more', 'data-key': 'more', 'aria-haspopup': 'true'}, 'More') : null);
   morphChildren($('nav'), nav);
@@ -1869,7 +1871,7 @@ ACT.attach = el => { attach(el.files[0]); el.value = ''; };
 ACT.detach = () => { delete chat.files[chat.open]; render(); };
 async function upload(held) {
   if (held.id) return held.id;
-  const response = await fetch('/api/commands/chat/file', {method: 'POST', headers: {'Content-Type': 'application/octet-stream', Accept: 'application/json'}, body: held.file});
+  const response = await fetch(`${BASE}/api/commands/chat/file`, {method: 'POST', headers: {'Content-Type': 'application/octet-stream', Accept: 'application/json'}, body: held.file});
   const reply = await response.json().catch(() => ({}));
   if (!response.ok || !reply.file) throw new Error(reply.error || 'The file could not be sent.');
   return held.id = reply.file;
@@ -2791,7 +2793,7 @@ function pcPage() {
     NODE.reply = 'waiting for your network…';
     render();
     try {
-      const response = await fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      const response = await fetch(`${BASE}/api/chat`, {method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({message: text.value}), signal: controller.signal});
       const reply = await response.json();
       if (!response.ok) throw new Error(reply.error || 'The request failed.');
@@ -3470,6 +3472,7 @@ async function nodeRefresh() {
 }
 function startNodeApp() {
   NODE.on = true;
+  document.documentElement.classList.add('node');
   for (const key of Object.keys(PAGES)) delete PAGES[key];
   Object.assign(PAGES, NODE_PAGES);
   PAGE_IDS.splice(0, PAGE_IDS.length, ...Object.keys(NODE_PAGES));
@@ -3479,7 +3482,7 @@ function startNodeApp() {
   $('brand').href = '#pc';
   document.title = 'eef node';
   // The tray's Chat item opens /chat.
-  if (location.pathname === '/chat') history.replaceState(null, '', `/#chat`);
+  if (location.pathname === `${BASE}/chat`) history.replaceState(null, '', `${BASE}/#chat`);
   addEventListener('beforeunload', event => { if (nodeDirty()) { event.preventDefault(); event.returnValue = ''; } });
 }
 

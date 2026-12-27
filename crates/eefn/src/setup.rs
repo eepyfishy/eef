@@ -261,8 +261,38 @@ fn named_instance_lock(config: &Path, extension: &str) -> Result<Option<std::fs:
     }
 }
 
-pub fn open_dashboard(host: &str, port: u16) {
-    open_page(host, port, "/")
+/// Open this eef node's own pages. With the coordinator on this PC they are
+/// under its address, so that there is one dashboard; else at the node's own.
+pub async fn open_dashboard(host: &str, port: u16) {
+    match under_the_coordinator(port).await {
+        Some(at) => open_page(&at.ip().to_string(), at.port(), "/this-node/"),
+        None => open_page(host, port, "/"),
+    }
+}
+
+/// The coordinator of this account on this PC, if it shows this very node.
+async fn under_the_coordinator(port: u16) -> Option<std::net::SocketAddr> {
+    if crate::local_commands::advertised_node()?.port() != port {
+        return None;
+    }
+    let at = crate::local_commands::read_owner_coordinator(
+        &crate::local_commands::owner_coordinator_path()?,
+    )
+    .ok()??
+    .owner_address;
+    crate::chat::check_own(at).ok()?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .ok()?
+        .get(format!("http://{at}/this-node/api/ui"))
+        .send()
+        .await
+        .ok()?;
+    let ui = crate::model_manager::bounded_json(response).await.ok()?;
+    (ui["role"] == "device").then_some(at)
 }
 
 /// Open a page of a local dashboard in the default browser.

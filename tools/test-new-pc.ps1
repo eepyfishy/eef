@@ -51,6 +51,9 @@ function Uninstall([string]$Name, [switch]$Everything) {
 }
 function Running([string]$Folder) { @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($Folder + '\', 'OrdinalIgnoreCase') }) }
 function Status([int]$Port) { Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/status" -TimeoutSec 5 }
+function Refused([string]$Uri, [hashtable]$Headers = @{}) {
+    try { $null = Invoke-WebRequest -Uri $Uri -Headers $Headers -UseBasicParsing; 0 } catch { [int]$_.Exception.Response.StatusCode }
+}
 function Joined { (Status 51334).world.devices | Where-Object connected }
 
 $errors = Join-Path $env:RUNNER_TEMP 'new-pc-installer-error.txt'
@@ -61,6 +64,11 @@ try {
     Install $NodeInstaller
     $first = Wait-Until 'the node joined by itself' { Joined }
     Check 'the node is named after the PC' ($first.name -eq $env:COMPUTERNAME)
+    $here = 'http://127.0.0.1:51334/this-node'
+    Check 'the dashboard of the network shows this node' ((Invoke-RestMethod -Uri "$here/api/ui").role -eq 'device')
+    Check 'its page too' ((Invoke-WebRequest -Uri "$here/" -UseBasicParsing).Content -match 'id="shell"')
+    Check 'it takes commands there' ($null -ne (Invoke-RestMethod -Uri "$here/api/commands/modules" -Method Post -ContentType 'application/json' -Body '{"list":{}}').modules)
+    Check 'other sites cannot use it' ((Refused "$here/api/ui" @{ Origin = 'http://example.com' }) -eq 403)
     foreach ($name in 'eef', 'eefn') {
         $app = Get-ItemProperty -LiteralPath "$apps\$name"
         Check "Windows lists $($app.DisplayName) $($app.DisplayVersion)" ($app.DisplayVersion -and $app.EstimatedSize -gt 0 -and (Test-Path -LiteralPath $app.DisplayIcon))
@@ -87,6 +95,7 @@ try {
     Check 'its settings are still there' (Test-Path -LiteralPath (Join-Path $places.eefn 'config.json'))
     Check 'other files are still there' ((Get-Content -LiteralPath $mine) -eq 'mine')
     Check 'the coordinator still answers' (Status 51334)
+    Check 'and says that this node is gone' ((Refused "$here/") -in 502, 503)
     Wait-Until 'the coordinator has its tray again' { Running $places.eef | Where-Object ProcessName -eq 'eef-tray' } 20 | Out-Null
     Check 'the node is out of the Start menu' (@(Get-ChildItem -LiteralPath $menu -Filter '*.lnk').Count -eq 1)
 

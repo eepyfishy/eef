@@ -4899,7 +4899,7 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
                 if args.open_dashboard && !args.no_ui && cfg!(feature = "dashboard") {
                     let config = load_file(&args.config)?.dashboard.unwrap_or_default();
                     if config.ui_enabled {
-                        eefn::setup::open_dashboard(&config.host, config.port);
+                        eefn::setup::open_dashboard(&config.host, config.port).await;
                     }
                 }
                 return Ok(());
@@ -4963,7 +4963,7 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
         && cfg!(feature = "dashboard")
         && dashboard_task.is_some()
     {
-        eefn::setup::open_dashboard(&dashboard_config.host, dashboard_config.port);
+        eefn::setup::open_dashboard(&dashboard_config.host, dashboard_config.port).await;
     }
     let discovery = if interactive {
         let dashboard = dashboard.clone();
