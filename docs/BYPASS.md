@@ -9,7 +9,8 @@ eefn bypass on
 eefn bypass off
 ```
 
-The eef node app has the same switch at the bottom of its Settings page. Both
+The eef node app has the same switch at the bottom of its Settings page. While it
+is on, the settings it overrides are dark there and can't be changed. Both
 use the local API: `GET /api/v1/settings/bypass`, and `PUT` with
 `{"enabled": true}` or `{"enabled": false}`. Every answer is
 

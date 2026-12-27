@@ -2573,12 +2573,24 @@ async function permit(feature, enabled) {
 const PERMITS = {filesystem_read: 'permissions.filesystem.read', filesystem_write: 'permissions.filesystem.write', process_execution: 'permissions.process.enabled', applications: 'permissions.applications.enabled',
   http_requests: 'permissions.http.enabled', wake_on_lan: 'permissions.wake_on_lan.enabled', microphone: 'permissions.media.microphone', audio_output: 'permissions.media.audio_output', text_to_speech: 'permissions.media.tts',
   speech_to_text: 'permissions.stt.enabled', camera: 'permissions.media.camera', screen_capture: 'permissions.media.screen_capture', input_control: 'permissions.media.input_control', remote_updates: 'permissions.remote_updates'};
+// What the bypass skips decides nothing while it is on: dark, fixed, and why.
+const HELD = 'Bypass everything is on: allowed, and can’t be changed here.';
+function held(node, why = HELD) {
+  if (!NODE.bypass?.enabled) return node;
+  node.classList.add('held');
+  node.title = why;
+  for (const x of node.querySelectorAll('input, select, button')) x.disabled = true;
+  return node;
+}
 function permitSwitch(feature, label, help, risk = false) {
-  const row = element('label', 'switch'), tick = entry({type: 'checkbox', checked: pathGet(NODE.config, PERMITS[feature]) === true}), words = element('span');
+  // Speech recognition needs its service, bypass or not.
+  const fixed = NODE.bypass?.enabled && feature !== 'speech_to_text';
+  if (fixed) [help, risk] = [HELD, false];
+  const row = element('label', 'switch'), tick = entry({type: 'checkbox', checked: fixed || pathGet(NODE.config, PERMITS[feature]) === true}), words = element('span');
   hear(tick, 'change', attempt(async () => { tick.disabled = true; try { await permit(feature, tick.checked); } catch (error) { tick.checked = !tick.checked; throw error; } finally { tick.disabled = false; } }));
   words.append(element('b', '', label), element('small', risk ? 'risk' : 'dim', help));
   row.append(tick, words);
-  return row;
+  return fixed ? held(row) : row;
 }
 const CONNECTION = {
   paused: ['connection stopped', 'This eef node is not connecting. Resume when you are ready; models and settings are kept.'],
@@ -2607,6 +2619,7 @@ function capabilityName(id) {
 const BYPASS = 'Modules, and the owner of the network this node is in, can then do anything your Windows account can here without asking. Requests from friends’ nodes still need that owner’s approval.';
 async function setBypass(enabled) {
   NODE.bypass = await local('/api/v1/settings/bypass', 'PUT', {enabled});
+  builtPage = null;
   toast(NODE.bypass.enabled ? 'eef no longer asks on this node.' : 'eef asks on this node again.');
   rebuild();
 }
@@ -2642,7 +2655,7 @@ async function findUpdate() {
 function banners() {
   const out = [];
   if (NODE.bypass?.enabled) {
-    out.push(box('bypass is on', 'eef does not ask or check on this node.', [], {className: 'wide note-box', actions: [
+    out.push(box('bypass is on', 'eef does not ask or check on this node. The dark settings can’t be changed while it is on. Your own choices come back when you turn it off.', [], {className: 'wide note-box', actions: [
       button('turn it off', () => setBypass(false), 'chip on')]}));
   }
   if (NODE.pending || NODE.status?.pending_restart) {
@@ -3215,8 +3228,9 @@ function requestsPage() {
   hear(disruptive, 'change', set(() => ({disruptive: disruptive.value})));
   const session = r.input_control_until_ms ? [line('mouse and keyboard', `allowed until ${new Date(r.input_control_until_ms).toLocaleTimeString()}`),
     button('end it now', async () => { NODE.remote = await local('/api/commands/remote', 'POST', {end_input: {}}); render(); })] : [];
+  const why = 'Bypass everything is on: done without asking, and can’t be changed here.', note = () => NODE.bypass?.enabled ? why : undefined;
   page.append(box('how this node answers', 'Set only here. Use Always only on a network you trust.', [
-    field('settings changes from other nodes', mode), field('restarting this PC, ending a program, mouse and keyboard', disruptive), ...session]));
+    held(field('settings changes from other nodes', mode, note()), why), held(field('restarting this PC, ending a program, mouse and keyboard', disruptive, note()), why), ...session]));
   const waiting = element('div', 'table');
   for (const p of r.waiting ?? []) {
     const row = keyRow(p.id);

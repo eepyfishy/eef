@@ -1561,6 +1561,20 @@ impl NodeEngine {
         if !self.policy().applications.enabled {
             bail!("application control is not enabled on this node")
         }
+        if action == "list" && !params["top"].is_null() {
+            let top = params["top"]
+                .as_u64()
+                .filter(|top| (1..=50).contains(top))
+                .context("'top' is from 1 to 50")? as usize;
+            let all = self.policy().unrestricted("application.control");
+            let allowed = self.policy().applications.allowed.clone();
+            return tokio::task::spawn_blocking(move || {
+                crate::program_usage::report(top, |executable| {
+                    all || is_allowed_program(executable, &allowed)
+                })
+            })
+            .await?;
+        }
         if action == "list" {
             let system = sysinfo::System::new_all();
             let mut processes = system
