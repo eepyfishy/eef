@@ -51,8 +51,9 @@ things.
 ## Tested
 
 Every build runs the full tests on Windows and Linux, a mix with v0.4.0 in both
-directions, and on a PC that never had eef: install, join, remove and install
-again.
+directions, and on a PC that never had eef: install, join, remove, install again,
+and install over a running v0.4.0. A v0.4.0 node that updates itself over the
+network was tried with the published test builds.
 
 On two real PCs in one home: joining, jobs, updating a node from the other one,
 and a question from a PC without a model, answered by the other one's model.
