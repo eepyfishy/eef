@@ -36,6 +36,9 @@ const btn = (text, act, props = {}, kind = '') => h('button', {type: 'button', c
 const options = (list, now) => list.map(([v, text]) => h('option', {value: v, selected: String(v) === String(now ?? '')}, text));
 const section = (title, ...body) => h('section', {'data-key': `s-${title}`}, h('h2', null, title), body);
 const none = text => h('p', {class: 'soft'}, text);
+// A backup coordinator has no nodes of its own while the main one runs. The node here still knows the others.
+const elsewhere = () => !state.chat?.problem && (state.chat?.people ?? []).some(p => p.node_id !== state.chat.node_id);
+const noNode = text => none(elsewhere() ? 'Your nodes are connected to the main coordinator, so they show on the dashboard there. The one here takes over when it is off. Chat and the apps in the menu work here as usual.' : text);
 const table = (heads, rows, empty) => rows.length ? h('div', {class: 'scroll'}, h('table', null, h('thead', null, h('tr', null, heads.map(t => h('th', {scope: 'col'}, t)))), h('tbody', null, rows))) : none(empty);
 const rowLink = (href, text, under) => h('th', {scope: 'row'}, h('a', {href}, text), under ? h('small', null, under) : null);
 const facts = list => h('ul', {class: 'list facts'}, list.filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => h('li', {'data-key': k}, h('span', null, k), h('span', null, v))));
@@ -95,7 +98,7 @@ const frame = (v, node) => h('iframe', {class: 'frame', 'data-key': v.key, 'data
 const BLOCKS = {
   nodes: {title: 'Nodes', places: ['home'], width: 6, build: () => devices().length ? h('div', {class: 'cards'}, devices().map(d => h('a', {class: `card${d.connected ? '' : ' away'}`, href: nodeLink(d.node_id), 'data-key': d.node_id},
     h('div', {class: 'between'}, h('h2', null, d.name || d.node_id), h('span', {class: 'soft'}, nodeState(d))), useChart(d),
-    h('div', {class: 'figures'}, d.connected ? mainFigures(d) : h('span', {class: 'soft'}, `Last heard ${ago(d.last_seen_ms, Date.now())}`))))) : none('No node has joined yet. Add one from the Network page.')},
+    h('div', {class: 'figures'}, d.connected ? mainFigures(d) : h('span', {class: 'soft'}, `Last heard ${ago(d.last_seen_ms, Date.now())}`))))) : noNode('No node has joined yet. Add one from the Network page.')},
   jobs: {title: 'Activity', places: ['home'], width: 6, build: () => table(JOB_HEADS, jobRows(jobs().slice(0, 6)), 'Nothing yet. What eve and your apps do on your nodes shows here.')},
   waiting: {title: 'Waiting for you', places: ['home'], width: 6, build: () => { const list = waiting(); return list.length ? h('ul', {class: 'cards'}, list.map(w => h('li', {class: 'panel stack', 'data-key': w.key}, h('strong', null, w.title), h('span', {class: 'soft'}, w.text), w.act))) : none('Nothing needs you right now.'); }},
   activity: {title: 'Activity', places: ['home'], width: 3, build: () => feed(state.feed.slice(-8).reverse())},
@@ -186,7 +189,7 @@ function nodeCard(d) {
     d.connected ? facts([['Working on', listed([...new Set(runningOn(d.node_id).map(r => r.job))]) || 'nothing'], ['Link', link], ['Disk free', diskText(d.telemetry)], ['Strength', strength(d.node_id)]]) : null);
 }
 function nodesPage() {
-  return h('div', {class: 'page'}, devices().length ? h('div', {class: 'cards'}, devices().map(nodeCard)) : none('No node has joined yet. Press Add a node.'));
+  return h('div', {class: 'page'}, devices().length ? h('div', {class: 'cards'}, devices().map(nodeCard)) : noNode('No node has joined yet. Press Add a node.'));
 }
 function nodePage(id) {
   const d = device(id);
@@ -266,7 +269,7 @@ function star() {
 }
 function networkPage() {
   const all = devices(), hub = all.find(isHub), others = all.filter(d => d !== hub), placed = others.some(d => d.network?.advertised_address);
-  return h('div', {class: 'page'}, !all.length ? none('No node has joined yet. Press Add a node.') : others.length < 2 ? owl(hub, others[0]) : star(), all.length ? mapKey() : null,
+  return h('div', {class: 'page'}, !all.length ? noNode('No node has joined yet. Press Add a node.') : others.length < 2 ? owl(hub, others[0]) : star(), all.length ? mapKey() : null,
     others.some(d => pings(d.node_id).length) ? section('Ping', h('div', {class: 'cards'}, others.filter(d => pings(d.node_id).length).map(pingChart))) : null,
     others.length ? section('Links', table(['Node', 'Quality', 'Ping', 'Slowest 5%', 'Varies by', 'Lost', placed ? 'Address' : null].filter(Boolean), others.map(d => {
       const l = about(d.node_id).link, ms = v => d.connected && Number.isFinite(v) ? `${v} ms` : '–', q = linkWord(l, d.connected);
