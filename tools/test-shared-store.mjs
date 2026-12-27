@@ -155,13 +155,13 @@ try {
   }
 
   // One line through the helper of a node: it answers from inside its sandbox.
-  const line = async (node, text) => {
+  const line = async (node, text, limit) => {
     const answer = join(node.files, 'answer');
     await until(async () => { await writeFile(join(node.files, 'next'), text); return true; }, 'helper folder');
     await rename(join(node.files, 'next'), join(node.files, 'ask'));
     let reply;
     await until(async () => { reply = await readFile(answer, 'utf8'); await rm(answer); return true; }, `helper of ${node.name} answers`,
-      async () => JSON.stringify(await cli('eefn', node.config, ['modules', 'services'])));
+      async () => JSON.stringify(await cli('eefn', node.config, ['modules', 'services'])), limit);
     return reply;
   };
   let id = 0;
@@ -300,8 +300,8 @@ try {
 
   // A node without a model asks one that lends its own, once both people chose
   // that. There is no model here, so what comes back is what that node says.
-  const thinks = async node => JSON.parse(await line(node, JSON.stringify({id: ++id, call: 'model.run',
-    params: {messages: [{role: 'user', content: 'asked a friend'}], waited_for: true}}))).error;
+  const thinks = async (node, limit) => JSON.parse(await line(node, JSON.stringify({id: ++id, call: 'model.run',
+    params: {messages: [{role: 'user', content: 'asked a friend'}], waited_for: true}}), limit)).error;
   const lend = (node, ...args) => cli('eefn', node.config, ['lend', ...args]);
   await cli('eefn', lent.config, ['modules', 'permit', MODULE, 'models']);
   assert.match(await thinks(lent), /no model on this PC can answer now/, 'by itself it asks nobody else');
@@ -343,7 +343,8 @@ try {
   assert.equal(joined.asks_model_of, mika.id);
   await connected(friend);
   await cli('eefn', friend.config, ['modules', 'permit', MODULE, 'models']);
-  await until(async () => /the PC with the model says: .*model/.test(said = await thinks(friend)), 'the friend may ask', async () => said);
+  // Its helper starts again after joining, and a question to the one before gets no answer.
+  await until(async () => /the PC with the model says: .*model/.test(said = await thinks(friend, 10000)), 'the friend may ask', async () => said);
   assert.deepEqual((await lend(mika, 'show')).lends_to, [desk.id, friend.id].sort(), 'and nobody else was let in');
   const trusted = (await cli('eef', eefConfig, ['nodes', 'show'])).nodes.find(n => n.node_id === friend.id);
   assert.equal(trusted.trust, 'borrowed', 'a friend is a guest');
