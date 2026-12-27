@@ -2,7 +2,8 @@ name: New PC
 
 # Installs, uninstalls and removes eef like a person would, with the real
 # folders, Start menu, sign-in and installed apps of a throwaway PC
-# (tools/test-new-pc.ps1). The installers come from a run of "Windows
+# (tools/test-new-pc.ps1), and over the released v0.4.0
+# (tools/test-upgrade.ps1). The installers come from a run of "Windows
 # application build": the one that calls this, or, to try the test alone, the
 # one a branch validation/new-pc/<run id> names. validation/new-pc/<release tag>
 # tries what is published, and eve's installer if it is there.
@@ -21,8 +22,14 @@ permissions:
 
 jobs:
   new-pc:
-    name: Install and remove on a new PC
+    name: ${{ matrix.name }}
     runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {test: new, name: Install and remove on a new PC}
+          - {test: upgrade, name: Install over v0.4.0}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -45,9 +52,20 @@ jobs:
           Get-ChildItem installers -Recurse -File | Move-Item -Destination release
           Get-ChildItem release | Format-Table Name, Length
       - name: Install, uninstall and remove eef
+        if: matrix.test == 'new'
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           $eve = @{}
           if (Test-Path release/eve-installer.exe) { $eve = @{ NodeInstaller = 'eve-installer.exe'; ExpectModule = 'eepyfishy.eve' } }
           & ./tools/test-new-pc.ps1 -ReleaseDir release @eve
+      - name: Install over the released v0.4.0
+        if: matrix.test == 'upgrade'
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download v0.4.0 --repo $env:GITHUB_REPOSITORY --pattern 'eef-installer.exe' --pattern 'eefn-installer.exe' --dir old
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./tools/test-upgrade.ps1 -ReleaseDir release -OldDir old
