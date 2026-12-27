@@ -1993,8 +1993,12 @@ ACT['clear-talk'] = el => { if (confirm('Clear this conversation on this PC? The
 ACT['leave-room'] = el => { if (confirm('Leave this room? You keep what you already received and get nothing new.')) chatAct('room_leave', {conversation: el.dataset.id}, 'You left the room.'); };
 const personRow = (p, tail) => h('li', {'data-key': p.node_id, vars: pcVars(p.node_id), class: p.online || p.node_id === chat.state.node_id ? '' : 'away'}, ring(),
   h('div', null, chatName(p.node_id), h('small', null, [p.borrowed ? 'borrowed PC' : '', CHAT_WORDS[p.chat]].filter(Boolean).join(', '))), tail);
-const roomTicks = (members, on, owner = true) => listOf(chatPeople().filter(p => p.node_id !== chat.state.node_id && (owner || members.has(p.node_id)))
-  .map(p => personRow(p, owner ? h('input', {type: 'checkbox', 'aria-label': p.name, 'data-on': on, 'data-id': p.node_id, checked: members.has(p.node_id), disabled: !members.has(p.node_id) && p.chat !== 'ready'}) : null)));
+const roomTicks = (members, on) => listOf(chatPeople().filter(p => p.node_id !== chat.state.node_id)
+  .map(p => personRow(p, h('input', {type: 'checkbox', 'aria-label': p.name, 'data-on': on, 'data-id': p.node_id, checked: members.has(p.node_id), disabled: !members.has(p.node_id) && p.chat !== 'ready'}))));
+const roomPeople = (which, act) => {
+  const some = chatPeople().filter(p => p.node_id !== chat.state.node_id && which(p));
+  return some.length ? listOf(some.map(p => personRow(p, act ? btn(act, 'room-member', {'data-id': p.node_id, 'data-to': act, 'aria-label': `${act} ${p.name}`}, 'mini-btn') : null))) : dimP(act === 'Add' ? 'Nobody else has chat on.' : 'Nobody else.');
+};
 function talkPanel(id) {
   if (!chat.state?.enabled) return ['Chat', h('p', null, chatStop())];
   if (id === 'new') return ['New room', newRoom()];
@@ -2011,12 +2015,14 @@ function talkPanel(id) {
   const mine = talk.owner === chat.state.node_id && !talk.left, members = new Set(talk.members ?? []);
   return [mine ? h('input', {class: 'title', 'data-on': 'room-name', 'data-id': id, value: talk.name, maxlength: 64, 'aria-label': 'Name of the room'}) : talk.name,
     [dimP(`Only the PCs in it can read this. ${mine ? 'You made this room, so only you can change who is in it.' : `${chatName(talk.owner)} decides who is in it.`} Someone you add sees nothing from before.`),
-      h('h3', null, 'In this room'), roomTicks(members, 'room-member', mine), actsRow(talk.left ? null : btn('Leave', 'leave-room', {'data-id': id}), btn('Clear on this PC', 'clear-talk', {'data-id': id}))]];
+      h('h3', null, 'In this room'), roomPeople(p => members.has(p.node_id), mine && 'Kick'), mine ? [h('h3', null, 'Add'), roomPeople(p => !members.has(p.node_id) && p.chat === 'ready', 'Add')] : null, actsRow(talk.left ? null : btn('Leave', 'leave-room', {'data-id': id}), btn('Clear on this PC', 'clear-talk', {'data-id': id}))]];
 }
 ACT['room-name'] = el => { if (el.value.trim()) chatAct('room_set', {conversation: el.dataset.id, name: el.value.trim()}, 'Renamed.'); };
 ACT['room-member'] = el => {
   const talk = chatList(chat.state).find(c => c.id === state.panel?.id), members = new Set(talk.members);
-  if (el.checked) members.add(el.dataset.id); else members.delete(el.dataset.id);
+  if (el.dataset.to === 'Add') members.add(el.dataset.id);
+  else if (confirm(`Kick ${chatName(el.dataset.id)} from this room? What they already received stays with them.`)) members.delete(el.dataset.id);
+  else return;
   return chatAct('room_set', {conversation: talk.id, members: [...members]});
 };
 function newRoom() {
@@ -2960,7 +2966,7 @@ async function moduleDo(action, fields, done) {
   return true;
 }
 // What a module may use here, of what its manifest asks for (docs/MODULE-LINK.md).
-const USES = {models: 'ask the model this PC uses, here or on the node you chose', notices: 'show notices on this screen', status: 'see how your nodes are', jobs: 'ask eef to do things; your lists and your yes still decide each one', settings: 'change some permissions, the camera and the microphone here, only after you ask it for something'};
+const USES = {models: 'ask the model this PC uses, here or on the node you chose', notices: 'show notices on this screen', status: 'see how your nodes are', jobs: 'ask eef to do things; your lists and your yes still decide each one', settings: 'change some permissions, the camera and the microphone here, only after you ask it for something', groups: 'have group chats on its own page with people at other nodes'};
 const usesOf = m => m.installed && !m.needs_full_access ? Object.keys(USES).filter(w => m.permissions?.includes(w)).map(what => ({id: m.id, what, on: !!m.permitted?.includes(what)})) : [];
 // Everything a module remembers in one locked file (docs/SHARED-STORE.md).
 const askMemory = body => local('/api/v1/memory', 'POST', body);

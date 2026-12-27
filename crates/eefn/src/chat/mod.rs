@@ -17,7 +17,7 @@ pub use driver::{
     Driver, ask, ask_at, check_caller, check_own, read_rest, send_upload, upload_first,
 };
 pub use keys::{Card, Delivery, Envelope};
-pub use state::{Command, Refused, SettingsChange, Shown};
+pub use state::{Command, Group, Refused, SettingsChange, Shown};
 /// Keys wrapped for this Windows account, also for the shared store.
 pub(crate) use store::protect;
 
@@ -73,6 +73,9 @@ pub enum Action {
         show: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<files::FileInfo>,
+        /// In a module's group: the module itself says this, not the person.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_module: bool,
     },
     Like {
         message: String,
@@ -90,6 +93,9 @@ pub enum Action {
     Room {
         name: String,
         members: Vec<String>,
+        /// The module whose group this is. Node chat does not show it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        module: Option<String>,
         /// The `AskRoom` message this answers.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answers: Option<String>,
@@ -141,8 +147,14 @@ impl Payload {
                 text,
                 reply_to,
                 file,
+                by_module,
                 ..
             } => {
+                ensure!(
+                    !by_module
+                        || matches!(&self.conversation, Where::Room { owner, .. } if *owner == self.from),
+                    "a module speaks only from the node that made the group"
+                );
                 if let Some(file) = file {
                     file.validate()?;
                 }
@@ -162,8 +174,15 @@ impl Payload {
             Action::Room {
                 name,
                 members,
+                module,
                 answers,
             } => {
+                ensure!(
+                    module
+                        .as_deref()
+                        .is_none_or(crate::modules::valid_module_id),
+                    "not a module"
+                );
                 ensure!(clean_name(name)? == *name, "not a chat room name");
                 ensure!(
                     answers.as_deref().is_none_or(keys::valid_id),

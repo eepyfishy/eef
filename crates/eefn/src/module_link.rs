@@ -29,6 +29,8 @@ const MAX_ANSWER_TOKENS: u32 = 8192;
 const MAX_SCHEMA_BYTES: usize = 16 * 1024;
 /// Notices one module can show in an hour.
 const MAX_NOTICES: usize = 20;
+/// Messages one module can write in groups in an hour, its person's included.
+const MAX_SAID: usize = 600;
 /// Asks the coordinator how the owner's own nodes are.
 pub const NODES: &str = "nodes.status";
 /// Which nodes there are, and which of them are connected.
@@ -341,6 +343,9 @@ pub type Settings = Arc<
         + Sync,
 >;
 
+/// One call of a module about its groups.
+pub type Groups = Arc<dyn Fn(&str, crate::chat::Group) -> Result<Value> + Send + Sync>;
+
 /// The parts of this eef node a line leads to.
 #[derive(Clone)]
 pub struct Host {
@@ -352,6 +357,10 @@ pub struct Host {
     /// Asks the owner for work, at the coordinator.
     pub works: Works,
     pub settings: Settings,
+    /// The groups of a module.
+    pub groups: Groups,
+    /// Goes up when one of them may have something new.
+    pub groups_news: tokio::sync::watch::Receiver<u64>,
 }
 
 impl Host {
@@ -361,6 +370,7 @@ impl Host {
         let nodes = Arc::downgrade(service);
         let works = nodes.clone();
         let settings = nodes.clone();
+        let groups = nodes.clone();
         Self {
             stores: service.stores.clone(),
             thinks: Arc::new(move |params| {
@@ -389,6 +399,11 @@ impl Host {
                     service.module_settings(&module, show, change).await
                 })
             }),
+            groups: Arc::new(move |module, ask| {
+                let service = groups.upgrade().context("this eef node is closing")?;
+                service.chat.group(&service, module, ask)
+            }),
+            groups_news: service.chat.news(),
         }
     }
 }
@@ -453,6 +468,7 @@ pub struct Link {
     module: String,
     notices: std::sync::Mutex<Vec<std::time::Instant>>,
     present: std::sync::Mutex<module_settings::Present>,
+    said: std::sync::Mutex<Vec<std::time::Instant>>,
 }
 
 impl Link {
@@ -471,6 +487,7 @@ impl Link {
             module: module.to_owned(),
             notices: Default::default(),
             present: Default::default(),
+            said: Default::default(),
         })
     }
 
@@ -703,6 +720,48 @@ impl Link {
         }))
     }
 
+    /// Something about this module's groups.
+    fn groups(&self, call: String, params: Value) -> Result<Value> {
+        self.allowed(crate::module_uses::GROUPS)?;
+        let ask: crate::chat::Group =
+            serde_json::from_value(json!({"call": call, "params": params}))?;
+        if !matches!(ask, crate::chat::Group::Say { .. }) {
+            return (self.host.groups)(&self.module, ask);
+        }
+        let mut said = self.said.lock().unwrap_or_else(|p| p.into_inner());
+        said.retain(|at| at.elapsed() < Duration::from_secs(3600));
+        ensure!(
+            said.len() < MAX_SAID,
+            "at most {MAX_SAID} messages in groups an hour"
+        );
+        let done = (self.host.groups)(&self.module, ask)?;
+        said.push(std::time::Instant::now());
+        Ok(done)
+    }
+
+    /// The groups with something new since `told`, which is brought up to date.
+    fn group_events(&self, told: &mut std::collections::BTreeMap<String, Value>) -> Vec<Value> {
+        if self.allowed(crate::module_uses::GROUPS).is_err() {
+            return vec![];
+        }
+        let found = match (self.host.groups)(&self.module, crate::chat::Group::List {}) {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::debug!(%error, "the groups cannot be read now");
+                return vec![];
+            }
+        };
+        let mut events = vec![];
+        for room in found["groups"].as_array().into_iter().flatten() {
+            let (id, last) = (room["group"].as_str().unwrap_or_default(), &room["last"]);
+            if !last.is_null() && told.get(id) != Some(last) {
+                told.insert(id.into(), last.clone());
+                events.push(json!({"event": "group", "group": id}));
+            }
+        }
+        events
+    }
+
     fn did_something(&self) {
         let mut present = self.present.lock().unwrap_or_else(|p| p.into_inner());
         present.did_something();
@@ -862,6 +921,9 @@ impl Link {
         let (tell, mut found) = tokio::sync::mpsc::channel(1);
         watch.spawn(self.watch_jobs(look, tell));
         let mut asked = tokio::task::JoinSet::<Asked>::new();
+        let mut groups_news = self.host.groups_news.clone();
+        groups_news.mark_changed();
+        let mut groups_told = std::collections::BTreeMap::new();
         loop {
             let (due, next) = self.moments(crate::protocol::now_ms())?;
             for due in due {
@@ -921,6 +983,12 @@ impl Link {
                     send(&mut to, &event).await?;
                     continue;
                 }
+                Ok(()) = groups_news.changed() => {
+                    for event in self.group_events(&mut groups_told) {
+                        send(&mut to, &event).await?;
+                    }
+                    continue;
+                }
                 name = news.recv() => {
                     if let Some(event) = self.news_event(name) {
                         send(&mut to, &event).await?;
@@ -962,6 +1030,11 @@ impl Link {
                         }
                         Err(error) => Some(answered(id, Err(error))),
                     }
+                } else if request.call.starts_with("group.") {
+                    Some(answered(
+                        request.id,
+                        self.groups(request.call, request.params),
+                    ))
                 } else if request.call != "model.run" {
                     Some(self.reply(request, crate::protocol::now_ms()))
                 } else if thinking.is_some() {
@@ -1084,6 +1157,15 @@ mod tests {
             settings: Arc::new(|_, _, change| {
                 Box::pin(async move { Ok(json!({"changed": change.is_some()})) })
             }),
+            groups: Arc::new(|_, ask| {
+                Ok(match ask {
+                    crate::chat::Group::List {} => {
+                        json!({"groups": [{"group": "room:a", "last": "1"}, {"group": "room:b", "last": null}]})
+                    }
+                    _ => json!({}),
+                })
+            }),
+            groups_news: tokio::sync::watch::channel(0).1,
         };
         Link::open(&config, host, module).unwrap()
     }
@@ -1133,6 +1215,28 @@ mod tests {
         assert!(ask(&one, "store.forget", json!({"note": note}))["error"].is_null());
         let notes = ask(&one, "store.notes", json!({"limit": 5}));
         assert_eq!(notes["result"]["notes"], json!([]));
+    }
+
+    #[test]
+    fn a_module_has_groups_only_after_a_yes() {
+        let folder = tempfile::tempdir().unwrap();
+        let link = link(folder.path(), "someone.one");
+        let say = || {
+            let params = json!({"group": "room:a", "text": "hi"});
+            link.groups("group.say".into(), params)
+        };
+        let mut told = Default::default();
+        assert!(say().is_err() && link.group_events(&mut told).is_empty());
+        let groups = crate::module_uses::GROUPS;
+        crate::module_uses::set(&link.config, "someone.one", groups, true).unwrap();
+        let news = json!([{"event": "group", "group": "room:a"}]);
+        assert_eq!(json!(link.group_events(&mut told)), news);
+        assert!(link.group_events(&mut told).is_empty(), "told once");
+        for _ in 0..MAX_SAID {
+            say().unwrap();
+        }
+        assert!(say().unwrap_err().to_string().contains("an hour"));
+        assert!(link.groups("group.state".into(), json!({})).is_err());
     }
 
     #[test]

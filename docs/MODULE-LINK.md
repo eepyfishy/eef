@@ -50,6 +50,7 @@ Every `store.*` call takes a `person` too and then uses that person's own store
 | `model.run` | ask a model on this node, or the one another node [lends](MODEL-LENDING.md) | the person at this PC said yes once |
 | `job.propose`, `job.withdraw` | ask for any other work | the person at this PC lets it ask, and its [commands](MODULE-COMMANDS.md) say whether the owner is asked each time |
 | `job.commands` | what it can ask for from here, by node | like `job.propose` |
+| `group.*` | have [groups](#groups) with people at other nodes | the person at this PC said yes once, and chat is on |
 | `settings.show`, `settings.change` | see and change [some settings](MODULE-SETTINGS.md) of this node | the person at this PC said yes once, and a change only right after they did something on the module's page |
 
 - A module can never approve its own work, change grants, roles or its own
@@ -153,6 +154,28 @@ the dashboard and `eef graphs` show which module on which node asked.
   At the end `parts` has each `part` with its `state` and `data` or `error`.
   Each state is told once, also after a restart.
 
+## Groups
+
+A module can bring people at several nodes together on its own page, such as a
+group chat with eve. The messages travel sealed like [node chat](CHAT.md#groups-of-a-module),
+which shows nothing of them. The manifest lists `groups` under `permissions`.
+
+| Call | Params | Answer |
+| --- | --- | --- |
+| `group.list` | | `groups` (`group`, `name`, `owner`, `members`, `last`, `left`) and `people`, the nodes that can be added |
+| `group.make` | `name`, `members` (node ids) | `group` |
+| `group.set` | `group`, `name` or the whole new list of `members` | adds and removes people; only on the node that made it |
+| `group.leave` | `group` | the group ends when the node that made it leaves |
+| `group.read` | `group`, `limit` (1 to 50) | `messages`, oldest first: `id`, `at_ms`, `node`, `name`, `by_module`, `kind`, `text`, `reply_to` |
+| `group.say` | `group`, `text`, `reply_to`, `by_person` | `message` |
+
+- `by_person` is for what the person at this node wrote on the module's page.
+  Without it the module speaks for itself, only on the node that made the
+  group, so one program answers and not one on each node.
+- At most 600 messages an hour from one node. The module shows its own notices.
+- Everything written in a group is there for all its members. A module keeps
+  what it knows of one person out of it.
+
 ## Events
 
 A module such as eve is there all the time, not only when someone writes to it.
@@ -165,6 +188,7 @@ a line without an `id`; it can come between a question and its answer.
 | `store` | another node added something to one of its stores | `person`, null for its own; without the field, look at all of them |
 | `job` | work it proposed was allowed, refused, finished or failed | `job`, `person`, `state`, `parts` |
 | `status` | once a minute and within seconds after a node came or went, if the person at this PC allowed `status` | `nodes`, `turn` |
+| `group` | something is new in one of its groups; also once for each group when the program starts | `group` |
 | `page` | the person pressed a button on its page or sent what they wrote | `name`, `value` |
 | `person` (not built) | someone came back to the PC or left it, if they allowed that | |
 

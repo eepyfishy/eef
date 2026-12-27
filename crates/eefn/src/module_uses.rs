@@ -20,7 +20,9 @@ pub const STATUS: &str = "status";
 pub const JOBS: &str = "jobs";
 /// Change some settings here, when the person asked (crate::module_settings).
 pub const SETTINGS: &str = "settings";
-pub const KNOWN: &[&str] = &[MODELS, NOTICES, STATUS, JOBS, SETTINGS];
+/// Have groups with people at other nodes, on its own page (docs/CHAT.md).
+pub const GROUPS: &str = "groups";
+pub const KNOWN: &[&str] = &[MODELS, NOTICES, STATUS, JOBS, SETTINGS, GROUPS];
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

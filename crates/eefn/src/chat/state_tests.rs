@@ -462,6 +462,7 @@ fn text(text: &str) -> Action {
         reply_to: None,
         show: false,
         file: None,
+        by_module: false,
     }
 }
 
@@ -502,6 +503,7 @@ fn a_member_cannot_forge_room_changes_or_write_from_outside() {
     let change = Action::Room {
         name: "taken".into(),
         members: vec!["a".into(), "b".into(), "c".into()],
+        module: None,
         answers: None,
     };
     let chat = &net.pcs["b"].chat;
@@ -733,6 +735,7 @@ fn one_owner_cannot_fill_the_room_list() {
         let action = Action::Room {
             name: "spam".into(),
             members: vec!["b".into(), "c".into()],
+            module: None,
             answers: None,
         };
         let forged = forge(&net, "c", "b", place, action);
@@ -1028,4 +1031,86 @@ fn a_crash_leaves_no_half_saved_file() {
     drop(chat);
     open();
     assert!(!part.exists() && other.exists(), "only its own");
+}
+
+#[test]
+fn a_modules_group_stays_out_of_node_chat() {
+    let mut net = Net::new(&["a", "b", "c"]);
+    let ask = |net: &mut Net, pc: &str, module: &str, call: &str, params: Value| {
+        net.now += 1000;
+        let ask = serde_json::from_value(json!({"call":call,"params":params})).unwrap();
+        let done = net.pcs[pc].chat.group(module, ask, net.now);
+        net.settle();
+        done.map(|(value, _)| value)
+    };
+    let said = |net: &mut Net, pc: &str, group: &Value| -> Vec<(String, bool)> {
+        let read = json!({"group":group,"limit":50});
+        let found = ask(net, pc, "some.one", "group.read", read).unwrap();
+        let messages = found["messages"].as_array().unwrap().iter();
+        messages
+            .filter(|m| m["kind"] == "text")
+            .map(|m| (m["text"].as_str().unwrap().into(), m["by_module"] == true))
+            .collect()
+    };
+    let make = json!({"name":"Friends","members":["b"]});
+    let group = ask(&mut net, "a", "some.one", "group.make", make).unwrap()["group"].clone();
+    let hello = json!({"group":group,"text":"hello","by_person":true});
+    ask(&mut net, "b", "some.one", "group.say", hello).unwrap();
+    let answer = json!({"group":group,"text":"hi there"});
+    ask(&mut net, "a", "some.one", "group.say", answer.clone()).unwrap();
+    let both = vec![("hello".to_owned(), false), ("hi there".to_owned(), true)];
+    assert_eq!(said(&mut net, "a", &group), both);
+    assert_eq!(said(&mut net, "b", &group), both);
+    // Only where the group was made does the module speak.
+    assert!(ask(&mut net, "b", "some.one", "group.say", answer).is_err());
+    // Node chat and other modules know nothing of it.
+    for pc in ["a", "b"] {
+        let id = group.as_str().unwrap();
+        assert_eq!(net.conversation(pc, id), Value::Null);
+        assert!(net.pcs[pc].shown.is_empty());
+        let other = ask(&mut net, pc, "some.two", "group.list", json!({})).unwrap();
+        assert_eq!(other["groups"], json!([]));
+        let read = json!({"group":group,"limit":5});
+        assert!(ask(&mut net, pc, "some.two", "group.read", read).is_err());
+    }
+    // Added: from now on. Removed: nothing more.
+    let set = |members: Value| json!({"group":group,"members":members});
+    let add = set(json!(["b", "c"]));
+    assert!(ask(&mut net, "b", "some.one", "group.set", add.clone()).is_err());
+    ask(&mut net, "a", "some.one", "group.set", add).unwrap();
+    assert!(said(&mut net, "c", &group).is_empty());
+    ask(&mut net, "a", "some.one", "group.set", set(json!(["c"]))).unwrap();
+    let later = json!({"group":group,"text":"later","by_person":true});
+    ask(&mut net, "a", "some.one", "group.say", later).unwrap();
+    assert_eq!(said(&mut net, "b", &group), both);
+    assert_eq!(said(&mut net, "c", &group), [("later".to_owned(), false)]);
+    let list = ask(&mut net, "b", "some.one", "group.list", json!({})).unwrap();
+    assert_eq!(list["groups"][0]["left"], true);
+}
+
+#[test]
+fn a_member_cannot_speak_as_the_module() {
+    let mut net = Net::new(&["a", "b", "c"]);
+    let room = net.room("a", &["b", "c"]);
+    let place = Where::Room {
+        nonce: net.nonce(&room),
+        owner: "a".into(),
+        revision: 1,
+    };
+    let Action::Text { text, .. } = text("I am the module") else {
+        unreachable!()
+    };
+    let action = Action::Text {
+        text,
+        reply_to: None,
+        show: false,
+        file: None,
+        by_module: true,
+    };
+    for from in ["b", "a"] {
+        let forged = forge(&net, from, "c", place.clone(), action.clone());
+        let chat = &net.pcs["c"].chat;
+        assert!(chat.receive(&forged, net.now, net.now).unwrap().is_none());
+    }
+    assert!(net.texts("c", &room).is_empty());
 }

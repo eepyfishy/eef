@@ -146,6 +146,46 @@ fn yes() -> bool {
     true
 }
 
+/// What a module may do with its own groups (docs/MODULE-LINK.md). It reaches
+/// no conversation of node chat, and no other module's groups.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "call", content = "params", deny_unknown_fields)]
+pub enum Group {
+    /// Its groups, and the nodes that can be added to one.
+    #[serde(rename = "group.list")]
+    List {},
+    #[serde(rename = "group.make")]
+    Make { name: String, members: Vec<String> },
+    /// Rename it, or add and remove nodes. Only where it was made.
+    #[serde(rename = "group.set")]
+    Set {
+        group: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        members: Option<Vec<String>>,
+    },
+    #[serde(rename = "group.leave")]
+    Leave { group: String },
+    /// The newest messages, oldest first.
+    #[serde(rename = "group.read")]
+    Read { group: String, limit: usize },
+    #[serde(rename = "group.say")]
+    Say {
+        group: String,
+        text: String,
+        #[serde(default)]
+        reply_to: Option<String>,
+        /// The person at this node wrote it, on the module's page. Otherwise
+        /// it is the module's own, which only the node that made the group
+        /// can send.
+        #[serde(default)]
+        by_person: bool,
+    },
+}
+/// The most messages a module reads at once.
+const MAX_GROUP_READ: usize = 50;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Notices {
@@ -248,6 +288,9 @@ struct Room {
     name: String,
     owner: String,
     members: Vec<String>,
+    /// The module whose group it is; none in node chat.
+    #[serde(default)]
+    module: Option<String>,
     revision: u64,
     /// This PC left it, was removed, or it ended.
     left: bool,
@@ -312,6 +355,9 @@ struct Msg {
     /// Where this PC saved the file.
     #[serde(default)]
     saved: Option<String>,
+    /// The module of that PC said it, not its person.
+    #[serde(default)]
+    by_module: bool,
 }
 
 impl Msg {
@@ -791,6 +837,7 @@ impl Chat {
                 Action::Room {
                     name: room.name.clone(),
                     members: room.members.clone(),
+                    module: room.module.clone(),
                     answers: answers.clone(),
                 },
             ),
@@ -799,6 +846,7 @@ impl Chat {
                 Action::Room {
                     name: "-".into(),
                     members: vec![],
+                    module: room.module.clone(),
                     answers,
                 },
             ),
@@ -902,6 +950,7 @@ impl Chat {
                     reply_to: reply_to.clone(),
                     show: *show,
                     file: file.clone(),
+                    by_module: false,
                 };
                 if let Some(file) = &file {
                     let mut files = self.files()?;
@@ -1007,33 +1056,7 @@ impl Chat {
                 (done, tell)
             }
             Command::RoomCreate { name, members } => {
-                let mut members: BTreeSet<String> = members.iter().cloned().collect();
-                members.insert(self.me.clone());
-                let members: Vec<String> = members.into_iter().collect();
-                super::validate_members(&members)?;
-                ensure!(members.len() > 1, "a room needs someone else in it");
-                self.require_ready(&members)?;
-                let mut rooms = self.rooms()?;
-                ensure!(
-                    rooms.values().filter(|r| r.owner == self.me).count() < MAX_ROOMS,
-                    "at most {MAX_ROOMS} chat rooms"
-                );
-                let nonce = new_id();
-                let id = keys::room_id(&self.me, &nonce);
-                let room = Room {
-                    nonce,
-                    name: super::clean_name(name)?,
-                    owner: self.me.clone(),
-                    members,
-                    revision: 1,
-                    left: false,
-                    behind: 0,
-                };
-                rooms.insert(id.clone(), room.clone());
-                self.save("rooms", &rooms)?;
-                self.room_line(&id, &self.me, "You started the room".into(), now_ms)?;
-                let to = self.audience(&room_conversation(&id))?;
-                self.announce(&id, &room, to, None, now_ms)?;
+                let id = self.make_room(name, members, None, now_ms)?;
                 let mut value = done;
                 value["conversation"] = json!(room_conversation(&id));
                 (value, true)
@@ -1214,6 +1237,185 @@ impl Chat {
         self.room_lines(id, Some(before), &after, now_ms)?;
         self.set_room(id, after.clone())?;
         self.announce(id, &after, to, None, now_ms)
+    }
+
+    // ---- Groups of modules
+
+    /// A room of node chat, or a group of this module.
+    fn make_room(
+        &self,
+        name: &str,
+        members: &[String],
+        module: Option<&str>,
+        now_ms: u64,
+    ) -> Result<String> {
+        let mut members: BTreeSet<String> = members.iter().cloned().collect();
+        members.insert(self.me.clone());
+        let members: Vec<String> = members.into_iter().collect();
+        super::validate_members(&members)?;
+        ensure!(
+            members.len() > 1 || module.is_some(),
+            "a room needs someone else in it"
+        );
+        self.require_ready(&members)?;
+        let mut rooms = self.rooms()?;
+        ensure!(
+            rooms.values().filter(|r| r.owner == self.me).count() < MAX_ROOMS,
+            "at most {MAX_ROOMS} chat rooms"
+        );
+        let nonce = new_id();
+        let id = keys::room_id(&self.me, &nonce);
+        let room = Room {
+            nonce,
+            name: super::clean_name(name)?,
+            owner: self.me.clone(),
+            members,
+            module: module.map(Into::into),
+            revision: 1,
+            left: false,
+            behind: 0,
+        };
+        rooms.insert(id.clone(), room.clone());
+        self.save("rooms", &rooms)?;
+        self.room_line(&id, &self.me, "You started the room".into(), now_ms)?;
+        let to = self.audience(&room_conversation(&id))?;
+        self.announce(&id, &room, to, None, now_ms)?;
+        Ok(id)
+    }
+
+    /// One call of a module. True when something is waiting to be sent.
+    pub fn group(&self, module: &str, ask: Group, now_ms: u64) -> Result<(Value, bool)> {
+        self.store.together(|| self.ask_group(module, ask, now_ms))
+    }
+
+    fn ask_group(&self, module: &str, ask: Group, now_ms: u64) -> Result<(Value, bool)> {
+        let contacts = self.contacts()?;
+        let own = |group: &str| -> Result<Room> {
+            let (_, room) = self.room(group)?;
+            ensure!(
+                room.module.as_deref() == Some(module),
+                "this module has no such group"
+            );
+            Ok(room)
+        };
+        match ask {
+            Group::List {} => {
+                let mut groups = vec![];
+                for (id, room) in self.rooms()? {
+                    if room.module.as_deref() != Some(module) {
+                        continue;
+                    }
+                    let group = room_conversation(&id);
+                    let last = self.store.page::<Msg>(&group, None, 1)?.pop();
+                    let members = room
+                        .members
+                        .iter()
+                        .filter(|_| !room.left)
+                        .map(|node| json!({"node":node,"name":self.name(&contacts, node)}));
+                    groups.push(json!({"group":group,"name":room.name,
+                        "owner":room.owner,"left":room.left,
+                        "last":last.map(|(_, m)| m.id),
+                        "members":members.collect::<Vec<_>>()}));
+                }
+                let people = contacts
+                    .iter()
+                    .filter(|(node, c)| **node != self.me && c.usable().is_some())
+                    .map(|(node, c)| {
+                        json!({"node":node,"name":self.name(&contacts, node),"online":c.online})
+                    });
+                let people = people.collect::<Vec<_>>();
+                Ok((json!({"groups":groups,"people":people}), false))
+            }
+            Group::Make { name, members } => {
+                let id = self.make_room(&name, &members, Some(module), now_ms)?;
+                Ok((json!({"group":room_conversation(&id)}), true))
+            }
+            Group::Set {
+                group,
+                name,
+                members,
+            } => {
+                own(&group)?;
+                let command = Command::RoomSet {
+                    conversation: group,
+                    name,
+                    members,
+                };
+                let (_, changed) = self.run(&command, now_ms)?;
+                Ok((json!({}), changed))
+            }
+            Group::Leave { group } => {
+                own(&group)?;
+                let command = Command::RoomLeave {
+                    conversation: group,
+                };
+                let (_, changed) = self.run(&command, now_ms)?;
+                Ok((json!({}), changed))
+            }
+            Group::Read { group, limit } => {
+                ensure!(
+                    (1..=MAX_GROUP_READ).contains(&limit),
+                    "read 1 to {MAX_GROUP_READ} messages"
+                );
+                own(&group)?;
+                let page = self.store.page::<Msg>(&group, None, limit)?;
+                let messages = page.into_iter().filter(|(_, m)| !m.deleted).map(|(_, m)| {
+                    json!({"id":m.id,"at_ms":m.at_ms,"node":m.from_node,"kind":m.kind,
+                        "name":self.name(&contacts, &m.from_node),"by_module":m.by_module,
+                        "text":m.text,"reply_to":m.reply_to})
+                });
+                Ok((json!({"messages":messages.collect::<Vec<_>>()}), false))
+            }
+            Group::Say {
+                group,
+                text,
+                reply_to,
+                by_person,
+            } => {
+                let room = own(&group)?;
+                ensure!(
+                    by_person || room.owner == self.me,
+                    "a module speaks only from the node that made the group"
+                );
+                let text = super::clean_text(&text);
+                super::validate_text(&text)?;
+                self.network()?;
+                if let Some(target) = &reply_to {
+                    ensure!(
+                        self.target(target, &group)?.is_some(),
+                        "the message to answer is not in this group"
+                    );
+                }
+                let nonce = new_id();
+                let message = keys::message_id(&self.me, &nonce);
+                let audience = self.audience(&group)?;
+                self.insert(
+                    false,
+                    Msg {
+                        id: message.clone(),
+                        at_ms: now_ms,
+                        from_node: self.me.clone(),
+                        conversation: group.clone(),
+                        text: text.clone(),
+                        reply_to: reply_to.clone(),
+                        waiting_for: audience.clone(),
+                        by_module: !by_person,
+                        ..Msg::default()
+                    },
+                )?;
+                if !audience.is_empty() {
+                    let action = Action::Text {
+                        text,
+                        reply_to,
+                        show: false,
+                        file: None,
+                        by_module: !by_person,
+                    };
+                    self.queue(nonce, &group, action, audience, now_ms)?;
+                }
+                Ok((json!({ "message": message }), true))
+            }
+        }
     }
 
     /// Say what changed between two versions of a room.
@@ -1634,7 +1836,11 @@ impl Chat {
                 reply_to,
                 show,
                 file,
+                by_module,
             } => {
+                let id = conversation.trim_start_matches("room:");
+                let group = self.rooms()?.get(id).is_some_and(|r| r.module.is_some());
+                ensure!(group || !by_module, "a module writes only in its groups");
                 let reply_to = match reply_to {
                     Some(id) if self.target(&id, &conversation)?.is_some() => Some(id),
                     _ => None,
@@ -1649,11 +1855,14 @@ impl Chat {
                         text,
                         reply_to,
                         file,
+                        by_module,
                         ..Msg::default()
                     },
                 )?;
                 let settings = self.settings()?;
                 let wanted = match settings.notices {
+                    // The module tells its person itself.
+                    _ if group => false,
                     Notices::All => true,
                     Notices::Direct => show || conversation != EVERYONE,
                     Notices::Asked => show,
@@ -1715,6 +1924,7 @@ impl Chat {
             Action::Room {
                 name,
                 members,
+                module,
                 answers,
             } => {
                 let Where::Room {
@@ -1732,6 +1942,7 @@ impl Chat {
                     name,
                     owner,
                     members,
+                    module,
                     revision,
                     left: false,
                     behind: 0,
@@ -1911,6 +2122,10 @@ impl Chat {
         ensure!(
             after.members.contains(&after.owner),
             "a room's owner is in it"
+        );
+        ensure!(
+            before.as_ref().is_none_or(|r| r.module == after.module),
+            "a room stays what it is"
         );
         if before.is_none() {
             let others = rooms.values().filter(|r| r.owner != self.me).count();
@@ -2251,7 +2466,7 @@ impl Chat {
                 json!({"kind":"pc","name":self.name(&contacts, node),"members":[self.me, node]}),
             ));
         }
-        for (id, room) in &rooms {
+        for (id, room) in rooms.iter().filter(|(_, room)| room.module.is_none()) {
             // Out of a room, or once it ended, this PC no longer hears who is
             // in it, so its last list is not shown.
             let members: &[String] = if room.left { &[] } else { &room.members };

@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use super::files::{Incoming, Saving};
-use super::state::{Chat, Command, Progress, Refused};
+use super::state::{Chat, Command, Group, Progress, Refused};
 use super::{DROP, FETCH, Fetched, PIECE, Piece, SEND, SYNC, SendReply, Shown, SyncReply};
 use super::{SyncRequest, Want};
 use crate::NodeService;
@@ -53,6 +53,8 @@ pub struct Driver {
     notices: Mutex<BTreeMap<String, String>>,
     file_jobs: Mutex<VecDeque<FileJob>>,
     more_files: tokio::sync::Notify,
+    /// Goes up when a module's group may have something new.
+    news: tokio::sync::watch::Sender<u64>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -141,6 +143,25 @@ impl Driver {
             self.wake();
         }
         Ok(value)
+    }
+
+    /// One call of a module about its groups. Its line to eefn has checked
+    /// that the person here lets it have some.
+    pub(crate) fn group(&self, service: &NodeService, module: &str, ask: Group) -> Result<Value> {
+        ensure!(
+            super::enabled(&service.config_path),
+            "groups need chat, which is off on this PC"
+        );
+        let (value, changed) = self.with(service, |chat| chat.group(module, ask, now_ms()))?;
+        if changed {
+            self.wake();
+            self.news.send_modify(|n| *n += 1);
+        }
+        Ok(value)
+    }
+
+    pub(crate) fn news(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.news.subscribe()
     }
 
     /// Runs as long as the eef node does.
@@ -255,6 +276,9 @@ impl Driver {
             let (shown, stored, trouble) =
                 self.with(service, |chat| chat.synced(&ask, reply, now_ms()))?;
             received = stored;
+            if !received.is_empty() {
+                self.news.send_modify(|n| *n += 1);
+            }
             for item in shown {
                 self.show(service, item);
             }

@@ -22,7 +22,7 @@ is too old, is shown as "off" and gets nothing.
 | Other PCs in the network | Nothing |
 | The coordinator, its owner, its backups and snapshots | Which PC sent something to which PCs, when, and its rounded size; for a [file](#files), its size to the next 128 KiB and which PC saves it. Never the text, the room's name, a like, or a file's name or content |
 | Someone listening on the network | Encrypted traffic |
-| eve, a model, or a client with a grant | Nothing. There is no chat grant, so no chat request can be made with one |
+| eve, another module, a model, or a client with a grant | Nothing of node chat. There is no chat grant, so no chat request can be made with one. A module sees only [its own groups](#groups-of-a-module) |
 | A Python module, or the active dashboard | **They can read chat today.** A Python module runs as the same Windows user, and the dashboard is the page that shows chat. This stays true until modules run in a sandbox, so install only ones you trust |
 | Another Windows account, or someone with a copy of the files | Nothing readable: history and keys are encrypted for this Windows account, and chat requests from another account are refused |
 | Any other program running as the same Windows user | It can read chat, like anything else that user can open. eef cannot prevent this |
@@ -124,6 +124,21 @@ text are removed, both when sending and when receiving.
   page says so. It includes borrowed PCs, which are marked in the list. A PC
   that joins later gets none of the earlier messages: they were not sealed to
   it. There is no shared channel key to replace when a PC leaves.
+
+## Groups of a module
+
+A module can have groups of its own, such as a group chat with eve on eve's
+page. They use the same sealed delivery and the same rules as rooms, and stay
+apart from node chat: node chat lists none of them and shows no notice for
+them, and a module reaches neither node chat nor another module's groups.
+
+- The person at a PC lets a module have groups once
+  (`eefn modules permit <module> groups`), and chat has to be on there.
+- Whoever made a group adds and removes people. Someone added sees nothing
+  from before; someone removed gets nothing more.
+- The module itself speaks only from the PC where the group was made, and its
+  words are marked as its own. No other member can send something as the module.
+- A PC whose eef node is older than this refuses the group and does not see it.
 
 ## Names
 
