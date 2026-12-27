@@ -29,5 +29,5 @@ It returns at once and goes on from a copy in the temporary folder; the entry in
 the installed apps disappears when it is done. A node that is gone stays listed
 on the coordinator as offline.
 
-An installation from before this existed gets the entry the next time its
-installer runs.
+An update keeps the entry at the version that is in use. An installation from
+before this existed gets one with its next update or when its installer runs.

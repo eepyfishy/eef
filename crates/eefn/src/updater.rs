@@ -695,6 +695,7 @@ async fn install_manifest<G>(
         .map(|size| size as usize)
         .unwrap_or(MAX_UPDATE_BYTES);
     let bytes = fetch_with_policy(&manifest.url, timeout, limit, https_only).await?;
+    let uninstaller = setup_program(&bytes);
     let prepared =
         archive_preparation::prepare(bytes, manifest.clone(), versions, program.to_owned(), lock)
             .await?;
@@ -706,6 +707,9 @@ async fn install_manifest<G>(
         &manifest.version,
         selected.as_deref(),
     )?;
+    if let Some(program) = uninstaller {
+        list_in_windows(&install, &program, &manifest.version);
+    }
     let previous = selected;
     Ok(UpdateApplied {
         new_version: manifest.version.clone(),
@@ -1048,6 +1052,45 @@ pub(crate) fn extract_zip(bytes: &[u8], destination: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// Setup's own program, which an installer carries in front of its files. In an
+/// installation it is `uninstall.exe` (docs/UNINSTALL.md).
+fn setup_program(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !bytes.starts_with(b"MZ") {
+        return None;
+    }
+    let range = installer_payload::payload_range(&mut io::Cursor::new(bytes)).ok()?;
+    bytes
+        .get(..usize::try_from(range.start).ok()?)
+        .map(<[u8]>::to_vec)
+}
+
+/// Let Windows' installed apps show the new version, also for an installation
+/// from before eef was listed there. The update counts without it.
+#[cfg(all(windows, not(test)))]
+fn list_in_windows(install: &Path, setup: &[u8], version: &str) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if !install.join("bundle.json").is_file() {
+        return;
+    }
+    let program = install.join("uninstall.exe");
+    let listed = crate::atomic_file::write(&program, setup).and_then(|()| {
+        std::process::Command::new(&program)
+            .args(["--list", version, "--quiet"])
+            .current_dir(install)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+    });
+    if let Err(error) = listed {
+        tracing::warn!(%error, "the installed apps in Windows do not show this update");
+    }
+}
+#[cfg(not(all(windows, not(test))))]
+fn list_in_windows(_: &Path, _: &[u8], _: &str) {}
 
 fn update_payload(bytes: &[u8]) -> Result<&[u8]> {
     if bytes.starts_with(b"PK\x03\x04") {
@@ -2201,13 +2244,15 @@ mod tests {
     #[test]
     fn installer_update_payload_is_recovered() {
         let zip = b"PK\x03\x04payload";
-        let mut installer = b"stub".to_vec();
+        let mut installer = b"MZ stub".to_vec();
         installer.extend_from_slice(zip);
         installer.extend_from_slice(&(zip.len() as u64).to_le_bytes());
         installer.extend_from_slice(b"EEFINST1");
         assert_eq!(update_payload(&installer).unwrap(), zip);
         assert_eq!(update_payload(zip).unwrap(), zip);
         assert!(update_payload(b"not an update").is_err());
+        assert_eq!(setup_program(&installer).unwrap(), b"MZ stub");
+        assert!(setup_program(zip).is_none() && setup_program(b"MZ but no files").is_none());
     }
 }
 

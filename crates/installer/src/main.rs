@@ -64,6 +64,9 @@ struct Options {
     uninstall: bool,
     #[cfg(windows)]
     delete_data: bool,
+    /// Only show this version among Windows' installed apps, after an update.
+    #[cfg(windows)]
+    list: Option<String>,
 }
 
 struct Product {
@@ -370,6 +373,11 @@ fn parse_options() -> Result<Options> {
             "--uninstall" => (),
             #[cfg(windows)]
             "--delete-data" => options.delete_data = true,
+            #[cfg(windows)]
+            "--list" if options.uninstall => {
+                let version = args.next().and_then(|text| text.into_string().ok());
+                options.list = Some(version.context("--list requires a version")?);
+            }
             "--help" | "-h" => {
                 show_info(
                     "Options:\n  --install-dir PATH\n  --startup | --no-startup\n  --launch | --no-launch\n  --quiet (does not launch; preserves startup unless explicitly changed)\n  --firewall (also lets other PCs through Windows Firewall)\n  --allow-firewall | --remove-firewall (changes only the firewall rules)",

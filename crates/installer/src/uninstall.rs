@@ -98,7 +98,7 @@ pub(super) fn remove_program(folder: &Path, product: &Product) -> Result<()> {
     if is_plain_folder(&versions) {
         fs::remove_dir_all(&versions).context("Delete earlier versions")?;
     }
-    for name in ["current.txt", INVENTORY, "provenance.json"] {
+    for name in ["current.txt", "previous.txt", INVENTORY, "provenance.json"] {
         remove_file(&folder.join(name))?;
     }
     Ok(())
@@ -320,7 +320,11 @@ mod on_windows {
     /// List eef in Windows' installed apps, for this user only.
     pub(in super::super) fn add(folder: &Path, product: &Product, version: &str) -> Result<()> {
         let program = folder.join(EXECUTABLE);
-        crate::atomic_file::write(&program, &own_program()?).context("Write the uninstaller")?;
+        // Started as the uninstaller itself, after an update put it there.
+        if !super::super::is_uninstaller() {
+            crate::atomic_file::write(&program, &own_program()?)
+                .context("Write the uninstaller")?;
+        }
         // A second copy in another folder has its uninstaller there, and leaves
         // the entry of the first one alone.
         if listed_elsewhere(folder, product) {
@@ -543,6 +547,12 @@ mod on_windows {
     }
 
     pub(in super::super) fn run(options: Options) -> Result<()> {
+        if let Some(version) = &options.list {
+            let program = std::env::current_exe()?;
+            let folder = program.parent().context("No folder")?;
+            let folder = firewall::full_name(folder);
+            return add(&folder, installed(&folder)?, version);
+        }
         let here = std::env::current_exe()?.canonicalize()?;
         let folder = match &options.install_dir {
             Some(folder) => super::super::absolute(folder.clone())?,
@@ -661,6 +671,7 @@ mod tests {
         for name in [
             "versions/1.0.1/eefn.exe",
             "current.txt",
+            "previous.txt",
             "provenance.json",
             EXECUTABLE,
             ".update.lock",

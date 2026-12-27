@@ -67,6 +67,12 @@ try {
         $size = (Get-Item -LiteralPath (Join-Path $places[$name] 'uninstall.exe')).Length
         Check "its uninstaller is small ($size bytes)" ($size -lt 3MB)
     }
+    # What an update over the network does (crates/eefn/src/updater.rs).
+    $listed = (Get-ItemProperty -LiteralPath "$apps\eefn").DisplayVersion
+    foreach ($version in '99.0.0', $listed) {
+        Check 'an update can say its version' ((Invoke-Program (Join-Path $places.eefn 'uninstall.exe') "--list $version --quiet") -eq 0)
+        Check "Windows then lists $version" ((Get-ItemProperty -LiteralPath "$apps\eefn").DisplayVersion -eq $version)
+    }
     Check 'the Start menu has both' (@(Get-ChildItem -LiteralPath $menu -Filter '*.lnk').Count -eq 2)
     if ($ExpectModule) {
         Wait-Until "$ExpectModule came along" { Test-Path -Path (Join-Path $places.eefn "modules\$ExpectModule\*\module.json") } | Out-Null
