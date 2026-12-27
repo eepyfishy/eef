@@ -400,6 +400,11 @@ try {
     await shoot(`chat-panel-${id.split(':')[0]}`);
     noErrors();
   }
+  await run(`location.hash = '#chat/talk/${encodeURIComponent(film)}'`);
+  await click('#panel [data-do="room-member"][data-to="Kick"][data-id="node-a"]');
+  await asked('room_set', b => b.conversation === film && b.members.join() === 'node-b');
+  await run(`location.hash = '#chat/talk/settings'`);
+  await shown('Keep messages', '#panel');
   await fill('#panel [name=notices]', 'direct');
   await asked('settings', b => b.changes.notices === 'direct');
   await click(`.conv[data-id="${film}"]`);
@@ -422,7 +427,7 @@ try {
   await cdp('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r'});
   await cdp('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
   await until(() => run(`document.querySelector('#view').textContent.includes('Upstairs')`), 'the new name');
-  assert.deepEqual(posts.at(-1), ['/api/commands/node-names', {node_id: 'node-a', name: 'Upstairs'}]);
+  assert.deepEqual(posts.filter(([path, b]) => path !== 'chat' || b.operation !== 'state').at(-1), ['/api/commands/node-names', {node_id: 'node-a', name: 'Upstairs'}]);
   // Emptied, it is called what it was called first.
   await click('#view [data-key$="/node-a"] [data-do="rename"]');
   await until(() => run(`document.activeElement?.classList.contains('rename')`), 'the name field again');
@@ -430,7 +435,7 @@ try {
   await cdp('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r'});
   await cdp('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
   await until(() => run(`document.querySelector('#view [data-key$="/node-a"]').textContent.includes('Laptop')`), 'its first name');
-  assert.deepEqual(posts.at(-1), ['/api/commands/node-names', {node_id: 'node-a'}]);
+  assert.deepEqual(posts.filter(([path, b]) => path !== 'chat' || b.operation !== 'state').at(-1), ['/api/commands/node-names', {node_id: 'node-a'}]);
   // Asking is not doing: a PC that asks first has changed nothing yet.
   await run(`location.hash = '#pcs/node/node-a'`);
   await until(() => run(`Boolean(document.querySelector('#panel [data-do="busy"]'))`), 'the PC panel');
@@ -454,14 +459,14 @@ try {
   await shoot('add-pc');
   await click('.invite-form [data-do="invite"]');
   await until(() => run(`document.querySelector('#panel textarea[readonly]')?.value === ${JSON.stringify(inviteCode)}`), 'the invite');
-  assert.deepEqual(posts.at(-1), ['/api/commands/invites', {schema_version: 1, expected_runtime_id: 'r', command: {operation: 'create', minutes: 1440, addresses: [], label: 'for Kim'}}]);
+  assert.deepEqual(posts.filter(([path, b]) => path !== 'chat' || b.operation !== 'state').at(-1), ['/api/commands/invites', {schema_version: 1, expected_runtime_id: 'r', command: {operation: 'create', minutes: 1440, addresses: [], label: 'for Kim'}}]);
   await shown('24 h left', '#panel');
   await shoot('add-pc-invite');
   await click('#panel [data-do="cancel-invite"]');
   await until(() => run(`document.querySelector('.invite-form') !== null`), 'the form after cancelling');
   await click('#panel [data-do="mine"]');
   await until(() => run(`document.querySelector('#panel [data-do="mine"]') === null`), 'the PC to be marked');
-  assert.deepEqual(posts.at(-1)[1].command, {operation: 'trust', node: 'node-c', owned: true, borrowed: false});
+  assert.deepEqual(posts.filter(([path, b]) => path !== 'chat' || b.operation !== 'state').at(-1)[1].command, {operation: 'trust', node: 'node-c', owned: true, borrowed: false});
   await run(`location.hash = '#pcs/node/node-c'`);
   await shown('This PC is', '#panel');
   await fill('#panel [data-on="trust"]', 'borrowed');
@@ -469,7 +474,7 @@ try {
   await shoot('pc-panel');
   await click('#panel [data-do="pair-again"]');
   await shown('Invite for Old PC', '#panel');
-  assert.deepEqual(posts.at(-1)[1].command, {operation: 'create', node: 'node-c', owned: false, rejoin: true, label: 'Old PC'});
+  assert.deepEqual(posts.filter(([path, b]) => path !== 'chat' || b.operation !== 'state').at(-1)[1].command, {operation: 'create', node: 'node-c', owned: false, rejoin: true, label: 'Old PC'});
   noErrors();
   await run(`location.hash = '#pcs'`);
   // Bars follow the data under the page's real security policy.

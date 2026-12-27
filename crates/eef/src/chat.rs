@@ -482,6 +482,7 @@ mod tests {
                 reply_to: None,
                 show: false,
                 file: None,
+                by_module: false,
             },
         };
         let cards: Vec<Card> = to
