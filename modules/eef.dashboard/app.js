@@ -2510,7 +2510,7 @@ function saveBar() {
   if (!bar) {
     bar = element('div', 'save-bar');
     bar.id = 'node-save';
-    bar.append(element('span', '', 'unsaved changes on this PC'),
+    bar.append(element('span', '', 'unsaved changes on this node'),
       button('discard', async () => { NODE.config = structuredClone(NODE.saved); saveBar(); rebuild(); }),
       button('save', () => nodeSave(false), 'chip on'), button('save and restart', () => nodeSave(true), 'chip on'));
     document.body.append(bar);
@@ -2598,21 +2598,21 @@ function nodeRole() {
   return s ? `${s.name || 'This node'} · ${connectionWords(s)[0]} · eefn ${s.version ?? '?'}` : 'connecting…';
 }
 function capabilityName(id) {
-  return ({'llm.infer': 'text AI', 'vlm.analyze': 'image understanding', 'system.info': 'PC information', 'filesystem': 'files',
+  return ({'llm.infer': 'text AI', 'vlm.analyze': 'image understanding', 'system.info': 'node information', 'filesystem': 'files',
     'process.exec': 'programs', 'application.control': 'apps', 'http.request': 'web access', 'stt.transcribe': 'speech recognition',
-    'network.wol': 'waking PCs', 'audio.capture': 'microphone', 'audio.play': 'speakers', 'tts.speak': 'voice',
+    'network.wol': 'waking nodes', 'audio.capture': 'microphone', 'audio.play': 'speakers', 'tts.speak': 'voice',
     'camera.capture': 'camera', 'screen.capture': 'screen', 'input.control': 'mouse and keyboard'})[id] ?? id;
 }
 // Skipping eef's own checks on this PC. Only this PC's page has the switch.
-const BYPASS = 'Modules, and the owner of the network this PC is paired with, can then do anything your Windows account can here without this PC asking. Requests from friends’ PCs still need that owner’s approval.';
+const BYPASS = 'Modules, and the owner of the network this node is in, can then do anything your Windows account can here without asking. Requests from friends’ nodes still need that owner’s approval.';
 async function setBypass(enabled) {
   NODE.bypass = await local('/api/v1/settings/bypass', 'PUT', {enabled});
-  toast(NODE.bypass.enabled ? 'eef no longer asks on this PC.' : 'eef asks on this PC again.');
+  toast(NODE.bypass.enabled ? 'eef no longer asks on this node.' : 'eef asks on this node again.');
   rebuild();
 }
 async function setDev(enabled) {
   NODE.dev = await local('/api/v1/settings/dev-mode', 'PUT', {enabled});
-  toast(`This PC takes ${NODE.dev.takes}.`);
+  toast(`This node takes ${NODE.dev.takes}.`);
   rebuild();
 }
 // A switch with its own file on this PC, and what it does and leaves alone.
@@ -2642,7 +2642,7 @@ async function findUpdate() {
 function banners() {
   const out = [];
   if (NODE.bypass?.enabled) {
-    out.push(box('bypass is on', 'eef does not ask or check on this PC.', [], {className: 'wide note-box', actions: [
+    out.push(box('bypass is on', 'eef does not ask or check on this node.', [], {className: 'wide note-box', actions: [
       button('turn it off', () => setBypass(false), 'chip on')]}));
   }
   if (NODE.pending || NODE.status?.pending_restart) {
@@ -2815,10 +2815,10 @@ const LENDING = '/api/v1/lending';
 async function lendDo(way, node, off) { NODE.lending = {nodes: NODE.lending?.nodes, ...await local(LENDING, 'POST', {[way]: {node, off}})}; rebuild(); }
 // The settings go into the link, so a friend only installs and presses Apply.
 function friendLink(code) {
-  const name = entry({placeholder: 'their PC’s own name', maxLength: 100}), tick = (text, on) => { const t = entry({type: 'checkbox', checked: on}), l = element('label', 'inline', text); l.prepend(t); return [t, l]; };
+  const name = entry({placeholder: 'their node’s own name', maxLength: 100}), tick = (text, on) => { const t = entry({type: 'checkbox', checked: on}), l = element('label', 'inline', text); l.prepend(t); return [t, l]; };
   const [start, a] = tick('suggest starting eef when they sign in', false), [sound, b] = tick('suggest letting eve make sound', false), updates = h('select', null, options([['', 'suggest nothing'], ['ask', 'ask them before updating'], ['auto', 'install updates by itself']]));
   const copy = async text => { await navigator.clipboard.writeText(text); toast('Copied.'); };
-  return [field('name for their PC', name), a, b, field('updates', updates),
+  return [field('name for their node', name), a, b, field('updates', updates),
     h('textarea', {readonly: true, rows: 3, value: code, 'aria-label': 'Invite for a friend'}),
     button('copy the link', () => copy(linkTo(code, {...(name.value.trim() ? {name: name.value.trim()} : {}), ...(start.checked ? {start: 'on'} : {}), ...(updates.value ? {updates: updates.value} : {}), ...(sound.checked ? {speakers: 'on', voice: 'on'} : {}), model: 'on'})), 'chip on'),
     button('copy only the invite', () => copy(code)), smallP('They install eef first, then open the link on that PC. They tick the settings they want and press Apply.')];
@@ -2833,8 +2833,8 @@ function lendingBoxes() {
       : button('invite a friend', async () => { const {invite: made, ...lending} = await local(LENDING, 'POST', {invite: {}}); NODE.friendInvite = made; NODE.lending = {nodes: NODE.lending?.nodes, ...lending}; rebuild(); })]),
   box('ask another node’s model', 'Used when no model on this node can answer.', [
     rows(id => asks === id ? [element('span', 'status ok', 'asked'), button('stop asking it', () => lendDo('from', id, true), 'remove')]
-      : [button('ask this one', () => confirm(`Ask the model on ${nodeCalled(id)}? What modules here ask it, such as your conversation with eve, can be read on that PC.`) && lendDo('from', id, false))]),
-    smallP('Its owner has to let this node ask too, and that PC has to be on.')])];
+      : [button('ask this one', () => confirm(`Ask the model on ${nodeCalled(id)}? What modules here ask it, such as your conversation with eve, can be read there.`) && lendDo('from', id, false))]),
+    smallP('Its owner has to let this node ask too, and that node has to be on.')])];
 }
 function nodeModelsPage() {
   const m = NODE.models;
@@ -3038,7 +3038,7 @@ const PERMISSION_GROUPS = [
   ['sound', [['microphone', 'microphone', 'Record audio when asked.', true], ['audio_output', 'speakers', 'Play audio here.'],
     ['text_to_speech', 'voice', 'Read text aloud with the system voice.'], ['speech_to_text', 'speech recognition', 'Send audio to the speech service you choose.', true]]],
   ['camera and screen', [['camera', 'camera', 'Take pictures with this PC’s camera.', true], ['screen_capture', 'screen', 'Capture what is on screen.', true]]],
-  ['mouse and keyboard', [['input_control', 'mouse and keyboard', 'Click and type on this PC. Other PCs also need the person here to accept a session, unless set to Always on the requests page.', true]]],
+  ['mouse and keyboard', [['input_control', 'mouse and keyboard', 'Click and type on this PC. Other nodes also need the person here to accept a session, unless set to Always on the requests page.', true]]],
   ['updates', [['remote_updates', 'remote updates', 'Let eef install updates from your update feed.', true]]],
 ];
 const PRIVATE = '/api/v1/settings/private-folders';
@@ -3077,7 +3077,7 @@ function permissionsPage() {
   if (!NODE.config) { page.append(box('permissions', 'reading…')); return page; }
   const hw = NODE.status?.hardware ?? {};
   page.append(box('what this node may do for eef', 'Each switch allows its feature with your Windows account’s access, never administrator rights. A change counts right away.', [
-    dimP(hw.inventory_available ? `Found here: ${(hw.devices ?? []).map(d => d.Name).join(' · ') || 'no camera, microphone or screen reported'}.` : 'This PC did not report its cameras and microphones.')], {className: 'wide'}));
+    dimP(hw.inventory_available ? `Found here: ${(hw.devices ?? []).map(d => d.Name).join(' · ') || 'no camera, microphone or screen reported'}.` : 'This node did not report its cameras and microphones.')], {className: 'wide'}));
   for (const [name, switches] of PERMISSION_GROUPS) {
     page.append(box(name, '', switches.map(s => permitSwitch(...s))));
   }
@@ -3118,7 +3118,7 @@ function joinBox() {
         await nodeSave(true);
         return;
       }
-      const ask_model = !!modelFrom && confirm('This invite also lets modules here, such as eve, ask the model on your friend’s PC. What you write to them can then be read on that PC. Use it? Cancel joins without it.');
+      const ask_model = !!modelFrom && confirm('This invite also lets modules here, such as eve, ask the model on your friend’s node. What you write to them can then be read there. Use it? Cancel joins without it.');
       if (!await joinWith(code.value, ask_model)) return;
       code.value = '';
       toast('Joined. This node connects in a moment.');
@@ -3272,7 +3272,7 @@ async function nodeLoadJobs() {
   render();
 }
 
-const LINK_WORDS = {name: 'Name of this node', area: 'Where it is', start: 'Start eef when you sign in', updates: 'Updates of eef', speakers: 'Play sound here', voice: 'Read text aloud here', model: 'Let modules here, such as eve, ask the model on your friend’s PC. What you write to them can then be read there. Without a model on this PC they cannot answer otherwise'};
+const LINK_WORDS = {name: 'Name of this node', area: 'Where it is', start: 'Start eef when you sign in', updates: 'Updates of eef', speakers: 'Play sound here', voice: 'Read text aloud here', model: 'Let modules here, such as eve, ask the model on your friend’s node. What you write to them can then be read there. Without a model on this PC they cannot answer otherwise'};
 function linkBox() {
   const {set, invite, refused} = NODE.link, kind = invite ? codeKind(invite) : null, joins = kind?.kind === 'invite', ticks = {};
   const row = (key, text) => { ticks[key] = entry({type: 'checkbox', checked: key === 'invite'}); const l = element('label', 'inline', text); l.prepend(ticks[key]); return l; };
@@ -3307,7 +3307,7 @@ function nodeSettingsPage() {
   page.append(box('this node', 'Renaming keeps the same identity and permissions.', [
     cfgText('name', 'name', {max: 100, placeholder: NODE.status?.hostname, help: 'Leave it empty for the name of this PC.'}),
     cfgText('area', 'metadata.area', {area: true, placeholder: 'Home / Upstairs / Office', help: 'Building / floor / room. Nearby resources are preferred.'}),
-    cfgText('kind of PC', 'metadata.hardware_type', {placeholder: 'desktop, laptop or sensor'})]));
+    cfgText('kind of device', 'metadata.hardware_type', {placeholder: 'desktop, laptop or sensor'})]));
   const resources = NODE.config.metadata?.resources ?? [];
   const rows = resources.map(r => {
     const row = keyRow(r.id);
@@ -3354,7 +3354,7 @@ function nodeSettingsPage() {
     }),
     dimP(NODE.update)]));
   if (NODE.dev) page.append(ownSwitch('dev mode', 'Take test versions', h('small', null, 'Also offers test and nightly builds of eef. They are newer and less tested.'), NODE.dev, setDev));
-  if (NODE.bypass) page.append(ownSwitch('bypass', 'Bypass everything', h('small', {class: 'risk'}, BYPASS), NODE.bypass, setBypass, `Skip every eef check on this PC? ${BYPASS}`));
+  if (NODE.bypass) page.append(ownSwitch('bypass', 'Bypass everything', h('small', {class: 'risk'}, BYPASS), NODE.bypass, setBypass, `Skip every eef check on this node? ${BYPASS}`));
   return page;
 }
 
@@ -3384,7 +3384,7 @@ function advancedPage() {
       rebuild();
     }),
     button('reset this eef node', async () => {
-      if (!confirm('Reset this eef node’s settings? Permissions turn off. This PC stays in its network and keeps its id and models. The bypass switch and modules with full access also stay as they are.')) return;
+      if (!confirm('Reset this eef node’s settings? Permissions turn off. This node stays in its network and keeps its id and models. The bypass switch and modules with full access also stay as they are.')) return;
       await local('/api/config/reset', 'POST', {});
       await nodeLoadConfig();
       toast('Reset. A restart applies it.');

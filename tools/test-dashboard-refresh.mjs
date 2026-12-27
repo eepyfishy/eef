@@ -609,7 +609,7 @@ try {
   await run(`window.confirm = () => true`);
   await run(`document.querySelector('#view .page').lastElementChild.querySelector('input').click()`);
   await until(() => bypass.enabled, 'bypass to be on');
-  await until(() => run(`document.querySelector('#view .page').textContent.includes('does not ask or check on this PC')`), 'the note');
+  await until(() => run(`document.querySelector('#view .page').textContent.includes('does not ask or check on this node')`), 'the note');
   if (process.env.EEF_TEST_SHOTS) {
     await run(`document.querySelector('#view .page').lastElementChild.scrollIntoView()`);
     const shot = await cdp('Page.captureScreenshot', {format: 'png'});
