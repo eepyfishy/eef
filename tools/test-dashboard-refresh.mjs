@@ -687,7 +687,7 @@ try {
   await run(`window.confirm = text => { window.asked = text; return true; }`);
   await press('ask this one');
   await until(() => lending.asks, 'the other model to be chosen');
-  assert(await run(`window.asked.includes('can be read on that PC')`), 'who can read it is said first');
+  assert(await run(`window.asked.includes('can be read there')`), 'who can read it is said first');
   await run(`[...document.querySelectorAll('#view button')].find(b => b.textContent === 'take it back').scrollIntoView({block: 'center'})`);
   await picture('node-lending');
   await press('take it back');
@@ -776,7 +776,7 @@ try {
   await run(`window.confirm = text => { window.asked = text; return true; }`);
   await run(`(() => { const t = document.querySelector('#view textarea[placeholder="invite"]'); t.value = ${JSON.stringify(friendly)}; [...document.querySelectorAll('#view button')].find(b => b.textContent === 'join').click(); })()`);
   await until(() => posts.some(([path, b]) => path === '/api/commands/connection/join' && b.ask_model === true), 'the PC to join and ask the model');
-  assert(await run(`window.asked.includes('read on that PC')`), 'who can read it is said before joining');
+  assert(await run(`window.asked.includes('read there')`), 'who can read it is said before joining');
   await run(`location.hash = '#settings'`);
   await until(() => run(`Boolean(document.querySelector('#view input[maxlength="100"]'))`), 'the settings page');
   await run(`document.querySelector('#view input[maxlength="100"]').select()`);
