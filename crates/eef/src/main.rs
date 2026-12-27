@@ -427,7 +427,8 @@ enum RolesCommand {
     /// or of one eef node (`node:<id>`).
     Set {
         id: String,
-        #[arg(value_parser = ["work", "chat", "automations", "nodes"])]
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new(
+            eef::roles::Permission::ALL.map(eef::roles::Permission::id)))]
         permission: String,
         /// `unset` leaves it to what comes after: groups, roles, everyone.
         #[arg(value_parser = ["allow", "ask", "no", "unset"])]

@@ -526,9 +526,11 @@ impl Lending {
         let network = network(service).context("this eef node has no credential of its own")?;
         let me = &service.node_id;
         let lender = self.look(service, &network, &choice).await?.lender;
-        let lender = lender.context(
-            "the PC with the model is off or not connected, or its owner has not let you use it",
-        )?;
+        let lender = lender.context(if choice.asks.is_some() {
+            "the PC with the model is off or not connected, or its owner has not let you use it"
+        } else {
+            "no model on this PC can answer now, and no other node lets this one ask"
+        })?;
         let chosen = choice.asks.as_ref() == Some(&lender.node_id);
         ensure!(
             (chosen || choice.asks_by_role == Some(true))

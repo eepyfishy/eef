@@ -59,6 +59,18 @@ impl Permission {
         Self::AskModels,
     ];
 
+    /// As it is written in commands and files.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Work => "work",
+            Self::Chat => "chat",
+            Self::Automations => "automations",
+            Self::Nodes => "nodes",
+            Self::Events => "events",
+            Self::AskModels => "ask_models",
+        }
+    }
+
     fn word(self) -> &'static str {
         match self {
             Self::Work => "run work on other PCs",
@@ -570,6 +582,13 @@ fn report(roles: &Roles, nodes: &[(&str, Vec<(String, String)>)]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_permission_is_written_the_same_everywhere() {
+        for permission in Permission::ALL {
+            assert_eq!(json!(permission), permission.id());
+        }
+    }
 
     fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();

@@ -304,15 +304,22 @@ try {
     params: {messages: [{role: 'user', content: 'asked a friend'}], waited_for: true}}))).error;
   const lend = (node, ...args) => cli('eefn', node.config, ['lend', ...args]);
   await cli('eefn', lent.config, ['modules', 'permit', MODULE, 'models']);
-  assert.doesNotMatch(await thinks(lent), /the PC with the model/, 'by itself it asks nobody else');
+  assert.match(await thinks(lent), /no model on this PC can answer now/, 'by itself it asks nobody else');
   await lend(lent, 'from', mika.id);
   assert.match(await thinks(lent), /off or not connected/);
   await lend(mika, 'to', desk.id);
   await new Promise(done => setTimeout(done, 8000));
   assert.match(await thinks(lent), /off or not connected/, 'only whom the person there named');
-  assert.deepEqual(await lend(mika, 'to', lent.id), {schema_version: 1, lends_to: [desk.id, lent.id].sort(), asks: null});
+  const lends = await lend(mika, 'to', lent.id);
+  assert.deepEqual([lends.lends_to, lends.asks], [[desk.id, lent.id].sort(), null]);
   let said;
   await until(async () => /the PC with the model says: .*model/.test(said = await thinks(lent)), 'the other node answers', async () => said);
+  // The network's no goes before what the two people chose.
+  const mayAsk = choice => cli('eef', eefConfig, ['roles', 'set', 'everyone', 'ask_models', choice]);
+  await mayAsk('no');
+  assert.match(await thinks(lent), /has not let you use it/, 'a role can stop it');
+  await mayAsk('unset');
+  assert.match(await thinks(lent), /the PC with the model says/, 'and let it go on');
   await lend(mika, 'to', lent.id, '--off');
   assert.match(await thinks(lent), /has not let you use it/, 'a no comes at once');
   await until(async () => /off or not connected/.test(said = await thinks(lent)), 'and not when it is taken back', async () => said);
