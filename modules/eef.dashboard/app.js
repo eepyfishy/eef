@@ -2809,6 +2809,7 @@ function pcPage() {
   return page;
 }
 
+const byRole = (way, on, text, small) => { const t = entry({type: 'checkbox', checked: Boolean(on)}), l = element('label', 'tick'); hear(t, 'change', attempt(async () => { try { NODE.lending = {nodes: NODE.lending?.nodes, ...await local(LENDING, 'POST', {roles: {[way]: t.checked}})}; } finally { rebuild(); } })); l.append(t, h('span', null, text, h('small', null, small))); return l; };
 const nodeCalled = id => NODE.lending?.nodes?.find(n => n.node === id)?.name || chatPeople().find(p => p.node_id === id)?.name || id;
 // Whose model asks whom (docs/MODEL-LENDING.md). Counts right away.
 const LENDING = '/api/v1/lending';
@@ -2828,10 +2829,12 @@ function lendingBoxes() {
   const ids = [...new Set([...nodes.map(n => n.node), ...chatPeople().map(p => p.node_id), ...lends_to, ...(asks ? [asks] : [])])].filter(id => id !== NODE.status?.node_id);
   const rows = make => ids.length ? h('div', {class: 'table'}, ids.map(id => keyRow(id, titled(nodeCalled(id)), ...make(id)))) : empty('No nodes to show yet.');
   return [box('lend your model', 'Nodes that may ask the model on this node. They get answers and nothing else, and wait while you need this PC, such as for a game.', [
+    byRole('lend', NODE.lending.lends_by_role, 'Let the roles of the network decide too', 'Nodes whose role allows it may ask here, when this node is marked as the owner’s.'),
     rows(id => lends_to.includes(id) ? [element('span', 'status ok', 'may ask'), button('take it back', () => lendDo('to', id, true), 'remove')] : [button('let it ask', () => lendDo('to', id, false))]),
     invite ? h('div', null, h('h3', null, 'For your friend'), ...friendLink(invite.code), smallP(`Send it privately: whoever uses it first joins your network as a borrowed node and may ask your model. It works once, until ${new Date(invite.expires_ms).toLocaleString()}.`))
       : button('invite a friend', async () => { const {invite: made, ...lending} = await local(LENDING, 'POST', {invite: {}}); NODE.friendInvite = made; NODE.lending = {nodes: NODE.lending?.nodes, ...lending}; rebuild(); })]),
   box('ask another node’s model', 'Used when no model on this node can answer.', [
+    byRole('ask', NODE.lending.asks_by_role, 'Use the network’s models when my role allows it', 'What modules here ask, such as your conversation with eve, can be read on the node that answers.'),
     rows(id => asks === id ? [element('span', 'status ok', 'asked'), button('stop asking it', () => lendDo('from', id, true), 'remove')]
       : [button('ask this one', () => confirm(`Ask the model on ${nodeCalled(id)}? What modules here ask it, such as your conversation with eve, can be read there.`) && lendDo('from', id, false))]),
     smallP('Its owner has to let this node ask too, and that node has to be on.')])];

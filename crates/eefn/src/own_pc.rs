@@ -52,6 +52,24 @@ fn published_certificate() -> Option<Value> {
         .cloned()
 }
 
+/// Whether the coordinator that this eef node is connected to runs here, in
+/// this account: then the person at this PC is the one who sets the roles.
+pub(crate) fn runs_the_network(config: &std::path::Path) -> bool {
+    let read = || -> Option<bool> {
+        let config: Value = serde_json::from_slice(&std::fs::read(config).ok()?).ok()?;
+        let used: SocketAddr = config["endpoints"][0]["address"].as_str()?.parse().ok()?;
+        let path = crate::local_commands::owner_coordinator_path()?;
+        let here = crate::local_commands::read_owner_coordinator(&path).ok()??;
+        Some(
+            config["auth_mode"] == "node_credential"
+                && used == here.node_address
+                && same_account(here.owner_address)
+                && same_account(here.node_address),
+        )
+    };
+    read().unwrap_or(false)
+}
+
 /// The owner's invites at the coordinator on this PC.
 pub(crate) struct Desk {
     api: SocketAddr,

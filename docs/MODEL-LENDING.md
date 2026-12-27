@@ -21,6 +21,27 @@ settings. No settings change from another PC carries it, no job can write it, an
 a file that cannot be read lends to nobody. `POST /api/v1/lending` does the same for
 the person at the PC.
 
+## By role
+
+With several nodes of your own, a [role](ROLES.md) is shorter: set **Use models of
+other nodes** to Allow, and give the role to the nodes that have no model. The
+coordinator then finds a node of yours that lends.
+
+The person at each PC still says whether roles count there, with a tick on the
+Models page or
+
+```
+eefn lend roles --lend true     nodes whose role allows it may ask here
+eefn lend roles --ask true      modules here may ask the network's models
+```
+
+- Where the coordinator runs in the same Windows account, both count from the
+  start, because the person there sets the roles.
+- Everywhere else both are off. Otherwise whoever runs a network could use the
+  model of a friend's PC, or read what the friend writes, without a word.
+- A role reaches only models on nodes marked as the owner's, never a friend's.
+- `no` in a role also stops what was chosen for single nodes.
+
 ## Inviting a friend
 
 `eefn lend invite`, or **Invite a friend** on the Models page, does both at once. It

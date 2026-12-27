@@ -117,6 +117,7 @@ function showReply({operation, module, after}) {
 }
 function lendingReply(call) {
   if (!lending) return {error: 'an older eef node'};
+  if (call.roles) Object.assign(lending, ...Object.entries(call.roles).map(([way, on]) => ({[`${way}s_by_role`]: on})));
   if (call.to) lending.lends_to = [...lending.lends_to.filter(id => id !== call.to.node), ...(call.to.off ? [] : [call.to.node])];
   if (call.invite) return {schema_version: 1, ...lending, invite: {id: 'i-f', code: inviteCode, expires_ms: Date.now() + 864e5, private: true}};
   if (call.from) lending.asks = call.from.off ? null : call.from.node;
@@ -681,6 +682,18 @@ try {
   await press('invite a friend');
   await until(() => run(`document.querySelector('#view textarea[readonly]')?.value === ${JSON.stringify(inviteCode)}`), 'the invite for a friend');
   assert(await run(`document.querySelector('[data-key="device-attic"]').textContent.includes('Attic PC')`), 'a node that has no chat, by its name');
+  // The network's roles decide only where the person says so, each way apart.
+  const tick = text => run(`[...document.querySelectorAll('#view label.tick')].find(l => l.textContent.includes(${JSON.stringify(text)})).querySelector('input').click()`);
+  const ticked = () => run(`[...document.querySelectorAll('#view label.tick')].filter(l => l.textContent.includes('role')).map(l => l.querySelector('input').checked).join()`);
+  assert.equal(await ticked(), 'false,false');
+  await tick('Let the roles of the network');
+  await until(() => lending.lends_by_role === true, 'roles to count for lending');
+  assert.equal(lending.asks_by_role, undefined);
+  await until(async () => await ticked() === 'true,false', 'the tick to show it');
+  await tick('my role allows it');
+  await until(() => lending.asks_by_role === true, 'roles to count for asking');
+  await tick('Let the roles of the network');
+  await until(() => lending.lends_by_role === false, 'roles not to count for lending');
   await press('let it ask');
   await until(() => lending.lends_to.length === 1, 'the node to be let in');
   await until(() => run(`document.querySelector('#view').textContent.includes('may ask')`), 'that it may ask');

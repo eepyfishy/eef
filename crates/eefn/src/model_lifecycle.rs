@@ -219,11 +219,7 @@ impl crate::NodeService {
                 .await;
         }
         let own = self.model_engine().and_then(|engine| engine.text_model());
-        if own.is_none()
-            && crate::model_lending::choice(&self.config_path)
-                .asks
-                .is_some()
-        {
+        if own.is_none() && crate::model_lending::asks_elsewhere(&self.config_path) {
             return self.lending.think(self, params).await;
         }
         self.think(params).await

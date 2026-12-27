@@ -63,6 +63,18 @@ pub enum Action {
         #[serde(default)]
         off: bool,
     },
+    /// Let the roles of the network decide as well (docs/ROLES.md).
+    Roles {
+        /// Nodes whose role allows it may ask the model on this PC.
+        #[arg(long, action = clap::ArgAction::Set)]
+        #[serde(default)]
+        lend: Option<bool>,
+        /// Modules here may ask the models of the network, when the role of
+        /// this node allows it. What they ask can then be read on that PC.
+        #[arg(long, action = clap::ArgAction::Set)]
+        #[serde(default)]
+        ask: Option<bool>,
+    },
     /// Make an invite for a friend: whoever joins with it may ask the model
     /// here. Only on the PC with the network's coordinator.
     Invite {
@@ -90,6 +102,12 @@ pub struct Choice {
     /// Invites whose first user may ask here too, and until when they work.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub invites: BTreeMap<String, u64>,
+    /// Whether the roles of the network decide too. Not chosen, they do only
+    /// on the PC whose person also runs the coordinator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lends_by_role: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks_by_role: Option<bool>,
 }
 
 fn load(config: &Path) -> Result<Choice> {
@@ -115,6 +133,33 @@ fn load(config: &Path) -> Result<Choice> {
 /// A file that cannot be read lends to nobody and asks nobody.
 pub fn choice(config: &Path) -> Choice {
     load(config).unwrap_or_default()
+}
+
+/// The same with nothing left open.
+fn settled(config: &Path) -> Choice {
+    // A file that cannot be read says no to both.
+    let Ok(mut choice) = load(config) else {
+        return Choice::default();
+    };
+    if choice.lends_by_role.is_none() || choice.asks_by_role.is_none() {
+        let here = crate::own_pc::runs_the_network(config);
+        choice.lends_by_role.get_or_insert(here);
+        choice.asks_by_role.get_or_insert(here);
+    }
+    choice
+}
+
+/// Whether modules here may ask another node's model.
+pub fn asks_elsewhere(config: &Path) -> bool {
+    let choice = settled(config);
+    choice.asks.is_some() || choice.asks_by_role == Some(true)
+}
+
+fn report(config: &Path) -> Value {
+    let choice = settled(config);
+    json!({"schema_version": SCHEMA, "lends_to": choice.lends_to, "asks": choice.asks,
+        "lends_by_role": choice.lends_by_role == Some(true),
+        "asks_by_role": choice.asks_by_role == Some(true)})
 }
 
 fn save(config: &Path, choice: &Choice) -> Result<()> {
@@ -163,8 +208,10 @@ pub async fn act(config: &Path, me: &str, action: &Action) -> Result<Value> {
         );
         choice.invites.insert(id.into(), invitation.expires_ms);
         save(config, &choice)?;
-        Ok(json!({"schema_version": SCHEMA, "lends_to": choice.lends_to, "asks": choice.asks,
-            "invite": {"id": id, "code": code, "expires_ms": invitation.expires_ms, "private": true}}))
+        let mut done = report(config);
+        done["invite"] =
+            json!({"id": id, "code": code, "expires_ms": invitation.expires_ms, "private": true});
+        Ok(done)
     }
     .await;
     if kept.is_err() {
@@ -216,12 +263,16 @@ pub fn run(config: &Path, me: &str, action: &Action) -> Result<Value> {
             other(node, me)?;
             choice.asks = Some(node.clone());
         }
+        Action::Roles { lend, ask } => {
+            choice.lends_by_role = lend.or(choice.lends_by_role);
+            choice.asks_by_role = ask.or(choice.asks_by_role);
+        }
         Action::Invite { .. } => bail!("making an invite needs the coordinator"),
     }
     if choice != before {
         save(config, &choice)?;
     }
-    Ok(json!({"schema_version": SCHEMA, "lends_to": choice.lends_to, "asks": choice.asks}))
+    Ok(report(config))
 }
 
 fn other(node: &str, me: &str) -> Result<()> {
@@ -240,6 +291,11 @@ pub struct Look {
     /// Invites made here whose user is not known here yet.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub invites: BTreeSet<String>,
+    /// Lends to nodes whose role allows it, and asks whom its own role allows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lends_by_role: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_by_role: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -277,6 +333,16 @@ impl Passed {
 pub struct Want {
     pub card: Card,
     pub question: Passed,
+    /// Only the coordinator says this: the role of the one asking allows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_role: bool,
+}
+
+impl Choice {
+    fn lets(&self, want: &Want) -> bool {
+        self.lends_to.contains(&want.question.node)
+            || want.by_role && self.lends_by_role == Some(true)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -403,9 +469,9 @@ impl Lending {
 
     /// What is asked, when the person here lets that node ask.
     fn open(&self, choice: &Choice, me: &str, network: &str, want: &Want) -> Result<Value> {
-        let Want { card, question } = want;
+        let Want { card, question, .. } = want;
         question.validate()?;
-        ensure!(choice.lends_to.contains(&question.node), "{NOT_LENT}");
+        ensure!(choice.lets(want), "{NOT_LENT}");
         ensure!(
             question.node != me && known(card, &question.node, network),
             "a question to the model has a wrong card"
@@ -423,7 +489,7 @@ impl Lending {
             Ok(result) => Answer::Result(result),
             Err(error) => Answer::Error(error.to_string().chars().take(300).collect()),
         };
-        let Want { card, question } = want;
+        let Want { card, question, .. } = want;
         let place = place("answer", me, &question.node, &question.id);
         Ok(Passed {
             node: question.node.clone(),
@@ -439,6 +505,8 @@ impl Lending {
             card: self.card(&service.node_id, network)?,
             lends_to: choice.lends_to.clone(),
             asks: choice.asks.clone(),
+            lends_by_role: lends_by_role(service, choice),
+            asks_by_role: choice.asks_by_role == Some(true),
             invites: invites
                 .filter(|(_, until)| **until + INVITE_KEPT_MS > now)
                 .map(|(id, _)| id.clone())
@@ -450,16 +518,22 @@ impl Lending {
 
     /// Ask the model of the node the person here chose.
     pub async fn think(&self, service: &NodeService, params: Value) -> Result<Value> {
-        let choice = choice(&service.config_path);
-        let asks = choice.asks.clone().context("no model to ask")?;
+        let choice = settled(&service.config_path);
+        ensure!(
+            choice.asks.is_some() || choice.asks_by_role == Some(true),
+            "no model to ask"
+        );
         let network = network(service).context("this eef node has no credential of its own")?;
         let me = &service.node_id;
         let lender = self.look(service, &network, &choice).await?.lender;
         let lender = lender.context(
             "the PC with the model is off or not connected, or its owner has not let you use it",
         )?;
+        let chosen = choice.asks.as_ref() == Some(&lender.node_id);
         ensure!(
-            known(&lender, &asks, &network),
+            (chosen || choice.asks_by_role == Some(true))
+                && lender.node_id != *me
+                && known(&lender, &lender.node_id, &network),
             "the PC with the model could not be checked"
         );
         let mut params = params;
@@ -470,6 +544,7 @@ impl Lending {
         let want = Want {
             card: self.card(me, &network)?,
             question,
+            by_role: false,
         };
         submit(service, ASK, json!(want)).await?;
         let sealed = tokio::time::timeout(THINK_WITHIN, &mut waiting.answer)
@@ -487,13 +562,15 @@ impl Lending {
     /// Say who may ask here: when it changes, and again in case the
     /// coordinator started anew.
     async fn tell(&self, service: &NodeService) {
-        let mut told: Option<BTreeSet<String>> = None;
+        let mut told: Option<(BTreeSet<String>, bool)> = None;
         let mut next = tokio::time::Instant::now();
         loop {
             tokio::time::sleep(CHECK).await;
-            let choice = choice(&service.config_path);
-            let same = told.as_ref() == Some(&choice.lends_to);
-            let nothing = choice.lends_to.is_empty() && told.as_ref().is_none_or(|t| t.is_empty());
+            let choice = settled(&service.config_path);
+            let says = (choice.lends_to.clone(), lends_by_role(service, &choice));
+            let same = told.as_ref() == Some(&says);
+            let nobody = |(to, by_role): &(BTreeSet<String>, bool)| to.is_empty() && !by_role;
+            let nothing = nobody(&says) && told.as_ref().is_none_or(nobody);
             // A friend who just joined wants to ask soon.
             let expected = !choice.invites.is_empty();
             let early = same && tokio::time::Instant::now() < next;
@@ -511,7 +588,7 @@ impl Lending {
                     {
                         tracing::warn!(%error, "a friend who joined may not ask the model yet");
                     }
-                    told = Some(choice.lends_to);
+                    told = Some(says);
                     next = tokio::time::Instant::now() + EVERY;
                 }
                 Err(error) => tracing::debug!(%error, "who may ask the model was not told"),
@@ -544,17 +621,14 @@ impl Lending {
             want.question.node != *me && known(&want.card, &want.question.node, &network),
             "a question to the model has a wrong card"
         );
-        let answer = match self.open(&choice(&service.config_path), me, &network, want) {
+        let answer = match self.open(&settled(&service.config_path), me, &network, want) {
             Ok(params) => tokio::time::timeout(THINK_WITHIN, service.think(params))
                 .await
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("the model took too long"))),
             Err(error) => Err(error),
         };
         // The person may have changed their mind meanwhile.
-        let lent = choice(&service.config_path)
-            .lends_to
-            .contains(&want.question.node);
-        let answer = if lent {
+        let answer = if settled(&service.config_path).lets(want) {
             answer
         } else {
             Err(anyhow::anyhow!(NOT_LENT))
@@ -562,6 +636,15 @@ impl Lending {
         submit(service, GIVE, json!(self.close(me, want, answer)?)).await?;
         Ok(())
     }
+}
+
+/// Only a node with a model of its own offers one to the network's roles.
+fn lends_by_role(service: &NodeService, choice: &Choice) -> bool {
+    choice.lends_by_role == Some(true)
+        && service
+            .model_engine()
+            .and_then(|engine| engine.text_model())
+            .is_some()
 }
 
 #[cfg(test)]
@@ -574,8 +657,7 @@ mod tests {
         Choice {
             schema_version: SCHEMA,
             lends_to: to.iter().map(|node| (*node).to_owned()).collect(),
-            asks: None,
-            invites: Default::default(),
+            ..Default::default()
         }
     }
 
@@ -591,7 +673,40 @@ mod tests {
         Want {
             card: card.clone(),
             question,
+            by_role: false,
         }
+    }
+
+    #[test]
+    fn a_role_counts_only_where_the_person_lets_roles_decide() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.json");
+        let (friend, owner) = (Lending::default(), Lending::default());
+        let mine = owner.card("owner", NETWORK).unwrap();
+        let theirs = friend.card("friend", NETWORK).unwrap();
+        let (question, _waiting) = friend.ask("friend", &mine, &params()).unwrap();
+        let mut want = passed("friend", &theirs, &question);
+        want.by_role = true;
+        let open = |want: &Want| {
+            owner
+                .open(&settled(&config), "owner", NETWORK, want)
+                .is_ok()
+        };
+        assert!(!open(&want), "not chosen, and no coordinator here");
+        assert!(!asks_elsewhere(&config));
+        let roles = |lend, ask| run(&config, "owner", &Action::Roles { lend, ask }).unwrap();
+        let shown = roles(Some(true), None);
+        assert_eq!(shown["lends_by_role"], true);
+        assert_eq!(shown["asks_by_role"], false);
+        assert!(open(&want));
+        want.by_role = false;
+        assert!(!open(&want), "the role does not allow it");
+        roles(Some(false), Some(true));
+        want.by_role = true;
+        assert!(!open(&want));
+        assert!(asks_elsewhere(&config));
+        std::fs::write(config.with_file_name(FILE), "{").unwrap();
+        assert!(!open(&want) && !asks_elsewhere(&config));
     }
 
     #[test]
@@ -705,7 +820,8 @@ mod tests {
         let shown = run(&config, "me", &Action::Show {}).unwrap();
         assert_eq!(
             shown,
-            json!({"schema_version": 1, "lends_to": ["friend"], "asks": "owner"})
+            json!({"schema_version": 1, "lends_to": ["friend"], "asks": "owner",
+                "lends_by_role": false, "asks_by_role": false})
         );
         run(&config, "me", &from("someone", true)).unwrap();
         assert_eq!(choice(&config).asks.as_deref(), Some("owner"));

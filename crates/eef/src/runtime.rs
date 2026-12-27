@@ -293,6 +293,15 @@ impl Runtime {
             bail!("asking another node's model needs a credential of its own")
         };
         let malformed = |_| anyhow::anyhow!("Invalid question to another node's model");
+        let trust = self.registry.node_trust();
+        let owners = |id: &str| {
+            matches!(policy.credentials.get(id), Some(Some(_)))
+                && trust.trust(id) == crate::node_trust::Trust::OwnerControlled
+        };
+        let says = crate::lend_relay::Says {
+            choice: self.roles.may_ask_models(node),
+            own: &owners,
+        };
         match kind {
             eefn::model_lending::LOOK => {
                 let look: eefn::model_lending::Look =
@@ -300,7 +309,7 @@ impl Runtime {
                 let invites = look.invites.clone();
                 let connected = self.node_server.connected_nodes().await;
                 let present = |id: &str| connected.contains_key(id);
-                let mut found = self.lending.look(node, &network, look, present)?;
+                let mut found = self.lending.look(node, &network, look, present, &says)?;
                 if !invites.is_empty() {
                     let all = self.engine.store.invite_list(eefn::protocol::now_ms())?;
                     // Only one PC joins with an invite that lends a model.
@@ -313,7 +322,7 @@ impl Runtime {
             }
             eefn::model_lending::ASK => {
                 let want = serde_json::from_value(payload).map_err(malformed)?;
-                let (of, want) = self.lending.ask(node, &network, want)?;
+                let (of, want) = self.lending.ask(node, &network, want, &says)?;
                 let id = want.question.id.clone();
                 let push = json!({"type":eefn::model_lending::WANT,"want":want});
                 if self.node_server.send_to_node(&of, push).await.is_err() {

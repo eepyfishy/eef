@@ -578,7 +578,7 @@ function maySection(target) {
     const mine = own?.[p.id], above = mayInherit(r, state.groups?.groups?.groups, target, p.id), at = `${id}/${p.id}`, value = mine ?? above.value;
     const from = {default: null, roles: 'Not set: the roles of each node decide', group: `From the group ${above.name}`, role: `From the role ${above.name}`, everyone: 'From every node'}[above.from];
     return h('div', {class: 'option', 'data-key': `may-${at}`}, h('span', null, MAY[p.id][0], h('small', null, mine === undefined ? from : h('span', null, 'Set here ', h('button', {type: 'button', class: 'link', 'data-do': 'may-reset', 'data-id': id, 'data-permission': p.id, 'data-key': `may-reset-${at}`, 'aria-label': `Reset ${MAY[p.id][0]}`}, 'Reset')))),
-      h('select', {'data-on': 'role-set', 'data-id': id, 'data-permission': p.id, 'data-key': `may-set-${at}`, 'aria-label': MAY[p.id][0]}, options([...(value === undefined ? [['', '']] : []), ...p.choices.map(c => [c, SAYS[c]])], value ?? '')));
+      h('select', {'data-on': 'role-set', 'data-id': id, 'data-permission': p.id, 'data-key': `may-set-${at}`, 'aria-label': MAY[p.id][0]}, options([...(value === undefined ? [['', '']] : []), ...p.choices.map(c => [c, says(p, c)])], value ?? '')));
   })), h('p', {class: 'soft small'}, 'This counts at once. What may happen on a node itself, such as its camera, files and programs, is set only at that node.'));
 }
 // What modules may ask of other nodes from here, and what may be done here.
@@ -666,8 +666,8 @@ ACT['send-settings'] = async () => {
 };
 
 // ---- roles: what each node may do to the network, highest first
-const MAY = {work: ['Run work on other nodes', 'Allow: the role is your yes, on nodes that are yours. Ask me: you approve each time.'], chat: ['Chat', 'Read and send messages.'], automations: ['Make automations', 'Save them; they still need your approval.'], nodes: ['Rate nodes', 'Through a signed request with a standing grant.'], events: ['Read the log', 'When nodes come and go, and what changed. Never messages, files or what a job was about.']};
-const SAYS = {allow: 'Allow', ask: 'Ask me', no: 'No'};
+const MAY = {work: ['Run work on other nodes', 'Allow: the role is your yes, on nodes that are yours. Ask me: you approve each time.'], chat: ['Chat', 'Read and send messages.'], automations: ['Make automations', 'Save them; they still need your approval.'], nodes: ['Rate nodes', 'Through a signed request with a standing grant.'], events: ['Read the log', 'When nodes come and go, and what changed. Never messages, files or what a job was about.'], ask_models: ['Use models of other nodes', 'For nodes without a model. Allow: on nodes that are yours, once each lets roles decide on its Models page; the one with the coordinator already does. That node can read what is asked.']};
+const SAYS = {allow: 'Allow', ask: 'Ask me', no: 'No'}, says = (p, c) => p.id === 'ask_models' && c === 'ask' ? 'As each node says' : SAYS[c];
 const roleColour = role => role?.color === undefined || role.color === null ? null : `var(--c${role.color})`;
 const rolesOf = id => (state.roles?.roles ?? []).filter(r => r.members.includes(id));
 const dot = role => h('i', {class: 'dot', vars: {background: roleColour(role) ?? 'var(--edge)'}});
@@ -684,7 +684,7 @@ function rolesPage() {
   if (!r) return none('This coordinator does not know roles yet. They come with its next version.');
   const role = r.roles.find(x => x.id === state.role) ?? null, id = role?.id ?? 'everyone', at = r.roles.indexOf(role), set = role ? role.permissions : r.everyone, tab = role ? state.roleTab : 'permissions';
   const item = (x, name, count) => h('button', {type: 'button', 'data-do': 'role', 'data-id': x?.id ?? 'everyone', 'data-key': x?.id ?? 'everyone', 'data-role': x?.id ?? null, draggable: x ? 'true' : null, class: x && state.dragOver === x.id ? 'over' : null, 'aria-pressed': String((x?.id ?? 'everyone') === id)}, h('span', {class: 'between'}, h('span', {class: 'row'}, dot(x), h('strong', null, name)), h('small', {class: 'soft'}, String(count))));
-  const choices = p => ORDER.filter(c => c ? p.choices.includes(c) : role).map(c => h('button', {type: 'button', 'data-do': 'role-pick', 'data-id': id, 'data-permission': p.id, 'data-choice': c, 'data-key': c || 'unset', 'aria-pressed': String((set[p.id] ?? (role ? '' : p.default)) === c)}, c ? SAYS[c] : 'Not set'));
+  const choices = p => ORDER.filter(c => c ? p.choices.includes(c) : role).map(c => h('button', {type: 'button', 'data-do': 'role-pick', 'data-id': id, 'data-permission': p.id, 'data-choice': c, 'data-key': c || 'unset', 'aria-pressed': String((set[p.id] ?? (role ? '' : p.default)) === c)}, c ? says(p, c) : 'Not set'));
   const nodeRow = (d, act, text) => h('li', {'data-key': d.node_id}, h('span', {class: 'row'}, statusDot(d), d.name), btn(text, act, {'data-id': id, 'data-node': d.node_id, 'aria-label': `${text} ${d.name}`}, 'slim'));
   const has = role ? devices().filter(d => role.members.includes(d.node_id)) : [], others = role ? devices().filter(d => !role.members.includes(d.node_id)) : [];
   const TABS = {

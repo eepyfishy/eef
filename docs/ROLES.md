@@ -26,6 +26,7 @@ groups.
 | `automations` | saving automations | `allow` | `allow`, `no` |
 | `nodes` | rating PCs with a signed request | `ask` | `ask`, `no` |
 | `events` | reading the network's [log](LOGS.md) | `no` | `allow`, `no` |
+| `ask_models` | asking the [models of other PCs](MODEL-LENDING.md#by-role) | `ask` | `allow`, `ask`, `no` |
 
 - `ask`: the owner approves, or a [standing grant](STANDING-GRANTS.md) does.
 - `no`: the coordinator refuses before it acts on the request, also when it is
@@ -35,6 +36,10 @@ groups.
   part runs on a PC marked as the owner's. Work on a borrowed or unmarked PC
   still asks. Each approval has the limits and the journal entry of a standing
   grant, with `role` as its basis, and is checked again before it starts.
+
+- For `ask_models`, `ask` means as the people at both PCs chose, and `no` goes before
+  their choice. `allow` covers only models on PCs marked as the owner's, and only
+  where the person at each PC lets roles decide.
 
 What a [module](MODULE-LINK.md) asks for has [lists of its own](MODULE-COMMANDS.md):
 `allow` here does not say yes for it; `no` refuses it.
@@ -51,7 +56,8 @@ Before setting `everyone` to `no`, give that PC a role that says otherwise.
 What the owner does in the coordinator's dashboard and with `eef` is not
 limited by roles.
 
-A coordinator from before 0.5.0-alpha.42 does not know `events` and cannot read
+A coordinator from before 0.5.0-alpha.48 does not know `ask_models`, one from before
+0.5.0-alpha.42 does not know `events`, and they cannot read
 a roles file that names it, so take it out of every role before going back.
 
 A role has a name, one of eight colours or none, and `separate`: whether the

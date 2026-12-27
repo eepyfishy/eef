@@ -45,15 +45,18 @@ pub enum Permission {
     Nodes,
     /// Read the network's log (crate::network_log).
     Events,
+    /// Ask the models of the owner's other nodes (crate::lend_relay).
+    AskModels,
 }
 
 impl Permission {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Work,
         Self::Chat,
         Self::Automations,
         Self::Nodes,
         Self::Events,
+        Self::AskModels,
     ];
 
     fn word(self) -> &'static str {
@@ -63,13 +66,15 @@ impl Permission {
             Self::Automations => "make automations",
             Self::Nodes => "rate PCs",
             Self::Events => "read the log",
+            Self::AskModels => "use the models of other PCs",
         }
     }
     /// What happened before there were roles. The log came later and starts
     /// closed: it says when others are online.
     pub fn default_choice(self) -> Choice {
         match self {
-            Self::Work | Self::Nodes => Choice::Ask,
+            // For models: as the people at both PCs chose.
+            Self::Work | Self::Nodes | Self::AskModels => Choice::Ask,
             Self::Chat | Self::Automations => Choice::Allow,
             Self::Events => Choice::No,
         }
@@ -78,7 +83,7 @@ impl Permission {
     /// message, and a rating needs its own standing grant.
     pub fn choices(self) -> &'static [Choice] {
         match self {
-            Self::Work => &[Choice::Allow, Choice::Ask, Choice::No],
+            Self::Work | Self::AskModels => &[Choice::Allow, Choice::Ask, Choice::No],
             Self::Nodes => &[Choice::Ask, Choice::No],
             Self::Chat | Self::Automations | Self::Events => &[Choice::Allow, Choice::No],
         }
@@ -402,6 +407,12 @@ impl Store {
     /// Whether this PC may read the network's log.
     pub fn may_read_log(&self, node: &str) -> Result<bool> {
         Ok(self.decide(node, Permission::Events)?.0 == Choice::Allow)
+    }
+
+    /// Whether this PC may ask other PCs' models. Unreadable roles say no.
+    pub fn may_ask_models(&self, node: &str) -> Choice {
+        self.decide(node, Permission::AskModels)
+            .map_or(Choice::No, |(choice, _)| choice)
     }
 
     /// The role that lets this PC's work go ahead without asking the owner.
