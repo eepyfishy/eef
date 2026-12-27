@@ -647,7 +647,7 @@ function logo(width) {
 // The first load of a visit opens like an eef notice (crates/tray/src/
 // overlay.rs); later loads show the mark in place. Times in ms.
 const INTRO = {build: 1000, pause: 250, move: 400, fade: 450};
-const INTRO_KEY = 'eef.intro-played';
+const INTRO_KEY = 'eef.workbench-intro'; // one opening for the network and this node
 const easeInOut = x => x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2;
 const smooth = x => x * x * (3 - 2 * x);
 const clamp01 = x => Math.max(0, Math.min(1, x));
