@@ -95,6 +95,10 @@ pub enum ConnectionAction {
         /// be read on that PC.
         #[arg(long)]
         ask_model: bool,
+        /// Stay in this network and use the one that invites only as a backup,
+        /// while this network's coordinator cannot be used.
+        #[arg(long, conflicts_with_all = ["replace", "ask_model"])]
+        backup: bool,
     },
 }
 impl ConnectionAction {

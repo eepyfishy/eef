@@ -43,6 +43,9 @@ feature permission on the PC that joins.
 or through a pipe. An eef node that already has its own credential for a network
 refuses to join another one unless you add `--replace`.
 
+`--backup` keeps the eef node in its network and adds the one that invites only
+as a [backup](BACKUP-COORDINATOR.md).
+
 The same commands are at `/api/commands/invites` on the coordinator and
 `/api/commands/connection/join` on the eef node, for the owner on that PC only.
 

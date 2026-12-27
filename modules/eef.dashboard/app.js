@@ -3095,8 +3095,9 @@ function permissionsPage() {
 }
 
 // True once joined, false when the person stays in the network they are in.
+const JOIN = '/api/commands/connection/join', joining = (code, more) => local(JOIN, 'POST', {schema_version: 1, expected_node_id: NODE.config.node_id, code, ...more});
 async function joinWith(code, ask_model) {
-  const join = replace => local('/api/commands/connection/join', 'POST', {schema_version: 1, expected_node_id: NODE.config.node_id, code, replace, ...(ask_model ? {ask_model} : {})});
+  const join = replace => joining(code, {replace, ...(ask_model ? {ask_model} : {})});
   try { await join(false); } catch (error) {
     if (!/already belongs to a network/.test(error.message)) throw error;
     if (!confirm('This node is already in a network. Leave it and join this one?')) return false;
@@ -3110,11 +3111,21 @@ function joinBox() {
   code.rows = 3;
   code.spellcheck = false;
   code.placeholder = 'invite';
-  return box('join a network', 'Paste the invite you got. For your own network, make one in the dashboard of the node with the coordinator: Invites, Invite people.', [code,
+  const member = NODE.config?.auth_mode === 'node_credential', backup = entry({type: 'checkbox'}), only = element('label', 'tick');
+  only.append(backup, element('span', '', 'Stay in my network and use this one only as a backup, while my coordinator is off'));
+  return box('join a network', 'Paste the invite you got. For your own network, make one in the dashboard of the node with the coordinator: Invites, Invite people.', [code, member ? only : null,
     button('join', async () => {
       if (nodeDirty()) throw new Error('Save or discard your changes first.');
       const {kind, value, modelFrom} = codeKind(code.value);
       if (!kind) throw new Error('This invite is not complete. Copy it again.');
+      if (backup.checked) {
+        if (kind === 'shared') throw new Error('A backup needs an invite from its coordinator.');
+        await joining(code.value, {backup: true});
+        code.value = '';
+        backup.checked = false;
+        toast('Backup added. This node uses it when your coordinator is off.');
+        return;
+      }
       if (kind === 'shared') {
         Object.assign(NODE.config, {endpoints: [{address: value.address, priority: 100}], psk: value.psk, coordinator_name: value.name || 'eef', auto_local: false, local_pairing: false});
         code.value = '';
@@ -3125,7 +3136,7 @@ function joinBox() {
       if (!await joinWith(code.value, ask_model)) return;
       code.value = '';
       toast('Joined. This node connects in a moment.');
-    }, 'chip on')]);
+    }, 'chip on')].filter(Boolean));
 }
 function nodeNetworkPage() {
   const s = NODE.status ?? {};

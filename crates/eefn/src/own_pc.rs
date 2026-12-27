@@ -197,6 +197,7 @@ impl crate::NodeService {
                 code: code.into(),
                 replace: false,
                 ask_model: false,
+                backup: false,
             };
             let expected = crate::enrollment::connection_snapshot(config);
             self.join(command, Some(&expected)).await

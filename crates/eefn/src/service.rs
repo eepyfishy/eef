@@ -401,9 +401,7 @@ impl NodeService {
                     psk: invitation.psk.clone(),
                     coordinator_certificate: invitation.coordinator_certificate.clone(),
                 };
-                self.change_backups(|settings| {
-                    crate::backup::add(&self.config_path, settings, backup)
-                })?;
+                self.add_backup(backup)?;
             }
             ConnectionCommand::RemoveBackup { fingerprint } => {
                 self.change_backups(|settings| {
@@ -599,6 +597,9 @@ impl NodeService {
         )
     }
     /// Change the list of backup coordinators, then restart to use it.
+    pub(crate) fn add_backup(&self, backup: crate::backup::Backup) -> Result<()> {
+        self.change_backups(|settings| crate::backup::add(&self.config_path, settings, backup))
+    }
     fn change_backups(&self, change: impl FnOnce(&Value) -> Result<()>) -> Result<()> {
         let _guard = self.config_lock.lock().expect("config lock");
         change(&self.read_config()?)?;

@@ -254,6 +254,15 @@ try {
   const removed = await cli('eefn', a.config, ['connection', 'remove-backup', '--fingerprint', fingerprint]);
   assert.deepEqual(removed.backup_coordinators, []);
   await until(() => isOn(a, main), 'on the main, which is at a lower epoch');
+
+  step('an invite adds a backup, and the main stays');
+  // The backup knows this eef node, so the invite is one to come back with.
+  const {code} = await backup.eef('invites', 'create', '--node', a.id, '--rejoin', '--address', `127.0.0.1:${backup.gateway}`);
+  const invited = await cli('eefn', a.config, ['connection', 'join', code, '--backup']);
+  assert.equal(invited.backup_coordinators.length, 1);
+  await until(() => isOn(a, main), 'still on the main');
+  await kill(main.process);
+  await until(() => isOn(a, backup), 'on the backup that was added with an invite');
   passed = true;
   console.log('Failover passed: ' + JSON.stringify(observed));
 } catch (error) {

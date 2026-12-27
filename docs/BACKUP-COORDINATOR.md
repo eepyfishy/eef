@@ -13,7 +13,17 @@ backup. `tools/test-failover.mjs` runs all of it in CI with simulated PCs.
    its own coordinator id. It starts empty: no job history, grants, schedules
    or trust records from the main.
 2. Pair each eef node with the main, as always.
-3. Give each eef node a credential of the backup. On the backup PC:
+3. On the backup, make an invite: **Add a node** on its Network page, or
+   `eef invites create --uses 0`. On each eef node paste it on its **Network**
+   page, tick "Stay in my network and use this one only as a backup", and join.
+   The command is `eefn connection join --backup`. Mark each as your own on the
+   backup: `eef nodes trust --node NODE_ID --owned`.
+
+The invite works when the eef node can reach one of the backup's addresses; the
+connect helper ([CONNECT.md](CONNECT.md)) does not carry a backup yet.
+
+Without an invite, give each eef node a credential of the backup by file. On the
+backup PC:
 
    ```powershell
    eef credentials provision --node NODE_ID --address BACKUP_ADDRESS:51335 --json > code.json
@@ -27,8 +37,7 @@ backup. `tools/test-failover.mjs` runs all of it in CI with simulated PCs.
    eefn connection add-backup --code-file code.json
    ```
 
-   Delete the file afterwards. The one-use invites of the dashboard work for
-   the main only.
+   Delete the file afterwards.
 
 `eefn connection show` lists the backups by address and certificate
 fingerprint, and `eefn connection remove-backup --fingerprint ...` removes

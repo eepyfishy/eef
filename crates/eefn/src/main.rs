@@ -2116,9 +2116,10 @@ async fn execute_connection_command(
         code_file,
         replace,
         ask_model,
+        backup,
     } = action
     {
-        let how = (*replace, *ask_model);
+        let how = (*replace, *ask_model, *backup);
         return execute_join(args, code.as_deref(), code_file.as_deref(), how).await;
     }
     let Some(command) = action.command() else {
@@ -2209,7 +2210,7 @@ async fn execute_join(
     args: &Args,
     code: Option<&str>,
     code_file: Option<&Path>,
-    (replace, ask_model): (bool, bool),
+    (replace, ask_model, backup): (bool, bool, bool),
 ) -> Result<serde_json::Value> {
     use std::io::{IsTerminal, Read};
     if eefn::setup::instance_lock(&args.config)?.is_some() {
@@ -2238,7 +2239,7 @@ async fn execute_join(
         (None, None) => private_stdin_code(limit).await?,
     };
     let invitation = eefn::invites::Invitation::parse(&code)?;
-    if let (Some(node), false) = (&invitation.model_from, ask_model) {
+    if let (Some(node), false) = (&invitation.model_from, ask_model || backup) {
         eprintln!(
             "This invite also lets you ask the model of {node}. To do that: eefn lend from {node}"
         );
@@ -2256,6 +2257,7 @@ async fn execute_join(
             code,
             replace,
             ask_model,
+            backup,
         })
         .send()
         .await

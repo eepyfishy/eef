@@ -4,7 +4,7 @@
 //! certificate from the invite, so a used, expired or cancelled invite is
 //! worth nothing to whoever finds it later.
 use crate::connect_helper::Helper;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,7 @@ const MAX_ANSWER_BYTES: usize = 1024;
 const SELECTOR: &str = "node_invite";
 const STEP: Duration = Duration::from_secs(10);
 const JOIN_NOTE: &str = "This eef node joined with its own credential and is restarting its connection. Feature permissions are unchanged; the coordinator treats it as a borrowed PC unless its owner decided otherwise.";
+const BACKUP_NOTE: &str = "This eef node stays in its network. It uses the backup coordinator only while the main one cannot be used, and returns by itself.";
 
 /// Why an invite was not accepted. Everything but `NotAccepted` is told only
 /// to someone who holds the invite's secret.
@@ -539,6 +540,10 @@ pub struct JoinCommand {
     /// Ask the model of the eef node that the invite names, if it names one.
     #[serde(default)]
     pub ask_model: bool,
+    /// Stay in this network and use the one that invites only while this
+    /// one's coordinator cannot be used (docs/BACKUP-COORDINATOR.md).
+    #[serde(default)]
+    pub backup: bool,
 }
 impl std::fmt::Debug for JoinCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -615,6 +620,13 @@ impl crate::NodeService {
             .is_some_and(|expected| *expected != crate::enrollment::connection_snapshot(&before))
         {
             bail!("the connection settings changed; not joining")
+        }
+        if command.backup {
+            ensure!(
+                !command.replace && !command.ask_model,
+                "a backup is added to the network this eef node is in; it replaces nothing"
+            );
+            return self.join_backup(&invitation, &before).await;
         }
         if before["auth_mode"] == "node_credential" && !command.replace {
             bail!(
@@ -713,6 +725,40 @@ impl crate::NodeService {
                 crate::tls::certificate_fingerprint(&invitation.coordinator_certificate)?,
             "saved_connection_enabled":enabled,"restart_requested":true,"execution_authorized":false,
             "note":JOIN_NOTE}),
+        )
+    }
+
+    /// Add the coordinator that invites as a backup. Without the connect
+    /// helper: a backup is one more address that this eef node must reach.
+    async fn join_backup(&self, invitation: &Invitation, before: &Value) -> Result<Value> {
+        // Refused here, the invite stays unused.
+        crate::backup::may_add(
+            &self.config_path,
+            before,
+            &invitation.coordinator_certificate,
+        )?;
+        let path = pending_path(&self.config_path);
+        let request = JoinRequest {
+            schema_version: 1,
+            secret: invitation.secret.clone(),
+            node_id: self.node_id.clone(),
+            credential: offered_credential(&path, &invitation.invite_id, &self.node_id)?,
+            connect_key: None,
+        };
+        let address = redeem(invitation, &request).await?;
+        self.add_backup(crate::backup::Backup {
+            address: address.clone(),
+            psk: request.credential.clone(),
+            coordinator_certificate: invitation.coordinator_certificate.clone(),
+        })?;
+        if let Err(error) = std::fs::remove_file(&path) {
+            tracing::warn!(%error, "could not remove the finished join record");
+        }
+        Ok(
+            json!({"schema_version":1,"report_type":"node_joined","success":true,"backup":true,
+            "node_id":self.node_id,"address":address,"through_connect_helper":false,
+            "backup_coordinators":crate::backup::list(&self.config_path, &self.read_config()?)?,
+            "restart_requested":true,"execution_authorized":false,"note":BACKUP_NOTE}),
         )
     }
 }

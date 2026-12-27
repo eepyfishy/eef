@@ -76,6 +76,7 @@ fn command(invitation: &Invitation, replace: bool) -> JoinCommand {
         code: invitation.encode().unwrap(),
         replace,
         ask_model: false,
+        backup: false,
     }
 }
 
@@ -172,6 +173,46 @@ async fn joining_saves_a_credential_this_node_made_and_keeps_everything_else() {
         "refused before any contact"
     );
     server.stop().await;
+}
+
+#[tokio::test]
+async fn an_invite_can_add_a_backup_and_the_main_stays() {
+    let (main_server, main, _) = gateway(Ok(())).await;
+    let (server, identity, desk) = gateway(Ok(())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path());
+    let invite = invitation(&identity, server.port());
+    let backup = |invite: &Invitation| JoinCommand {
+        backup: true,
+        ..command(invite, false)
+    };
+    // Without a main there is nothing to back up, and the invite stays unused.
+    let error = service.join_command(backup(&invite)).await.unwrap_err();
+    assert!(error.to_string().contains("main coordinator first"));
+    let main = invitation(&main, main_server.port());
+    service.join_command(command(&main, false)).await.unwrap();
+    let error = service.join_command(backup(&main)).await.unwrap_err();
+    assert!(error.to_string().contains("not from a backup"));
+    let replaces = JoinCommand {
+        backup: true,
+        ..command(&invite, true)
+    };
+    assert!(service.join_command(replaces).await.is_err());
+    assert!(desk.seen.lock().unwrap().is_empty());
+
+    let before = service.read_config().unwrap();
+    let report = service.join_command(backup(&invite)).await.unwrap();
+    assert_eq!(report["backup"], true);
+    assert_eq!(service.read_config().unwrap(), before);
+    let saved = crate::backup::load(&service.config_path, &before).unwrap();
+    let offered = desk.seen.lock().unwrap()[0].1.credential.clone();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].psk, offered);
+    assert_eq!(saved[0].address, invite.addresses[0]);
+    assert!(!report.to_string().contains(&offered));
+    assert!(!pending_path(&service.config_path).exists());
+    server.stop().await;
+    main_server.stop().await;
 }
 
 #[tokio::test]

@@ -101,12 +101,12 @@ fn save(config: &Path, main: String, backups: Vec<Backup>) -> Result<()> {
     crate::setup::write_json(&path_for(config), &serde_json::to_value(saved)?)
 }
 
-/// Add a backup, or replace the one with the same certificate.
-pub fn add(config: &Path, settings: &Value, backup: Backup) -> Result<()> {
-    backup.validate()?;
+/// The main here and the other backups, when a coordinator with this
+/// certificate can be one of them.
+fn room_for(config: &Path, settings: &Value, certificate: &str) -> Result<(String, Vec<Backup>)> {
     let main = main_of(settings)
         .context("pair this eef node with its main coordinator first, then with the backup")?;
-    let fingerprint = backup.fingerprint()?;
+    let fingerprint = crate::tls::certificate_fingerprint(certificate)?;
     ensure!(
         fingerprint != main,
         "that code is from this eef node's main coordinator, not from a backup"
@@ -117,6 +117,18 @@ pub fn add(config: &Path, settings: &Value, backup: Backup) -> Result<()> {
         backups.len() < MAX_BACKUPS,
         "an eef node has at most {MAX_BACKUPS} backup coordinators"
     );
+    Ok((main, backups))
+}
+
+/// Whether `add` would take a coordinator with this certificate.
+pub fn may_add(config: &Path, settings: &Value, certificate: &str) -> Result<()> {
+    room_for(config, settings, certificate).map(|_| ())
+}
+
+/// Add a backup, or replace the one with the same certificate.
+pub fn add(config: &Path, settings: &Value, backup: Backup) -> Result<()> {
+    backup.validate()?;
+    let (main, mut backups) = room_for(config, settings, &backup.coordinator_certificate)?;
     backups.push(backup);
     save(config, main, backups)
 }
