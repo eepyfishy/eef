@@ -12,10 +12,11 @@ That starts as `no` for everyone, because the log says when others are online.
 The Log page is then in the menu of that node's own page, and
 `GET /api/log` answers there. Taking the permission away counts at once.
 
-A line has a time, a kind and a sentence, and never what was said, which files
-were used, what a job was about, addresses, or why a PC was in use. The log is
-made from the last 10,000 events, so how far back it goes depends on how much
-happens.
+A line has a time, a kind and a sentence, and says when that is good, a
+warning or bad (`tone`), which the pages show in colour. It never has what was
+said, which files were used, what a job was about, addresses, or why a PC was in
+use. The log is made from the last 10,000 events, so how far back it goes depends
+on how much happens.
 
 ## When something goes wrong
 

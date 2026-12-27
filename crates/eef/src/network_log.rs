@@ -97,6 +97,33 @@ fn first_upper(text: &str) -> String {
     first.unwrap_or_default() + letters.as_str()
 }
 
+/// How a line went, for its colour. None is neither good nor bad.
+fn tone(event: &LoggedEvent) -> Option<&'static str> {
+    let data = &event.data;
+    match event.topic.as_str() {
+        "node.connected" | "node.invite_used" | "update.installed" | "runtime.started" => {
+            Some("good")
+        }
+        "node.disconnected" | "runtime.stopped" | "coordinator.takeover" => Some("warn"),
+        "update.failed" => Some("bad"),
+        "node.remote_request" => match data["state"].as_str()? {
+            "accepted" => Some(if data["applied"] == true {
+                "good"
+            } else {
+                "bad"
+            }),
+            "declined" => Some("warn"),
+            _ => None,
+        },
+        "job.updated" => match data["status"].as_str()? {
+            "completed" => Some("good"),
+            "failed" => Some("bad"),
+            _ => Some("warn"),
+        },
+        _ => None,
+    }
+}
+
 /// Kind, node and sentence.
 fn words(event: &LoggedEvent, names: &Names) -> Option<(&'static str, String)> {
     let data = &event.data;
@@ -169,7 +196,10 @@ pub fn read(log: &EventLog, query: &Query, names: &Names) -> Result<Value> {
         {
             return None;
         }
-        Some(json!({"seq": event.seq, "at_ms": event.timestamp_ms, "kind": kind, "text": text}))
+        Some(
+            json!({"seq": event.seq, "at_ms": event.timestamp_ms, "kind": kind, "text": text,
+            "tone": tone(&event)}),
+        )
     })?;
     Ok(json!({"schema_version": 1, "allowed": true, "lines": lines, "next_before": next}))
 }
@@ -249,6 +279,19 @@ mod tests {
         );
         assert!(!page.to_string().contains("PRIVATE"));
         assert_eq!(page["next_before"], Value::Null);
+        let tones: Vec<_> = page["lines"].as_array().unwrap().iter().collect();
+        let tones: Vec<_> = tones.iter().map(|line| line["tone"].as_str()).collect();
+        assert_eq!(
+            tones,
+            [
+                Some("warn"),
+                None,
+                Some("good"),
+                Some("bad"),
+                None,
+                Some("good")
+            ]
+        );
     }
 
     #[test]

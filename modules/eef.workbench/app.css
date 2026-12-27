@@ -108,6 +108,9 @@ td.wrap{white-space:normal;min-width:200px}
 .facts li>:first-child{flex:none}
 .feed li{display:grid;grid-template-columns:62px 1fr;gap:10px;padding:7px 0}
 .feed time{color:var(--soft)}
+.feed.kinds li{grid-template-columns:62px 84px 1fr}.feed.kinds b{font-weight:600}
+.k-nodes{color:var(--c1)}.k-roles{color:var(--c3)}.k-jobs{color:var(--c0)}.k-modules{color:var(--c5)}.k-settings{color:var(--c7)}.k-eef{color:var(--c6)}
+.feed .good{color:var(--c2)}.feed .warn{color:var(--c0)}.feed .bad{color:var(--bad)}
 .card.node{justify-content:flex-start}
 .card.node .list{margin-top:auto}.card.node .list li{padding:8px 0}.card.node .list li:last-child{border:0;padding-bottom:0}
 .bars{gap:9px}.bars .meter{grid-template-columns:70px 1fr 44px}.bars .meter>:last-child{text-align:right}

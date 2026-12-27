@@ -1507,7 +1507,7 @@ addEventListener('dragend', () => { dragged = null; });
 ACT.busy = async el => {
   const id = el.dataset.id, on = el.dataset.on_ === 'yes';
   const reply = await post('/api/commands/node/busy', {schema_version: 1, node_id: id, command: on ? {clear: {}} : {set: {mode: 'busy', reason: 'asked from the dashboard'}}});
-  told(reply, on ? 'eef decides again whether this PC is free.' : 'Its work moves to a free PC. eef keeps work off it until you give it back.');
+  told(reply, on ? 'Marked as free. eef may use it again.' : 'Marked as busy. Its work moves to a free node.');
   refresh();
 };
 ACT.tier = async el => {
@@ -1532,7 +1532,7 @@ function pcPanel(id) {
   return [h('div', {class: 'who grow'}, ring(), nameOf('node', id, d.name || id)), [
     dimP(stateText(d), trust.busy && !held && trust.busy_reasons?.length ? ` (${words(trust.busy_reasons.join(', '))})` : ''),
     h('div', {class: 'three'}, [[use.cpu[1], 'CPU'], [use.gpu[1], 'GPU'], [Number.isFinite(rtt) ? `${Math.round(rtt)} ms` : '–', 'ping']].map(([v, k]) => h('div', null, h('b', null, d.connected ? v : '–'), k))),
-    d.connected ? [actsRow(btn(held?.mode === 'busy' ? 'Give this PC back' : 'I need this PC now', 'busy', {'data-id': id, 'data-on_': held?.mode === 'busy' ? 'yes' : 'no'}, 'btn main'),
+    d.connected ? [actsRow(btn(held?.mode === 'busy' ? 'Mark as free' : 'Mark as busy', 'busy', {'data-id': id, 'data-on_': held?.mode === 'busy' ? 'yes' : 'no'}, 'btn main'),
       isHub(d) ? null : btn('Message', 'message', {'data-id': id})),
     smallP(held ? `Set to ${held.mode} by ${words(held.set_by)}${held.reason ? `: ${held.reason}` : ''}.` : 'Work on it moves to a free PC when you need it.')] : null,
     trust.trust ? inline('This PC is', h('select', {'data-on': 'trust', 'data-id': id}, options([['mine', 'mine'], ['borrowed', 'borrowed']], trust.trust === 'borrowed' ? 'borrowed' : 'mine'))) : null,
@@ -3435,7 +3435,7 @@ function logPage() {
     return page;
   }
   for (const [day, lines] of Map.groupBy(log.lines, l => new Date(l.at_ms).toLocaleDateString([], {weekday: 'long', day: 'numeric', month: 'long'})))
-    page.append(box(day, '', lines.map(l => line(new Date(l.at_ms).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}), l.text))));
+    page.append(box(day, '', lines.map(l => { const row = line(new Date(l.at_ms).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}), l.text); row.classList.add(`k-${l.kind}`, `t-${l.tone}`); return row; })));
   if (!log.lines.length) page.append(box('log', '', [empty('Nothing yet.')]));
   if (log.next_before) page.append(box('', '', [button('Show older', () => readLog(log.next_before))]));
   return page;

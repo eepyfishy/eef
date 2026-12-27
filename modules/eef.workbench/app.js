@@ -204,12 +204,12 @@ function nodeActions(id) {
   const d = device(id);
   if (!d) return [];
   const held = d.telemetry?.local_usage?.override?.mode === 'busy';
-  return [btn('Arrange', 'edit'), btn('Rename', 'rename', {'data-id': id}), d.connected ? btn(held ? 'Give it back to eef' : 'I need this node now', 'busy', {'data-id': id, 'data-held': held ? 'yes' : 'no'}, 'main') : null];
+  return [btn('Arrange', 'edit'), btn('Rename', 'rename', {'data-id': id}), d.connected ? btn(held ? 'Mark as free' : 'Mark as busy', 'busy', {'data-id': id, 'data-held': held ? 'yes' : 'no'}, 'main') : null];
 }
 ACT.rename = el => dialog('Rename this node', h('form', {class: 'form', 'data-form': 'rename', 'data-id': el.dataset.id}, h('label', {class: 'field'}, 'Name', h('input', {name: 'name', maxlength: 64, placeholder: device(el.dataset.id)?.node_name, value: nameOf(el.dataset.id)}), h('small', {class: 'soft'}, 'Leave it empty for the name it came with.')), h('div', {class: 'row'}, h('button', {class: 'btn main'}, 'Rename'), btn('Cancel', 'close'))));
 ACT.busy = async el => {
   const held = el.dataset.held === 'yes';
-  told(await post('/api/commands/node/busy', {schema_version: 1, node_id: el.dataset.id, command: held ? {clear: {}} : {set: {mode: 'busy', reason: 'asked from the dashboard'}}}), held ? 'eef may use it again.' : 'Its work moves to a free node, until you give it back.');
+  told(await post('/api/commands/node/busy', {schema_version: 1, node_id: el.dataset.id, command: held ? {clear: {}} : {set: {mode: 'busy', reason: 'asked from the dashboard'}}}), held ? 'Marked as free. eef may use it again.' : 'Marked as busy. Its work moves to a free node.');
 };
 ACT.trust = async el => {
   if (!el.value) return;
@@ -287,8 +287,8 @@ function logPage() {
   const log = state.log;
   if (!log) return none('Reading…');
   const lines = log.lines.filter(l => state.logKind === 'all' || l.kind === state.logKind), days = Map.groupBy(lines, l => new Date(l.at_ms).toLocaleDateString([], {weekday: 'long', day: 'numeric', month: 'long'}));
-  return h('div', {class: 'page'}, h('div', {class: 'tabs', role: 'group', 'aria-label': 'Show'}, Object.entries(KINDS).map(([k, t]) => h('button', {type: 'button', 'data-do': 'log-kind', 'data-id': k, 'data-key': k, 'aria-pressed': String(k === state.logKind)}, t))),
-    [...days].map(([day, list]) => section(day, feed(list.map(l => [l.at_ms, l.text])))), lines.length ? null : none(log.next === null ? 'Nothing yet.' : 'Nothing here in the part that is shown.'),
+  return h('div', {class: 'page'}, h('div', {class: 'tabs', role: 'group', 'aria-label': 'Show'}, Object.entries(KINDS).map(([k, t]) => h('button', {type: 'button', 'data-do': 'log-kind', 'data-id': k, 'data-key': k, class: `k-${k}`, 'aria-pressed': String(k === state.logKind)}, t))),
+    [...days].map(([day, list]) => section(day, h('ol', {class: 'feed kinds'}, list.map(l => h('li', {'data-key': l.seq}, h('time', null, clock(l.at_ms)), h('b', {class: `k-${l.kind}`}, KINDS[l.kind]), h('span', {class: l.tone}, l.text)))))), lines.length ? null : none(log.next === null ? 'Nothing yet.' : 'Nothing here in the part that is shown.'),
     log.next === null ? null : h('div', {class: 'row'}, btn('Show older', 'log-older')),
     h('p', {class: 'soft small'}, 'A node sees this page when one of its ', h('a', {href: '#roles'}, 'roles'), ' may read the log.'));
 }
@@ -860,7 +860,7 @@ function card(d) {
     state.roles?.roles.length ? roleChips(d.node_id) : null,
     isHub(d) || !d.connected ? null : h('div', {class: 'between'}, h('span', {class: 'soft'}, 'Connection'), h('span', null, linkText(d))),
     h('div', {class: 'row'}, h('a', {class: 'btn main slim', href: nodeLink(d.node_id)}, 'Open'), talk ? btn('Message', 'write', {'data-id': d.node_id}, 'slim') : null,
-      d.connected ? btn(held ? 'Give it back to eef' : 'I need this node now', 'busy', {'data-id': d.node_id, 'data-held': held ? 'yes' : 'no'}, 'slim') : null));
+      d.connected ? btn(held ? 'Mark as free' : 'Mark as busy', 'busy', {'data-id': d.node_id, 'data-held': held ? 'yes' : 'no'}, 'slim') : null));
 }
 ACT.card = el => { state.card = state.card === el.dataset.id ? null : el.dataset.id; state.cardAt = el.getBoundingClientRect().top; };
 ACT.write = el => { state.talk = `pc:${el.dataset.id}`; state.card = null; location.hash = '#chat'; };

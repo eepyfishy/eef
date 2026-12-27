@@ -75,8 +75,8 @@ the browser stops nothing.
 ## Another node
 
 In the dashboard of the network, `http://127.0.0.1:51334`, open **Nodes** and
-choose one. You see what it offers and how busy it is; you can rename it, say that
-you need it now and look for an update.
+choose one. You see what it offers and how busy it is; you can rename it, mark
+it as busy and look for an update.
 
 Changing its settings works only as far as the person at that PC allows: never,
 after asking them, or always. `remote-management` and `remote-updates` can be

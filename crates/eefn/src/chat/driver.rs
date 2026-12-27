@@ -154,6 +154,7 @@ impl Driver {
         let mut published = super::used(&service.config_path);
         let mut joined = false;
         let mut failures = 0;
+        let mut at = network(service);
         let again = |failures| if failures < QUICK_TRIES { CHECK } else { EVERY };
         let mut next = tokio::time::Instant::now();
         loop {
@@ -192,6 +193,12 @@ impl Driver {
                 *lock(&self.chat) = None;
                 *lock(&self.problem) = None;
                 continue;
+            }
+            // Another coordinator, or the same one with new keys: the people
+            // there have no card of this PC yet, and it has none of theirs.
+            let here = network(service);
+            if here != at {
+                (at, joined, failures) = (here, false, 0);
             }
             if joined && tokio::time::Instant::now() < next {
                 continue;
