@@ -26,7 +26,7 @@ const usedWord = d => busyWord(about(d.node_id).busy_reasons);
 const nodeState = d => [isHub(d) ? 'Coordinator' : null, goes(d) ?? (!d.connected ? 'offline' : about(d.node_id).busy ? usedWord(d) : 'free'), about(d.node_id).trust === 'borrowed' ? 'borrowed' : null].filter(Boolean).join(', ').replace(/^./, c => c.toUpperCase());
 const history = (id, at) => (about(id).history ?? []).filter(p => Array.isArray(p) && Number.isFinite(p[at])).map(p => [p[0], p[at]]);
 const asked = r => [r, r?.data, r?.result].some(x => x?.prompt_required);
-const told = (r, text) => toast(asked(r) ? 'Asked the person at that PC. It happens only if they accept within 15 minutes.' : text);
+const told = (r, text) => toast(asked(r) ? 'Asked the person at that node. It happens only if they accept within 15 minutes.' : text);
 const when = ms => new Date(ms).toLocaleString([], {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false});
 const clock = ms => new Date(ms).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false});
 
@@ -200,7 +200,7 @@ function nodePage(id) {
     h('label', {class: 'option'}, h('span', null, 'Whose is it?', h('small', null, 'A borrowed node gets work only when a job names it.')), h('select', {'data-on': 'trust', 'data-id': id}, options([...(n.trust ? [] : [['', 'not said yet']]), ['mine', 'mine'], ['borrowed', 'borrowed']], n.trust ? n.trust === 'borrowed' ? 'borrowed' : 'mine' : ''))),
     h('label', {class: 'option'}, h('span', null, 'Strength', h('small', null, 'eef rates it from its hardware, or you say.')), h('select', {'data-on': 'tier', 'data-id': id}, options([['', `eef decides${tier?.auto_tier ? `: ${{high: 'strong', mid: 'medium', low: 'light'}[tier.auto_tier]}` : ''}`], ['high', 'strong'], ['mid', 'medium'], ['low', 'light']], tier?.source === 'owner' ? tier.tier : ''))),
     groups.map(g => h('label', {class: 'tick', 'data-key': g.id}, h('input', {type: 'checkbox', 'data-on': 'member', 'data-id': g.id, 'data-node': id, checked: (g.members ?? []).includes(id)}), `In the group ${g.name}`)),
-    h('p', {class: 'soft small'}, `Its own permissions, and Bypass everything, are set only at that PC, in its eef node app. Its id is ${id}.`))));
+    h('p', {class: 'soft small'}, `Its own permissions, and Bypass everything, are set only at that node, in its eef node app. Its id is ${id}.`))));
   return page;
 }
 function nodeActions(id) {
@@ -325,7 +325,7 @@ async function graph(command) {
   return post('/api/commands/graphs', {schema_version: 1, expected_runtime_id: runtime_id, command});
 }
 ACT.stop = async el => { await graph({operation: 'stop', graph: el.dataset.id}); toast('Asked it to stop.'); };
-const FAILED = {python_stdout_byte_limit: 'The result was larger than this job allowed, so it was dropped.', input_control_asked_nothing_done: 'Nothing was done yet: the person at that PC was asked to allow mouse and keyboard control. Run it again once they accept.', input_control_off_nothing_done: 'Nothing was done: that node does not allow mouse and keyboard control from other nodes.', private_folder_nothing_done: 'Nothing was done: the person at that node keeps this folder private.'};
+const FAILED = {python_stdout_byte_limit: 'The result was larger than this job allowed, so it was dropped.', input_control_asked_nothing_done: 'Nothing was done yet: the person at that node was asked to allow mouse and keyboard control. Run it again once they accept.', input_control_off_nothing_done: 'Nothing was done: that node does not allow mouse and keyboard control from other nodes.', private_folder_nothing_done: 'Nothing was done: the person at that node keeps this folder private.'};
 ACT.output = async el => { const {output} = await graph({operation: 'output', graph: el.dataset.id, part: el.dataset.part}); state.output = {graph: el.dataset.id, part: el.dataset.part, text: answerText(output) || (output?.data ? JSON.stringify(output.data, null, 2) : output?.error_code ? (FAILED[output.error_code] ?? `It failed: ${output.error_code}`) : output?.success == null ? 'No result yet.' : 'It finished without a result to show.')}; };
 async function runGraph(name, parts) { await graph({operation: 'propose', graph: name, spec: {parts}}); await graph({operation: 'approve', graph: name}); }
 const part = (part_id, node_id, capability, action, params, more = {}) => ({part_id, node_id, capability, action, params, resource_id: null, model_id: null, backend: null, model_role: null, max_execution_ms: 10000, max_result_bytes: 4096, depends_on: [], repeat_safe: false, max_attempts: 1, continuous: null, yield_to_user: true, alternates: [], ...more});

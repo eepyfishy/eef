@@ -34,7 +34,7 @@ impl std::fmt::Display for InputRefused {
                 "The person at this PC was asked to allow mouse and keyboard control for 10 minutes (request {request}); nothing was done. Run it again once they accept."
             ),
             Self::Off => {
-                f.write_str("mouse and keyboard control from other PCs is turned off on this PC")
+                f.write_str("mouse and keyboard control from other nodes is turned off on this PC")
             }
         }
     }
@@ -198,7 +198,7 @@ fn open_input_session(
     )?;
     Ok(
         json!({"schema_version":1,"success":true,"input_control_until_ms":until_ms,
-        "note":"Other PCs may control the mouse and keyboard here until then. End it early with: eefn remote end-input"}),
+        "note":"Other nodes may control the mouse and keyboard here until then. End it early with: eefn remote end-input"}),
     )
 }
 
@@ -254,16 +254,16 @@ pub fn validate(action: &str, params: &Value) -> Result<()> {
 /// The notice title asking the person at this PC.
 pub fn question(action: &str, params: &Value) -> String {
     match action {
-        RESTART_PC => "Another PC asks to restart this PC".into(),
+        RESTART_PC => "Another node asks to restart this PC".into(),
         END_PROGRAM => format!(
-            "Another PC asks to end {} on this PC",
+            "Another node asks to end {} on this PC",
             params["name"].as_str().unwrap_or("a program")
         ),
         INPUT_SESSION => format!(
-            "Another PC asks to control the mouse and keyboard here for {} minutes",
+            "Another node asks to control the mouse and keyboard here for {} minutes",
             params["minutes"].as_u64().unwrap_or(10)
         ),
-        _ => "Another PC asks to change a setting here".into(),
+        _ => "Another node asks to change a setting here".into(),
     }
 }
 
@@ -290,7 +290,7 @@ pub fn run(config: &std::path::Path, action: &str, params: &Value) -> Result<Val
 #[cfg(windows)]
 fn restart_pc(restart: &RestartPc) -> Result<Value> {
     let comment = if restart.reason.is_empty() {
-        "eef: restart asked from another PC and accepted".to_owned()
+        "eef: restart asked from another node and accepted".to_owned()
     } else {
         format!("eef: {}", restart.reason)
     };

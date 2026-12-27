@@ -168,7 +168,7 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::local_activity::Command,
     },
-    /// Chat with the people at the other PCs of this network (needs the
+    /// Chat with the people at the other nodes of this network (needs the
     /// eef.chat module). Only the PCs in a conversation can read it.
     Chat {
         #[command(subcommand)]
@@ -180,7 +180,7 @@ enum Commands {
         #[arg(long, default_value_t = 1500)]
         wait_ms: u64,
     },
-    /// How settings changes from other PCs are handled here (Disabled, Prompt
+    /// How settings changes from other nodes are handled here (Disabled, Prompt
     /// or Always), the requests waiting for an answer, and the change log.
     Remote {
         #[command(subcommand)]

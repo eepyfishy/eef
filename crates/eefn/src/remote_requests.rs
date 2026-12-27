@@ -34,7 +34,7 @@ pub const ANSWER_WITHIN_MS: u64 = 15 * 60 * 1000;
 pub enum Action {
     /// Show the mode, the requests waiting for an answer and recent remote changes.
     Show {},
-    /// Set how settings changes from other PCs are handled on this PC.
+    /// Set how settings changes from other nodes are handled on this PC.
     Mode {
         #[arg(value_enum)]
         mode: Mode,
@@ -470,7 +470,7 @@ pub fn report(config_value: &Value, config: &Path, now_ms: u64) -> Result<Value>
         "input_control_until_ms":crate::disruptive::input_session_until(config, now_ms),
         "waiting":waiting(config, now_ms)?,
         "recent_changes":history(config)?.into_iter().take(50).collect::<Vec<_>>(),
-        "note":"Set only on this PC. Disabled refuses settings changes from other PCs, Prompt asks here first, Always applies them and logs them here."}))
+        "note":"Set only on this PC. Disabled refuses settings changes from other nodes, Prompt asks here first, Always applies them and logs them here."}))
 }
 
 #[cfg(test)]

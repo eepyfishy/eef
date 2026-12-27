@@ -247,7 +247,7 @@ and only while a dashboard that came with eef is chosen.
 Each eefn also serves this PC's eef node pages on `http://127.0.0.1:51336` by
 default, and at 51334 as well on a PC without a coordinator: the same dashboard module as the coordinator (`modules/eef.dashboard`),
 which sees `/api/ui` answer `device` and shows this PC's connection, chat,
-models, jobs, permissions, requests from other PCs, network and settings. It
+models, jobs, permissions, requests from other nodes, network and settings. It
 remains available without a coordinator; saved changes apply after eefn
 restarts. The 0.4 pages are gone: `/advanced/legacy` leads to `/`. eef can route any capability advertised
 by a connected eefn through `/api/assistant/execute` or

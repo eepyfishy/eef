@@ -442,7 +442,7 @@ pub fn catalogue() -> BTreeMap<String, Manifest> {
         entry(
             "eef.chat",
             Kind::Capabilities,
-            "Text chat with the people at the other PCs of this network",
+            "Text chat with the people at the other nodes of this network",
             &[],
             &["chat.message"],
             &[],

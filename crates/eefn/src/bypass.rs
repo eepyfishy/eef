@@ -104,7 +104,7 @@ pub const KEEPS: &[&str] = &[
     "Only the network this PC is paired with can use it. If that is someone else's network, its owner gets all of this too.",
     "What a friend's PC asks for still needs the network owner's approval first.",
     "Stop still stops work, and the logs still record it.",
-    "Permission and automatic-repair settings from other PCs still follow the normal rules, because they would stay after you turn this off.",
+    "Permission and automatic-repair settings from other nodes still follow the normal rules, because they would stay after you turn this off.",
     "Windows itself, its administrator questions included, and eef's own size and time limits for one job.",
     "Things that need setting up first, such as always-on listening, speech to text and direct streams between PCs.",
 ];

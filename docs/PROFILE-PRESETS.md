@@ -19,7 +19,7 @@ The current presets (version 1) are:
 | --- | --- | --- |
 | `minimal` | Joining your eef network with nothing extra enabled | none |
 | `main-pc` | The PC you type requests on (coordinator and input) | none; see `eefn setup --local` |
-| `share-compute` | Letting your other PCs use models you choose to share | `eefn permissions allow interpreter-sharing` |
+| `share-compute` | Letting your other nodes use models you choose to share | `eefn permissions allow interpreter-sharing` |
 | `sensor-node` | A PC with a camera or microphone that reports bounded events | `eefn permissions allow camera`, `eefn permissions allow microphone` |
 | `remote-target` | A PC you manage from another PC | `eefn permissions allow remote-management`, `eefn permissions allow remote-updates` |
 

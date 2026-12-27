@@ -35,7 +35,7 @@ button. Running programs can change files as well, so think of
 
 Related: [folders eef never reads](../PRIVATE-FOLDERS.md),
 [which camera and microphone](../DEVICES.md),
-[settings changed from other PCs](../REMOTE-SETTINGS.md),
+[settings changed from other nodes](../REMOTE-SETTINGS.md),
 [Bypass everything](../BYPASS.md).
 
 ## Models

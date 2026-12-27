@@ -2060,7 +2060,7 @@ not completion: verify a new diagnostics `runtime_id` and node reconnection.
 Existing jobs are not automatically replayed. Plan restarts around active work.
 
 `node restart` restarts the **node app, not Windows**. The node owner must first
-set Settings > "Settings changes from other PCs" to Always (or Prompt, which
+set Settings > "Settings changes from other nodes" to Always (or Prompt, which
 asks the person at that PC first; see docs/REMOTE-SETTINGS.md), or run
 `eefn remote mode always` there. The command cannot change that mode itself. Denial returns `approval_required` with exit 1
 and sends no restart. Restarting can interrupt active work; use an idle node.

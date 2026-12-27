@@ -868,14 +868,14 @@ async fn node_modules(
     "applied":false,"note":if remote_allowed {
         "Changes take effect within seconds. An eef node older than 0.5.0-alpha.16 uses them from its next start."
     } else {
-        "This PC does not allow changes from other PCs; run the local commands at that PC."
+        "This PC does not allow changes from other nodes; run the local commands at that PC."
     }});
     if !request.apply || steps.is_empty() {
         return Ok(Json(report));
     }
     if !remote_allowed {
         return Err(anyhow::anyhow!(
-            "{} does not allow module changes from other PCs; run these at that PC: {}",
+            "{} does not allow module changes from other nodes; run these at that PC: {}",
             request.node_id,
             steps
                 .iter()

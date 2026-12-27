@@ -619,7 +619,7 @@ unsafe fn show_menu(window: HWND) {
             } else {
                 append(menu, usable, ID_PAUSE, "Pause eef node");
             }
-            // Settings changes from other PCs (docs/REMOTE-SETTINGS.md).
+            // Settings changes from other nodes (docs/REMOTE-SETTINGS.md).
             let config = NODE_CONFIG.lock().unwrap().clone();
             if let Some(config) = config {
                 let mode = local_api::node_remote_mode(&config);
@@ -637,7 +637,7 @@ unsafe fn show_menu(window: HWND) {
                         menu,
                         usable | MF_POPUP,
                         choices as usize,
-                        "Settings changes from other PCs",
+                        "Settings changes from other nodes",
                     );
                 }
             }
@@ -1077,7 +1077,7 @@ fn set_remote_mode(spec: RoleSpec, mode: &'static str) {
         };
         if let Err(error) = result {
             notify(
-                "Could not change how other PCs' changes are handled".into(),
+                "Could not change how other nodes' changes are handled".into(),
                 error,
             );
         }

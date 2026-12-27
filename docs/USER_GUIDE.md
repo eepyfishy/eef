@@ -19,7 +19,7 @@ turns it on.
 | Invite people | [Invites](INVITES.md) |
 | Say what each node may do to the network | [Roles](ROLES.md) |
 | Add or remove abilities | [Modules](MODULES.md) |
-| Write to people at the other PCs | [Chat](CHAT.md) |
+| Write to people at the other nodes | [Chat](CHAT.md) |
 | Decide when and where notices show | [Notifications](NOTIFICATIONS.md) |
 | Use the model of another PC | [Lending a model](MODEL-LENDING.md) |
 | Fix something | [Troubleshooting](user/TROUBLESHOOTING.md) |

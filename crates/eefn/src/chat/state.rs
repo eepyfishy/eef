@@ -1203,7 +1203,7 @@ impl Chat {
                 self.save("contacts", &contacts)?;
                 let mut value = done;
                 value["note"] = json!(
-                    "The other PCs must accept this PC's new key before they can write to it."
+                    "The other nodes must accept this PC's new key before they can write to it."
                 );
                 (value, true)
             }

@@ -246,7 +246,7 @@ enum Command {
         #[command(subcommand)]
         command: NetworkSoundCommand,
     },
-    /// Node chat with the people at the other PCs (docs/CHAT.md).
+    /// Node chat with the people at the other nodes (docs/CHAT.md).
     Chat {
         #[command(subcommand)]
         command: eefn::chat::Command,
@@ -343,7 +343,7 @@ enum ModulesCommand {
         #[arg(long)]
         disable: Vec<String>,
     },
-    /// Apply the plan where that PC allows changes from other PCs; a failed
+    /// Apply the plan where that PC allows changes from other nodes; a failed
     /// step undoes the ones before it.
     Apply {
         #[arg(long)]

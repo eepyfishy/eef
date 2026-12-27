@@ -215,10 +215,10 @@ assert.deepEqual(views.pages.map(v => [v.key, v.src]), [['x/lights/main', '/app/
 assert.deepEqual(views.blocks.map(v => [v.key, v.title, v.module]), [['m/lights/now', 'Now', 'lights']]);
 assert.deepEqual(moduleViews(null), {pages: [], blocks: []});
 // Home's sentence.
-assert.deepEqual(sentence({}, {}, []), ['No PC has joined yet', 'Add one from the PCs page.']);
-assert.deepEqual(sentence(status, trust, graphs), ['1 job is running on 1 PC', 'Laptop is in use. Desktop is offline.']);
+assert.deepEqual(sentence({}, {}, []), ['No node has joined yet', 'Add one from the Nodes page.']);
+assert.deepEqual(sentence(status, trust, graphs), ['1 job is running on 1 node', 'Laptop is in use. Desktop is offline.']);
 assert.equal(sentence(status, {nodes: trust.nodes.map(n => ({...n, busy_reasons: ['ram_in_use']}))}, graphs)[1], 'Laptop is low on memory. Desktop is offline.');
-assert.equal(sentence(status, {}, [])[1], 'Every PC online is free. Desktop is offline.');
+assert.equal(sentence(status, {}, [])[1], 'Every node online is free. Desktop is offline.');
 // The timeline: when PCs were in use, and each part in its PC's row.
 const activity = (ms, busy) => ({topic: 'node.local_activity', timestamp_ms: ms, data: {node_id: 'b', busy}});
 assert.deepEqual(busySpans([activity(1, true), activity(2, true), activity(5, false), activity(9, true)], trust), {b: [[1, 5], [9, null]]});

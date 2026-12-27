@@ -55,7 +55,7 @@ its coordinator; later, other networks or principals):
 | **Always** | is applied, and logged |
 
 - The mode is set **only locally** on that eef node: the tray (menu
-  "Settings changes from other PCs": Ask me first, Always allow, Never), the local
+  "Settings changes from other nodes": Ask me first, Always allow, Never), the local
   dashboard on that PC, or `eefn` on the command line. No remote request,
   module, renderer, grant or coordinator setting can change it.
 - Every applied remote change is logged on the eef node with who asked and
@@ -90,7 +90,7 @@ each eef node; the default for a new or newly paired node stays Disabled.
 
 - One mode per eef node (its coordinator is the only peer in 0.5):
   `eefn remote mode disabled|prompt|always`, the eef node app (Settings,
-  "Settings changes from other PCs"), or `PUT /api/v1/settings/remote` on that
+  "Settings changes from other nodes"), or `PUT /api/v1/settings/remote` on that
   PC. No remote request can change it.
 - Stored as the 0.4 switch: Always is `management.allow_remote: true`, so every
   existing check keeps working and a downgrade keeps behaving the same; Prompt

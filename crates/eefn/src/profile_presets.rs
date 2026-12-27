@@ -44,7 +44,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "share-compute",
         title: "Share this PC's models",
-        summary: "Let your other PCs use the models you choose to share from this PC.",
+        summary: "Let your other nodes use the models you choose to share from this PC.",
         allow: &[Feature::InterpreterSharing],
         notes: &[
             "Each request still needs owner approval; sharing a model never shares files, devices or other features.",

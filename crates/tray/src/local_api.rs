@@ -204,7 +204,7 @@ pub fn node_paused(config: &Path) -> bool {
     }
 }
 
-/// How the eef node handles settings changes from other PCs
+/// How the eef node handles settings changes from other nodes
 /// (eefn::remote_requests::mode): "always", "prompt" or "disabled".
 pub fn node_remote_mode(config: &Path) -> &'static str {
     let Some(value) = read_small(config) else {

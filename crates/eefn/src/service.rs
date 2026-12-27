@@ -1285,7 +1285,9 @@ impl NodeService {
             };
             return match mode {
                 Mode::Disabled => {
-                    bail!("restarting this PC or ending programs from other PCs is turned off here")
+                    bail!(
+                        "restarting this PC or ending programs from other nodes is turned off here"
+                    )
                 }
                 Mode::Prompt => self.ask_here(action, params),
                 Mode::Always => {
