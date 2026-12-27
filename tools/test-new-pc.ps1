@@ -59,9 +59,13 @@ function Joined { (Status 51334).world.devices | Where-Object connected }
 $errors = Join-Path $env:RUNNER_TEMP 'new-pc-installer-error.txt'
 $env:EEF_INSTALLER_ERROR_LOG = $errors
 try {
-    Install 'eef-installer.exe'
-    Wait-Until 'the coordinator answers' { Status 51334 } | Out-Null
+    # A node alone answers at the address of the dashboard, and makes room for
+    # a coordinator that comes later.
     Install $NodeInstaller
+    Wait-Until 'a node alone answers at 51334' { (Invoke-RestMethod -Uri 'http://127.0.0.1:51334/api/ui' -TimeoutSec 5).role -eq 'device' } | Out-Null
+    Install 'eef-installer.exe'
+    Wait-Until 'the coordinator answers there instead' { (Status 51334).world } | Out-Null
+    Check 'the node keeps its own address' ((Invoke-RestMethod -Uri 'http://127.0.0.1:51336/api/ui').role -eq 'device')
     $first = Wait-Until 'the node joined by itself' { Joined }
     Check 'the node is named after the PC' ($first.name -eq $env:COMPUTERNAME)
     $here = 'http://127.0.0.1:51334/this-node'

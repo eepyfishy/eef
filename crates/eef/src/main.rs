@@ -5591,9 +5591,7 @@ async fn run_application(
         let runtime = eef::Runtime::initialize(config, &args.database, !args.no_brain).await?;
         let (repair_stop, repair_stopped) = tokio::sync::watch::channel(false);
         let _repair_setup = eefn::package_setup::spawn_until("eef", repair_stopped);
-        let listener = tokio::net::TcpListener::bind((host.as_str(), port))
-            .await
-            .with_context(|| format!("bind eef API {host}:{port}"))?;
+        let listener = eefn::shared_address::bind_for_coordinator(&host, port).await?;
         info!(%host, %port, node_port = runtime.node_server.port(), "eef API listening");
         // Separate secret-free owner discovery from legacy shared-key pairing.
         // A stale advertisement is harmless: clients must confirm its runtime

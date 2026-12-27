@@ -266,6 +266,9 @@ fn named_instance_lock(config: &Path, extension: &str) -> Result<Option<std::fs:
 pub async fn open_dashboard(host: &str, port: u16) {
     match under_the_coordinator(port).await {
         Some(at) => open_page(&at.ip().to_string(), at.port(), "/this-node/"),
+        None if crate::shared_address::is_this_node().await => {
+            open_page(host, crate::shared_address::PORT, "/")
+        }
         None => open_page(host, port, "/"),
     }
 }
@@ -280,19 +283,25 @@ async fn under_the_coordinator(port: u16) -> Option<std::net::SocketAddr> {
     )
     .ok()??
     .owner_address;
-    crate::chat::check_own(at).ok()?;
-    let response = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(3))
-        .build()
-        .ok()?
-        .get(format!("http://{at}/this-node/api/ui"))
-        .send()
-        .await
-        .ok()?;
-    let ui = crate::model_manager::bounded_json(response).await.ok()?;
-    (ui["role"] == "device").then_some(at)
+    shows_a_node(at, "/this-node/api/ui").await.then_some(at)
+}
+
+/// Whether a program of this account at `at` answers as an eef node.
+pub(crate) async fn shows_a_node(at: std::net::SocketAddr, path: &str) -> bool {
+    let ask = async {
+        crate::chat::check_own(at)?;
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(3))
+            .build()?
+            .get(format!("http://{at}{path}"))
+            .send()
+            .await?;
+        crate::model_manager::bounded_json(response).await
+    };
+    ask.await
+        .is_ok_and(|ui: serde_json::Value| ui["role"] == "device")
 }
 
 /// Open a page of a local dashboard in the default browser.

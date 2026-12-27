@@ -21,6 +21,8 @@ pub(crate) struct ApiError(anyhow::Error);
 /// HTTP-adapter ownership; browser availability is not runtime/service state.
 pub struct ApiServer {
     task: JoinHandle<()>,
+    /// The same at the address every PC shares.
+    shared: Option<JoinHandle<()>>,
     ui_enabled: Arc<AtomicBool>,
 }
 impl ApiServer {
@@ -29,6 +31,9 @@ impl ApiServer {
     }
     pub fn abort(&self) {
         self.task.abort();
+        if let Some(shared) = &self.shared {
+            shared.abort();
+        }
     }
 }
 
@@ -82,6 +87,8 @@ impl NodeService {
         {
             warn!(%error,"could not save local API discovery; commands may require unchanged API settings");
         }
+        // Only a node as it is installed; one with its own port is on its own.
+        let shares = ui_enabled && host == "127.0.0.1" && port == 51336;
         let ui_enabled = Arc::new(AtomicBool::new(ui_enabled));
         let app = Router::new();
         #[cfg(feature = "dashboard")]
@@ -328,6 +335,10 @@ impl NodeService {
             .route("/api/config/reset", post(reset))
             .route("/api/network/local", post(pair_local))
             .route("/api/network/pause", post(pause_connection))
+            .route(
+                crate::shared_address::MAKE_ROOM,
+                post(crate::shared_address::make_room),
+            )
             .route("/api/models", get(models))
             .route("/api/models/install", post(model_install))
             .route("/api/models/custom", post(model_custom_add))
@@ -338,11 +349,13 @@ impl NodeService {
             .route("/api/update/check", post(update_check))
             .route("/api/update/apply", post(update_apply))
             .layer(axum::middleware::from_fn(crate::setup::local_ui_guard))
-            .layer(Extension(OwnPort(actual_port)))
             .with_state(self.clone());
+        let shared = shares.then(|| tokio::spawn(crate::shared_address::serve(app.clone())));
+        let app = app.layer(Extension(OwnPort(actual_port)));
         info!(host, port = actual_port, "eefn command API listening");
         Ok(ApiServer {
             ui_enabled,
+            shared,
             task: tokio::spawn(async move {
                 if let Err(error) = axum::serve(
                     listener,

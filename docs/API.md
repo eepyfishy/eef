@@ -103,6 +103,8 @@ eefn's guarded loopback interface adds:
   wait is two minutes. Disconnection/timeouts do not cause automatic resubmission.
   A successful response contains `reply`; an error means the outcome may be
   unknown, not that all side effects were undone.
+- `POST /api/network/make-room`: an eef node that also answers at 51334 lets go of
+  that address until it starts again. A coordinator that starts asks this.
 - `POST /api/network/pause`, body `{"paused":true}`: persistently stop connecting
   to eef and restart node services; `false` resumes. Settings and models remain.
   This is local management, not a coordinator-proxied remote endpoint.
@@ -243,7 +245,7 @@ passes these on for the same Windows account only, never for a module's page,
 and only while a dashboard that came with eef is chosen.
 
 Each eefn also serves this PC's eef node pages on `http://127.0.0.1:51336` by
-default: the same dashboard module as the coordinator (`modules/eef.dashboard`),
+default, and at 51334 as well on a PC without a coordinator: the same dashboard module as the coordinator (`modules/eef.dashboard`),
 which sees `/api/ui` answer `device` and shows this PC's connection, chat,
 models, jobs, permissions, requests from other PCs, network and settings. It
 remains available without a coordinator; saved changes apply after eefn

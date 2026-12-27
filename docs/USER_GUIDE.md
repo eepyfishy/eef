@@ -30,8 +30,8 @@ turns it on.
 - `http://127.0.0.1:51334` is the dashboard of the network. It exists on the PC
   with the coordinator. **This node** there leads to that PC's own permissions,
   models, modules and settings.
-- `http://127.0.0.1:51336` shows the same for the node you sit at. Every PC with
-  a node has it.
+- On a PC without a coordinator the same address shows that PC's own node. If it
+  does not open, use `http://127.0.0.1:51336`, which every node has.
 
 Neither can be opened from another PC. Closing them stops nothing; eef keeps
 running until you choose Quit at the eef icon near the clock.
