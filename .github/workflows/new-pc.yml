@@ -30,6 +30,7 @@ jobs:
         include:
           - {test: new, name: Install and remove on a new PC}
           - {test: upgrade, name: Install over v0.4.0}
+          - {test: update, name: v0.4.0 updates itself}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -69,3 +70,15 @@ jobs:
           gh release download v0.4.0 --repo $env:GITHUB_REPOSITORY --pattern 'eef-installer.exe' --pattern 'eefn-installer.exe' --dir old
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & ./tools/test-upgrade.ps1 -ReleaseDir release -OldDir old
+      # An old node fetches only from https, so this needs a published release.
+      - name: Update the released v0.4.0 over the network
+        if: matrix.test == 'update' && startsWith(github.ref_name, 'validation/new-pc/v')
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download v0.4.0 --repo $env:GITHUB_REPOSITORY --pattern 'eef-installer.exe' --pattern 'eefn-installer.exe' --dir old
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./tools/test-old-update.ps1 -ReleaseDir release -OldDir old -Tag $(Split-Path -Leaf $env:RELEASE)
