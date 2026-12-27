@@ -94,7 +94,9 @@ Each call replaces the whole page.
 
 The answer has `text`, `complete` (false when it was cut off) and `model`. It
 comes when it is ready; meanwhile the module can ask for other things, but not
-a second model. `thinking` as in [JOB-GRAPHS.md](JOB-GRAPHS.md).
+a second model. `thinking` as in [JOB-GRAPHS.md](JOB-GRAPHS.md). What a model
+thinks counts towards `max_tokens` too: an empty `text` with `complete` false
+means the thinking used it all. Set `thinking` to false for short answers.
 
 - With a JSON `schema`, `text` is JSON of that shape, unless it was cut off. With `thinking`
   false as well, llama.cpp models have that shape from the first letter on and cannot begin with a thought.

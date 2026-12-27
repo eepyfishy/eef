@@ -73,12 +73,12 @@ impl Permission {
 
     fn word(self) -> &'static str {
         match self {
-            Self::Work => "run work on other PCs",
+            Self::Work => "run work on other nodes",
             Self::Chat => "chat",
             Self::Automations => "make automations",
-            Self::Nodes => "rate PCs",
+            Self::Nodes => "rate nodes",
             Self::Events => "read the log",
-            Self::AskModels => "use the models of other PCs",
+            Self::AskModels => "use the models of other nodes",
         }
     }
     /// What happened before there were roles. The log came later and starts
@@ -192,13 +192,13 @@ impl Roles {
                         || b"-_".contains(&b)),
                 "role ids use lowercase letters, digits, - and _ (at most 64)"
             );
-            ensure!(role.id != EVERYONE, "every PC is in {EVERYONE} already");
+            ensure!(role.id != EVERYONE, "every node is in {EVERYONE} already");
             ensure!(seen.insert(&role.id), "role {} is listed twice", role.id);
             crate::node_names::clean(&role.name)?;
             ensure!(role.color.is_none_or(|c| c < 8), "colours are 0 to 7");
             ensure!(
                 role.members.len() <= MAX_MEMBERS,
-                "at most {MAX_MEMBERS} PCs a role"
+                "at most {MAX_MEMBERS} nodes a role"
             );
             for node in &role.members {
                 check_node(node)?;
@@ -207,7 +207,7 @@ impl Roles {
         }
         ensure!(
             self.groups.len() <= crate::node_groups::MAX_GROUPS && self.nodes.len() <= MAX_MEMBERS,
-            "too many groups or PCs with permissions of their own"
+            "too many groups or nodes with permissions of their own"
         );
         for (id, choices) in self.groups.iter().chain(&self.nodes) {
             check_node(id)?;
@@ -226,7 +226,7 @@ impl Roles {
         permission: Permission,
     ) -> (Choice, String) {
         if let Some(own) = self.nodes.get(node).and_then(|c| c.get(&permission)) {
-            return (*own, "set for this PC alone".into());
+            return (*own, "set for this node alone".into());
         }
         let by_group = groups.iter().rev().find_map(|(id, name)| {
             let choice = self.groups.get(id)?.get(&permission)?;
@@ -409,7 +409,7 @@ impl Store {
         };
         if let (Choice::No, role) = decided {
             bail!(
-                "This PC may not {} on this network (role: {role}). Nothing was started",
+                "This node may not {} on this network (role: {role}). Nothing was started",
                 permission.word()
             )
         }
@@ -576,7 +576,7 @@ fn report(roles: &Roles, nodes: &[(&str, Vec<(String, String)>)]) -> Value {
     json!({"schema_version":1,"report_type":"roles","everyone":roles.everyone,
         "roles":shown,"permissions":settable,"nodes":nodes,
         "group_permissions":roles.groups,"node_permissions":roles.nodes,
-        "note":"What is set for one PC decides first, then its groups, then its roles, highest first, then everyone. A role never opens anything on another PC; that PC's own permissions still decide."})
+        "note":"What is set for one node decides first, then its groups, then its roles, highest first, then everyone. A role never opens anything on another PC; that PC's own permissions still decide."})
 }
 
 #[cfg(test)]
@@ -702,7 +702,7 @@ mod tests {
         // One PC alone wins over its groups, until it is synced.
         set("node:pc-1", json!("no")).unwrap();
         let refused = store.check("pc-1", "requests.execute", &json!({}));
-        assert!(refused.unwrap_err().to_string().contains("this PC alone"));
+        assert!(refused.unwrap_err().to_string().contains("this node alone"));
         let report = store.report(["pc-1"]).unwrap();
         assert_eq!(report["node_permissions"]["pc-1"]["work"], "no");
         assert_eq!(report["nodes"][0]["may"]["work"]["choice"], "no");
