@@ -1001,7 +1001,7 @@ function menu() {
   };
   const own = [...NODE.shows, ...views().pages], shown = own.filter(p => !look.hidden.includes(p.key) || p.key === state.page);
   const rest = own.filter(p => !shown.includes(p));
-  const nav = h('nav', null, BASE ? h('a', {href: '/', 'data-key': 'network-link'}, h('span', null, 'Whole network')) : null, Object.entries(PAGES).filter(([id]) => id !== 'log' || NODE.log?.allowed || state.page === 'log').map(([id, [title]]) => tab(id, title)),
+  const nav = h('nav', null, Object.entries(PAGES).filter(([id]) => id !== 'log' || NODE.log?.allowed || state.page === 'log').map(([id, [title]]) => tab(id, title)),
     shown.length ? h('i', {class: 'sep', 'data-key': 'sep'}) : null, shown.map(p => tab(p.key, p.title)),
     rest.length ? h('button', {type: 'button', 'data-do': 'more', 'data-key': 'more', 'aria-haspopup': 'true'}, 'More') : null);
   morphChildren($('nav'), nav);
@@ -3494,6 +3494,7 @@ function startNodeApp() {
   for (const page of NODE_LIVE) LIVE.add(page);
   $('find').hidden = true;
   $('brand').href = '#pc';
+  $('which').hidden = !BASE;
   document.title = 'eef node';
   // The tray's Chat item opens /chat.
   if (location.pathname === `${BASE}/chat`) history.replaceState(null, '', `${BASE}/#chat`);

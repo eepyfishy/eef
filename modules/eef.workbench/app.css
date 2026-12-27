@@ -32,6 +32,7 @@ input[type=checkbox]{min-height:0;width:20px;height:20px;margin:0;accent-color:v
 #side{background:var(--panel);padding:24px 14px;display:flex;flex-direction:column;gap:22px;position:sticky;top:0;height:100vh;overflow-y:auto}
 #brand{margin-left:12px;display:block;width:104px}
 #menu{display:none}
+#which{display:flex;gap:2px;padding:3px;border-radius:8px;background:var(--bg)}#which a{flex:1;padding:7px 4px;border-radius:6px;color:var(--soft);font-size:14px;text-align:center;text-decoration:none;white-space:nowrap}#which a:hover{color:var(--text)}#which [aria-current]{background:var(--raised);color:var(--text);font-weight:600}
 #nav{display:flex;flex-direction:column;gap:2px}
 #nav a{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;padding:0 12px;border-radius:6px;text-decoration:none}
 #nav a:hover{background:var(--bg)}

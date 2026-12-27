@@ -273,7 +273,7 @@ mod tests {
         // Another coordinator is not held to the epochs of the last one; a new
         // credential from the same one is.
         crate::coordinator_epoch::start(&path).unwrap();
-        crate::coordinator_epoch::admit(&path, Some("old"), 7).unwrap();
+        crate::coordinator_epoch::admit(&path, Some("old"), 7, false).unwrap();
         let pair = |identity: &crate::tls::CoordinatorIdentity| {
             service.save_credential_pair(
                 "10.0.0.5:51335",

@@ -142,9 +142,7 @@ coordinator:
 
 The witnesses are eef nodes the owner names, each paired with the main and
 with this backup. A witness uses the backup only while it cannot use the main.
-It counts once that has lasted for the delay. After a handback the witnesses
-refuse the backup, but go on trying it while the main is away, and for the
-owner's own PCs that counts the same. A borrowed witness counts only while it is
+It counts once that has lasted for the delay. A borrowed witness counts only while it is
 connected to the backup. When a strict majority of the witnesses agrees, the backup takes
 over as above, once per outage. A main that is back within the delay is not
 taken over.
@@ -166,8 +164,10 @@ eef coordinator takeover --expected-epoch 0 --yes
 
 with the epoch its status shows. Wait for `superseded: true` first, which
 takes a few seconds: only then does the main know which epoch to go above.
-The eef nodes notice by themselves, return to the main and from then on refuse
-the backup. Nothing has to be restarted. A job that runs on the backup at that
+The eef nodes notice by themselves and return to the main. Nothing has to be
+restarted. The backup stands in again at the next outage, as before the takeover:
+while the main holds the epoch, a backup with a lower one is used only as long as
+the main cannot be. A job that runs on the backup at that
 moment ends like one on a lost coordinator, so let it finish first.
 
 ## Two-PC test plan (with the owner, brief)
@@ -182,7 +182,7 @@ moment ends like one on a lost coordinator, so let it finish first.
 5. Start the Gigabyte coordinator. Both eef nodes keep refusing it; its status
    shows `superseded`.
 6. Hand back as above. Both eef nodes are on the Gigabyte at epoch 2 and
-   refuse the IdeaPad.
+   use the IdeaPad only while the Gigabyte is away.
 
 ## Tests
 
@@ -191,5 +191,7 @@ one PC: a short outage, a takeover by hand with a job on the main, jobs on the
 backup, the old main coming back, handing back, and the automatic takeover
 with its limits. `tools/test-coordinator-loss.mjs` covers what happens to a
 running program when the coordinator is lost. Unit tests cover the fence rule,
-the takeover arithmetic and the list of backups. Not covered: two real PCs, and
-a network that fails in one direction only.
+the takeover arithmetic and the list of backups. It was also
+done by hand with two real PCs on 2026-12-27: 1 second to the backup, a takeover,
+a job there, and 5 seconds back after the handback. Not covered: a network that
+fails in one direction only.

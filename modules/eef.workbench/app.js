@@ -880,7 +880,7 @@ function render() {
   $('under').textContent = under;
   document.title = `${title} · eef`;
   const link = p => h('a', {href: pageLink(p), 'data-key': p.id, 'aria-current': p.id === page ? 'page' : null}, h('span', null, p.title), h('span', null, String(p.count?.() ?? '')));
-  morphChildren($('nav'), h('nav', null, PAGES.filter(p => p.when?.() ?? true).map(link), extra.length ? h('i', {class: 'sep', 'data-key': 'sep'}) : null, extra.map(link), h('i', {class: 'sep', 'data-key': 'sep-here'}), h('a', {href: '/this-node/', 'data-key': 'here'}, h('span', null, 'This node'))));
+  morphChildren($('nav'), h('nav', null, PAGES.filter(p => p.when?.() ?? true).map(link), extra.length ? h('i', {class: 'sep', 'data-key': 'sep'}) : null, extra.map(link)));
   morphChildren($('actions'), h('div', null, def.actions?.(rest) ?? []));
   const log = document.querySelector('.log'), atEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
   const view = state.status || page === 'chat' ? def.build(rest) : none('Connecting to eef…'), now = $('view').firstChild;

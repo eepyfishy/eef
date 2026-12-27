@@ -197,15 +197,15 @@ mod tests {
         assert!(add(&config, &settings(&main), more).is_err(), "bounded");
         // However high the epoch a backup took, removing it frees the main.
         let highest = crate::coordinator_epoch::MAX_EPOCH;
-        crate::coordinator_epoch::admit(&config, Some("spare"), highest).unwrap();
-        assert!(crate::coordinator_epoch::admit(&config, Some("main"), 0).is_err());
+        crate::coordinator_epoch::admit(&config, Some("spare"), highest, true).unwrap();
+        assert!(crate::coordinator_epoch::admit(&config, Some("main"), 0, false).is_err());
         for entry in list(&config, &settings(&main)).unwrap() {
             let fingerprint = entry["coordinator_fingerprint"].as_str().unwrap();
             remove(&config, &settings(&main), fingerprint).unwrap();
         }
         assert!(!path_for(&config).exists());
         crate::coordinator_epoch::start(&config).unwrap();
-        crate::coordinator_epoch::admit(&config, Some("main"), 0).unwrap();
+        crate::coordinator_epoch::admit(&config, Some("main"), 0, false).unwrap();
         assert!(remove(&config, &settings(&main), "x").is_err());
     }
 }

@@ -138,7 +138,7 @@ async fn joining_saves_a_credential_this_node_made_and_keeps_everything_else() {
     let mut invite = invitation(&identity, server.port());
     // The first address does not answer; the second becomes the preferred one.
     invite.addresses.insert(0, "127.0.0.1:9".into());
-    crate::coordinator_epoch::admit(&service.config_path, Some("old-network"), 7).unwrap();
+    crate::coordinator_epoch::admit(&service.config_path, Some("old-network"), 7, false).unwrap();
     let report = service.join_command(command(&invite, false)).await.unwrap();
     assert_eq!(report["success"], true);
     assert_eq!(

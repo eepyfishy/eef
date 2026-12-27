@@ -5,7 +5,8 @@
 // - a takeover by hand while the main is down, with a job on the main;
 // - jobs on the backup during the outage;
 // - the old main, started again, gets no eef node and runs nothing again;
-// - handing back, without a restart of the backup;
+// - handing back, without a restart of the backup, which stands in again at
+//   the next outage;
 // - an automatic takeover: never while the main works or for a minority of
 //   the witnesses, once per outage, and also after a handback;
 // - chat waits during the outage and arrives afterwards.
@@ -229,8 +230,10 @@ try {
   for (const node of nodes) assert(await isOn(node, main), node.name + ' stays on the main');
   await kill(b.process);
   await kill(main.process);
+  observed.after_handback_ms = await until(() => isOn(a, backup), 'the backup stands in after a handback, without a takeover');
   await sleep(25000);
   assert.equal((await backup.epoch()).epoch, 1, 'one of two is no majority');
+  assert(await isOn(a, backup), 'still on the backup');
 
   step('an automatic takeover after a handback, once');
   await b.start();

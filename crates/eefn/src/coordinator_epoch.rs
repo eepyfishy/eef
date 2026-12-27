@@ -26,6 +26,9 @@ pub struct Fence {
     pub coordinator_id: Option<String>,
     #[serde(default)]
     pub accepted_at_ms: u64,
+    /// The main coordinator holds it, not a backup.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main: bool,
     /// Nothing is recorded until the next start (`forget`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     forgotten: bool,
@@ -123,13 +126,27 @@ pub fn decide(fence: &Fence, coordinator_id: Option<&str>, epoch: u64) -> Result
 
 /// Check a coordinator's session offer and record a higher epoch before
 /// the session is used. Errors refuse the session.
-pub fn admit(config: &Path, coordinator_id: Option<&str>, epoch: u64) -> Result<Fence> {
+///
+/// While the main holds the epoch, a backup with a lower one may still stand
+/// in, as before any takeover: this eef node asks it only while the main
+/// cannot be used, and leaves it once the main is back. That is not recorded.
+pub fn admit(
+    config: &Path,
+    coordinator_id: Option<&str>,
+    epoch: u64,
+    backup: bool,
+) -> Result<Fence> {
     let _guard = lock();
-    let fence = load(config)?;
-    if fence.forgotten {
+    let mut fence = load(config)?;
+    if fence.forgotten || (backup && fence.main && epoch < fence.epoch) {
         return Ok(fence);
     }
     if !decide(&fence, coordinator_id, epoch)? {
+        // Recorded before this was kept.
+        if epoch > 0 && !backup && !fence.main {
+            fence.main = true;
+            crate::atomic_file::write(&path_for(config), &serde_json::to_vec_pretty(&fence)?)?;
+        }
         return Ok(fence);
     }
     if let Some(id) = coordinator_id {
@@ -140,6 +157,7 @@ pub fn admit(config: &Path, coordinator_id: Option<&str>, epoch: u64) -> Result<
         epoch,
         coordinator_id: coordinator_id.map(str::to_owned),
         accepted_at_ms: crate::protocol::now_ms(),
+        main: !backup,
         forgotten: false,
     };
     crate::atomic_file::write(&path_for(config), &serde_json::to_vec_pretty(&fence)?)?;
@@ -149,6 +167,35 @@ pub fn admit(config: &Path, coordinator_id: Option<&str>, epoch: u64) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn admit(config: &Path, id: Option<&str>, epoch: u64) -> Result<Fence> {
+        super::admit(config, id, epoch, id == Some("ideapad"))
+    }
+
+    #[test]
+    fn a_backup_stands_in_again_after_a_handback() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let backup = |id, epoch| super::admit(&config, Some(id), epoch, true);
+        // While a backup is in charge, neither the main nor another backup.
+        backup("spare", 1).unwrap();
+        assert!(admit(&config, Some("main"), 0).is_err());
+        assert!(backup("other", 0).is_err());
+        // Handed back: any backup may stand in, and the epoch stays.
+        admit(&config, Some("main"), 2).unwrap();
+        for (id, epoch) in [("spare", 1), ("other", 0)] {
+            assert_eq!(backup(id, epoch).unwrap().epoch, 2);
+        }
+        assert_eq!(
+            load(&config).unwrap().coordinator_id.as_deref(),
+            Some("main")
+        );
+        assert!(backup("spare", 2).is_err(), "the main holds that one");
+        // It takes over again while it stands in.
+        assert_eq!(backup("spare", 3).unwrap().epoch, 3);
+        assert!(backup("other", 0).is_err());
+        assert!(admit(&config, Some("main"), 2).is_err());
+    }
 
     #[test]
     fn epoch_zero_behaves_like_before_and_a_takeover_fences_the_old_main() {
@@ -174,7 +221,7 @@ mod tests {
         assert_eq!(load(&config).unwrap().epoch, 1);
         // Handback is another takeover, on the main.
         admit(&config, Some("gigabyte"), 2).unwrap();
-        assert!(admit(&config, Some("ideapad"), 1).is_err());
+        assert!(super::admit(&config, Some("old"), 1, false).is_err());
         assert!(admit(&config, None, 3).is_err(), "unnamed above 0");
         assert!(admit(&config, Some("x"), MAX_EPOCH + 1).is_err());
         // Leaving that coordinator, which is connected until the restart.

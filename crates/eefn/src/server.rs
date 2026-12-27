@@ -274,6 +274,27 @@ impl Drop for PendingCleanup {
     }
 }
 
+/// How long to wait for this PC to have the address.
+const ADDRESS_WAIT: Duration = Duration::from_secs(600);
+
+/// Listen, also at the address of a VPN that is not up yet after the PC
+/// started. Any other failure is told at once.
+async fn bind_when_there(host: &str, port: u16) -> std::io::Result<TcpListener> {
+    let started = std::time::Instant::now();
+    loop {
+        match TcpListener::bind((host, port)).await {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AddrNotAvailable
+                    && started.elapsed() < ADDRESS_WAIT =>
+            {
+                warn!("this PC does not have the address for eef nodes yet; waiting for it");
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            done => return done,
+        }
+    }
+}
+
 impl NodeServer {
     pub fn new(psk: &str, host: impl Into<String>, port: u16) -> Result<Self> {
         Self::with_authentication(psk, host, port, Default::default())
@@ -423,7 +444,7 @@ impl NodeServer {
             }
             return Ok(());
         }
-        let listener = TcpListener::bind((self.inner.host.as_str(), self.port()))
+        let listener = bind_when_there(&self.inner.host, self.port())
             .await
             .with_context(|| format!("bind node gateway {}:{}", self.inner.host, self.port()))?;
         self.inner

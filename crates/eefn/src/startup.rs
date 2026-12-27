@@ -40,6 +40,16 @@ pub fn startup_status(name: &str) -> Result<StartupStatus> {
     })
 }
 
+/// The path as Windows' shortcuts take it: without the `\\\\?\\` that
+/// `canonicalize` puts in front.
+fn plain(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// The role a legacy startup name belongs to.
 fn tray_role(name: &str) -> Option<TrayRole> {
     match name {
@@ -99,9 +109,11 @@ pub fn set_startup(
     };
     let role = tray_role(name);
     if enabled {
-        let executable = executable
-            .canonicalize()
-            .context("executable does not exist")?;
+        let executable = plain(
+            &executable
+                .canonicalize()
+                .context("executable does not exist")?,
+        );
         let tray = role.and_then(|role| {
             let directory = tray_installation(role, &executable, arguments)?;
             Some((role, directory))
@@ -184,6 +196,17 @@ mod tests {
         assert!(startup_status("../bad").is_err());
         assert!(reject_cmd_metacharacters("ok").is_ok());
         assert!(reject_cmd_metacharacters("bad & command").is_err());
+    }
+
+    #[test]
+    fn a_shortcut_gets_a_path_windows_takes() {
+        for (given, wanted) in [
+            (r"\\?\C:\a b\eef.exe", r"C:\a b\eef.exe"),
+            (r"C:\a\eef.exe", r"C:\a\eef.exe"),
+            (r"\\?\UNC\pc\a\eef.exe", r"\\?\UNC\pc\a\eef.exe"),
+        ] {
+            assert_eq!(plain(Path::new(given)), Path::new(wanted));
+        }
     }
 
     #[test]

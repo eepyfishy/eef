@@ -93,8 +93,8 @@ pub fn status(coordinator_id: &str, own: &Record, seen: u64) -> serde_json::Valu
 /// `coordinator.auto_takeover`). The witnesses are eef nodes the owner names.
 /// An eef node connects to the highest-priority coordinator it can reach, so
 /// one that has stayed connected to this standby for the delay cannot reach
-/// the main. After a handback it refuses this standby until the takeover, but
-/// goes on trying it, which counts the same. A strict majority of the named
+/// the main. One that refuses this standby but goes on trying it counts the
+/// same. A strict majority of the named
 /// witnesses doing so is the agreement; with two PCs that means both, so a
 /// lost link alone never triggers it. Nothing happens while this coordinator
 /// already holds the highest epoch, so it takes over once per outage.

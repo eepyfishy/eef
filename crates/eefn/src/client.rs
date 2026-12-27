@@ -760,7 +760,8 @@ impl NodeClient {
                 Value::Null => 0,
                 value => value.as_u64().context("invalid coordinator epoch")?,
             };
-            crate::coordinator_epoch::admit(config, reply["coordinator_id"].as_str(), epoch)?;
+            let id = reply["coordinator_id"].as_str();
+            crate::coordinator_epoch::admit(config, id, epoch, self.is_backup)?;
         }
         // Local interface observation only, not a peer route/reachability proof.
         // Configuration uses it only on a connected pinned-TLS control session.
@@ -1229,6 +1230,7 @@ impl NodeClient {
                         config,
                         message["coordinator_id"].as_str(),
                         epoch,
+                        self.is_backup,
                     )
                 {
                     warn!(%error, "coordinator epoch not recorded");
