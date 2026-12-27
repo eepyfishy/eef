@@ -316,6 +316,15 @@ fn install(options: Options, progress: Progress) -> Result<Option<String>> {
         }
         closed.bring_back_trays();
     }
+    #[cfg(windows)]
+    let installed = installed.map_err(|error| {
+        let busy = format!("{error:#}").contains("exclusive installation access");
+        if busy && !options.close {
+            error.context("eef is running here. Quit it from the tray first, or add --close")
+        } else {
+            error
+        }
+    });
     let (_installation_lock, mut cleanup_warnings) = installed?;
     if let Some(legacy) = &legacy {
         cleanup_warnings.extend(retire_legacy_launchers(legacy));
