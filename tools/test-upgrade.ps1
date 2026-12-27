@@ -47,14 +47,19 @@ try {
     Write-Host "Old programs: $($oldPrograms.ProcessName -join ', ')"
     Show-Entries 'before'
 
+    # Nothing is replaced under a running eef unless setup may close it.
+    Check 'without --close it refuses' ((Invoke-Program (Join-Path $new 'eef-installer.exe') '--quiet --no-launch') -ne 0)
+    Check 'and leaves the old one alone' ((Status 51334).world -and (Version 'eef') -match '0\.4\.0$')
+    Remove-Item -LiteralPath $errors -ErrorAction SilentlyContinue
+
     # The coordinator first; the old node then talks to the new coordinator for
     # a while.
     $release = $new
-    Install 'eef-installer.exe'
+    Install 'eef-installer.exe' -Close
     Wait-Until 'the new coordinator answers' { (Get-ItemProperty -LiteralPath "$apps\eef").DisplayVersion -and (Status 51334).world } | Out-Null
     $between = Wait-Until 'the old node is connected to the new coordinator' { Joined }
     Check 'as the same node' ($between.node_id -eq $first.node_id)
-    Install 'eefn-installer.exe'
+    Install 'eefn-installer.exe' -Close
     foreach ($name in 'eef', 'eefn') {
         Check "$name is new: $(Version $name)" ((Version $name) -notmatch '0\.4\.0$')
         Check "Windows lists $name" ((Get-ItemProperty -LiteralPath "$apps\$name").DisplayVersion)

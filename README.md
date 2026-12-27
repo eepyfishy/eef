@@ -52,9 +52,8 @@ $env:EEF_NODE_PSK = '<a random secret of at least 12 characters>'
 .\eef.exe --config .\config\default_identity.yaml
 ```
 
-The coordinator dashboard is at `http://127.0.0.1:51334/`; this PC's eef node
-pages, in the same design, are at `http://127.0.0.1:51336/`. Both update in
-place, so typing is never interrupted by a refresh.
+The dashboard is at `http://127.0.0.1:51334/` on every PC. With a coordinator it
+shows the network, and this PC's own eef node under **This node**.
 
 ## Rebuild
 

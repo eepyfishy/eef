@@ -51,6 +51,9 @@ struct Options {
     startup: Option<bool>,
     launch: Option<bool>,
     quiet: bool,
+    /// Close the installed eef first when it runs; the setup window says so.
+    #[cfg(windows)]
+    close: bool,
     /// Also let other PCs through Windows Firewall after installing.
     #[cfg(windows)]
     firewall: bool,
@@ -287,7 +290,16 @@ fn install(options: Options, progress: Progress) -> Result<Option<String>> {
             )
         }
     });
-    let (_installation_lock, mut cleanup_warnings) = install_files_with(
+    #[cfg(windows)]
+    let closed = if options.close {
+        if let Some(report) = &progress {
+            report(3, "Closing eef…");
+        }
+        uninstall::Closed::close(&install_dir, product)?
+    } else {
+        None
+    };
+    let installed = install_files_with(
         &payload,
         &install_dir,
         &manifest.name,
@@ -295,7 +307,16 @@ fn install(options: Options, progress: Progress) -> Result<Option<String>> {
         &shortcuts,
         legacy.as_ref(),
         &progress,
-    )?;
+    );
+    #[cfg(windows)]
+    if let Some(closed) = closed {
+        // What was there before is still there, so it runs again.
+        if installed.is_err() {
+            let _ = launch_after_install(&install_dir, product);
+        }
+        closed.bring_back_trays();
+    }
+    let (_installation_lock, mut cleanup_warnings) = installed?;
     if let Some(legacy) = &legacy {
         cleanup_warnings.extend(retire_legacy_launchers(legacy));
     }
@@ -362,6 +383,8 @@ fn parse_options() -> Result<Options> {
             "--no-launch" => options.launch = Some(false),
             "--quiet" => options.quiet = true,
             #[cfg(windows)]
+            "--close" => options.close = true,
+            #[cfg(windows)]
             "--firewall" => options.firewall = true,
             #[cfg(windows)]
             "--allow-firewall" => options.firewall_only = Some(firewall::Change::Allow),
@@ -380,7 +403,7 @@ fn parse_options() -> Result<Options> {
             }
             "--help" | "-h" => {
                 show_info(
-                    "Options:\n  --install-dir PATH\n  --startup | --no-startup\n  --launch | --no-launch\n  --quiet (does not launch; preserves startup unless explicitly changed)\n  --firewall (also lets other PCs through Windows Firewall)\n  --allow-firewall | --remove-firewall (changes only the firewall rules)",
+                    "Options:\n  --install-dir PATH\n  --startup | --no-startup\n  --launch | --no-launch\n  --quiet (does not launch; preserves startup unless explicitly changed)\n  --close (closes an eef that runs from this folder first)\n  --firewall (also lets other PCs through Windows Firewall)\n  --allow-firewall | --remove-firewall (changes only the firewall rules)",
                 );
                 std::process::exit(0);
             }

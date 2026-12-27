@@ -27,8 +27,9 @@ function Invoke-Program([string]$Path, [string]$Arguments) {
     if (-not $started.WaitForExit(180000)) { throw "$Path did not end" }
     $started.ExitCode
 }
-function Install([string]$File) {
-    Check "$File installs without asking for a folder" ((Invoke-Program (Join-Path $release $File) '--quiet --launch --startup') -eq 0)
+function Install([string]$File, [switch]$Close) {
+    $arguments = '--quiet --launch --startup' + $(if ($Close) { ' --close' })
+    Check "$File installs without asking for a folder" ((Invoke-Program (Join-Path $release $File) $arguments) -eq 0)
 }
 # Exactly what Windows runs, plus one more option when everything goes.
 function Uninstall([string]$Name, [switch]$Everything) {

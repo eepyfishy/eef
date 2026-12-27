@@ -49,7 +49,8 @@ the **Models** page.
 
 ## Setup says that eef is in use
 
-Quit eef at its icon near the clock, then try again. If setup was interrupted, run
+Setup closes a running eef by itself. If it still says so, quit eef at its icon
+near the clock and try again. If setup was interrupted, run
 the same installer once more for the same folder.
 
 ## A job says unknown or interrupted

@@ -286,7 +286,7 @@ fn size_of(folder: &Path) -> u64 {
 }
 
 #[cfg(windows)]
-pub(super) use on_windows::{add, run};
+pub(super) use on_windows::{Closed, add, run, runs};
 
 #[cfg(windows)]
 mod on_windows {
@@ -559,6 +559,37 @@ mod on_windows {
             };
             if name == found.executable && folder.join(startup_link::TRAY_EXECUTABLE).is_file() {
                 let _ = super::super::launch_after_install(folder, found);
+            }
+        }
+    }
+
+    /// Whether anything runs from this folder.
+    pub(in super::super) fn runs(folder: &Path) -> bool {
+        folder.canonicalize().is_ok_and(|folder| {
+            running()
+                .iter()
+                .any(|program| program.id != std::process::id() && inside(&folder, &program.path))
+        })
+    }
+
+    /// An eef that setup closed so that it can replace it.
+    pub(in super::super) struct Closed {
+        ended_tray: bool,
+    }
+
+    impl Closed {
+        /// None when nothing ran.
+        pub(in super::super) fn close(folder: &Path, product: &Product) -> Result<Option<Self>> {
+            if !runs(folder) {
+                return Ok(None);
+            }
+            let ended_tray = stop(&folder.canonicalize()?, product)?;
+            Ok(Some(Self { ended_tray }))
+        }
+
+        pub(in super::super) fn bring_back_trays(self) {
+            if self.ended_tray {
+                bring_back_trays();
             }
         }
     }

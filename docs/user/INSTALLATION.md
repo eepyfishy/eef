@@ -29,7 +29,7 @@ It only needs `eefn-installer.exe`.
    people**. You can say how long the invite works, for how many PCs, and which
    role they get.
 2. Send the invite to that person privately. Whoever has it can join.
-3. On the other PC open `http://127.0.0.1:51336`, choose **Network**, paste the
+3. On the other PC open `http://127.0.0.1:51334`, choose **Network**, paste the
    invite and press **Join**.
 
 The PCs may be in different homes: when they cannot reach each other directly,
@@ -57,7 +57,7 @@ For a node on another PC: **Nodes**, the node, **Look for an update**. That work
 if the person there allows updates from the network.
 
 Running a newer installer over the old one also works. Settings, models and
-modules stay. Quit eef at its icon near the clock first.
+modules stay. If eef is running, setup closes it first and starts the new one.
 
 ## Uninstall
 
@@ -68,5 +68,5 @@ unless you say that they should go too. [More](../UNINSTALL.md).
 ## If setup was interrupted
 
 Run the same installer again and choose the same folder. It puts back or
-finishes what it had begun. If it says that eef is in use, quit eef at its icon
-near the clock and try again. [Details](../EXE-SETUP-ROLLBACK.md).
+finishes what it had begun. If it says that eef is still running, quit eef at
+its icon near the clock and try again. [Details](../EXE-SETUP-ROLLBACK.md).

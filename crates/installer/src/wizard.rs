@@ -187,11 +187,16 @@ unsafe fn show_page(window: HWND, state: &mut State, page: Page) {
                 "No change"
             };
             let launch = if state.launch { "Yes" } else { "No" };
+            let running = if super::uninstall::runs(&state.path) {
+                "\r\n\r\nIt is running now. Install closes it first, and what it is doing stops."
+            } else {
+                ""
+            };
             text(
                 window,
                 REVIEW,
                 &format!(
-                    "{}\r\n\r\nFolder\r\n{}\r\n\r\nStart at sign-in  {startup}\r\nOpen after setup  {launch}\r\nLet other PCs connect  {firewall}",
+                    "{}\r\n\r\nFolder\r\n{}\r\n\r\nStart at sign-in  {startup}\r\nOpen after setup  {launch}\r\nLet other PCs connect  {firewall}{running}",
                     state.product.display,
                     state.path.display()
                 ),
@@ -546,6 +551,8 @@ unsafe extern "system" fn window_proc(
                                 startup: Some(startup),
                                 launch: Some(false),
                                 quiet: true,
+                                // The review said so.
+                                close: true,
                                 ..Default::default()
                             },
                             Some(callback),
