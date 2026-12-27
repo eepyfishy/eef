@@ -854,9 +854,36 @@ fn validate_install_destination(executable: &Path, destination: &Path, name: &st
     }
 }
 
+/// So long a file of an eef that just closed may still be held, such as by a
+/// virus scanner that looks at it.
+const LET_GO: std::time::Duration = std::time::Duration::from_secs(8);
+
+fn open_when_free(
+    options: &fs::OpenOptions,
+    path: &Path,
+    until: std::time::Instant,
+) -> std::io::Result<File> {
+    /// ERROR_SHARING_VIOLATION
+    const IN_USE: i32 = 32;
+    loop {
+        match options.open(path) {
+            Err(error)
+                if cfg!(windows)
+                    && error.raw_os_error() == Some(IN_USE)
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            opened => return opened,
+        }
+    }
+}
+
 fn replacement_guards(payload: &[u8], destination: &Path, product: &str) -> Result<Vec<File>> {
     let mut archive = ZipArchive::new(Cursor::new(payload))?;
     let mut guards = Vec::new();
+    // For all files together.
+    let until = std::time::Instant::now() + LET_GO;
     for index in 0..archive.len() {
         let entry = archive.by_index(index)?;
         let relative = payload_path(entry.name())?;
@@ -872,7 +899,7 @@ fn replacement_guards(payload: &[u8], destination: &Path, product: &str) -> Resu
             use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_WRITE_DATA};
             options.access_mode(DELETE | FILE_WRITE_DATA);
         }
-        match options.open(&output) {
+        match open_when_free(&options, &output, until) {
             Ok(file) => guards.push(file),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => {
@@ -1259,6 +1286,34 @@ mod tests {
         // An expanded value is still checked like any other destination.
         let expanded = expand_install_dir(r"%LOCALAPPDATA%\eefn".into(), lookup).unwrap();
         assert!(reject_cmd_text(&expanded.to_string_lossy()).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::time::{Duration, Instant};
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("held.exe");
+        fs::write(&path, b"held").unwrap();
+        let hold = || fs::OpenOptions::new().read(true).share_mode(1).open(&path);
+        let held = hold().unwrap();
+        let mut options = fs::OpenOptions::new();
+        options.write(true);
+        let now = Instant::now();
+        assert!(
+            open_when_free(&options, &path, now).is_err(),
+            "not for ever"
+        );
+        let letting_go = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        let until = Instant::now() + Duration::from_secs(20);
+        assert!(open_when_free(&options, &path, until).is_ok());
+        letting_go.join().unwrap();
+        let missing = open_when_free(&options, &temporary.path().join("none"), until);
+        assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 
     #[test]
