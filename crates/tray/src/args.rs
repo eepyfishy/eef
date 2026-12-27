@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::startup_link::TrayRole;
+use crate::startup_link::{TrayRole, installation_folder};
 
 /// One installed role, identified by its installation folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,6 +13,12 @@ pub struct RoleSpec {
 }
 
 impl RoleSpec {
+    fn new(role: TrayRole, dir: PathBuf) -> Self {
+        let mut spec = Self { role, dir };
+        spec.dir = installation_folder(&spec.dir, spec.executable_name());
+        spec
+    }
+
     pub fn executable(&self) -> PathBuf {
         self.dir.join(self.executable_name())
     }
@@ -55,7 +61,7 @@ pub struct Launch {
 impl Launch {
     fn set(&mut self, role: TrayRole, dir: PathBuf) {
         self.roles.retain(|spec| spec.role != role);
-        self.roles.push(RoleSpec { role, dir });
+        self.roles.push(RoleSpec::new(role, dir));
     }
 }
 
@@ -88,10 +94,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Launch, St
 pub fn installed_beside(directory: &Path) -> Vec<RoleSpec> {
     [TrayRole::Coordinator, TrayRole::Node]
         .into_iter()
-        .map(|role| RoleSpec {
-            role,
-            dir: directory.to_path_buf(),
-        })
+        .map(|role| RoleSpec::new(role, directory.to_path_buf()))
         .filter(|spec| spec.executable().is_file())
         .collect()
 }
@@ -175,6 +178,26 @@ mod tests {
         assert_eq!(decode(&encode(&open)), Some(open));
         assert_eq!(decode("start\tC:\\"), None);
         assert_eq!(decode("node\t"), None);
+    }
+
+    #[test]
+    fn a_version_folder_never_stands_for_the_installation() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = dir.path().join("versions").join("0.5.0-alpha.50");
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::write(version.join("eefn.exe"), b"new").unwrap();
+        std::fs::write(version.join("config.json"), b"{}").unwrap();
+        let from = |arguments: &[&str]| parsed(arguments).unwrap().roles[0].config();
+        let version = version.to_str().unwrap();
+        // Nothing is installed above it: it stands for itself.
+        let own = Path::new(version).join("config.json");
+        assert_eq!(from(&["--node", version]), own);
+        std::fs::write(dir.path().join("eefn.exe"), b"old").unwrap();
+        let real = dir.path().join("config.json");
+        assert_eq!(from(&["--node", version]), real);
+        assert_eq!(installed_beside(Path::new(version))[0].config(), real);
+        let told = decode(&format!("node\t{version}")).unwrap();
+        assert_eq!(told.roles[0].config(), real);
     }
 
     #[test]

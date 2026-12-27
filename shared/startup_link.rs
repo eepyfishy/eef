@@ -14,6 +14,22 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// The installation folder of a program that may be running from a version the
+/// updater put under `versions`. The settings are in the installation folder;
+/// a version folder only has the ones its package began with.
+pub fn installation_folder(directory: &std::path::Path, executable: &str) -> std::path::PathBuf {
+    let versions = directory.ancestors().skip(1).take(2).find(|folder| {
+        folder
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("versions"))
+    });
+    let root = versions.and_then(std::path::Path::parent);
+    match root {
+        Some(root) if root.join(executable).is_file() => root.to_path_buf(),
+        _ => directory.to_path_buf(),
+    }
+}
+
 pub const TRAY_EXECUTABLE: &str = "eef-tray.exe";
 
 const LINK_CLSID: [u8; 16] = [

@@ -554,6 +554,8 @@ mod on_windows {
             let Some(folder) = program.path.parent() else {
                 continue;
             };
+            // One that was updated from elsewhere runs from a version folder.
+            let folder = &startup_link::installation_folder(folder, &name_of(&program.path));
             let Ok(found) = installed(folder) else {
                 continue;
             };

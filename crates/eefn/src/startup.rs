@@ -114,6 +114,14 @@ pub fn set_startup(
                 .canonicalize()
                 .context("executable does not exist")?,
         );
+        // An updated one runs from a version folder; sign-in starts the
+        // installation, which starts the chosen version.
+        let executable = match (executable.parent(), executable.file_name()) {
+            (Some(folder), Some(name)) => {
+                startup_link::installation_folder(folder, &name.to_string_lossy()).join(name)
+            }
+            _ => executable,
+        };
         let tray = role.and_then(|role| {
             let directory = tray_installation(role, &executable, arguments)?;
             Some((role, directory))
