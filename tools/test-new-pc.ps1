@@ -95,6 +95,8 @@ try {
     Set-Content -LiteralPath $mine -Value 'mine'
     Uninstall 'eefn'
     Check 'nothing of the node runs' (-not (Running $places.eefn))
+    $connection = Join-Path $env:LOCALAPPDATA 'eef Connection'
+    Check 'the coordinator can still be found, the node not' ((Test-Path -LiteralPath "$connection\local-eef.json") -and -not (Test-Path -LiteralPath "$connection\local-eefn.json"))
     Check 'the program is gone' (-not (Test-Path -LiteralPath (Join-Path $places.eefn 'eefn.exe')))
     Check 'its settings are still there' (Test-Path -LiteralPath (Join-Path $places.eefn 'config.json'))
     Check 'other files are still there' ((Get-Content -LiteralPath $mine) -eq 'mine')
@@ -114,6 +116,9 @@ try {
     Check 'the coordinator left nothing' (-not (Test-Path -LiteralPath $places.eef))
     Check 'the Start menu has nothing' (-not (Test-Path -LiteralPath $menu))
     Check 'nothing starts at sign-in' (-not (Get-ChildItem -Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup') -Filter 'eef*'))
+    Check 'the key of the network is gone' (-not (Test-Path -LiteralPath $connection))
+    Check 'the logs of the tray too' (-not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'eef-tray')))
+    Check 'Windows keeps no sandbox of a module' (-not (Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Packages') -Filter 'eef.module.*' -ErrorAction SilentlyContinue))
     Check 'nothing of eef runs' (-not (Get-Process eef, eefn, eef-tray, eef-connect -ErrorAction SilentlyContinue))
     Write-Host 'A new PC: passed'
 } catch {

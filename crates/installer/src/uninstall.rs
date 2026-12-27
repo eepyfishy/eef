@@ -206,6 +206,53 @@ pub(super) fn remove_data(folder: &Path, product: &Product) -> Result<()> {
     Ok(())
 }
 
+/// What eef keeps beside its own folders, in the person's `LOCALAPPDATA`: how
+/// its programs on this PC find each other, which holds the network's key, and
+/// what the tray wrote down. A program that still runs makes its part again.
+pub(super) fn remove_beside(local: &Path, product: &Product, tray_logs: bool) -> Result<()> {
+    let found: &[&str] = match product.directory {
+        "eefn" => &["local-eefn.json"],
+        _ => &["local-eef.json", "owner-eef.json"],
+    };
+    let connection = Path::new("eef Connection");
+    if is_plain_folder(&local.join(connection)) {
+        for name in found {
+            remove_file(&local.join(connection).join(name))?;
+        }
+        // Only when nothing else is in it.
+        let _ = fs::remove_dir(local.join(connection));
+    }
+    let logs = Path::new("eef-tray/logs");
+    if tray_logs && stays_inside(local, &logs.join("a.log")) {
+        for entry in fs::read_dir(local.join(logs))?.flatten() {
+            if entry.path().extension().is_some_and(|kind| kind == "log") {
+                remove_file(&entry.path())?;
+            }
+        }
+        let _ = fs::remove_dir(local.join(logs));
+        let _ = fs::remove_dir(local.join("eef-tray"));
+    }
+    Ok(())
+}
+
+/// The names Windows keeps sandboxed modules under (crates/eefn/src/
+/// module_sandbox.rs), for every module that is or was in the folder.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn sandboxes(folder: &Path) -> std::collections::BTreeSet<String> {
+    use sha2::Digest;
+    ["modules", "module-data"]
+        .iter()
+        .filter(|name| is_plain_folder(&folder.join(name)))
+        .filter_map(|name| fs::read_dir(folder.join(name)).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .map(|id| {
+            let digest = hex::encode(sha2::Sha256::digest(id.as_bytes()));
+            format!("eef.module.{}", &digest[..40])
+        })
+        .collect()
+}
+
 /// What is left in the folder, its size, and the folder itself when empty.
 fn finish(folder: &Path) -> Result<usize> {
     for name in [
@@ -252,6 +299,7 @@ mod on_windows {
     use std::process::Command;
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Security::Isolation::DeleteAppContainerProfile;
     use windows_sys::Win32::System::Console::{
         AttachConsole, CTRL_C_EVENT, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler,
     };
@@ -609,12 +657,29 @@ mod on_windows {
         }
         remove_program(&folder, product)?;
         if delete_data {
+            let sandboxes = sandboxes(&folder);
             remove_data(&folder, product)?;
+            for name in sandboxes {
+                // SAFETY: a terminated name. One that is not there is as good.
+                unsafe { DeleteAppContainerProfile(wide(&name).as_ptr()) };
+            }
         }
         drop(in_use);
         drop(update);
         let left = finish(&folder)?;
         if !listed_elsewhere(&folder, product) {
+            let other = if product.directory == "eefn" {
+                "eef"
+            } else {
+                "eefn"
+            };
+            let other = super::super::product(other)?;
+            let alone = !listed_folder(other).is_some_and(|folder| installed(&folder).is_ok());
+            if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                // The program is gone already; this never makes that a failure.
+                let _ = remove_beside(Path::new(&local), product, delete_data && alone);
+            }
+            // Last: when it is no longer listed, it is done.
             // SAFETY: a terminated name. A missing key is as good.
             unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key(product).as_ptr()) };
         }
@@ -743,6 +808,44 @@ mod tests {
                 assert_eq!(names(folder).len(), 1);
             }
         }
+    }
+
+    #[test]
+    fn what_eef_keeps_beside_its_folders_goes_with_the_program_that_wrote_it() {
+        let root = tempfile::tempdir().unwrap();
+        let local = root.path();
+        let files = [
+            "eef Connection/local-eef.json",
+            "eef Connection/local-eefn.json",
+            "eef Connection/owner-eef.json",
+            "eef-tray/logs/tray.log",
+            "eef-tray/logs/my notes.txt",
+        ];
+        files.iter().for_each(|name| put(local, name));
+        let left = || files.map(|name| local.join(name).exists());
+        let product = |name| super::super::product(name).unwrap();
+        remove_beside(local, product("eef"), false).unwrap();
+        assert_eq!(left(), [false, true, false, true, true]);
+        remove_beside(local, product("eefn"), true).unwrap();
+        assert_eq!(left(), [false, false, false, false, true]);
+        assert!(!local.join("eef Connection").exists());
+        // Nothing there is fine too.
+        fs::remove_dir_all(local.join("eef-tray")).unwrap();
+        remove_beside(local, product("eefn"), true).unwrap();
+    }
+
+    #[test]
+    fn a_modules_sandbox_is_named_as_eefn_names_it() {
+        let root = tempfile::tempdir().unwrap();
+        put(root.path(), "modules/someone.memory/1.0.0/module.json");
+        put(root.path(), "module-data/someone.memory/shared.db");
+        put(root.path(), "module-data/someone.gone/shared.db");
+        let names = sandboxes(root.path());
+        assert_eq!(names.len(), 2);
+        assert!(
+            names.contains("eef.module.d3b74cee01e19fd8e3b76be44ada48a30926c4e2"),
+            "{names:?}"
+        );
     }
 
     #[test]

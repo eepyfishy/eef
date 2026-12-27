@@ -476,3 +476,10 @@ def handle(action, params):
         assert!(prepare("someone.link", &[], &[&link]).is_err());
     }
 }
+
+/// The uninstaller finds them by this name too (crates/installer).
+#[test]
+fn a_module_keeps_the_name_windows_knows_it_by() {
+    let name = identity("someone.memory");
+    assert_eq!(name, "eef.module.d3b74cee01e19fd8e3b76be44ada48a30926c4e2");
+}

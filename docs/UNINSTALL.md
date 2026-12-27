@@ -18,6 +18,10 @@ Even with Yes, only files and folders whose names eef itself uses are deleted.
 Any other file in the folder stays, and links that lead out of it are not
 followed.
 
+The file by which eef's programs on this PC find each other, with the network's
+key in it, goes with the program both times. With Yes, what Windows noted down
+for sandboxed modules goes too, and with the last eef program the tray's logs.
+
 Without questions, for scripts:
 
 ```powershell
