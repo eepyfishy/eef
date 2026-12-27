@@ -35,7 +35,11 @@ try {
     Install 'eefn-installer.exe'
     $first = Wait-Until 'the old node joined' { Joined }
     foreach ($feature in 'remote-updates', 'remote-management', 'wake-on-lan') { Ask-Node @('permissions', 'allow', $feature) | Out-Null }
-    Start-Sleep 3
+    # It takes changed permissions only when it starts again.
+    Get-Process eefn | Stop-Process -Force
+    Wait-Until 'the old node is gone' { -not (Joined) } | Out-Null
+    Start-Process -FilePath (Join-Path $places.eefn 'eefn.exe') -ArgumentList '--config', 'config.json' -WorkingDirectory $places.eefn -WindowStyle Hidden
+    Wait-Until 'and back' { Joined } | Out-Null
     $applied = Ask-Coordinator @('node', 'update', '--node', $first.node_id, '--version', $version, '--url',
         "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$Tag/eefn-installer.exe", '--sha256',
         (Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash.ToLowerInvariant(), '--size-bytes', (Get-Item -LiteralPath $new).Length, '--allow-prerelease')
