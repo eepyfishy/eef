@@ -693,9 +693,8 @@ pub async fn upload_first(address: std::net::SocketAddr, command: &Command) -> R
     Ok(command)
 }
 
-/// The text, cut to fit a notice, and where to reply.
+/// The text, cut to fit a notice.
 fn notice_body(text: &str) -> String {
-    const HINT: &str = "\n\nReply: eef tray menu, Chat";
     const ROOM: usize = 3900;
     let mut body = String::new();
     for c in text.chars() {
@@ -705,5 +704,5 @@ fn notice_body(text: &str) -> String {
         }
         body.push(c);
     }
-    body + HINT
+    body
 }
