@@ -59,7 +59,7 @@ try {
     Wait-Until 'the new coordinator answers' { (Get-ItemProperty -LiteralPath "$apps\eef").DisplayVersion -and (Status 51334).world } | Out-Null
     $between = Wait-Until 'the old node is connected to the new coordinator' { Joined }
     Check 'as the same node' ($between.node_id -eq $first.node_id)
-    Install 'eefn-installer.exe' -Close
+    Install 'eefn-installer.exe' -Update
     foreach ($name in 'eef', 'eefn') {
         Check "$name is new: $(Version $name)" ((Version $name) -notmatch '0\.4\.0$')
         Check "Windows lists $name" ((Get-ItemProperty -LiteralPath "$apps\$name").DisplayVersion)
@@ -72,6 +72,11 @@ try {
     Check 'and its setting' $after.permissions.wake_on_lan.enabled
     Check 'other files are still there' (Test-Path -LiteralPath (Join-Path $places.eefn 'my own file.txt'))
     Wait-Until 'its pages answer' { (Invoke-RestMethod -Uri 'http://127.0.0.1:51334/this-node/api/ui').role -eq 'device' } | Out-Null
+    # The same for the coordinator: closed for an update, it comes back by itself.
+    $running = (Get-Process eef).Id
+    Install 'eef-installer.exe' -Update
+    Wait-Until 'the updated coordinator runs again' { (Get-Process eef -ErrorAction SilentlyContinue | Where-Object Id -NotIn $running) -and (Status 51334).world } | Out-Null
+    Wait-Until 'and the node is back' { Joined } | Out-Null
     Show-Entries 'after'
     Check 'the Start menu has both, once' (@(Get-ChildItem -LiteralPath $menu -Filter '*.lnk').Count -eq 2)
 

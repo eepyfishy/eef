@@ -299,6 +299,10 @@ fn install(options: Options, progress: Progress) -> Result<Option<String>> {
     } else {
         None
     };
+    #[cfg(windows)]
+    let ran = closed.is_some();
+    #[cfg(not(windows))]
+    let ran = false;
     let installed = install_files_with(
         &payload,
         &install_dir,
@@ -345,14 +349,17 @@ fn install(options: Options, progress: Progress) -> Result<Option<String>> {
     }
 
     let launch = options.launch.unwrap_or_else(|| {
-        !options.quiet
-            && ask_yes_no(
-                "Launch application",
-                &format!(
-                    "Installation finished. Start {} and open its dashboard now?",
-                    product.display
-                ),
-            )
+        // What setup closed runs again, also when it asks nothing.
+        if options.quiet {
+            return ran;
+        }
+        ask_yes_no(
+            "Launch application",
+            &format!(
+                "Installation finished. Start {} and open its dashboard now?",
+                product.display
+            ),
+        )
     });
     if launch {
         launch_after_install(&install_dir, product)?;
@@ -412,7 +419,7 @@ fn parse_options() -> Result<Options> {
             }
             "--help" | "-h" => {
                 show_info(
-                    "Options:\n  --install-dir PATH\n  --startup | --no-startup\n  --launch | --no-launch\n  --quiet (does not launch; preserves startup unless explicitly changed)\n  --close (closes an eef that runs from this folder first)\n  --firewall (also lets other PCs through Windows Firewall)\n  --allow-firewall | --remove-firewall (changes only the firewall rules)",
+                    "Options:\n  --install-dir PATH\n  --startup | --no-startup\n  --launch | --no-launch\n  --quiet (starts it only when --close closed it; preserves startup unless explicitly changed)\n  --close (closes an eef that runs from this folder first)\n  --firewall (also lets other PCs through Windows Firewall)\n  --allow-firewall | --remove-firewall (changes only the firewall rules)",
                 );
                 std::process::exit(0);
             }
