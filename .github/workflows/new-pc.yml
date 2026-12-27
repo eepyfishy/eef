@@ -4,7 +4,8 @@ name: New PC
 # folders, Start menu, sign-in and installed apps of a throwaway PC
 # (tools/test-new-pc.ps1). The installers come from a run of "Windows
 # application build": the one that calls this, or, to try the test alone, the
-# one a branch validation/new-pc/<run id> names.
+# one a branch validation/new-pc/<run id> names. validation/new-pc/<release tag>
+# tries what is published, and eve's installer if it is there.
 on:
   workflow_call:
     inputs:
@@ -34,8 +35,11 @@ jobs:
           RUN: ${{ inputs.run || github.ref_name }}
         run: |
           $run = ($env:RUN -split '/')[-1]
-          if ($run -notmatch '^[0-9]+$') { throw "Not a run: $run" }
-          gh run download $run --repo $env:GITHUB_REPOSITORY --pattern 'windows-installers-*' --dir installers
+          if ($run -match '^[0-9]+$') {
+            gh run download $run --repo $env:GITHUB_REPOSITORY --pattern 'windows-installers-*' --dir installers
+          } elseif ($run -match '^v[0-9][0-9a-z.-]*$') {
+            gh release download $run --repo $env:GITHUB_REPOSITORY --pattern '*-installer.exe' --dir installers
+          } else { throw "Neither a run nor a release: $run" }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Path release | Out-Null
           Get-ChildItem installers -Recurse -File | Move-Item -Destination release
@@ -44,4 +48,6 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          & ./tools/test-new-pc.ps1 -ReleaseDir release
+          $eve = @{}
+          if (Test-Path release/eve-installer.exe) { $eve = @{ NodeInstaller = 'eve-installer.exe'; ExpectModule = 'eepyfishy.eve' } }
+          & ./tools/test-new-pc.ps1 -ReleaseDir release @eve
