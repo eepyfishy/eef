@@ -319,7 +319,7 @@ enum CoordinatorCommand {
     Copy,
     /// Become the active coordinator. eef nodes that connect here from now
     /// on refuse the coordinator before it. Hand back by running this on the
-    /// main and then restarting this coordinator.
+    /// main again. Nothing has to be restarted.
     Takeover {
         /// The epoch `status` showed for this coordinator.
         #[arg(long)]

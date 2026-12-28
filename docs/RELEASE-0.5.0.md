@@ -27,6 +27,7 @@ Almost everything new is off until the owner of a PC turns it on.
 - **Notices** where you want them on the screen, with quiet hours and sound.
 - **It stays out of the way.** Work waits while you play or need the PC.
 - **Automations and split jobs**, each approved before it runs.
+- **Nodes say it** before they restart, update or shut down.
 - **A log** of what happened on a node and on the network.
 - **A backup coordinator** can take over when the first one is gone.
 - **Uninstall** like any app, and keep your data if you want.
@@ -56,7 +57,9 @@ and install over a running v0.4.0. A v0.4.0 node that updates itself over the
 network was tried with the published test builds.
 
 On two real PCs in one home: joining, jobs, updating a node from the other one,
-and a question from a PC without a model, answered by the other one's model.
+a question from a PC without a model, answered by the other one's model, the
+shared memory of a module, and a backup coordinator that takes over and hands
+back.
 
-Not tried on real PCs yet: a friend's PC in another home, shared memory of a module,
-and the backup coordinator. These ran only with several nodes on one PC.
+Not tried on real PCs yet: a friend's PC in another home. That ran only with
+several nodes on one PC.
