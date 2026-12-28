@@ -61,7 +61,10 @@ stays off, and one that was taken out stays out.
 `node tools/add-module-to-installer.mjs <eefn-installer.exe> <module.zip> <new.exe>`
 makes one installer that brings another module the same way, such as eve for a
 friend who should not have to look for two files. The setup program stays the
-same. It works on unsigned installers only, so sign the new one afterwards. What
+same. With `--offer` at the end it is not installed: the Modules page and
+`eefn modules available` offer it, and **Get** or `eefn modules get <id>` installs
+it from the installer's copy, without a download. Once it is there, a newer eef
+node updates it. It works on unsigned installers only, so sign the new one afterwards. What
 the module may use here is still asked on this PC.
 
 ## Fresh installs and upgrades

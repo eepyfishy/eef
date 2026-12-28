@@ -2782,7 +2782,8 @@ function pcPage() {
   const paused = s.connection?.state === 'paused';
   // First things first: joining, then what modules ask, then their pages.
   if (NODE.config && NODE.config.auth_mode !== 'node_credential' && s.connection?.state !== 'connected') page.append(joinBox());
-  const asks = asksOf();
+  const asks = asksOf(), here = new Set((NODE.modules ?? []).map(m => m.id)), came = (NODE.offers ?? []).filter(o => o.trust === 'shipped' && !here.has(o.entry.id));
+  if (NODE.modules && came.length) page.append(box('came with eef', 'Not installed yet. Get it if you want it.', came.map(({entry: e}) => h('div', {class: 'table', 'data-key': e.id}, keyRow('get', h('div', {class: 'title whole'}, e.description), button(`get ${e.id.split('.').pop()}`, () => getModule(e.id), 'chip on'))))));
   if (asks.length) page.append(asksBox(asks));
   if (NODE.shows.length) page.append(box('on this node', '', NODE.shows.map(p => h('a', {class: 'btn main', href: `#${p.key}`}, `Open ${p.title}`))));
   page.append(box(title, help, [
@@ -3004,7 +3005,7 @@ function memoryBox() {
       toast(new_records ? 'It is back.' : 'Everything in that file is already here.');
     }), smallP('This only adds what is missing here.')], {className: 'wide'});
 }
-const getModule = id => { toast(`Downloading ${id}…`); return moduleDo('get', {id}, 'Installed and in use.'); };
+const getModule = id => { toast(`Getting ${id}…`); return moduleDo('get', {id}, 'Installed and in use.'); };
 function nodeModulesPage() {
   const page = nodePage('page cols');
   if (!NODE.modules) { page.append(box('modules', 'reading…')); return page; }
@@ -3026,7 +3027,7 @@ function nodeModulesPage() {
       button(on ? 'take it away' : 'allow', () => moduleDo('permit', {module: id, what, off: on}, on ? 'It can no longer do that.' : 'Allowed.'), on ? 'chip' : 'chip on'))))], {className: 'wide'}));
   if (NODE.memory) page.append(memoryBox());
   const more = [...offered.values()].filter(e => !known.has(e.id));
-  page.append(box('get a module', 'From the module indexes you added. Nothing downloads until you choose Get.', [more.length ? h('div', {class: 'table'}, more.map(e => keyRow(e.id, titled(e.id), dim(e.description ?? ''), get(e.id))))
+  page.append(box('get a module', 'Nothing is installed until you choose Get.', [more.length ? h('div', {class: 'table'}, more.map(e => keyRow(e.id, titled(e.id), dim(e.description ?? ''), get(e.id))))
     : empty('Nothing more is offered. Add an index with: eefn modules add-index <file>')]));
   const archive = entry({placeholder: 'full path of the .zip'}), sha256 = entry({placeholder: '64 hex characters'});
   page.append(box('install from a file', 'The SHA-256 comes from whoever made the module. eef checks the file against it.', [field('file', archive), field('SHA-256', sha256),

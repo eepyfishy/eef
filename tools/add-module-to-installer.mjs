@@ -2,7 +2,8 @@
 // a finished eefn-installer.exe. eefn installs what is in shipped-modules on
 // its first start, turned on (docs/MODULES.md); the module still asks the
 // person for everything its manifest lists. Prints what it made. Usage:
-//   node tools/add-module-to-installer.mjs <eefn-installer.exe> <module.zip> <new.exe>
+//   node tools/add-module-to-installer.mjs <eefn-installer.exe> <module.zip> <new.exe> [--offer]
+// With --offer it is only offered: installed when someone presses Get there.
 import {readFile, writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {crc32, deflateRawSync, inflateRawSync} from 'node:zlib';
@@ -58,8 +59,8 @@ function pack(list) {
   return Buffer.concat([...parts, central, end]);
 }
 
-const [from, archive, to] = process.argv.slice(2);
-if (!from || !archive || !to) throw Error('usage: add-module-to-installer.mjs <eefn-installer.exe> <module.zip> <new.exe>');
+const [from, archive, to, how] = process.argv.slice(2);
+if (!from || !archive || !to || ![undefined, '--offer'].includes(how)) throw Error('usage: add-module-to-installer.mjs <eefn-installer.exe> <module.zip> <new.exe> [--offer]');
 if (resolve(from) === resolve(to)) throw Error('write the new installer to another file');
 const installer = await readFile(from), module = await readFile(archive);
 // Signing puts a certificate behind the payload; changing it would break that.
@@ -83,7 +84,7 @@ if (id.startsWith('eef.')) throw Error('eef\'s own modules come with its build')
 
 const change = new Map(), put = (name, data) => change.set(name, data);
 const pins = json(find('module-pins.json')), shipped = `shipped-modules/${id}-module.zip`;
-pins.modules[id] = {version, sha256: sha256(module)};
+pins.modules[id] = {version, sha256: sha256(module), ...(how ? {offer: true} : {})};
 put('module-pins.json', Buffer.from(JSON.stringify(pins, null, 2)));
 put(shipped, module);
 const inventory = json(find('files.sha256.json')).filter(file => !change.has(file.path));

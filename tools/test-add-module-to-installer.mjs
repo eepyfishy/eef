@@ -69,6 +69,11 @@ try {
   assert.deepEqual(inventory.map(entry => entry.path).sort(), ['eefn.exe', 'module-pins.json', 'shipped-modules/someone.memory-module.zip']);
   for (const entry of inventory) assert.deepEqual([entry.bytes, entry.sha256], [files.get(entry.path).length, sha256(files.get(entry.path))], entry.path);
 
+  const offer = spawnSync(process.execPath, [tool, ...['eefn.exe', 'memory.zip', 'offer.exe'].map(file), '--offer'], {encoding: 'utf8'});
+  assert.equal(offer.status, 0, offer.stderr);
+  const offered = new Map(JSON.parse(execFileSync(python, ['-I', '-c', read, file('offer.exe')], {encoding: 'utf8'})).files);
+  assert.equal(JSON.parse(Buffer.from(offered.get('module-pins.json'), 'hex')).modules['someone.memory'].offer, true);
+
   const refuses = (what, ...names) => { const tried = run(...names); assert.notEqual(tried.status, 0, what); assert.match(tried.stderr, what); };
   refuses(/EEXIST/, 'eefn.exe', 'memory.zip', 'new.exe');
   await build('eef.exe', 'eef');

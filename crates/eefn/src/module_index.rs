@@ -280,6 +280,14 @@ pub fn available(config: &Path) -> Result<serde_json::Value> {
     let keys = shipped_keys();
     let mut modules = Vec::new();
     let mut indexes = Vec::new();
+    // Those the installer brought are here already.
+    for (manifest, pin, archive) in crate::modules::offered_here() {
+        let entry = shipped_entry(&manifest, &pin, &archive);
+        modules.push(
+            serde_json::json!({"entry":entry,"index":"this eef node","trust":"shipped",
+            "get":format!("eefn modules get {}", manifest.id)}),
+        );
+    }
     for file in load_sources(config)?.files {
         match load(&file, &keys) {
             Ok(loaded) => {
@@ -304,6 +312,26 @@ pub fn available(config: &Path) -> Result<serde_json::Value> {
         "official_keys":keys.keys.len(),"indexes":indexes,"modules":modules,
         "note":"Nothing downloads on its own. eefn modules get <id> downloads an entry with an https address and checks its size and hash; or fetch the archive yourself and install it with the command shown."}),
     )
+}
+
+fn shipped_entry(
+    manifest: &crate::modules::Manifest,
+    pin: &crate::modules::Pin,
+    archive: &Path,
+) -> Entry {
+    Entry {
+        id: manifest.id.clone(),
+        version: manifest.version.clone(),
+        kind: manifest.kind,
+        description: manifest.description.clone(),
+        min_engine: manifest.min_engine.clone(),
+        requires: manifest.requires.clone(),
+        permissions: manifest.permissions.clone(),
+        archive: format!("{}-module.zip", manifest.id),
+        sha256: pin.sha256.clone(),
+        size_bytes: std::fs::metadata(archive).map_or(0, |file| file.len()),
+        url: None,
+    }
 }
 
 fn version_key(version: &str) -> Vec<u64> {
@@ -416,6 +444,23 @@ pub async fn get(
     version: Option<&str>,
     full_access: Option<&str>,
 ) -> Result<serde_json::Value> {
+    let brought = tokio::task::spawn_blocking(crate::modules::offered_here).await?;
+    if let Some((_, _, archive)) = brought
+        .into_iter()
+        .find(|(manifest, ..)| manifest.id == id && version.is_none_or(|v| v == manifest.version))
+    {
+        // Its pin vouches for it, so nothing is downloaded or asked.
+        let install = crate::modules::Action::Install {
+            archive,
+            sha256: None,
+            full_access: full_access.map(str::to_owned),
+        };
+        let config = config.to_owned();
+        return tokio::task::spawn_blocking(move || {
+            crate::modules::execute(&config, &install, crate::modules::Origin::Local)
+        })
+        .await?;
+    }
     let (entry, trust) = find(config, id, version)?;
     let archive = download(config, &entry).await?;
     let install = crate::modules::Action::Install {

@@ -16,7 +16,8 @@ eefn modules available
 official, and the exact install command, which carries the archive's
 SHA-256: `eefn modules install <archive> --sha256 <hash>`. Fetch the archive
 yourself (an entry may say where it is published); the install checks the
-hash before anything is written.
+hash before anything is written. A module that came with the installer and is
+only offered is listed too, from the index `this eef node`.
 
 ```powershell
 eefn modules get someone.weather [--version 1.2.0]

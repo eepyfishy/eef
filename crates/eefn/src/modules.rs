@@ -638,6 +638,10 @@ const PINS_SCHEMA: u32 = 1;
 pub struct Pin {
     pub version: String,
     pub sha256: String,
+    /// The installer brings its archive but only offers it: it is installed
+    /// when someone here asks for it ([`offered`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offer: bool,
 }
 
 /// `module-pins.json`, shipped by the eef node installer beside eefn.exe and
@@ -857,6 +861,9 @@ pub fn add_shipped(config: &Path, archives: &Path, pins: &Pins) -> Result<Vec<St
         let mut state = State::load(&path)?;
         let folder = |version: &str| files_dir(config).join(id).join(version);
         let recorded = state.modules.get(id).cloned();
+        if pin.offer && recorded.is_none() {
+            continue;
+        }
         // A record without files comes from enabling it before it was shipped.
         let newer = recorded.as_ref().is_none_or(|old| {
             old.location.is_none()
@@ -903,6 +910,33 @@ pub fn add_shipped(config: &Path, archives: &Path, pins: &Pins) -> Result<Vec<St
 pub fn add_shipped_here(config: &Path) -> Result<Vec<String>> {
     let layout = crate::runtime_layout::RuntimeLayout::current()?;
     add_shipped(config, &layout.shipped_modules(), &Pins::current())
+}
+
+/// The modules the installer brings and only offers, each with its archive.
+/// One whose archive does not match its pin is left out.
+pub fn offered(archives: &Path, pins: &Pins) -> Vec<(Manifest, Pin, PathBuf)> {
+    use sha2::Digest;
+    let read = |id: &str, pin: &Pin| -> Option<(Manifest, Pin, PathBuf)> {
+        let archive = archives.join(format!("{id}-module.zip"));
+        let bytes = std::fs::read(&archive).ok()?;
+        if format!("{:x}", sha2::Sha256::digest(&bytes)) != pin.sha256 {
+            return None;
+        }
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+        let manifest: Manifest = serde_json::from_reader(zip.by_name("module.json").ok()?).ok()?;
+        manifest.validate().ok()?;
+        (manifest.id == id && manifest.version == pin.version)
+            .then(|| (manifest, pin.clone(), archive))
+    };
+    let offers = pins.modules.iter().filter(|(_, pin)| pin.offer);
+    offers.filter_map(|(id, pin)| read(id, pin)).collect()
+}
+
+/// [`offered`] for the package this program runs from.
+pub fn offered_here() -> Vec<(Manifest, Pin, PathBuf)> {
+    crate::runtime_layout::RuntimeLayout::current()
+        .map(|layout| offered(&layout.shipped_modules(), &Pins::current()))
+        .unwrap_or_default()
 }
 
 /// Install a verified module archive and record it in `modules.json`.
@@ -2035,6 +2069,7 @@ mod tests {
                 Pin {
                     version: version.into(),
                     sha256: sha.to_uppercase(),
+                    offer: false,
                 },
             )]
             .into(),
@@ -2112,6 +2147,7 @@ mod tests {
             let pin = Pin {
                 version: version.into(),
                 sha256,
+                offer: false,
             };
             Pins {
                 schema_version: PINS_SCHEMA,
@@ -2169,6 +2205,63 @@ mod tests {
     }
 
     #[test]
+    fn an_offered_module_waits_until_it_is_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, id) = (dir.path().join("config.json"), "someone.memory");
+        let ship = |version: &str| {
+            let (bytes, sha256) = archive(
+                serde_json::json!({"schema_version":1,"id":id,"version":version,"kind":"runtime",
+                    "description":"Remembers","min_engine":"0.5.0","level":"sandboxed",
+                    "service":{"command":"bin/helper.exe"}}),
+                &[("bin/helper.exe", version)],
+            );
+            std::fs::write(dir.path().join(format!("{id}-module.zip")), bytes).unwrap();
+            let pin = Pin {
+                version: version.into(),
+                sha256,
+                offer: true,
+            };
+            Pins {
+                schema_version: PINS_SCHEMA,
+                modules: [(id.to_owned(), pin)].into(),
+            }
+        };
+        let version = || {
+            let state = State::load(&State::path_for(&config)).unwrap();
+            state.modules.get(id).map(|module| module.version.clone())
+        };
+        let first = ship("1.0.0");
+        assert!(add_shipped(&config, dir.path(), &first).unwrap().is_empty());
+        assert_eq!(version(), None);
+        // Not one whose archive is another than the pinned one.
+        let mut wrong = first.clone();
+        wrong.modules.get_mut(id).unwrap().sha256 = "0".repeat(64);
+        assert!(offered(dir.path(), &wrong).is_empty());
+        let offers = offered(dir.path(), &first);
+        assert_eq!(offers[0].0.description, "Remembers");
+        let mut state = State::default();
+        let known = known_manifests(&config, &state);
+        install(
+            &config,
+            &mut state,
+            &known,
+            &offers[0].2,
+            None,
+            &first,
+            false,
+            None,
+        )
+        .unwrap();
+        state.save(&State::path_for(&config)).unwrap();
+        // Once there, it is updated like any other.
+        add_shipped(&config, dir.path(), &ship("1.1.0")).unwrap();
+        assert_eq!(version().as_deref(), Some("1.1.0"));
+        State::default().save(&State::path_for(&config)).unwrap();
+        add_shipped(&config, dir.path(), &ship("1.2.0")).unwrap();
+        assert_eq!(version(), None);
+    }
+
+    #[test]
     fn a_shipped_module_gives_files_to_a_record_without_any() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.json");
@@ -2185,6 +2278,7 @@ mod tests {
         let pin = Pin {
             version: "0.2.0".into(),
             sha256,
+            offer: false,
         };
         let pins = Pins {
             schema_version: PINS_SCHEMA,
