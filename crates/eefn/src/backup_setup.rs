@@ -47,3 +47,15 @@ pub async fn ask(service: &NodeService, command: &Command) -> Result<Value> {
     );
     Ok(json!({"schema_version":1,"network":network,"setup":setup}))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_may_send_both_questions() {
+        for kind in [SETUP, VIEW] {
+            assert!(crate::submission::KINDS.contains(&kind), "{kind}");
+        }
+    }
+}

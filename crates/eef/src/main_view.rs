@@ -11,8 +11,9 @@ use std::pin::Pin;
 use std::sync::LazyLock;
 
 const MAX_PATH: usize = 2048;
-/// Below what one message to a node may hold.
-pub(crate) const MAX_ANSWER: usize = 6 * 1024 * 1024;
+/// Below what one message to a node may hold, and what is read of a node's
+/// answer (eefn::model_manager::bounded_json).
+pub(crate) const MAX_ANSWER: usize = 3 * 1024 * 1024;
 const MAY_SEE: [&str; 3] = ["see", "activity", "events"];
 
 type Shown = Pin<Box<dyn Future<Output = Result<(u16, Value)>> + Send>>;
