@@ -4444,7 +4444,7 @@ fn folder_slots(
             break;
         };
         port = next;
-        let most = eefn::model_server::NEW_CONTEXT;
+        let most = u64::from(eefn::model_server::NEW_CONTEXT);
         let context = info.context_length.unwrap_or(4096).clamp(512, most);
         if let Ok(slot) = serde_json::from_value::<ModelSlot>(serde_json::json!({
             "model_id": file.model_id,
