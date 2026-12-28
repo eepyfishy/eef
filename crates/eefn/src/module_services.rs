@@ -245,7 +245,8 @@ fn one_place(config: &Path, id: &str, program: &Path) -> Result<PathBuf> {
 /// The fingerprint a running helper was started from: a change in any of
 /// these restarts it.
 fn fingerprint(wanted: &Wanted, settings: &Path) -> String {
-    let settings = std::fs::read(settings).unwrap_or_default();
+    // The first start writes the empty file, which changes nothing.
+    let settings = std::fs::read(settings).unwrap_or_else(|_| b"{}".to_vec());
     use sha2::Digest;
     let digest = sha2::Sha256::digest(
         serde_json::to_vec(&json!([
@@ -625,6 +626,22 @@ mod tests {
             endpoint: false,
             link: false,
         }
+    }
+
+    #[test]
+    fn the_empty_settings_of_a_first_start_are_no_change() {
+        let folder = tempfile::tempdir().unwrap();
+        let settings = folder.path().join("settings.json");
+        let wanted = Wanted {
+            root: folder.path().to_owned(),
+            service: service("helper.exe"),
+            sandboxed: false,
+        };
+        let before = fingerprint(&wanted, &settings);
+        std::fs::write(&settings, b"{}").unwrap();
+        assert_eq!(fingerprint(&wanted, &settings), before);
+        std::fs::write(&settings, br#"{"a":1}"#).unwrap();
+        assert_ne!(fingerprint(&wanted, &settings), before);
     }
 
     #[test]

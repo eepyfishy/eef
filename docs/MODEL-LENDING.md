@@ -81,3 +81,7 @@ The friend's PC starts as borrowed, like every new one.
   [shared stores](SHARED-STORE.md).
 - Each node needs a credential of its own; the old shared network key is not
   enough. The lending PC and the coordinator have to be on.
+
+While it waits for an answer, the asking node looks every 10 seconds whether the
+lending one is still there. If that one restarted, or is gone for three looks in
+a row, the question ends with that reason instead of waiting the full 10 minutes.

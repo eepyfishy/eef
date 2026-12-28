@@ -36,6 +36,8 @@ const INVITE_KEPT_MS: u64 = 7 * 24 * 3_600_000;
 const NOT_LENT: &str = "its owner has not let you use it";
 /// How often the coordinator hears again who may ask here.
 const EVERY: Duration = Duration::from_secs(60);
+/// How often someone who waits for an answer looks whether that PC is there.
+const STILL_THERE: Duration = Duration::from_secs(10);
 /// How soon a change of that is noticed.
 const CHECK: Duration = Duration::from_secs(5);
 
@@ -366,6 +368,21 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
+/// A question is lost when the PC with the model restarts or goes, so nobody
+/// waits on for its answer. `missed` counts the looks that did not find it.
+fn still_there(lender: &Card, found: Option<Card>, missed: &mut u32) -> Result<()> {
+    match found.filter(|card| card.node_id == lender.node_id) {
+        // New for each run of eefn.
+        Some(card) if card.sign_key != lender.sign_key => {
+            bail!("the PC with the model has restarted")
+        }
+        Some(_) => *missed = 0,
+        None => *missed += 1,
+    }
+    ensure!(*missed < 3, "the PC with the model went away");
+    Ok(())
+}
+
 /// What a sealed text belongs to, so it cannot be used anywhere else.
 fn place(what: &str, from: &str, to: &str, id: &str) -> Value {
     json!(["lend", what, from, to, id])
@@ -549,10 +566,22 @@ impl Lending {
             by_role: false,
         };
         submit(service, ASK, json!(want)).await?;
-        let sealed = tokio::time::timeout(THINK_WITHIN, &mut waiting.answer)
-            .await
-            .context("the PC with the model did not answer")?
-            .context("the PC with the model did not answer")?;
+        let end = tokio::time::Instant::now() + THINK_WITHIN;
+        let mut missed = 0;
+        let sealed = loop {
+            tokio::select! {
+                sealed = &mut waiting.answer => {
+                    break sealed.context("the PC with the model did not answer")?;
+                }
+                _ = tokio::time::sleep(STILL_THERE) => {}
+            }
+            ensure!(
+                tokio::time::Instant::now() < end,
+                "the PC with the model did not answer"
+            );
+            let found = self.look(service, &network, &choice).await;
+            still_there(&lender, found.ok().and_then(|f| f.lender), &mut missed)?;
+        };
         self.read(me, &lender, &waiting.id, &sealed)
     }
 
@@ -618,6 +647,8 @@ impl Lending {
     async fn answer(&self, service: &NodeService, want: &Want) -> Result<()> {
         let network = network(service).context("this eef node has no credential of its own")?;
         let me = &service.node_id;
+        // Right after a start there are no keys yet to say no with.
+        self.card(me, &network)?;
         // Whoever it comes from hears a no at once instead of waiting for it.
         ensure!(
             want.question.node != *me && known(&want.card, &want.question.node, &network),
@@ -757,6 +788,25 @@ mod tests {
         assert!(no.unwrap_err().to_string().ends_with("no model"));
         drop(waiting);
         assert!(lock(&friend.asked).is_empty());
+    }
+
+    #[test]
+    fn nobody_waits_for_a_pc_that_went_or_restarted() {
+        let card = |lending: &Lending| lending.card("owner", NETWORK).unwrap();
+        let owner = Lending::default();
+        let (asked, mut missed) = (card(&owner), 0);
+        still_there(&asked, None, &mut missed).unwrap();
+        still_there(&asked, None, &mut missed).unwrap();
+        still_there(&asked, Some(card(&owner)), &mut missed).unwrap();
+        assert_eq!(missed, 0, "a short break is no end");
+        let again = Some(card(&Lending::default()));
+        let why = still_there(&asked, again, &mut missed).unwrap_err();
+        assert!(why.to_string().ends_with("restarted"));
+        let other = owner.card("other", NETWORK).unwrap();
+        for _ in 0..2 {
+            still_there(&asked, Some(other.clone()), &mut missed).unwrap();
+        }
+        assert!(still_there(&asked, None, &mut missed).is_err());
     }
 
     #[test]
