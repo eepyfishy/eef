@@ -269,8 +269,8 @@ function rememberLinks(history, trust, now) {
   return history;
 }
 // Names for the modules eef ships; the list itself comes from eef.
-const MODULE_NAMES = {'eef.python': 'Python runtime', 'eef.media': 'Media', 'eef.chat': 'Chat', 'eef.connect': 'Connect from anywhere', 'eef.input': 'Input control',
-  'eef.llamacpp': 'llama.cpp', 'eef.llamacpp-cuda': 'llama.cpp for NVIDIA', 'eef.llamacpp-vulkan': 'llama.cpp for Vulkan', 'eef.cuda-runtime': 'CUDA libraries'};
+const MODULE_NAMES = {'eef.python': 'Python', 'eef.media': 'Camera, sound and screen', 'eef.chat': 'Chat', 'eef.connect': 'Connect helper', 'eef.input': 'Mouse and keyboard',
+  'eef.llamacpp': 'llama.cpp', 'eef.llamacpp-cuda': 'llama.cpp for NVIDIA', 'eef.llamacpp-vulkan': 'llama.cpp for most graphics cards', 'eef.cuda-runtime': 'NVIDIA libraries'};
 // The modules eef ships, then any others that a PC reports.
 function moduleList(devices, shipped) {
   const more = new Set((devices ?? []).flatMap(d => d.telemetry?.modules ?? []));
@@ -2667,7 +2667,7 @@ async function findUpdate() {
 function banners() {
   const out = [];
   if (NODE.bypass?.enabled) {
-    out.push(box('bypass is on', 'eef does not ask or check on this node. The dark settings can’t be changed while it is on. Your own choices come back when you turn it off.', [], {className: 'wide note-box', actions: [
+    out.push(box('bypass is on', 'eef asks and checks nothing on this node. Dark settings wait until you turn it off.', [], {className: 'wide note-box', actions: [
       button('turn it off', () => setBypass(false), 'chip on')]}));
   }
   if (NODE.pending || NODE.status?.pending_restart) {
@@ -2769,7 +2769,7 @@ async function follow() {
 // What a module that is on would like to use, until the person here answered.
 const LATER = 'eef.modules.later';
 const asksOf = () => (NODE.modules ?? []).filter(m => m.enabled && !stored(LATER, []).includes(m.id)).map(m => ({id: m.id, uses: usesOf(m).filter(u => !u.on)})).filter(m => m.uses.length);
-const shownAs = id => NODE.shows.find(p => p.module === id)?.title ?? id;
+const shownAs = id => MODULE_NAMES[id] ?? NODE.shows.find(p => p.module === id)?.title ?? id.split('.').pop();
 const asksBox = asks => box('a module asks', 'You choose what it may do. You can change each one later on the Modules page.', asks.map(({id, uses}) => h('div', {class: 'table', 'data-key': id},
   uses.map(u => keyRow(u.what, h('div', {class: 'title whole'}, `${shownAs(id)} would like to ${USES[u.what]}`, u.what === 'models' ? h('small', {class: 'dim'}, 'It cannot answer you without this.') : null), button('allow', () => moduleDo('permit', {module: id, what: u.what, off: false}, 'Allowed.'), 'chip on'))),
   button('not now', async () => { store(LATER, [...stored(LATER, []), id]); rebuild(); }))), {className: 'wide'});
@@ -2906,7 +2906,7 @@ function nodeModelsPage() {
   const ram = Number(NODE.status?.hardware?.ram_mb ?? 0) / 1024;
   for (const c of (m.catalog ?? []).filter(c => `${c.name} ${c.description ?? ''}`.toLowerCase().includes(NODE.modelSearch.toLowerCase()))) {
     const row = keyRow(c.id);
-    row.append(titled(c.name), dim([c.description, sizeText(c.bytes), c.recommended_ram_gb ? `about ${c.recommended_ram_gb} GB memory${ram && ram < c.recommended_ram_gb ? ' (more than this PC has)' : ''}` : ''].filter(Boolean).join(' · ')),
+    row.append(h('div', {class: 'title rest'}, c.name, h('small', {class: 'dim'}, [c.description, sizeText(c.bytes), c.recommended_ram_gb ? `about ${c.recommended_ram_gb} GB memory${ram && ram < c.recommended_ram_gb ? ' (more than this PC has)' : ''}` : ''].filter(Boolean).join(' · '))),
       button('install', async () => { await local('/api/models/install', 'POST', {id: c.id}); toast('Downloading. It is not offered until you choose it.'); await nodeLoadModels(); }));
     catalogue.append(row);
   }
@@ -3013,11 +3013,11 @@ function nodeModulesPage() {
   const level = m => m.level === 'full_access' ? danger('full access') : m.level ? dim('sandboxed') : null;
   const get = id => button(`get (${sizeText(offered.get(id).size_bytes)})`, () => getModule(id));
   const installed = NODE.modules.map(m => {
-    return keyRow(m.id, titled(m.id), dim(m.description, m.installed ? '' : ' · not installed'), level(m),
+    return keyRow(m.id, h('div', {class: 'title rest', title: m.id}, shownAs(m.id), h('small', {class: 'dim'}, m.description, m.installed ? '' : ' · not installed')), m.installed ? level(m) : null,
       m.needs_full_access ? [danger('waits for your answer'), button('answer', () => moduleDo('allow', {module: m.id}, 'It has full access now.'), 'chip on')]
         : m.installed && m.level === 'full_access' ? button('take it away', () => moduleDo('disallow', {module: m.id}, 'It no longer has full access.')) : null,
       m.installed && !m.needs_full_access ? button(m.enabled ? 'disable' : 'enable', () => moduleDo(m.enabled ? 'disable' : 'enable', {id: m.id}, m.enabled ? 'Disabled.' : 'Enabled.')) : null,
-      m.removable ? button('uninstall', () => confirm(`Uninstall ${m.id}? Its files are deleted. Its settings stay.`) && moduleDo('uninstall', {id: m.id}, 'Uninstalled.'), 'remove') : null,
+      m.removable ? button('uninstall', () => confirm(`Uninstall ${shownAs(m.id)}? Its files are deleted. Its settings stay.`) && moduleDo('uninstall', {id: m.id}, 'Uninstalled.'), 'remove') : null,
       !m.installed && offered.has(m.id) ? get(m.id) : null);
   });
   page.append(box('modules on this node', 'A sandboxed module sees only its own folder and what eef hands it. One with full access can do anything you can.', [h('div', {class: 'table'}, installed)], {className: 'wide', actions: [button('check again', nodeLoadModules)]}));
@@ -3366,7 +3366,7 @@ function nodeSettingsPage() {
   });
   const kind = h('select', null, options(RESOURCE_TYPES));
   page.append(box('named cameras, microphones and outputs', 'Names tell them apart on the network. Naming one does not turn its permission on.', [
-    ...(rows.length ? rows : [empty('None named yet; enabled features use their defaults.')]), kind,
+    ...(rows.length ? rows : [empty('None named yet. eef uses the ones Windows uses.')]), kind,
     button('add', async () => {
       NODE.config.metadata ??= {};
       NODE.config.metadata.resources ??= [];
