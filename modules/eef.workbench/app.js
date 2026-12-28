@@ -2,7 +2,7 @@
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
 import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, busyWord, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, jobTitle, paramsText, differs, inherited, jobState, limitOf, linePath, mayDiffers, mayInherit, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
-  moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, store, stored, svg, toast, tookText, useOf, words, commandDiffers, commandInherit, commandsOf} from './lib.js';
+  moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, standsBy, store, stored, svg, toast, tookText, useOf, words, commandDiffers, commandInherit, commandsOf} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
 const state = {status: null, nodes: null, graphs: [], ui: null, groups: null, ratings: null, catalogue: null, feed: [], eventSeq: null, updates: null,
@@ -36,8 +36,7 @@ const btn = (text, act, props = {}, kind = '') => h('button', {type: 'button', c
 const options = (list, now) => list.map(([v, text]) => h('option', {value: v, selected: String(v) === String(now ?? '')}, text));
 const section = (title, ...body) => h('section', {'data-key': `s-${title}`}, h('h2', null, title), body);
 const none = text => h('p', {class: 'soft'}, text);
-// A backup coordinator has no nodes of its own while the main one runs. The node here still knows the others.
-const elsewhere = () => !state.chat?.problem && (state.chat?.people ?? []).some(p => p.node_id !== state.chat.node_id);
+const elsewhere = () => standsBy(devices(), state.chat);
 const noNode = text => none(elsewhere() ? 'Your nodes are connected to the main coordinator, so they show on the dashboard there. The one here takes over when it is off. Chat and the apps in the menu work here as usual.' : text);
 const table = (heads, rows, empty) => rows.length ? h('div', {class: 'scroll'}, h('table', null, h('thead', null, h('tr', null, heads.map(t => h('th', {scope: 'col'}, t)))), h('tbody', null, rows))) : none(empty);
 const rowLink = (href, text, under) => h('th', {scope: 'row'}, h('a', {href}, text), under ? h('small', null, under) : null);
@@ -550,7 +549,7 @@ ACT.config = async el => {
   await after(el, true);
 };
 ACT.limit = async el => { await command('/api/commands/scheduling', {operation: 'limits', [el.dataset.id]: whole(el)}); await after(el, true); };
-ACT['sign-in-remove'] = async el => { if (confirm(`Remove ${nameOf(el.dataset.id)}? It leaves the network now and needs a new invite to come back.`)) { await command('/api/commands/credentials', {operation: 'revoke', node: el.dataset.id}); await after(el); } };
+ACT['sign-in-remove'] = async el => { if (confirm(`Remove ${nameOf(el.dataset.id)}? It leaves the network now and needs a new invite to come back. If it also has a backup coordinator, remove it there too.`)) { await command('/api/commands/credentials', {operation: 'revoke', node: el.dataset.id}); await after(el); } };
 ACT.legacy = async el => {
   const allow = el.value === 'true';
   el.blur();
@@ -758,6 +757,7 @@ function invitesPage() {
     h('p', {class: 'soft small'}, 'Revoking an invite keeps who already joined. Removing a node also revokes the open invite it came with.'));
 }
 ACT.invite = () => dialog('Invite people', h('form', {class: 'form', 'data-form': 'invite'},
+  elsewhere() ? h('p', null, h('strong', null, 'This is your backup coordinator.'), ' Whoever joins here is not in your network. To add someone to it, make the invite on the dashboard of your main coordinator. Use this one only for a node that should also have this backup.') : null,
   h('label', {class: 'field'}, 'Expires after', h('select', {name: 'minutes'}, options(LASTS, '1440'))), h('label', {class: 'field'}, 'Max uses', h('select', {name: 'uses'}, options(TIMES, '1'))),
   state.roles?.roles.length ? h('label', {class: 'field'}, 'Role they get', h('select', {name: 'role'}, options([['', 'No role'], ...state.roles.roles.map(r => [r.id, r.name])], ''))) : null,
   h('label', {class: 'field'}, 'Name of this invite (only you see it)', h('input', {name: 'label', maxlength: 64})),
@@ -842,7 +842,7 @@ function route() {
   if (state.ui?.active === 'eef.workbench' && location.pathname !== '/') window.history.replaceState(null, '', `/${location.hash}`);
   return {page, rest};
 }
-let shown = '';
+let shown = '', spareSince = 0;
 // On a narrow screen the pages are behind this button.
 const menu = open => { $('side').classList.toggle('open', open); $('menu').setAttribute('aria-expanded', String(open)); };
 $('menu').addEventListener('click', () => menu(!$('side').classList.contains('open')));
@@ -896,6 +896,11 @@ function render() {
   renderFlock();
   $('about').textContent = state.status ? `eef ${state.status.version ?? ''}` : 'connecting…';
   $('conn').hidden = !state.failures;
+  // Nodes need a few seconds to come back after this coordinator restarts.
+  spareSince = state.status && elsewhere() ? spareSince || Date.now() : 0;
+  const spare = !state.failures && ['home', 'nodes', 'network', 'roles', 'invites', 'settings'].includes(page) && spareSince && Date.now() - spareSince > 15000;
+  $('spare').hidden = !spare;
+  if (spare) $('spare').textContent = 'This is your backup coordinator. Your nodes are on the main one, so change roles, invites and settings of the network there. What you change here counts only while this one stands in.';
   if (state.failures) $('conn').textContent = `The coordinator is not answering${state.lastOk ? `. Last answer ${ago(state.lastOk, Date.now())}` : ''}. This page reconnects by itself.`;
 }
 function dialog(title, ...body) { const d = $('dialog'); d.replaceChildren(h('div', {class: 'stack'}, h('h2', null, title), body)); if (!d.open) d.showModal(); }

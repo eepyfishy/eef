@@ -65,8 +65,17 @@ though, so give each eef node its own credential.
   accept it again, and returns by itself as soon as it can. That question opens
   no session: the main shows no eef node coming and going.
 - Its status shows `connection.backup: true` meanwhile.
+- It has a session with one coordinator at a time, so two never give the same eef
+  node work at once.
 - Chat belongs to the main's network. On a backup it shows as offline; what is
   written then is sent when the main is back.
+
+## What the backup's dashboard says
+
+While the main runs, no eef node is connected to the backup. Its dashboard then
+says that it is the backup, and that roles, invites and settings of the network
+are changed on the main. Making an invite there says that whoever joins with it
+is not in the main's network.
 
 ## Read-only copy of the main's setup
 

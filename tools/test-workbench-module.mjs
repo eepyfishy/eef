@@ -40,6 +40,11 @@ const v = new Function(`${block};return {${names.join(',')}};`)();
 assert.deepEqual(v.parseRoute(''), {page: 'home', rest: []});
 assert.deepEqual(v.parseRoute(v.routeTo('nodes', 'a/b:c d')), {page: 'nodes', rest: ['a/b:c d']});
 assert.equal(v.parseRoute('#nodes/%E0%A4%A').rest[0], '');
+// A backup coordinator: no node connected here, others known through chat.
+const people = {node_id: 'a', people: [{node_id: 'a'}, {node_id: 'b'}]};
+assert(v.standsBy([], people) && v.standsBy([{connected: false}], people));
+assert(!v.standsBy([{connected: true}], people), 'the main, or a backup that stands in');
+assert(!v.standsBy([], {node_id: 'a', people: [{node_id: 'a'}]}) && !v.standsBy([], null) && !v.standsBy([], {...people, problem: 'x'}));
 // Figures a node does not report are null, never 0.
 assert.deepEqual(v.useOf({telemetry: {}}), {cpu: null, memory: null, gpu: null, temp: null, vram: null});
 assert.equal(v.useOf({telemetry: {cpu: 0.5}}).cpu, 50);

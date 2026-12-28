@@ -237,6 +237,9 @@ export function roleId(name, roles) {
   for (let n = 2; used.has(id); n += 1) id = `${base}-${n}`;
   return id;
 }
+// A backup coordinator has no connected node while the main one runs, though
+// the node on this PC still knows others in its network.
+export const standsBy = (devices, chat) => !devices.some(d => d.connected) && !chat?.problem && (chat?.people ?? []).some(p => p.node_id !== chat.node_id);
 // view:end
 
 export const $ = id => document.getElementById(id);

@@ -51,6 +51,7 @@ main{min-width:0;padding:24px 28px 40px;display:flex;flex-direction:column;gap:2
 #results a:hover,#results a.at{background:var(--raised)}
 #actions{display:flex;flex-wrap:wrap;gap:10px}
 #actions:empty{display:none}
+#spare{border:1px solid var(--main);padding:10px 14px;border-radius:6px}
 #conn{background:var(--main);color:var(--on-main);padding:10px 14px;border-radius:6px}
 
 .page{display:flex;flex-direction:column;gap:28px}
