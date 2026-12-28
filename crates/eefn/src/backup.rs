@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 const FILE: &str = "backup-coordinators.json";
 const MAX_BACKUPS: usize = 3;
+/// Of a coordinator that has not said another one (`coordinator.priority`).
+pub const PRIORITY: i32 = 100;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

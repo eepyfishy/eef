@@ -106,6 +106,8 @@ struct Inner {
     epoch: std::sync::Mutex<Option<(String, u64)>>,
     /// The highest epoch any eef node said it holds.
     epoch_seen: std::sync::atomic::AtomicU64,
+    /// Which of several backups goes first; the higher one.
+    priority: std::sync::atomic::AtomicI32,
     /// eef nodes that hold a higher epoch and so refuse this coordinator, but
     /// go on trying it: when that began and when it was last seen.
     refusing: std::sync::Mutex<HashMap<String, (u64, u64)>>,
@@ -313,6 +315,7 @@ impl NodeServer {
                 runtime_id: Uuid::new_v4().to_string(),
                 epoch: std::sync::Mutex::new(None),
                 epoch_seen: std::sync::atomic::AtomicU64::new(0),
+                priority: std::sync::atomic::AtomicI32::new(crate::backup::PRIORITY),
                 refusing: std::sync::Mutex::default(),
                 host: host.into(),
                 port: AtomicU16::new(port),
@@ -351,6 +354,9 @@ impl NodeServer {
     /// Offer this coordinator's id and epoch to eef nodes from now on.
     pub fn set_coordinator_epoch(&self, coordinator_id: &str, epoch: u64) {
         *self.inner.epoch.lock().expect("epoch") = Some((coordinator_id.into(), epoch));
+    }
+    pub fn set_coordinator_priority(&self, priority: i32) {
+        self.inner.priority.store(priority, Ordering::Relaxed);
     }
     /// Tell every connected eef node this coordinator's current epoch, so
     /// each records it at once rather than at its next session.
@@ -1910,8 +1916,10 @@ impl NodeServer {
             self.inner.epoch_seen.fetch_max(seen, Ordering::Relaxed);
         }
         if auth["check"] == true {
-            // It uses a backup and asks whether this main can be used again.
-            let mut answer = json!({"type":"ok","protocol":PROTOCOL_VERSION});
+            // It asks whether this main can be used again, or this backup and in
+            // which order.
+            let mut answer = json!({"type":"ok","protocol":PROTOCOL_VERSION,
+                "coordinator_priority":self.inner.priority.load(Ordering::Relaxed)});
             if let Some((id, epoch)) = self.coordinator_epoch() {
                 answer["coordinator_id"] = json!(id);
                 answer["coordinator_epoch"] = json!(epoch);

@@ -42,7 +42,8 @@ backup PC:
 `eefn connection show` lists the backups by address and certificate
 fingerprint, and `eefn connection remove-backup --fingerprint ...` removes
 one. If the list is `null`, its file cannot be read: delete it and add the
-backups again. An eef node has at most three, tried in the order they were added. Their
+backups again. An eef node has at most three
+([which one goes first](#several-backups)). Their
 credentials are in `backup-coordinators.json` beside the eef node's config,
 never in the config or in a report. They belong to the main they were added
 for: after pairing with another main they are not used. Removing a backup also
@@ -80,6 +81,19 @@ While the main runs, no eef node is connected to the backup. Its dashboard then
 says that it is the backup, and that roles, invites and settings of the network
 are changed on the main. Making an invite there says that whoever joins with it
 is not in the main's network.
+
+## Several backups
+
+When the main is gone, each eef node asks its backups for their priority and uses
+the one with the highest, so all of them go to the same one. It is a number, 100
+unless you change it: **Settings, This coordinator, Backup** on that backup, or
+`coordinator.priority` in its settings, then restart it. With the same number, the
+one that was added first to that eef node goes first, which can differ between
+nodes. So give each backup its own number.
+
+While an eef node uses a backup, it looks every 5 seconds for one that goes first,
+and moves to it. A backup that took over keeps the nodes until the main takes
+charge again. Backups before this version count as 100.
 
 ## Keep the main's setup on the backup
 

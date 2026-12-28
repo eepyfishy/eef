@@ -539,9 +539,9 @@ impl NodeClient {
                 }
             }
         }
-        for backup in &self.backups {
+        for (index, priority) in self.backups_in_order().await {
             tokio::select! {
-                result = Box::pin(backup.connect_once()) => match result {
+                result = Box::pin(self.backups[index].connect_once()) => match result {
                     Ok(()) => return Ok(()),
                     Err(error) => last = Some(error),
                 },
@@ -549,9 +549,67 @@ impl NodeClient {
                     info!("the main coordinator can be used again; leaving the backup");
                     return Ok(());
                 }
+                () = self.better_backup(index, priority) => {
+                    info!("a backup coordinator that goes first can be used; moving to it");
+                    return Ok(());
+                }
             }
         }
         Err(last.unwrap_or_else(|| anyhow::anyhow!("all coordinator endpoints failed")))
+    }
+
+    /// The backups, the one to use first in front: the highest priority, then
+    /// the one added first. Each coordinator says its own, so all eef nodes
+    /// choose the same one. Those that cannot be used now come last.
+    async fn backups_in_order(&self) -> Vec<(usize, i32)> {
+        if self.backups.len() < 2 {
+            return (0..self.backups.len())
+                .map(|index| (index, crate::backup::PRIORITY))
+                .collect();
+        }
+        let asked = self.backups.iter().map(|backup| backup.offered());
+        let mut order: Vec<_> = futures_util::future::join_all(asked)
+            .await
+            .into_iter()
+            .enumerate()
+            .collect();
+        order.sort_by_key(|(index, priority)| (std::cmp::Reverse(*priority), *index));
+        order
+            .into_iter()
+            .map(|(index, priority)| (index, priority.unwrap_or(i32::MIN)))
+            .collect()
+    }
+
+    /// Ends once a backup that goes before this one can be used. Never while
+    /// one has taken over: the others are refused then.
+    async fn better_backup(&self, used: usize, priority: i32) {
+        if self.backups.len() < 2 {
+            return std::future::pending().await;
+        }
+        loop {
+            sleep(MAIN_CHECK).await;
+            for (index, backup) in self.backups.iter().enumerate() {
+                if index != used
+                    && let Some(theirs) = backup.offered().await
+                    && (theirs > priority || (theirs == priority && index < used))
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// This coordinator's priority, if it can be used now.
+    async fn offered(&self) -> Option<i32> {
+        for endpoint in &self.endpoints() {
+            match timeout(Duration::from_secs(10), self.ask(endpoint)).await {
+                Ok(Ok((true, priority))) => return Some(priority),
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::debug!(%error, "a backup cannot be used"),
+                Err(_) => tracing::debug!("a backup did not answer"),
+            }
+        }
+        None
     }
 
     /// Ends once the main would be accepted, while a backup is used. Without
@@ -560,9 +618,9 @@ impl NodeClient {
         loop {
             sleep(MAIN_CHECK).await;
             for endpoint in &self.endpoints() {
-                match timeout(Duration::from_secs(10), self.would_accept(endpoint)).await {
-                    Ok(Ok(true)) => return,
-                    Ok(Ok(false)) => {}
+                match timeout(Duration::from_secs(10), self.ask(endpoint)).await {
+                    Ok(Ok((true, _))) => return,
+                    Ok(Ok(_)) => {}
                     Ok(Err(error)) => tracing::debug!(%error, "the main is not back"),
                     Err(_) => tracing::debug!("the main is not back: it did not answer"),
                 }
@@ -570,8 +628,9 @@ impl NodeClient {
         }
     }
 
-    /// Ask the coordinator at `endpoint` for its epoch, without a session.
-    async fn would_accept(&self, endpoint: &CoordinatorEndpoint) -> Result<bool> {
+    /// Ask the coordinator at `endpoint`, without a session, whether it can be
+    /// used now, and its priority.
+    async fn ask(&self, endpoint: &CoordinatorEndpoint) -> Result<(bool, i32)> {
         let config = self.config.epoch_fence.as_ref();
         let fence = config
             .map(|config| crate::coordinator_epoch::load(config))
@@ -590,7 +649,13 @@ impl NodeClient {
         }
         let epoch = reply["coordinator_epoch"].as_u64().unwrap_or(0);
         let id = reply["coordinator_id"].as_str();
-        Ok(crate::coordinator_epoch::decide(&fence, id, epoch).is_ok())
+        // One from before several backups had an order says none.
+        let priority = reply["coordinator_priority"]
+            .as_i64()
+            .and_then(|priority| i32::try_from(priority).ok())
+            .unwrap_or(crate::backup::PRIORITY);
+        let usable = crate::coordinator_epoch::usable(&fence, id, epoch, self.is_backup);
+        Ok((usable, priority))
     }
 
     fn registration(

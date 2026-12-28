@@ -739,6 +739,7 @@ impl Runtime {
             Path::new("data/coordinator-epoch.json"),
         )));
         node_server.set_coordinator_epoch(&coordinator_id, epoch.load()?.epoch);
+        node_server.set_coordinator_priority(coordinator_priority);
         // Add shipped dashboards (eef.dashboard) as ordinary module folders.
         // A failure leaves dashboards as they were; /app/recovery still works.
         match crate::ui_modules::seed(&ui_modules, &layout.bundled_modules()) {

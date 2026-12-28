@@ -10,6 +10,7 @@
 // - an automatic takeover: never while the main works or for a minority of
 //   the witnesses, once per outage, and also after a handback;
 // - chat waits during the outage and arrives afterwards;
+// - of several backups, every node uses the one with the highest priority;
 // - the backup keeps the main's setup, and a node removed there cannot use it.
 import {readLoopbackCoordinatorTemplate, coordinatorTemplatePorts} from './local-test-network.mjs';
 import assert from 'node:assert/strict';
@@ -82,12 +83,12 @@ async function get(url) {
 }
 const step = text => console.log('Failover: ' + text);
 
-async function newCoordinator(name) {
+async function newCoordinator(name, priority = 100) {
   const folder = join(scratch, name), config = join(folder, 'eef.yaml');
   const web = await port(), gateway = await port();
   await mkdir(folder);
   await writeFile(config, coordinatorTemplatePorts(await readLoopbackCoordinatorTemplate(), web, gateway)
-    .replace('policy: prompt', 'policy: off').replace('id: ""', `id: "${name}"`));
+    .replace('policy: prompt', 'policy: off').replace('id: ""', `id: "${name}"`).replace('priority: 100', `priority: ${priority}`));
   const api = `http://127.0.0.1:${web}`, key = randomUUID();
   const it = {
     name, folder, config, gateway, api,
@@ -324,6 +325,27 @@ try {
   const {epoch: mains} = await main.epoch();
   assert(mains > (await backup.epoch()).epoch);
   assert.equal((await backup.epoch()).epoch_seen, mains, 'before any node comes');
+
+  step('of two backups the one with the higher priority goes first');
+  const first = await newCoordinator('first', 200);
+  await first.start();
+  await first.eef('nodes', 'trust', '--node', a.id, '--owned');
+  const {code: second} = await first.eef('invites', 'create', '--node', a.id, '--address', `127.0.0.1:${first.gateway}`);
+  // The one that was added last.
+  assert.equal((await cli('eefn', a.config, ['connection', 'join', second, '--backup'])).backup_coordinators.length, 2);
+  const uses = async coordinator => {
+    const connection = await a.connection();
+    return connection?.state === 'connected' && connection.address === `127.0.0.1:${coordinator.gateway}`;
+  };
+  await until(() => uses(main), 'a uses the main while it is there');
+  await kill(main.process);
+  observed.first_backup_ms = await until(() => uses(first), 'a uses the backup that goes first');
+  await kill(first.process);
+  await until(() => uses(backup), 'the other backup is next');
+  await first.start();
+  observed.back_to_first_ms = await until(() => uses(first), 'a moves to the one that goes first');
+  await main.start();
+  await until(() => uses(main), 'the main goes before every backup');
   passed = true;
   console.log('Failover passed: ' + JSON.stringify(observed));
 } catch (error) {

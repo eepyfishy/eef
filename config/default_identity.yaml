@@ -19,7 +19,8 @@ web:
   port: 51334
 
 coordinator:
-  # Keep IDs unique. Higher priority coordinators are listed first by nodes.
+  # Keep IDs unique. Of several backup coordinators, nodes use the one with the
+  # highest priority first (docs/BACKUP-COORDINATOR.md).
   id: ""
   priority: 100
 

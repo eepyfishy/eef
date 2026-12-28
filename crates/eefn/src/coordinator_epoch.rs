@@ -124,6 +124,16 @@ pub fn decide(fence: &Fence, coordinator_id: Option<&str>, epoch: u64) -> Result
     Ok(true)
 }
 
+/// While the main holds the epoch, a backup with a lower one may stand in.
+fn stands_in(fence: &Fence, epoch: u64, backup: bool) -> bool {
+    backup && fence.main && epoch < fence.epoch
+}
+
+/// Whether `admit` would accept this coordinator now. Records nothing.
+pub fn usable(fence: &Fence, coordinator_id: Option<&str>, epoch: u64, backup: bool) -> bool {
+    stands_in(fence, epoch, backup) || decide(fence, coordinator_id, epoch).is_ok()
+}
+
 /// Check a coordinator's session offer and record a higher epoch before
 /// the session is used. Errors refuse the session.
 ///
@@ -138,7 +148,7 @@ pub fn admit(
 ) -> Result<Fence> {
     let _guard = lock();
     let mut fence = load(config)?;
-    if fence.forgotten || (backup && fence.main && epoch < fence.epoch) {
+    if fence.forgotten || stands_in(&fence, epoch, backup) {
         return Ok(fence);
     }
     if !decide(&fence, coordinator_id, epoch)? {
@@ -191,9 +201,12 @@ mod tests {
             Some("main")
         );
         assert!(backup("spare", 2).is_err(), "the main holds that one");
+        let fence = load(&config).unwrap();
+        assert!(usable(&fence, Some("spare"), 1, true) && !usable(&fence, Some("spare"), 1, false));
         // It takes over again while it stands in.
         assert_eq!(backup("spare", 3).unwrap().epoch, 3);
         assert!(backup("other", 0).is_err());
+        assert!(!usable(&load(&config).unwrap(), Some("other"), 0, true));
         assert!(admit(&config, Some("main"), 2).is_err());
     }
 
