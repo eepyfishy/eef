@@ -9,7 +9,8 @@
 //   the next outage;
 // - an automatic takeover: never while the main works or for a minority of
 //   the witnesses, once per outage, and also after a handback;
-// - chat waits during the outage and arrives afterwards.
+// - chat waits during the outage and arrives afterwards;
+// - the backup keeps the main's setup, and a node removed there cannot use it.
 import {readLoopbackCoordinatorTemplate, coordinatorTemplatePorts} from './local-test-network.mjs';
 import assert from 'node:assert/strict';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
@@ -89,7 +90,7 @@ async function newCoordinator(name) {
     .replace('policy: prompt', 'policy: off').replace('id: ""', `id: "${name}"`));
   const api = `http://127.0.0.1:${web}`, key = randomUUID();
   const it = {
-    name, folder, config, gateway,
+    name, folder, config, gateway, api,
     eef: (...args) => cli('eef', config, args),
     async start() {
       it.process = launch('eef', ['--config', config, '--database', join(folder, 'eef.db'), '--no-brain', '--no-ui'], {EEF_NODE_PSK: key});
@@ -173,6 +174,40 @@ try {
   await allOn(main, 'both on the main');
   const seesB = async () => (await a.chat({operation: 'state'})).people.some(p => p.node_id === b.id && p.chat === 'ready');
   await until(seesB, 'chat works on the main');
+
+  step('the backup keeps the setup of the main');
+  // Both nodes run on one PC here; the one that started last, b, counts as the
+  // one beside the backup.
+  const follow = () => backup.eef('coordinator', 'follow-main', '--on');
+  const follows = async on => {
+    const response = await fetch(backup.api + '/api/coordinator/follow-main', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({schema_version: 1, on})});
+    return response.ok;
+  };
+  assert.equal((await backup.eef('coordinator', 'follow-main')).on, false, 'off until it is turned on');
+  await main.eef('nodes', 'trust', '--node', b.id, '--borrowed');
+  assert.equal(await follows(true), false, 'the main tells a borrowed node nothing');
+  assert.equal((await backup.eef('coordinator', 'follow-main')).on, false, 'and it stays off');
+  await main.eef('nodes', 'trust', '--node', b.id, '--owned');
+  await main.eef('nodes', 'rename', a.id, 'First');
+  await main.eef('nodes', 'trust', '--node', a.id, '--borrowed');
+  await main.eef('roles', 'create', 'helpers', '--name', 'Helpers');
+  await main.eef('roles', 'give', 'helpers', '--node', a.id);
+  const following = await follow();
+  assert.deepEqual([following.on, following.main, following.problem], [true, 'main', null]);
+  assert.equal((await backup.eef('status')).coordinator.follows, 'main');
+  const copied = async () => {
+    const [names, roles, {nodes: known}] = await Promise.all(['node-names', 'roles', 'nodes'].map(what => get(`${backup.api}/api/commands/${what}`)));
+    return [names.names[a.id], roles.roles.map(r => [r.id, r.members]), known.find(n => n.node_id === a.id).trust];
+  };
+  assert.deepEqual(await copied(), ['First', [['helpers', [a.id]]], 'borrowed']);
+  await main.eef('nodes', 'trust', '--node', a.id, '--owned');
+  await main.eef('roles', 'delete', 'helpers');
+  await follow();
+  assert.deepEqual(await copied(), ['First', [], 'owner_controlled']);
+  const itself = await fetch(main.api + '/api/coordinator/follow-main', {method: 'POST',
+    headers: {'Content-Type': 'application/json'}, body: JSON.stringify({schema_version: 1, on: true})});
+  assert(!itself.ok, 'the main does not follow itself');
 
   step('a short outage, without a takeover');
   await kill(main.process);
@@ -266,6 +301,22 @@ try {
   await until(() => isOn(a, main), 'still on the main');
   await kill(main.process);
   await until(() => isOn(a, backup), 'on the backup that was added with an invite');
+
+  step('a node that the main removed is removed on the backup too');
+  await main.start();
+  await until(async () => (await main.epoch()).superseded, 'the main knows that it was replaced once more');
+  await main.takeOver();
+  await allOn(main, 'both on the main for the last time');
+  await main.eef('credentials', 'revoke', '--node', b.id);
+  // Now a counts as the node beside the backup.
+  await kill(a.process);
+  await a.start();
+  await until(() => isOn(a, main), 'a is on the main');
+  await follow();
+  const may = (await backup.eef('credentials', 'show')).saved_policy.identities.find(x => x.node_id === b.id);
+  assert.notEqual(may.state, 'provisioned');
+  await sleep(6000);
+  assert.notEqual((await b.connection())?.state, 'connected', 'b is out');
   passed = true;
   console.log('Failover passed: ' + JSON.stringify(observed));
 } catch (error) {

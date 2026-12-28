@@ -44,6 +44,11 @@ impl Default for Saved {
     }
 }
 
+/// Whether `copy` of another coordinator can be used here.
+pub(crate) fn check(copy: &Value) -> Result<()> {
+    serde_json::from_value::<Saved>(copy.clone())?.validate()
+}
+
 impl Saved {
     fn validate(&self) -> Result<()> {
         ensure!(self.schema_version == 1, "unknown module commands file");
@@ -155,6 +160,22 @@ impl Commands {
         }
         eefn::atomic_file::write(&self.path, &serde_json::to_vec_pretty(saved)?)?;
         Ok(())
+    }
+
+    /// For a backup coordinator (crate::follow_main).
+    pub fn copy(&self) -> Result<Value> {
+        Ok(json!(self.load()?))
+    }
+
+    /// The main coordinator's, on a backup. Says whether that changed anything.
+    pub fn replace(&self, new: &Value) -> Result<bool> {
+        let new: Saved = serde_json::from_value(new.clone())?;
+        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        if self.read().is_ok_and(|saved| saved == new) {
+            return Ok(false);
+        }
+        self.write(&new)?;
+        Ok(true)
     }
 
     pub fn change(&self, change: &Change) -> Result<()> {

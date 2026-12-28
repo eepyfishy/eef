@@ -50,7 +50,8 @@ makes the eef node forget the epoch it took, so the main is accepted again.
 
 **Removing a PC from the network has to be done on both coordinators.** A PC
 that only the main has removed is refused there, moves to the backup and stays
-signed in with it.
+signed in with it. A backup that keeps the main's setup (below) does the second
+part by itself.
 
 Credentials are never copied between coordinators. With the network-wide key
 of 0.4 it is enough to list both addresses as endpoints, the main with the
@@ -76,6 +77,37 @@ While the main runs, no eef node is connected to the backup. Its dashboard then
 says that it is the backup, and that roles, invites and settings of the network
 are changed on the main. Making an invite there says that whoever joins with it
 is not in the main's network.
+
+## Keep the main's setup on the backup
+
+Off until you turn it on at the backup: **Settings, This coordinator, Keep the
+setup of the main coordinator**, or
+
+```powershell
+eef coordinator follow-main --on
+```
+
+Every minute the backup then copies from the main:
+
+- the names, groups and roles, and what modules may ask for;
+- which eef nodes are your own;
+- which eef nodes you removed: they can no longer sign in to the backup either.
+
+What is changed on the backup is replaced by the next copy, also what was changed
+there during an outage. The copies stop while the main cannot be reached and go
+on when it is back.
+
+The eef node on the backup's PC asks for it over its own connection to the main,
+so the coordinators need no key for each other. That eef node must be your own on
+the main. The main answers no other one. The copy is bound to the network that
+eef node was in when you turned it on. After it joined another network, nothing is
+copied until you turn this on again.
+
+Never copied: credentials, open invites, standing grants, jobs and their history,
+limits and other settings of the coordinator. Schedules are not copied either:
+they belong to one run of one coordinator and end when it restarts
+([AUTOMATION-SCHEDULES.md](AUTOMATION-SCHEDULES.md)). A new eef node still needs an
+invite from each coordinator.
 
 ## Read-only copy of the main's setup
 

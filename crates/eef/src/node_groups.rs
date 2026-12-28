@@ -364,6 +364,20 @@ impl Store {
         self.read()
     }
 
+    /// The main coordinator's, on a backup (crate::follow_main). Says whether that changed anything.
+    pub fn replace(&self, new: &Groups) -> Result<bool> {
+        new.validate()?;
+        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        if self.read().is_ok_and(|saved| saved == *new) {
+            return Ok(false);
+        }
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        eefn::atomic_file::write(&self.path, &serde_json::to_vec_pretty(new)?)?;
+        Ok(true)
+    }
+
     pub fn change(&self, change: &Change) -> Result<Groups> {
         let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut groups = self.read()?;

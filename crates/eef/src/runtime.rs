@@ -102,6 +102,8 @@ pub struct Runtime {
     /// Tokens the dashboard holds for module pages (crate::module_tokens).
     pub module_tokens: crate::module_tokens::Tokens,
     pub epoch: Arc<crate::takeover::Epoch>,
+    /// The main coordinator this backup keeps the setup of.
+    pub(crate) follow: crate::follow_main::Follow,
     initialized: AtomicBool,
     node_event_loss_count: AtomicU64,
     node_state_reconciliation_count: AtomicU64,
@@ -804,6 +806,9 @@ impl Runtime {
             assistant,
             brain,
             update,
+            follow: crate::follow_main::Follow::new(
+                epoch.path().with_file_name("follow-main.json"),
+            ),
             coordinator_id,
             coordinator_priority,
             discovery,
@@ -1443,7 +1448,7 @@ impl Runtime {
         Ok((groups, withdrawn))
     }
 
-    async fn withdraw_without_a_yes(&self) -> Result<Vec<String>> {
+    pub(crate) async fn withdraw_without_a_yes(&self) -> Result<Vec<String>> {
         let unheld = self
             .engine
             .store
@@ -1743,6 +1748,7 @@ impl Runtime {
             .await
             .push(self.automation_timers.start(self.clone())?);
         self.background.lock().await.push(self.start_link_monitor());
+        self.background.lock().await.push(self.start_following());
         self.background
             .lock()
             .await
@@ -2381,6 +2387,7 @@ impl Runtime {
         if !kind.starts_with("chat.")
             && !kind.starts_with("store.")
             && !kind.starts_with("lend.")
+            && kind != eefn::backup_setup::SETUP
             && kind != eefn::submission::LOG
             && kind != eefn::leaving::LEAVING
             && kind != eefn::module_link::NODES
@@ -2861,6 +2868,7 @@ impl Runtime {
                 )
                 .await
             }
+            eefn::backup_setup::SETUP => self.backup_setup(node_id, credential_transport),
             kind if kind.starts_with("store.") => {
                 self.store_submission(
                     kind,
@@ -3116,6 +3124,7 @@ impl Runtime {
                 "pc": eefn::setup::hostname(),
                 "epoch": self.node_server.coordinator_epoch().map(|(_, epoch)| epoch),
                 "epoch_seen": self.node_server.coordinator_epoch_seen(),
+                "follows": self.follow.load().ok().flatten().map(|main| main.coordinator_id),
             },
         })
     }

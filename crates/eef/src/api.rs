@@ -372,6 +372,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             "/api/coordinator/epoch",
             get(coordinator_epoch).post(coordinator_takeover),
         )
+        .route(
+            "/api/coordinator/follow-main",
+            get(follow_main_status).post(follow_main),
+        )
         .route("/api/coordinator/snapshot", get(coordinator_snapshot))
         .route(
             "/api/coordinator/standby-copy",
@@ -1952,6 +1956,18 @@ async fn coordinator_takeover(
         &record,
         seen,
     )))
+}
+
+/// A backup that keeps the main coordinator's setup (crate::follow_main).
+async fn follow_main_status(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    Ok(Json(runtime.follow.status()?))
+}
+
+async fn follow_main(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<crate::follow_main::Request>,
+) -> ApiResult<Value> {
+    Ok(Json(runtime.follow_main(&request).await?))
 }
 
 /// This coordinator's setup, read-only, for the owner to keep on a standby

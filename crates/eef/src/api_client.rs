@@ -588,6 +588,28 @@ impl Client {
         .await
     }
 
+    /// GET /api/coordinator/follow-main
+    pub async fn follow_main_status(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/coordinator/follow-main".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/coordinator/follow-main
+    pub async fn follow_main(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/coordinator/follow-main".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
     /// GET /api/coordinator/snapshot
     pub async fn coordinator_snapshot(&self) -> Result<Value, Error> {
         self.call(

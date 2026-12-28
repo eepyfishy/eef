@@ -33,6 +33,7 @@ const TOPICS: [&str; 20] = [
     "runtime.started",
     "runtime.stopped",
     "coordinator.takeover",
+    "coordinator.setup_copied",
     "network.groups_applied",
 ];
 
@@ -195,6 +196,10 @@ fn words(event: &LoggedEvent, names: &Names) -> Option<(&'static str, String)> {
         }
         "runtime.stopped" => ("eef", "The coordinator stopped.".into()),
         "coordinator.takeover" => ("eef", "Another coordinator took over.".into()),
+        "coordinator.setup_copied" => (
+            "settings",
+            "Changes were copied from the main coordinator.".into(),
+        ),
         _ => return None,
     })
 }

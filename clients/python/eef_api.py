@@ -225,6 +225,14 @@ class EefClient:
         """POST /api/coordinator/epoch (shape only)."""
         return self._call("POST", "/api/coordinator/epoch", query=None, body=body)
 
+    def follow_main_status(self):
+        """GET /api/coordinator/follow-main (shape only)."""
+        return self._call("GET", "/api/coordinator/follow-main", query=None)
+
+    def follow_main(self, body):
+        """POST /api/coordinator/follow-main (shape only)."""
+        return self._call("POST", "/api/coordinator/follow-main", query=None, body=body)
+
     def coordinator_snapshot(self):
         """GET /api/coordinator/snapshot (shape only)."""
         return self._call("GET", "/api/coordinator/snapshot", query=None)

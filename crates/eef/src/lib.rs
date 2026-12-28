@@ -22,6 +22,7 @@ pub mod event;
 pub mod event_log;
 pub mod execution_stop;
 pub mod firmware;
+pub mod follow_main;
 pub mod initialization;
 pub(crate) mod interpreter_allowance;
 pub(crate) mod interpreter_exchange;

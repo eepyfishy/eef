@@ -481,10 +481,11 @@ const line = (title, note, control) => h('div', {class: 'option', 'data-key': `o
 const pick = (act_, now, list, props = {}) => h('select', {'data-on': act_, 'data-key': `${act_}-${props['data-id'] ?? ''}`, ...props}, options(list, now));
 const YESNO = [['true', 'yes'], ['false', 'no']];
 const number = (act_, id, now, min, max, label) => h('input', {type: 'number', 'data-on': act_, 'data-id': id, 'data-key': `${act_}-${id}`, 'aria-label': label, min, max, value: now});
-const READS = {general: {startup: '/api/startup', update: '/api/update/status', config: '/api/config'}, work: {scheduling: '/api/commands/scheduling', config: '/api/config'}, joining: {credentials: '/api/commands/credentials'}, approvals: {standing: '/api/commands/standing-grants', principals: '/api/commands/principals'}};
+const READS = {general: {follow: '/api/coordinator/follow-main', startup: '/api/startup', update: '/api/update/status', config: '/api/config'}, work: {scheduling: '/api/commands/scheduling', config: '/api/config'}, joining: {credentials: '/api/commands/credentials'}, approvals: {standing: '/api/commands/standing-grants', principals: '/api/commands/principals'}};
 const SECTIONS = {
   general: ['This coordinator', s => [
     section('Starting', s.startup?.supported ? line('Start with Windows', 'When you sign in to this PC.', pick('startup', String(s.startup.enabled), YESNO)) : null, line('Restart it', 'Nodes connect again by themselves within a minute.', btn('Restart', 'restart'))),
+    s.follow && (s.follow.on || elsewhere()) ? section('Backup', line('Keep the setup of the main coordinator', s.follow.problem ? `The last copy did not work: ${s.follow.problem}` : s.follow.on ? `Copied from ${s.follow.main}${s.follow.copied_ms ? ` ${ago(s.follow.copied_ms, Date.now())}` : ''}. What you change here is replaced.` : 'Its names, groups, roles, module commands and removed nodes, every minute. This one’s own are replaced.', pick('follow', String(s.follow.on), YESNO))) : null,
     section('Updates', s.update ? line(s.update.restart_required ? 'Restart to finish the update' : s.update.update_available ? `eef ${s.update.latest_version} is ready` : 'eef is up to date', `You have ${s.update.current_version}.${s.update.last_checked_ms ? ` Last looked ${ago(s.update.last_checked_ms, Date.now())}.` : ''}${s.update.last_error ? ` It could not look: ${s.update.last_error}` : ''}`, s.update.restart_required ? btn('Restart', 'restart') : s.update.update_available ? btn('Install it', 'update-apply', {}, 'main') : btn('Look now', 'update-check')) : null,
       s.config ? line('New versions', null, pick('config', s.config.update?.policy, POLICIES, {'data-id': 'update.policy'})) : null),
     section('About', coordinatorFacts())]],
@@ -514,6 +515,7 @@ async function readSettings() {
 const command = async (path, body) => { const {runtime_id} = await get(path); return post(path, {schema_version: 1, expected_runtime_id: runtime_id, command: body}); };
 const whole = el => { if (!el.checkValidity() || !/^\d+$/.test(el.value)) throw new Error(`Use a whole number from ${el.min} to ${el.max}.`); return Number(el.value); };
 const after = async (el, restart) => { forget(el); if (restart) state.restart = true; await readSettings(); toast('Saved.'); };
+ACT.follow = async el => { await post('/api/coordinator/follow-main', {schema_version: 1, on: el.value === 'true'}); toast('Saved.'); await after(el); };
 ACT.startup = async el => { await send('PUT', '/api/startup', {enabled: el.value === 'true'}); await after(el); };
 ACT.restart = async () => { if (!confirm('Restart the coordinator? Work that runs now may be interrupted. Nodes connect again by themselves.')) return; await post('/api/restart', {}); state.restart = false; toast('Restarting. This page comes back by itself.'); };
 ACT['update-check'] = async () => { state.set.update = await post('/api/update/check', {}); toast(state.set.update.last_error ? 'It could not look for updates.' : state.set.update.update_available ? 'There is a new version.' : 'You have the newest version.'); };
@@ -549,7 +551,7 @@ ACT.config = async el => {
   await after(el, true);
 };
 ACT.limit = async el => { await command('/api/commands/scheduling', {operation: 'limits', [el.dataset.id]: whole(el)}); await after(el, true); };
-ACT['sign-in-remove'] = async el => { if (confirm(`Remove ${nameOf(el.dataset.id)}? It leaves the network now and needs a new invite to come back. If it also has a backup coordinator, remove it there too.`)) { await command('/api/commands/credentials', {operation: 'revoke', node: el.dataset.id}); await after(el); } };
+ACT['sign-in-remove'] = async el => { if (confirm(`Remove ${nameOf(el.dataset.id)}? It leaves the network now and needs a new invite to come back. A backup coordinator that does not keep this one’s setup has to remove it too.`)) { await command('/api/commands/credentials', {operation: 'revoke', node: el.dataset.id}); await after(el); } };
 ACT.legacy = async el => {
   const allow = el.value === 'true';
   el.blur();
@@ -900,7 +902,7 @@ function render() {
   spareSince = state.status && elsewhere() ? spareSince || Date.now() : 0;
   const spare = !state.failures && ['home', 'nodes', 'network', 'roles', 'invites', 'settings'].includes(page) && spareSince && Date.now() - spareSince > 15000;
   $('spare').hidden = !spare;
-  if (spare) $('spare').textContent = 'This is your backup coordinator. Your nodes are on the main one, so change roles, invites and settings of the network there. What you change here counts only while this one stands in.';
+  if (spare) $('spare').textContent = `This is your backup coordinator. Your nodes are on the main one, so change roles, invites and settings of the network there. ${state.status.coordinator?.follows ? 'This one copies names, groups and roles from it.' : 'What you change here counts only while this one stands in. Settings can keep both the same.'}`;
   if (state.failures) $('conn').textContent = `The coordinator is not answering${state.lastOk ? `. Last answer ${ago(state.lastOk, Date.now())}` : ''}. This page reconnects by itself.`;
 }
 function dialog(title, ...body) { const d = $('dialog'); d.replaceChildren(h('div', {class: 'stack'}, h('h2', null, title), body)); if (!d.open) d.showModal(); }

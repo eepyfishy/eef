@@ -496,6 +496,26 @@
       "contract": "shape_only"
     },
     {
+      "operation": "follow_main_status",
+      "method": "GET",
+      "path": "/api/coordinator/follow-main",
+      "about": "Whether this backup keeps the main coordinator's setup",
+      "needs": "see",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "follow_main",
+      "method": "POST",
+      "path": "/api/coordinator/follow-main",
+      "about": "Keep the main coordinator's setup on this backup",
+      "needs": "owner",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "coordinator_snapshot",
       "method": "GET",
       "path": "/api/coordinator/snapshot",

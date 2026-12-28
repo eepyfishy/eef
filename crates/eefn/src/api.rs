@@ -123,6 +123,7 @@ impl NodeService {
                 crate::module_views::COMMAND_PATH,
                 post(module_views).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
             )
+            .route(crate::backup_setup::COMMAND_PATH, post(backup_setup))
             .route("/api/commands/notifications", post(notifications_command))
             .route("/api/commands/busy", post(busy_command))
             .route("/api/commands/remote", post(remote_command))
@@ -499,6 +500,15 @@ async fn module_views(
 ) -> Result<Json<Value>, ApiError> {
     crate::chat::check_caller(peer, port)?;
     Ok(Json(state.views.execute(command).await?))
+}
+/// The main coordinator's setup, for a backup on this PC (crate::backup_setup).
+async fn backup_setup(
+    State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
+) -> Result<Json<Value>, ApiError> {
+    crate::chat::check_caller(peer, port)?;
+    Ok(Json(crate::backup_setup::ask(&state).await?))
 }
 /// Node chat on this PC (crate::chat), for this Windows account only.
 async fn chat_command(

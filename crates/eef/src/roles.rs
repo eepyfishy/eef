@@ -456,6 +456,17 @@ impl Store {
         Ok(())
     }
 
+    /// The main coordinator's, on a backup (crate::follow_main). Says whether that changed anything.
+    pub fn replace(&self, new: &Roles) -> Result<bool> {
+        new.validate()?;
+        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        if self.read().is_ok_and(|saved| saved == *new) {
+            return Ok(false);
+        }
+        self.write(new)?;
+        Ok(true)
+    }
+
     pub fn change(&self, change: &Change) -> Result<Roles> {
         let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut roles = self.read()?;

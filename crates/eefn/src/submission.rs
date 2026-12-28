@@ -68,6 +68,7 @@ pub const KINDS: &[&str] = &[
     crate::store_sync::SYNC,
     crate::store_sync::ASK,
     crate::store_sync::GIVE,
+    crate::backup_setup::SETUP,
     crate::model_lending::LOOK,
     crate::model_lending::ASK,
     crate::model_lending::GIVE,

@@ -96,6 +96,20 @@ impl Store {
         self.read()
     }
 
+    /// The main coordinator's, on a backup (crate::follow_main). Says whether that changed anything.
+    pub fn replace(&self, new: &Names) -> Result<bool> {
+        new.validate()?;
+        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        if self.read().is_ok_and(|saved| saved == *new) {
+            return Ok(false);
+        }
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        eefn::atomic_file::write(&self.path, &serde_json::to_vec_pretty(new)?)?;
+        Ok(true)
+    }
+
     /// Set or clear one name; returns the cleaned name and all names.
     pub fn rename(&self, rename: &Rename) -> Result<(Option<String>, Names)> {
         check_node(&rename.node_id)?;

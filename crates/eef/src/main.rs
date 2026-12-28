@@ -315,6 +315,15 @@ enum CoordinatorCommand {
     KeepCopy {
         file: std::path::PathBuf,
     },
+    /// On a backup: keep the main coordinator's names, groups, roles, what
+    /// modules may ask for, which nodes are yours and who was removed. Copied
+    /// every minute through the eef node on this PC; --on also copies now.
+    FollowMain {
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        #[arg(long)]
+        off: bool,
+    },
     /// Show the read-only copy kept here.
     Copy,
     /// Become the active coordinator. eef nodes that connect here from now
@@ -4640,6 +4649,17 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .json(&snapshot)
                 .send()
                 .await?
+        }
+        Command::Coordinator {
+            command: CoordinatorCommand::FollowMain { on, off },
+        } => {
+            let url = format!("{base}/api/coordinator/follow-main");
+            if *on || *off {
+                let body = json!({"schema_version":1,"on":on});
+                client.post(url).json(&body).send().await?
+            } else {
+                client.get(url).send().await?
+            }
         }
         Command::Coordinator {
             command: CoordinatorCommand::Copy,
