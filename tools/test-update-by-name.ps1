@@ -52,6 +52,8 @@ try {
     Check 'still as the same node' ($last.node_id -eq $first.node_id -and @((Status 51334).world.devices).Count -eq 1)
     Check 'the same version again is refused' (Ask eef @('update', '--version', $Version) -Refused)
     Write-Host "Updated by its name to ${Version}: passed"
+    # The last command was meant to be refused.
+    $global:LASTEXITCODE = 0
 } catch {
     Show-What-Is-Left
     throw
