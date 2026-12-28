@@ -31,6 +31,7 @@ jobs:
           - {test: new, name: Install and remove on a new PC}
           - {test: upgrade, name: Install over v0.4.0}
           - {test: update, name: v0.4.0 updates itself}
+          - {test: by-name, name: An earlier early access release updates itself}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -82,3 +83,22 @@ jobs:
           gh release download v0.4.0 --repo $env:GITHUB_REPOSITORY --pattern 'eef-installer.exe' --pattern 'eefn-installer.exe' --dir old
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & ./tools/test-old-update.ps1 -ReleaseDir release -OldDir old -Tag $(Split-Path -Leaf $env:RELEASE)
+      # The first release that knows the command is v0.5.0-alpha.74.
+      - name: Update an earlier early access release by name
+        if: matrix.test == 'by-name' && startsWith(github.ref_name, 'validation/new-pc/v0.5.0-')
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = Split-Path -Leaf $env:RELEASE
+          $tags = (gh release list --repo $env:GITHUB_REPOSITORY --limit 100 --json tagName | Out-String | ConvertFrom-Json).tagName
+          $number = { [int]($args[0] -replace '^v0\.5\.0-alpha\.', '') }
+          $older = $tags | Where-Object { $_ -match '^v0\.5\.0-alpha\.[0-9]+$' -and (& $number $_) -ge 74 } | Where-Object { $tag -notmatch '^v0\.5\.0-alpha\.[0-9]+$' -or (& $number $_) -lt (& $number $tag) }
+          $old = $older | Sort-Object { & $number $_ } | Select-Object -Last 1
+          if (-not $old) { Write-Host 'No earlier release knows the command'; exit 0 }
+          Write-Host "From $old to $tag"
+          gh release download $old --repo $env:GITHUB_REPOSITORY --pattern 'eef-installer.exe' --pattern 'eefn-installer.exe' --dir old
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./tools/test-update-by-name.ps1 -OldDir old -Version ($tag -replace '^v', '')

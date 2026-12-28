@@ -2378,9 +2378,16 @@ struct UpdateNow {
     node: Option<String>,
     /// One exact version; the newest its feed offers without one.
     version: Option<String>,
+    /// Whether it starts with the new version at once.
+    #[serde(default = "restarts")]
+    restart: bool,
+}
+fn restarts() -> bool {
+    true
 }
 
-/// What `eef update` does (docs/UPDATES.md). A restart stays a step of its own.
+/// What `eef update` does (docs/UPDATES.md). It runs the new version
+/// afterwards unless the caller wants to restart it later.
 async fn update_now(
     State(runtime): State<Arc<Runtime>>,
     Json(request): Json<UpdateNow>,
@@ -2390,9 +2397,11 @@ async fn update_now(
             Some(version) => runtime.update.apply_version(&version).await?,
             None => runtime.update.apply().await?,
         };
-        return Ok(Json(
-            json!({"schema_version":1,"node_id":null,"applied":applied}),
-        ));
+        let mut result = json!({"schema_version":1,"node_id":null,"applied":applied});
+        if request.restart && applied.restart {
+            result["restart"] = runtime.request_restart();
+        }
+        return Ok(Json(result));
     };
     let status = runtime.summary().await;
     let node_id = crate::update::named_node(&status["world"]["devices"], &node)?;
@@ -2433,9 +2442,18 @@ async fn update_now(
     }
     let data = &answer["data"];
     let applied = data.get("applied").unwrap_or(data);
-    Ok(Json(
-        json!({"schema_version":1,"node_id":node_id,"applied":applied}),
-    ))
+    let mut result = json!({"schema_version":1,"node_id":node_id,"applied":applied});
+    if request.restart && applied["restart"] == true {
+        // Installed it is either way, so a restart that fails is told, not an error.
+        let restart = crate::node_control::RestartRequest {
+            node_id,
+            wait_seconds: 60,
+        };
+        result["restart"] = crate::node_control::restart(&runtime.node_server, restart)
+            .await
+            .unwrap_or_else(|error| json!({"completed":false,"note":error.to_string()}));
+    }
+    Ok(Json(result))
 }
 
 #[allow(dead_code)]

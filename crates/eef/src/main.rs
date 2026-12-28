@@ -206,6 +206,9 @@ enum Command {
         /// This exact release of eef, test builds too. Needs no dev mode.
         #[arg(long)]
         version: Option<String>,
+        /// Install it, but keep the running version until the next restart.
+        #[arg(long)]
+        no_restart: bool,
     },
     /// For whoever releases eef: make the key that signs updates, and sign
     /// update feeds with it (docs/UPDATES.md).
@@ -1955,7 +1958,7 @@ mod credential_cli_tests {
         };
         assert!(matches!(
             parse(&["--node", "Desk", "--version", "0.5.0"]),
-            Ok(Some(Command::Update { command: None, node: Some(node), version: Some(version) }))
+            Ok(Some(Command::Update { command: None, node: Some(node), version: Some(version), no_restart: false }))
                 if node == "Desk" && version == "0.5.0"
         ));
         assert!(matches!(
@@ -1963,7 +1966,8 @@ mod credential_cli_tests {
             Ok(Some(Command::Update {
                 command: None,
                 node: None,
-                version: None
+                version: None,
+                no_restart: false
             }))
         ));
         assert!(parse(&["status"]).is_ok());
@@ -4947,11 +4951,12 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             command: None | Some(UpdateCommand::Apply),
             node,
             version,
+            no_restart,
         } => {
             client
                 .post(format!("{base}/api/update"))
                 .timeout(std::time::Duration::from_secs(600))
-                .json(&json!({"node":node,"version":version}))
+                .json(&json!({"node":node,"version":version,"restart":!no_restart}))
                 .send()
                 .await?
         }

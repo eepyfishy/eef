@@ -1,0 +1,58 @@
+# An earlier early access release updates itself and its node to a published
+# one with `eef update --version`, over the network as its owner would. It
+# changes the signed-in Windows account, so it runs only on GitHub's throwaway
+# PCs.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$OldDir,
+    [Parameter(Mandatory)][string]$Version
+)
+$ReleaseDir = $OldDir
+. (Join-Path $PSScriptRoot 'new-pc-common.ps1')
+function Ask([string]$Program, [string[]]$Command, [switch]$Refused) {
+    $config = @{ eef = 'config/default_identity.yaml'; eefn = 'config.json' }[$Program]
+    # Windows PowerShell takes what a program says about an error for one of its own.
+    $ErrorActionPreference = 'Continue'
+    Push-Location $places[$Program]
+    try { $said = & (Join-Path $places[$Program] "$Program.exe") --config $config --json @Command 2>&1 | Out-String } finally { Pop-Location }
+    Write-Host "$Program $($Command -join ' '): $said"
+    if ($Refused) { return $LASTEXITCODE -ne 0 }
+    if ($LASTEXITCODE) { throw "$Program $Command ended with $LASTEXITCODE" }
+    $said | ConvertFrom-Json
+}
+function Runs-New([string]$Program) { Get-Process $Program -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "*\versions\$Version\*" } }
+try {
+    Install 'eef-installer.exe'
+    Wait-Until 'the coordinator answers' { (Status 51334).world } | Out-Null
+    Install 'eefn-installer.exe'
+    $first = Wait-Until 'the node joined' { Joined }
+    Check 'a node nobody allowed is left alone' (Ask eef @('update', '--node', $first.name, '--version', $Version) -Refused)
+    foreach ($feature in 'remote-updates', 'remote-management') { Ask eefn @('permissions', 'allow', $feature) | Out-Null }
+    # It takes changed permissions only when it starts again.
+    Get-Process eefn | Stop-Process -Force
+    Wait-Until 'the node is gone' { -not (Joined) } | Out-Null
+    Start-Process -FilePath (Join-Path $places.eefn 'eefn.exe') -ArgumentList '--config', 'config.json' -WorkingDirectory $places.eefn -WindowStyle Hidden
+    Wait-Until 'and back' { Joined } | Out-Null
+
+    Check 'a version that does not exist is refused' (Ask eef @('update', '--version', '99.0.0') -Refused)
+    Check 'an older one too' (Ask eef @('update', '--version', '0.4.0') -Refused)
+    $node = Ask eef @('update', '--node', $first.name, '--version', $Version)
+    Check "the node took $Version" ($node.applied.new_version -eq $Version)
+    # Before 0.5.0-alpha.75 a restart was a command of its own.
+    if (-not $node.restart) { Ask eef @('node', 'restart', '--node', $first.node_id, '--wait-seconds', '60') | Out-Null }
+    Wait-Until 'and runs it' { Runs-New eefn } | Out-Null
+    $again = Wait-Until 'it is connected again' { Joined }
+    Check 'as the same node' ($again.node_id -eq $first.node_id -and $again.name -eq $first.name)
+
+    $own = Ask eef @('update', '--version', $Version)
+    Check "the coordinator took $Version" ($own.applied.new_version -eq $Version)
+    if (-not $own.restart) { Ask eef @('restart') | Out-Null }
+    Wait-Until 'and runs it' { Runs-New eef } | Out-Null
+    $last = Wait-Until 'the node is connected to it' { Joined }
+    Check 'still as the same node' ($last.node_id -eq $first.node_id -and @((Status 51334).world.devices).Count -eq 1)
+    Check 'the same version again is refused' (Ask eef @('update', '--version', $Version) -Refused)
+    Write-Host "Updated by its name to ${Version}: passed"
+} catch {
+    Show-What-Is-Left
+    throw
+}

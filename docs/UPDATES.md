@@ -55,12 +55,14 @@ ID, which still needs its owner's permission for remote updates. Without
 own releases on GitHub (the tag `v` and the version), and the download has to
 match the size and SHA-256 given there. It must be newer than the running one;
 to go back, use the rollback. The feed, the policy and dev mode stay as they
-were, and a restart is still a step of its own. For a file from elsewhere, give
+were. What was updated restarts right away and runs the new version; with
+`--no-restart` it does so at its next restart. For a file from elsewhere, give
 `--url`, `--sha256` and `--size-bytes` to `eef node update`.
 
 An app or eve uses the same call as the command: `POST /api/update` with
-`{"node": NAME_OR_ID, "version": VERSION}`, both optional. It needs the settings
-permission.
+`{"node": NAME_OR_ID, "version": VERSION, "restart": false}`, all optional. It
+needs the settings permission. The answer says what was installed and, under
+`restart`, whether the node is back with it.
 
 ## The feed
 
