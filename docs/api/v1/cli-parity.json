@@ -9,7 +9,8 @@
     "request_stored_result": "requests stored-result",
     "chat_file": "chat send",
     "device_manage": "node",
-    "ui_info": "ui"
+    "ui_info": "ui",
+    "update_apply": "update"
   },
   "exceptions": {
     "module_status": "the short status module pages read through the dashboard; eef status shows more",

@@ -1303,11 +1303,11 @@ impl Client {
         .await
     }
 
-    /// POST /api/update/install
-    pub async fn update_install(&self, body: &Value) -> Result<Value, Error> {
+    /// POST /api/update
+    pub async fn update_now(&self, body: &Value) -> Result<Value, Error> {
         self.call(
             reqwest::Method::POST,
-            "/api/update/install".to_owned(),
+            "/api/update".to_owned(),
             &[],
             Some(body),
         )

@@ -1243,10 +1243,10 @@
       "contract": "shape_only"
     },
     {
-      "operation": "update_install",
+      "operation": "update_now",
       "method": "POST",
-      "path": "/api/update/install",
-      "about": "Install one version of eef by its name",
+      "path": "/api/update",
+      "about": "Update this coordinator or an eef node, to the newest or to a named version",
       "needs": "settings",
       "request": "schemas/object.json",
       "response": "schemas/object.json",

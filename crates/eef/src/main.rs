@@ -194,10 +194,18 @@ enum Command {
         #[command(subcommand)]
         command: StartupCommand,
     },
-    /// This coordinator's own updates: status, check, or apply one now.
+    /// Update this coordinator, or an eef node, to the newest version or to the
+    /// one you name.
+    #[command(args_conflicts_with_subcommands = true)]
     Update {
         #[command(subcommand)]
-        command: UpdateCommand,
+        command: Option<UpdateCommand>,
+        /// An eef node instead of this coordinator, by its name or its ID.
+        #[arg(long)]
+        node: Option<String>,
+        /// This exact release of eef, test builds too. Needs no dev mode.
+        #[arg(long)]
+        version: Option<String>,
     },
     /// For whoever releases eef: make the key that signs updates, and sign
     /// update feeds with it (docs/UPDATES.md).
@@ -441,12 +449,8 @@ enum StartupCommand {
 enum UpdateCommand {
     Status,
     Check,
-    /// Install the update the last check found, or one version by its name.
-    Apply {
-        /// This exact release of eef, test builds too. Needs no dev mode.
-        #[arg(long)]
-        version: Option<String>,
-    },
+    /// Install the newest version, the same as `eef update`.
+    Apply,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1942,6 +1946,28 @@ mod credential_cli_tests {
             ])
             .is_err()
         );
+    }
+    #[test]
+    fn update_names_a_node_and_a_version_or_neither() {
+        let parse = |rest: &[&str]| {
+            let all = ["eef", "update"].iter().chain(rest);
+            Args::try_parse_from(all).map(|args| args.command)
+        };
+        assert!(matches!(
+            parse(&["--node", "Desk", "--version", "0.5.0"]),
+            Ok(Some(Command::Update { command: None, node: Some(node), version: Some(version) }))
+                if node == "Desk" && version == "0.5.0"
+        ));
+        assert!(matches!(
+            parse(&[]),
+            Ok(Some(Command::Update {
+                command: None,
+                node: None,
+                version: None
+            }))
+        ));
+        assert!(parse(&["status"]).is_ok());
+        assert!(parse(&["--node", "Desk", "status"]).is_err());
     }
     #[test]
     fn recovery_requires_saved_revision_grant_and_operation_without_retry_or_evidence_flags() {
@@ -4917,37 +4943,36 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     .await?
             }
         },
-        Command::Update { command } => match command {
-            UpdateCommand::Status => {
-                client
-                    .get(format!("{base}/api/update/status"))
-                    .send()
-                    .await?
-            }
-            UpdateCommand::Check => {
-                client
-                    .post(format!("{base}/api/update/check"))
-                    .send()
-                    .await?
-            }
-            UpdateCommand::Apply {
-                version: Some(version),
-            } => {
-                client
-                    .post(format!("{base}/api/update/install"))
-                    .timeout(std::time::Duration::from_secs(600))
-                    .json(&json!({"schema_version":1,"version":version}))
-                    .send()
-                    .await?
-            }
-            UpdateCommand::Apply { version: None } => {
-                client
-                    .post(format!("{base}/api/update/apply"))
-                    .timeout(std::time::Duration::from_secs(600))
-                    .send()
-                    .await?
-            }
-        },
+        Command::Update {
+            command: None | Some(UpdateCommand::Apply),
+            node,
+            version,
+        } => {
+            client
+                .post(format!("{base}/api/update"))
+                .timeout(std::time::Duration::from_secs(600))
+                .json(&json!({"node":node,"version":version}))
+                .send()
+                .await?
+        }
+        Command::Update {
+            command: Some(UpdateCommand::Status),
+            ..
+        } => {
+            client
+                .get(format!("{base}/api/update/status"))
+                .send()
+                .await?
+        }
+        Command::Update {
+            command: Some(UpdateCommand::Check),
+            ..
+        } => {
+            client
+                .post(format!("{base}/api/update/check"))
+                .send()
+                .await?
+        }
         Command::LocalNode => client.get(format!("{base}/api/node/status")).send().await?,
         Command::Enrollment { command } => match command {
             EnrollmentCommand::Status => {

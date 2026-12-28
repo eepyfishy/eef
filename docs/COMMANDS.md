@@ -917,8 +917,8 @@ a feed-check error because their required artifact fields are absent. This is
 intentional fail-closed behavior, not permission to change feeds or disable checks.
 
 ```powershell
-eef update apply --version VERSION --json
-eef node update --node NODE_ID --version VERSION --json
+eef update --version VERSION --json
+eef update --node NAME_OR_ID --version VERSION --json
 eef node update --node NODE_ID --version VERSION --url HTTPS_INSTALLER_URL --sha256 SHA256 --size-bytes BYTES --allow-prerelease --json
 eef node update-status --node NODE_ID --json
 eef node restart --node NODE_ID --wait-seconds 60 --json

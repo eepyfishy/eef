@@ -477,7 +477,7 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         .route("/api/update/status", get(update_status))
         .route("/api/update/check", post(update_check))
         .route("/api/update/apply", post(update_apply))
-        .route("/api/update/install", post(update_install))
+        .route("/api/update", post(update_now))
         .layer(axum::middleware::from_fn_with_state(
             runtime.clone(),
             module_page_gate,
@@ -2373,22 +2373,69 @@ async fn update_apply(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct UpdateInstall {
-    schema_version: u32,
-    version: String,
+struct UpdateNow {
+    /// An eef node, by its ID or name; this coordinator without one.
+    node: Option<String>,
+    /// One exact version; the newest its feed offers without one.
+    version: Option<String>,
 }
 
-/// A route of its own, so that an older eef never installs another version.
-async fn update_install(
+/// What `eef update` does (docs/UPDATES.md). A restart stays a step of its own.
+async fn update_now(
     State(runtime): State<Arc<Runtime>>,
-    Json(request): Json<UpdateInstall>,
+    Json(request): Json<UpdateNow>,
 ) -> ApiResult<Value> {
-    if request.schema_version != 1 {
-        return Err(anyhow::anyhow!("unsupported update request").into());
+    let Some(node) = request.node else {
+        let applied = match request.version {
+            Some(version) => runtime.update.apply_version(&version).await?,
+            None => runtime.update.apply().await?,
+        };
+        return Ok(Json(
+            json!({"schema_version":1,"node_id":null,"applied":applied}),
+        ));
+    };
+    let status = runtime.summary().await;
+    let node_id = crate::update::named_node(&status["world"]["devices"], &node)?;
+    let (action, params) = match request.version {
+        None => ("apply", json!({})),
+        Some(version) => {
+            let file = eefn::updater::named_release("eefn", &version).await?;
+            let update = eefn::updater::ExplicitUpdate {
+                schema_version: 1,
+                expected_node_id: node_id.clone(),
+                request_id: uuid::Uuid::new_v4().to_string(),
+                version: file.version,
+                url: file.url,
+                sha256: file.sha256,
+                size_bytes: file.size_bytes.unwrap_or_default(),
+                // Naming the version is the consent to a test build.
+                allow_prerelease: true,
+            };
+            update.validate()?;
+            ("apply_explicit", json!(update))
+        }
+    };
+    let answer = runtime
+        .node_server
+        .invoke_remote(
+            &node_id,
+            "node.update",
+            action,
+            params,
+            Duration::from_secs(130),
+        )
+        .await?;
+    if answer["success"] != true {
+        let error = answer["error"]
+            .as_str()
+            .unwrap_or("the eef node did not confirm the update; look before trying again");
+        return Err(anyhow::anyhow!("{error}").into());
     }
-    Ok(Json(json!(
-        runtime.update.apply_version(&request.version).await?
-    )))
+    let data = &answer["data"];
+    let applied = data.get("applied").unwrap_or(data);
+    Ok(Json(
+        json!({"schema_version":1,"node_id":node_id,"applied":applied}),
+    ))
 }
 
 #[allow(dead_code)]

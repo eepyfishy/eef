@@ -28,6 +28,27 @@ impl UpdatePolicy {
     }
 }
 
+/// The ID of the eef node with this ID or name. A name two nodes share names
+/// neither.
+pub(crate) fn named_node(devices: &serde_json::Value, wanted: &str) -> Result<String> {
+    let devices = devices.as_array().map(Vec::as_slice).unwrap_or_default();
+    let id = |device: &serde_json::Value| device["node_id"].as_str().map(str::to_owned);
+    if devices.iter().any(|d| id(d).as_deref() == Some(wanted)) {
+        return Ok(wanted.into());
+    }
+    let same = |d: &&serde_json::Value| {
+        d["name"]
+            .as_str()
+            .is_some_and(|name| name.to_lowercase() == wanted.to_lowercase())
+    };
+    let found: Vec<_> = devices.iter().filter(same).filter_map(id).collect();
+    match found.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => bail!("no eef node is called {wanted}"),
+        _ => bail!("more than one eef node is called {wanted}; use its ID"),
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct UpdateState {
     pub enabled: bool,
@@ -228,6 +249,15 @@ impl UpdateService {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_node_is_found_by_its_id_or_its_name() {
+        let devices = json!([{"node_id":"a","name":"Desk"},{"node_id":"b","name":"Lap"},{"node_id":"c","name":"lap"}]);
+        assert_eq!(named_node(&devices, "desk").unwrap(), "a");
+        assert_eq!(named_node(&devices, "b").unwrap(), "b");
+        assert!(named_node(&devices, "Lap").is_err());
+        assert!(named_node(&devices, "Other").is_err());
+    }
 
     #[tokio::test]
     async fn update_status_and_apply_distinguish_paused_and_prerelease_feeds() {
