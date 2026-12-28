@@ -15,6 +15,12 @@ const online = () => devices().filter(d => d.connected);
 const device = id => devices().find(d => d.node_id === id);
 // A node's address uses its name; its id when another node has that name.
 const nodeLink = id => { const name = device(id)?.name; return routeTo('nodes', name && !device(name) && devices().filter(d => d.name === name).length === 1 ? name : id); };
+// 0.5.0-alpha.9 is older than 0.5.0-alpha.10, and that is older than 0.5.0.
+const older = (a, b) => { const [x, y] = [a, b].map(v => { const [n, pre] = v.split('-'); return [...n.split('.'), pre ? 0 : 1, ...(pre?.split('.').slice(1) ?? [])].map(Number); });
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+  return false; };
+// The coordinator's version, when this node has an older one.
+const behind = d => { const own = state.status?.update?.current_version, has = d.telemetry?.version; return !MAIN && own && has && older(has, own) ? own : null; };
 const nameOf = id => device(id)?.name || id?.replace(/^device-([0-9a-f]{8})-[0-9a-f-]{27}$/, 'node $1') || 'a node';
 const about = id => (state.nodes?.nodes ?? []).find(n => n.node_id === id) ?? {};
 const isHub = d => { const pc = state.status?.coordinator?.pc; return Boolean(pc) && (d.specs?.hostname === pc || d.node_name === pc || d.name === pc); };
@@ -109,7 +115,7 @@ const BLOCKS = {
   offers: {title: 'What it offers', places: ['node'], width: 3, build: d => { const list = (d.capabilities ?? []).filter(c => !/^(pipeline|node|system)\./.test(c)); return list.length ? h('ul', {class: 'list'}, list.map(c => h('li', {'data-key': c}, h('span', {title: offeredBy(c)}, CAN[c] ?? c)))) : none('It has not reported anything.'); }},
   hardware: {title: 'About this node', places: ['node'], width: 3, build: d => { const t = d.telemetry ?? {}, s = d.specs ?? {}, busy = state.updating === d.node_id; return h('div', {class: 'stack'}, facts([['System', words(s.platform).replace(/^./, c => c.toUpperCase())], ['Processor', s.cpu_name?.trim() ? `${s.cpu_name.trim()}, ${s.cpu_cores} threads` : null], ['Graphics', (t.gpus?.gpus ?? []).map(g => g.name).join(', ') || s.gpu_model],
     ['Memory', t.ram_total_bytes ? `${gib(t.ram_used_bytes)} of ${gib(t.ram_total_bytes)}` : null], ['Disk free', diskText(t)], ['Displays', (t.displays ?? []).map(x => `${x.bounds?.width}×${x.bounds?.height}`).join(', ')], ['Link', linkText(d)], ['Strength', strength(d.node_id)], ['eefn version', t.version], ['Bypass everything', t.bypass === true ? 'on' : t.bypass === false ? 'off' : null], ['Online since', d.connected && d.connected_since_ms ? when(d.connected_since_ms) : null]]),
-    d.connected ? h('div', null, btn(busy ? 'Updating…' : 'Look for an update', 'node-update', {'data-id': d.node_id, disabled: Boolean(state.updating)})) : null); }},
+    d.connected ? h('div', null, btn(busy ? 'Updating…' : behind(d) ? `Update to ${behind(d)}` : 'Look for an update', 'node-update', {'data-id': d.node_id, 'data-version': behind(d), disabled: Boolean(state.updating)})) : null); }},
   limits: {title: 'When it counts as in use', places: ['node'], width: 3, build: d => limits(d)},
   nodeModels: {title: 'Models here', places: ['node'], width: 3, build: d => { const list = (state.status?.models ?? []).filter(m => m.node_id === d.node_id); return list.length ? facts(list.map(m => [m.model_id, m.status === 'loaded' ? 'loaded' : 'on disk'])) : none('None. Add one on the node itself, on its Models page.'); }},
 };
@@ -554,11 +560,19 @@ ACT['update-check'] = async () => { state.set.update = await post('/api/update/c
 // Another node's own eefn looks, checks and installs; it refuses when its
 // owner does not let others update it.
 ACT['node-update'] = async el => {
-  const id = el.dataset.id, name = nameOf(id);
-  const ask = async (action, timeout) => {
-    try { return (await post(`/api/node/${encodeURIComponent(id)}/invoke`, {capability: 'node.update', action, params: {}, timeout})).data; }
-    catch (error) { throw /updates are not allowed/.test(error.message) ? new Error(`${name} does not let other nodes update it. Its own Permissions page has a switch for that.`) : error; }
-  };
+  const id = el.dataset.id, name = nameOf(id), version = el.dataset.version;
+  const allowed = async work => { try { return await work; }
+    catch (error) { throw /updates are not allowed/.test(error.message) ? new Error(`${name} does not let other nodes update it. Its own Permissions page has a switch for that.`) : error; } };
+  const ask = async (action, timeout) => (await allowed(post(`/api/node/${encodeURIComponent(id)}/invoke`, {capability: 'node.update', action, params: {}, timeout}))).data;
+  if (version) {
+    if (!confirm(`Install eefn ${version} on ${name}? It has ${device(id)?.telemetry?.version} now, and is gone for a moment while it restarts.`)) return;
+    state.updating = id; render();
+    try {
+      const done = await allowed(post('/api/update', {node: id, version}));
+      toast(done.restart?.completed ? `${name} runs eefn ${version} now.` : `eefn ${version} is installed on ${name}, but it did not come back within a minute.`);
+    } finally { state.updating = null; render(); }
+    return;
+  }
   state.updating = id; render();
   try {
     const now = await ask('status', 15);
