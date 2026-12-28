@@ -183,7 +183,8 @@ const SILENCE: Duration = Duration::from_secs(90);
 /// shortest delay of an automatic takeover, so a main that was away only for a
 /// moment is not taken over.
 const MAIN_CHECK: Duration = Duration::from_secs(5);
-/// How often one that a backup passes on looks for a way of its own.
+/// How often one that a backup passes on looks for a way of its own. It starts
+/// at MAIN_CHECK, for a main that was only restarting, and doubles up to this.
 const DIRECT_CHECK: Duration = Duration::from_secs(60);
 
 pub struct NodeClient {
@@ -417,8 +418,10 @@ impl NodeClient {
 
     /// Ends once the main can be reached without a backup in between.
     async fn a_way_of_its_own(&self) {
+        let mut wait = MAIN_CHECK;
         loop {
-            sleep(DIRECT_CHECK).await;
+            sleep(wait).await;
+            wait = (wait * 2).min(DIRECT_CHECK);
             for endpoint in &self.endpoints() {
                 if self.open_endpoint(endpoint).await.is_ok() {
                     return;

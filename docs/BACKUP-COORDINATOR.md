@@ -172,7 +172,8 @@ the main that works by itself.
   it connects to nothing but the main.
 - Only an eef node with a credential of the backup can ask, at most 64 at once.
   Removing the node, or turning this off, ends it within seconds.
-- Every minute the node looks for a way of its own and goes back to that one.
+- The node looks for a way of its own after five seconds, then less and less
+  often, down to once a minute, and goes back to that one.
   When the main is really off, the backup stands in as before.
 
 ## Read-only copy of the main's setup
