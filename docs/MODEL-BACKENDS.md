@@ -63,6 +63,13 @@ after the listed slots, and `models.llamacpp.folder_gpu_layers` layers on the
 graphics card (0 by default). `eefn models scan-folder <folder>` shows what
 it would find, reading headers only.
 
+## How much runs on the graphics card
+
+`gpu_layers` of a slot is a number of layers, or -1: llama-server then looks how
+much room the card has and puts as much there as fits. A model chosen on the
+dashboard or with `eefn models` gets -1 and a context of 8192. Without a
+graphics-card build it runs on the processor all the same.
+
 ## Load and unload
 
 The dashboard's load and unload buttons work for both backends: for a
@@ -82,7 +89,8 @@ modules, never downloaded on their own:
 
 `eefn modules suggest-llama` reads this PC's graphics card and names the
 build that suits it; `eefn modules get <id>` downloads and installs one from
-an added module index, on that PC only. For the models it loads next, the eef node uses
+the module index that came with the eef node or an added one, on that PC only.
+On the dashboard it is one button: Models, **Use the graphics card**. For the models it loads next, the eef node uses
 the first installed and enabled build: CUDA, then Vulkan, then the bundled
 CPU build. A llama-server named in the config always wins. Disabling the
 module goes back to the CPU build.

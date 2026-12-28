@@ -901,7 +901,7 @@ async fn setup_cpu_gguf_fallback_verifies_existing_cache_and_preserves_bad_bytes
             assert_eq!(configured["models"]["provider"], "llamacpp");
             assert_eq!(
                 configured["models"]["llamacpp"]["slots"][0]["gpu_layers"],
-                0
+                crate::model_server::AS_MUCH_AS_FITS
             );
             assert_eq!(
                 configured["models"]["llamacpp"]["slots"][0]["selection"]["roles"],

@@ -1,8 +1,9 @@
 # Module indexes
 
 A module index lists modules that can be installed on an eef node. eefn reads
-index files the owner adds; it never downloads an index, and downloads an
-archive only when the person at that PC asks (`eefn modules get`).
+index files the owner adds, and one that came with it (`module-index.json`
+beside eefn.exe, from `config/module-index.json`), whose entries have the trust
+`shipped`. It never downloads an index, and downloads an archive only when the person at that PC asks (`eefn modules get`).
 
 ```powershell
 eefn modules add-index C:\path\to\index.json

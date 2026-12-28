@@ -1,5 +1,6 @@
 //! Module indexes (docs/MODULE-INDEX.md): lists of modules that can be
-//! installed, read from files the owner adds. Nothing is downloaded here.
+//! installed, read from files the owner adds and from `module-index.json`,
+//! which the eef node installer brings. Nothing is downloaded on its own.
 //!
 //! An index is official when it is signed with a key in
 //! `module-index-keys.json`, which the eef node installer ships beside
@@ -19,6 +20,8 @@ const MAX_ENTRIES: usize = 2000;
 const MAX_SOURCES: usize = 32;
 const SOURCES_FILE: &str = "module-sources.json";
 const KEYS_FILE: &str = "module-index-keys.json";
+/// The index that came with this eef node, beside eefn.exe like the pins.
+const SHIPPED_INDEX: &str = "module-index.json";
 
 /// One module an index offers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +149,8 @@ impl Entry {
 pub enum Trust {
     /// Signed with a key the installer ships.
     Official { key_id: String },
+    /// Came with this eef node, like the program itself.
+    Shipped,
     /// A file the owner added; not signed by a shipped key.
     Local,
 }
@@ -209,6 +214,29 @@ pub fn load(path: &Path, keys: &Keys) -> Result<Loaded> {
         trust,
         body,
     })
+}
+
+/// The index the installer brought, if there is one, then those the owner added.
+fn load_all(config: &Path, shipped: Option<&Path>) -> Result<Vec<(PathBuf, Result<Loaded>)>> {
+    let keys = shipped_keys();
+    let mut all = Vec::new();
+    if let Some(path) = shipped.filter(|path| path.is_file()) {
+        let loaded = load(path, &keys).map(|loaded| Loaded {
+            trust: Trust::Shipped,
+            ..loaded
+        });
+        all.push((path.to_owned(), loaded));
+    }
+    for file in load_sources(config)?.files {
+        let loaded = load(&file, &keys);
+        all.push((file, loaded));
+    }
+    Ok(all)
+}
+
+fn shipped_index() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.with_file_name(SHIPPED_INDEX))
 }
 
 /// The keys shipped beside the running eefn; none yet means no official index.
@@ -288,8 +316,8 @@ pub fn available(config: &Path) -> Result<serde_json::Value> {
             "get":format!("eefn modules get {}", manifest.id)}),
         );
     }
-    for file in load_sources(config)?.files {
-        match load(&file, &keys) {
+    for (file, loaded) in load_all(config, shipped_index().as_deref())? {
+        match loaded {
             Ok(loaded) => {
                 indexes.push(
                     serde_json::json!({"path":loaded.path,"name":loaded.body.name,
@@ -344,10 +372,18 @@ fn version_key(version: &str) -> Vec<u64> {
 /// The entry for a module across the added indexes: the given version, or
 /// the newest one offered.
 pub fn find(config: &Path, id: &str, version: Option<&str>) -> Result<(Entry, Trust)> {
-    let keys = shipped_keys();
+    find_in(config, shipped_index().as_deref(), id, version)
+}
+
+fn find_in(
+    config: &Path,
+    shipped: Option<&Path>,
+    id: &str,
+    version: Option<&str>,
+) -> Result<(Entry, Trust)> {
     let mut best: Option<(Entry, Trust)> = None;
-    for file in load_sources(config)?.files {
-        let Ok(loaded) = load(&file, &keys) else {
+    for (_, loaded) in load_all(config, shipped)? {
+        let Ok(loaded) = loaded else {
             continue;
         };
         for entry in loaded.body.modules {
@@ -498,6 +534,23 @@ mod tests {
             "min_engine":"0.5.0","archive":"someone.weather-1.2.0.zip",
             "sha256":"a".repeat(64),"size_bytes":1000,
             "url":"https://example.com/someone.weather-1.2.0.zip"}]})
+    }
+
+    #[test]
+    fn the_index_that_came_with_the_node_needs_no_adding() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let shipped = dir.path().join(SHIPPED_INDEX);
+        let find = |version| find_in(&config, Some(&shipped), "someone.weather", version);
+        assert!(find(None).is_err(), "there is none");
+        std::fs::write(&shipped, json!({"body": body()}).to_string()).unwrap();
+        let (entry, trust) = find(None).unwrap();
+        assert_eq!((entry.version.as_str(), trust), ("1.2.0", Trust::Shipped));
+        assert!(find(Some("9.0.0")).is_err());
+        // The one in this repository can be read by this version.
+        let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/module-index.json");
+        let own = load(&own, &shipped_keys()).unwrap();
+        assert!(own.body.modules.iter().all(|entry| entry.url.is_some()));
     }
 
     #[test]

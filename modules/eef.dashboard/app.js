@@ -2936,11 +2936,14 @@ function nodeModelsPage() {
     own]));
   // Runtime builds.
   const l = NODE.llama;
-  const suggestion = l ? `In use: ${l.in_use || 'the bundled CPU build'}. Suggested here: ${l.suggested?.length ? l.suggested.join(' + ') : 'the bundled CPU build'}${l.why ? ` (${l.why})` : ''}.` : 'checking this PC’s graphics card…';
-  const offered = moduleOffers(), gets = (l?.suggested ?? []).filter(id => !(NODE.modules ?? []).some(x => x.id === id && x.installed))
-    .map(id => offered.has(id) ? button(`get ${id} (${gb(offered.get(id).size_bytes)})`, () => getModule(id), 'chip on') : dim(`${id} is not in your module indexes`));
-  page.append(box('model runtime on this node', 'Graphics-card builds are optional modules; nothing downloads until you choose Get. Models use a new one when they load next.',
-    [element('p', '', suggestion), ...gets]));
+  const offered = moduleOffers(), need = (l?.suggested ?? []).filter(id => !(NODE.modules ?? []).some(x => x.id === id && x.installed)).reverse();
+  // Without the one for NVIDIA to download, the one for most cards does it too.
+  const other = 'eef.llamacpp-vulkan', gets = need.length && need.every(id => offered.has(id)) ? need : offered.has(other) ? [other] : [];
+  const size = gets.reduce((sum, id) => sum + offered.get(id).size_bytes, 0), card = Boolean(l?.in_use && l.in_use !== 'eef.llamacpp');
+  page.append(box('graphics card', !l ? 'Looking at the graphics card…' : card ? `Models run on it, with ${shownAs(l.in_use)}.`
+    : `Models run on the processor now, which is slow. One download lets them use the graphics card${need.length ? '' : ', if this node has one with enough memory'}.`,
+  [card ? null : gets.length ? button(`use the graphics card (${sizeText(size)})`, async () => { for (const id of gets) await getModule(id); await nodeLoadModels(); toast('Models use the graphics card when they load next.'); }, 'chip on')
+    : dim('The download is not listed here. Add an index that has it on the Modules page.')].filter(Boolean)));
   return page;
 }
 const moduleOffers = () => new Map((NODE.offers ?? []).filter(o => o.get).map(o => [o.entry.id, o.entry]));
@@ -3044,7 +3047,7 @@ function selectFile(name, file) {
   let port = 8082;
   while (slots.some(s => s.port === port)) port += 1;
   nodeEdit('models.provider', 'llamacpp');
-  nodeEdit('models.llamacpp.slots', [...slots, {model_id: name, model_path: file, port, context: 2048, gpu_layers: 0}]);
+  nodeEdit('models.llamacpp.slots', [...slots, {model_id: name, model_path: file, port, context: 8192, gpu_layers: -1}]);
 }
 async function nodeLoadModels() { NODE.models = await local('/api/models'); render(); }
 async function nodeLoadModules() {

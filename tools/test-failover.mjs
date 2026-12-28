@@ -327,6 +327,8 @@ try {
   assert.equal((await backup.epoch()).epoch_seen, mains, 'before any node comes');
 
   step('of two backups the one with the higher priority goes first');
+  // Without the main's setup each has the number in its own settings.
+  await backup.eef('coordinator', 'follow-main', '--off');
   const first = await newCoordinator('first', 200);
   await first.start();
   await first.eef('nodes', 'trust', '--node', a.id, '--owned');

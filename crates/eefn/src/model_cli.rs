@@ -64,9 +64,10 @@ pub enum ModelsAction {
         projector: Option<PathBuf>,
         #[arg(long)]
         port: Option<u16>,
-        #[arg(long, default_value_t = 0)]
+        /// Layers on the graphics card; -1 is as many as fit.
+        #[arg(long, default_value_t = crate::model_server::AS_MUCH_AS_FITS, allow_hyphen_values = true)]
         gpu_layers: i32,
-        #[arg(long, default_value_t = 4096)]
+        #[arg(long, default_value_t = crate::model_server::NEW_CONTEXT)]
         context: u32,
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..=256))]
         cpu_threads: Option<u16>,

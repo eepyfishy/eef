@@ -123,7 +123,7 @@ try{
  await json(node+'/api/config',{config:selected},'PUT');
  await local(['model-bootstrap-policy','configure','--mode','auto','--model','cpu-fixture','--enable-automation']);
  await until(async()=>(await show()).setup.attempt?.phase==='configured'&&(await show()).setup.attempt.backend==='llamacpp','verified CPU cache fallback');
- report=await show();selected=await saved();assert.equal(selected.models.llamacpp.slots[0].gpu_layers,0);assert.deepEqual(selected.models.llamacpp.slots[0].selection.roles,['request_interpreter']);
+ report=await show();selected=await saved();assert.equal(selected.models.llamacpp.slots[0].gpu_layers,-1);assert.deepEqual(selected.models.llamacpp.slots[0].selection.roles,['request_interpreter']);
  assert.deepEqual(await readFile(cachePath),cache);assert.equal(pulls,2);assert.equal(inferences,0);
  assert.equal((await json(node+'/api/diagnostics')).runtime_id,configuredRuntime,'configuration is not an automatic restart');
  const review=reviewedFixture(eef,node,id),plan=await review.save({template:'system_info',constraints:{node_id:id},params:{}});await review.start(await review.approve(plan));assert.equal((await review.wait(plan.id)).status,'completed');

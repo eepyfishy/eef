@@ -147,6 +147,7 @@ const NODE_FILES: &[&str] = &[
     "module-access.json",
     "module-commands.json",
     "module-index-keys.json",
+    "module-index.json",
     "module-pins.json",
     "module-services.json",
     "module-sources.json",

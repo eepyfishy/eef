@@ -1,0 +1,22 @@
+{
+  "body": {
+    "schema_version": 1,
+    "name": "came with eef",
+    "published_at_ms": 1798466400000,
+    "modules": [
+      {
+        "id": "eef.llamacpp-vulkan",
+        "version": "0.10621.0",
+        "kind": "runtime",
+        "description": "llama.cpp server for most graphics cards (Vulkan)",
+        "min_engine": "0.5.0",
+        "requires": [],
+        "permissions": [],
+        "archive": "eef.llamacpp-vulkan-0.10621.0-module.zip",
+        "sha256": "c0f20b99dc170914a91032dfa0015ab97673b8b3bd7af51d1fb1f6e975273038",
+        "size_bytes": 35384714,
+        "url": "https://github.com/eepyfishy/eef/releases/download/llamacpp-b10621/eef.llamacpp-vulkan-0.10621.0-module.zip"
+      }
+    ]
+  }
+}

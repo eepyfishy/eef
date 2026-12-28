@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as SyncMutex};
 use std::time::Duration;
 
@@ -13,6 +13,21 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, watch};
 use tokio::time::sleep;
 
+/// llama-server looks how much room the graphics card has. A build without
+/// support for one runs the model on the processor.
+pub const AS_MUCH_AS_FITS: i32 = -1;
+/// Of a model that is newly chosen. An assistant with a memory needs that much.
+pub const NEW_CONTEXT: u32 = 8192;
+
+/// Whether this llama-server can use a graphics card, from its libraries.
+fn uses_graphics_card(binary: &Path) -> bool {
+    ["cuda", "vulkan", "hip", "sycl"].iter().any(|kind| {
+        [format!("ggml-{kind}.dll"), format!("libggml-{kind}.so")]
+            .iter()
+            .any(|name| binary.with_file_name(name).is_file())
+    })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModelSlot {
     pub model_id: String,
@@ -22,6 +37,8 @@ pub struct ModelSlot {
     pub model_path: PathBuf,
     #[serde(default)]
     pub mmproj_path: Option<PathBuf>,
+    /// How much of it runs on the graphics card: a number of layers, or
+    /// [`AS_MUCH_AS_FITS`].
     #[serde(default)]
     pub gpu_layers: i32,
     #[serde(default = "default_context")]
@@ -2387,7 +2404,9 @@ impl ModelServer {
             command.arg("--mmproj").arg(mmproj);
         }
         configure_cpu_threads(&mut command, slot.cpu_threads)?;
-        command.arg("-ngl").arg(slot.gpu_layers.to_string());
+        if slot.gpu_layers != AS_MUCH_AS_FITS {
+            command.arg("-ngl").arg(slot.gpu_layers.to_string());
+        }
         if !program.library_dirs.is_empty() {
             let mut dirs = program.library_dirs;
             if let Some(path) = std::env::var_os("PATH") {
@@ -2497,6 +2516,7 @@ impl ModelServer {
         self.release_observed_errors();
         self.offer_failed_again();
         let demand = self.demand_authorized();
+        let on_card = uses_graphics_card(&self.program().binary);
         let gate = self.residency.lock().unwrap();
         self.slots
             .iter()
@@ -2505,6 +2525,9 @@ impl ModelServer {
             .filter(|slot| slot.selection_metadata().is_ok())
             .map(|slot| {
                 let mut advertised = slot.advertise()?;
+                if slot.gpu_layers == AS_MUCH_AS_FITS && !on_card {
+                    advertised["hardware"] = json!("cpu");
+                }
                 let mut metadata = slot.selection_metadata()?;
                 let residency = gate.slots.get(&slot.model_id);
                 let (state, busy) = residency
