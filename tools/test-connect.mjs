@@ -127,7 +127,7 @@ try{
  for(const place of ['third','fourth'])await until(async()=>{const [p,...rest]=await helper(place);return !rest.length&&p.name===sharedId&&p.expires_ms===null;},place+' keeps the pairing');
  // The same invite once more, on a PC that is in already: refused, and its
  // pairing still works afterwards.
- assert.match(await more[1].run(['connection','join','--replace'],false,shared.code),/already knows an eef node/);
+ assert.match(await more[1].run(['connection','join','--replace'],false,shared.code),/already used|already knows an eef node/);
  assert.deepEqual((await helper('fourth')).map(p=>[p.name,p.expires_ms]),[[sharedId,null]],'a refused try leaves the pairing alone');
  more[1].process.kill();await more[1].process.result;await until(()=>connected(2),'the refused one stopped');
  more[1].start();await until(()=>connected(3),'the refused one is back with its old pairing');

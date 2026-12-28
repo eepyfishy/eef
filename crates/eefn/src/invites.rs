@@ -57,7 +57,7 @@ impl std::fmt::Display for Refusal {
             }
             Self::Expired => "this invite has expired; ask for a new one",
             Self::Cancelled => "this invite was cancelled; ask for a new one",
-            Self::AlreadyUsed => "this invite was already used by another eef node; ask for a new one",
+            Self::AlreadyUsed => "this invite was already used; ask for a new one",
             Self::OtherNode => "this invite was made for another eef node; ask for one for this PC",
             Self::NodeIdKnown => {
                 "the network already knows an eef node with this id; its owner can make an invite for exactly this node id"
