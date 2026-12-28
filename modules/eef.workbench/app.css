@@ -3,6 +3,8 @@
 :root[data-theme=light]{color-scheme:light;--bg:#f2f4f7;--panel:#fff;--raised:#dfe5ee;--line:#d3dbe6;--edge:#7b899c;--text:#17202c;--soft:#4f5d70;--main:#ffb443;--on-main:#1c1405;--bad:#b3261e;--c0:#a86400;--c1:#0b6fa8;--c2:#2d7a34;--c3:#8e35a0;--c4:#b8432e;--c5:#4a56c4;--c6:#7a6800;--c7:#0c7a6b}
 *{box-sizing:border-box}
 html,body{height:100%}
+/* The place of the scrollbar is kept, so pages do not jump sideways. */
+html{scrollbar-gutter:stable;scrollbar-color:var(--edge) var(--bg)}
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 Bahnschrift,'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif}
 h1,h2,h3,p,ul,ol,dl,dd{margin:0;padding:0}
 h1{font-size:26px;font-weight:600;line-height:1.2;overflow-wrap:anywhere}
@@ -20,6 +22,7 @@ small,.small{font-size:14px}
 button,input,select,textarea{font:inherit;color:inherit}
 input,select,textarea{min-height:44px;padding:8px 12px;border:1px solid var(--edge);border-radius:6px;background:var(--bg);max-width:100%}
 textarea{resize:vertical;width:100%}
+select{appearance:none;padding-right:34px;background-image:linear-gradient(45deg,transparent 50%,var(--soft) 50%),linear-gradient(-45deg,transparent 50%,var(--soft) 50%);background-size:6px 6px;background-position:right 18px center,right 12px center;background-repeat:no-repeat}
 input[type=checkbox]{min-height:0;width:20px;height:20px;margin:0;accent-color:var(--main);flex:none}
 .btn{min-height:44px;padding:0 16px;border:1px solid var(--edge);border-radius:6px;background:transparent;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;white-space:nowrap}
 .btn:hover{background:var(--raised)}
@@ -44,7 +47,7 @@ main{min-width:0;padding:24px 28px 40px;display:flex;flex-direction:column;gap:2
 #top{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 #heading{margin-right:auto;min-width:0}
 #under{color:var(--soft)}
-#find{position:relative;width:300px;max-width:100%}
+#find{position:relative;flex:1 1 180px;max-width:300px}
 #search{width:100%;background:var(--panel)}
 #results{position:absolute;z-index:5;top:48px;left:0;right:0;background:var(--panel);border:1px solid var(--edge);border-radius:6px;overflow:hidden}
 #results a{display:flex;justify-content:space-between;gap:12px;padding:11px 14px;text-decoration:none}
@@ -58,7 +61,7 @@ main{min-width:0;padding:24px 28px 40px;display:flex;flex-direction:column;gap:2
 .page{display:flex;flex-direction:column;gap:28px}
 section{min-width:0;display:flex;flex-direction:column;gap:12px}
 .panel{background:var(--panel);border-radius:8px;padding:18px 20px}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr));gap:16px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(350px,100%),1fr));gap:16px}
 .card{background:var(--panel);border-radius:8px;padding:18px 20px;display:flex;flex-direction:column;gap:14px;text-decoration:none;min-width:0}
 a.card:hover{outline:1px solid var(--edge)}
 .row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
@@ -106,7 +109,7 @@ tbody td{white-space:nowrap}
 td.wrap{white-space:normal;min-width:200px}
 .list li{display:flex;justify-content:space-between;gap:16px;padding:11px 0;border-bottom:1px solid var(--line);align-items:center}
 .list li>:last-child{text-align:right;color:var(--soft)}
-.list li>.fixed{white-space:nowrap}
+.list li>.fixed{white-space:nowrap}.list li>:only-child{text-align:left;color:inherit}
 .list li>:first-child{overflow-wrap:anywhere}
 .facts li>:first-child{flex:none}
 .feed li{display:grid;grid-template-columns:62px 1fr;gap:10px;padding:7px 0}
@@ -244,7 +247,7 @@ dialog .answer{background:var(--bg)}
 .roles{display:grid;grid-template-columns:minmax(180px,240px) minmax(0,1fr);gap:32px}
 .dot{flex:none;width:12px;height:12px;border-radius:50%}
 .chip .off{border:0;background:transparent;cursor:pointer;min-width:24px;min-height:24px;margin:-2px -6px -2px 0;border-radius:4px;color:var(--soft)}.chip .off:hover{color:var(--text);background:var(--raised)}
-select.add{width:auto;min-height:30px;padding:2px 8px;font-size:14px}
+select.add{width:auto;min-height:30px;padding:2px 30px 2px 8px;font-size:14px}
 .seg{display:flex;justify-self:end;border:1px solid var(--edge);border-radius:6px;overflow:hidden}
 .seg button{min-height:40px;padding:0 12px;border:0;border-left:1px solid var(--edge);background:transparent;color:var(--soft);cursor:pointer;white-space:nowrap}.seg button:first-child{border-left:0}
 .seg button:hover{color:var(--text);background:var(--panel)}.seg button[aria-pressed=true]{background:var(--raised);color:var(--text);font-weight:600}
@@ -264,7 +267,7 @@ select.add{width:auto;min-height:30px;padding:2px 8px;font-size:14px}
 #brand{margin:0}#nav .sep,#about{display:none}
 th,td{padding:12px 8px}tbody th{min-width:0;width:50%}
 main{padding:16px 16px 32px}
-#find{width:100%}
+#find{flex-basis:100%;max-width:none}
 .chat{display:flex;flex-direction:column;height:auto}
 .talks{flex-flow:row wrap;overflow:visible}.talks button{max-width:100%}.log{min-height:45vh}
 .option{grid-template-columns:1fr}

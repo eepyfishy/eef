@@ -106,8 +106,8 @@ const BLOCKS = {
   use: {title: 'Use now', places: ['node'], width: 6, build: d => { const u = useOf(d); return h('div', {class: 'panel stack'}, d.connected ? h('div', {class: 'figures big'}, mainFigures(d),
     u.vram ? figure(`${u.vram[0].toFixed(1)} of ${u.vram[1].toFixed(0)} GB`, 'Video memory') : null, u.temp === null ? null : figure(`${Math.round(u.temp)} °C`, 'GPU temperature')) : none(`Offline. Last heard ${ago(d.last_seen_ms, Date.now())}.`), useChart(d, true)); }},
   working: {title: 'Working on', places: ['node'], width: 3, build: d => { const list = runningOn(d.node_id); return list.length ? h('ul', {class: 'list'}, list.map(r => h('li', null, h('a', {href: routeTo('jobs', r.job)}, r.job), h('span', null, r.part)))) : none('Nothing right now.'); }},
-  offers: {title: 'What it offers', places: ['node'], width: 3, build: d => { const list = (d.capabilities ?? []).filter(c => !/^(pipeline|node|system)\./.test(c)); return list.length ? facts(list.map(c => [CAN[c] ?? c, offeredBy(c)])) : none('It has not reported anything.'); }},
-  hardware: {title: 'About this node', places: ['node'], width: 3, build: d => { const t = d.telemetry ?? {}, s = d.specs ?? {}, busy = state.updating === d.node_id; return h('div', {class: 'stack'}, facts([['System', words(s.platform)], ['Processor', s.cpu_name?.trim() ? `${s.cpu_name.trim()}, ${s.cpu_cores} threads` : null], ['Graphics', (t.gpus?.gpus ?? []).map(g => g.name).join(', ') || s.gpu_model],
+  offers: {title: 'What it offers', places: ['node'], width: 3, build: d => { const list = (d.capabilities ?? []).filter(c => !/^(pipeline|node|system)\./.test(c)); return list.length ? h('ul', {class: 'list'}, list.map(c => h('li', {'data-key': c}, h('span', {title: offeredBy(c)}, CAN[c] ?? c)))) : none('It has not reported anything.'); }},
+  hardware: {title: 'About this node', places: ['node'], width: 3, build: d => { const t = d.telemetry ?? {}, s = d.specs ?? {}, busy = state.updating === d.node_id; return h('div', {class: 'stack'}, facts([['System', words(s.platform).replace(/^./, c => c.toUpperCase())], ['Processor', s.cpu_name?.trim() ? `${s.cpu_name.trim()}, ${s.cpu_cores} threads` : null], ['Graphics', (t.gpus?.gpus ?? []).map(g => g.name).join(', ') || s.gpu_model],
     ['Memory', t.ram_total_bytes ? `${gib(t.ram_used_bytes)} of ${gib(t.ram_total_bytes)}` : null], ['Disk free', diskText(t)], ['Displays', (t.displays ?? []).map(x => `${x.bounds?.width}×${x.bounds?.height}`).join(', ')], ['Link', linkText(d)], ['Strength', strength(d.node_id)], ['eefn version', t.version], ['Bypass everything', t.bypass === true ? 'on' : t.bypass === false ? 'off' : null], ['Online since', d.connected && d.connected_since_ms ? when(d.connected_since_ms) : null]]),
     d.connected ? h('div', null, btn(busy ? 'Updating…' : 'Look for an update', 'node-update', {'data-id': d.node_id, disabled: Boolean(state.updating)})) : null); }},
   limits: {title: 'When it counts as in use', places: ['node'], width: 3, build: d => limits(d)},
@@ -115,8 +115,11 @@ const BLOCKS = {
 };
 const USUAL = {home: ['waiting', 'nodes', 'jobs'], node: ['use', 'hardware', 'offers', 'working', 'nodeModels', 'limits']};
 const CAN = {'llm.infer': 'Run text models', 'vlm.analyze': 'Understand pictures', filesystem: 'Files', 'process.exec': 'Run programs', 'application.control': 'Control apps', launch_application: 'Open apps', 'http.request': 'Web requests', 'stt.transcribe': 'Speech to text',
-  'network.wol': 'Wake other nodes', 'audio.capture': 'Microphone', 'audio.play': 'Speakers', 'tts.speak': 'Speak', 'camera.capture': 'Camera', 'screen.capture': 'Screen', 'input.control': 'Mouse and keyboard', 'notify.show': 'Show notices', 'chat.message': 'Chat', 'system.info': 'Node information', 'pipeline.run': 'Run steps'};
-const offeredBy = c => (state.catalogue ?? []).find(m => (m.capabilities ?? []).includes(c))?.id ?? 'eefn';
+  'network.wol': 'Wake other nodes', 'audio.capture': 'Microphone', 'audio.play': 'Speakers', 'tts.speak': 'Speak', 'camera.capture': 'Camera', 'screen.capture': 'Screen', 'input.control': 'Mouse and keyboard', 'notify.show': 'Show notices', 'chat.message': 'Chat', 'system.info': 'Node information', 'system.ping': 'Check that it answers', 'pipeline.run': 'Run steps'};
+// eef's own modules by a plain name; others by the last part of their id.
+const NAMES = {'eef.chat': 'Chat', 'eef.connect': 'Connect helper', 'eef.cuda-runtime': 'NVIDIA libraries', 'eef.input': 'Mouse and keyboard', 'eef.llamacpp': 'llama.cpp', 'eef.llamacpp-cuda': 'llama.cpp for NVIDIA', 'eef.llamacpp-vulkan': 'llama.cpp for most graphics cards', 'eef.media': 'Camera, sound and screen', 'eef.python': 'Python'};
+const moduleName = id => NAMES[id] ?? state.shows.find(p => p.module === id)?.title ?? id.split('.').pop();
+const offeredBy = c => { const m = (state.catalogue ?? []).find(m => (m.capabilities ?? []).includes(c)); return m ? moduleName(m.id) : 'built in'; };
 const strength = id => { const r = (state.ratings?.nodes ?? []).find(x => x.node_id === id); return r?.tier ? {high: 'Strong', mid: 'Medium', low: 'Light'}[r.tier] : null; };
 function linkText(d) {
   if (isHub(d)) return 'this is the coordinator';
@@ -181,7 +184,7 @@ ACT['block-add'] = el => { const id = el.value; el.value = ''; el.blur(); if (id
 // ---- nodes
 const useBar = (name, v) => v === null ? null : h('div', {class: 'meter'}, h('span', {class: 'soft'}, name), h('div', {class: 'bar'}, h('i', {vars: {width: `${Math.min(100, v)}%`}})), h('span', null, percent(v)));
 function nodeCard(d) {
-  const u = useOf(d), gpu = d.telemetry?.gpus?.gpus?.[0]?.name ?? d.specs?.gpu_model, link = isHub(d) ? null : linkText(d);
+  const u = useOf(d), gpu = d.telemetry?.gpus?.gpus?.[0]?.name ?? d.specs?.gpu_model, link = linkText(d);
   return h('a', {class: `card node${d.connected ? '' : ' away'}`, href: nodeLink(d.node_id), 'data-key': d.node_id},
     h('div', null, h('div', {class: 'between'}, h('h2', null, d.name || d.node_id), h('span', {class: 'soft'}, nodeState(d))), gpu ? h('p', {class: 'soft small'}, gpu) : null),
     d.connected ? h('div', {class: 'stack bars'}, useBar('CPU', u.cpu), useBar('GPU', u.gpu), useBar('Memory', u.memory)) : h('p', {class: 'soft'}, `Last heard ${ago(d.last_seen_ms, Date.now())}`),
@@ -206,7 +209,7 @@ function nodeActions(id) {
   const d = device(id);
   if (!d) return [];
   const held = d.telemetry?.local_usage?.override?.mode === 'busy';
-  return [btn('Arrange', 'edit'), btn('Rename', 'rename', {'data-id': id}), d.connected ? btn(held ? 'Mark as free' : 'Mark as busy', 'busy', {'data-id': id, 'data-held': held ? 'yes' : 'no'}, 'main') : null];
+  return [btn('Arrange', 'edit'), btn('Rename', 'rename', {'data-id': id}), d.connected ? btn(held ? 'Mark as free' : 'Mark as busy', 'busy', {'data-id': id, 'data-held': held ? 'yes' : 'no'}) : null];
 }
 ACT.rename = el => dialog('Rename this node', h('form', {class: 'form', 'data-form': 'rename', 'data-id': el.dataset.id}, h('label', {class: 'field'}, 'Name', h('input', {name: 'name', maxlength: 64, placeholder: device(el.dataset.id)?.node_name, value: nameOf(el.dataset.id)}), h('small', {class: 'soft'}, 'Leave it empty for the name it came with.')), h('div', {class: 'row'}, h('button', {class: 'btn main'}, 'Rename'), btn('Cancel', 'close'))));
 ACT.busy = async el => {
@@ -394,15 +397,15 @@ ACT['apply-models'] = async () => { const list = [...state.models.values()]; sta
 function moduleList() {
   const known = state.catalogue ?? [], extra = new Set(devices().flatMap(d => d.telemetry?.modules ?? []));
   for (const m of known) extra.delete(m.id);
-  return [...known, ...[...extra].sort().map(id => ({id, description: 'Added on a node', requires: [], capabilities: [], permissions: []}))];
+  return [...known, ...[...extra].sort().map(id => ({id, description: 'Not part of eef itself. Someone added it on a node', requires: [], capabilities: [], permissions: []}))];
 }
 const modulesOnNode = (node, id) => { const d = device(node), m = moduleList().find(x => x.id === id); return Boolean(d && m && moduleOn(d, m)); };
 const modulesPlan = () => modulePlan([...state.modules.values()], moduleList(), modulesOnNode);
 function modulesPage() {
   const steps = state.modules.size ? modulesPlan() : [], asks = [...new Set(steps.filter(s => s.on).flatMap(s => moduleList().find(m => m.id === s.id)?.permissions ?? []))], added = [...views().pages, ...views().blocks], from = [...new Set(added.map(v => v.module))];
   return h('div', {class: 'page'}, state.note ? h('div', {class: 'panel', 'data-key': 'note'}, state.note.map(t => h('p', null, t))) : null,
-    state.catalogue ? grid('modules', 'Module', moduleList().map(m => ({id: m.id, about: m.description})), (r, d) => { const on = modulesOnNode(d.node_id, r.id); return {on, text: on ? 'on' : 'off', will: on ? 'will turn off' : 'will turn on', to: on ? 'off' : 'on'}; }) : none('Reading…'),
-    plan('modules', [h('ul', null, steps.map(s => h('li', null, `${nameOf(s.node)}: turn ${s.on ? 'on' : 'off'} ${s.id}${s.why ? `, because of ${s.why}` : ''}`))), asks.length ? h('p', null, `It asks for: ${asks.join(', ')}`) : null, h('p', {class: 'soft'}, 'It changes within seconds. A node older than 0.5.0-alpha.16 has to restart eefn first.')]),
+    state.catalogue ? grid('modules', 'Module', moduleList().map(m => ({id: m.id, name: moduleName(m.id), about: h('span', {title: m.id}, m.description)})), (r, d) => { const on = modulesOnNode(d.node_id, r.id); return {on, text: on ? 'on' : 'off', will: on ? 'will turn off' : 'will turn on', to: on ? 'off' : 'on'}; }) : none('Reading…'),
+    plan('modules', [h('ul', null, steps.map(s => h('li', null, `${nameOf(s.node)}: turn ${s.on ? 'on' : 'off'} ${moduleName(s.id)}${s.why ? `, because of ${moduleName(s.why)}` : ''}`))), asks.length ? h('p', null, `It asks for: ${asks.join(', ')}`) : null, h('p', {class: 'soft'}, 'It changes within seconds.')]),
     from.length ? section('Pages and blocks from modules', h('p', {class: 'soft'}, 'They run in a frame of their own and see only what you allow.'), table(['Module', 'Adds', 'Wants to read', 'To allow it'], from.map(id => { const list = added.filter(v => v.module === id), v = list[0]; return h('tr', {'data-key': id}, h('th', {scope: 'row'}, id, h('small', null, v.about)), h('td', {class: 'wrap'}, listed(list.map(x => x.title))), h('td', {class: 'wrap'}, v.routes.map(r => r.path).join(', ') || 'nothing'), h('td', {class: 'wrap'}, v.routes.length ? h('code', null, `eef standing-grants add --principal ${v.principal} --class module_api`) : '–')); }), '')) : null,
     dashboards());
 }
@@ -412,7 +415,7 @@ ACT['apply-modules'] = async () => {
     const ids = on => steps.filter(s => s.node === node && s.on === on).map(s => s.id);
     try {
       const r = await post('/api/commands/node/modules', {schema_version: 1, node_id: node, enable: ids(true), disable: ids(false), apply: true});
-      note.push(asked(r) ? `${nameOf(node)}: asked the person there first.` : `${nameOf(node)}: done. Restart eefn there to start it.`);
+      note.push(asked(r) ? `${nameOf(node)}: asked the person there first.` : `${nameOf(node)}: done. It changes within seconds.`);
       for (const [k, q] of state.modules) if (q.node === node) state.modules.delete(k);
     } catch (e) { note.push(`${nameOf(node)}: ${e.message}`); }
   }
