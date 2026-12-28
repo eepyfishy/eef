@@ -1916,6 +1916,19 @@ impl NodeServer {
             self.inner.epoch_seen.fetch_max(seen, Ordering::Relaxed);
         }
         if auth["check"] == true {
+            // Its old session may not have ended here yet, such as after its PC
+            // changed networks. It would be refused, so it stays where it is.
+            let held = self
+                .inner
+                .active_ids
+                .lock()
+                .expect("active identities")
+                .contains(&node_id);
+            if held {
+                let denied =
+                    json!({"type": "denied", "error": "an older connection has not ended yet"});
+                return write_message(&crypto, &mut writer, &denied).await;
+            }
             // It asks whether this main can be used again, or this backup and in
             // which order.
             let mut answer = json!({"type":"ok","protocol":PROTOCOL_VERSION,
@@ -2989,6 +3002,45 @@ mod tests {
             NodeServer::with_authentication("", "127.0.0.1", 0, invalid).is_err(),
             "disabled legacy is not a credential validation bypass"
         );
+    }
+
+    #[tokio::test]
+    async fn a_check_says_no_while_an_older_session_is_held() {
+        let server =
+            NodeServer::with_authentication("test-only-secret", "127.0.0.1", 0, Default::default())
+                .unwrap();
+        server.start().await.unwrap();
+        server.set_coordinator_epoch("main", 2);
+        server.set_coordinator_priority(7);
+        for held in [false, true, false] {
+            if held {
+                let mut active = server.inner.active_ids.lock().unwrap();
+                active.insert("laptop".into());
+            }
+            let stream = TcpStream::connect(("127.0.0.1", server.port()))
+                .await
+                .unwrap();
+            let (reader, mut writer) = stream.into_split();
+            let mut reader = BufReader::new(reader);
+            let crypto = NodeCrypto::new("test-only-secret").unwrap();
+            let mut auth = crate::protocol::build_auth(&crypto, "laptop", crate::VERSION);
+            auth["check"] = json!(true);
+            write_message(&crypto, &mut writer, &auth).await.unwrap();
+            let reply = timeout(Duration::from_secs(3), read_message(&crypto, &mut reader))
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(reply["type"], if held { "denied" } else { "ok" });
+            if !held {
+                assert_eq!(reply["coordinator_epoch"], 2);
+                assert_eq!(reply["coordinator_priority"], 7);
+            }
+            // A check never takes or frees the place of a session.
+            let was = server.inner.active_ids.lock().unwrap().remove("laptop");
+            assert_eq!(was, held);
+        }
+        server.stop().await;
     }
 
     #[tokio::test]
