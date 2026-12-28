@@ -441,8 +441,12 @@ enum StartupCommand {
 enum UpdateCommand {
     Status,
     Check,
-    /// Install the update the last check found.
-    Apply,
+    /// Install the update the last check found, or one version by its name.
+    Apply {
+        /// This exact release of eef, test builds too. Needs no dev mode.
+        #[arg(long)]
+        version: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -777,12 +781,14 @@ enum NodeCommand {
         node: String,
         #[arg(long)]
         version: String,
-        #[arg(long)]
-        url: String,
-        #[arg(long)]
-        sha256: String,
-        #[arg(long)]
-        size_bytes: u64,
+        /// Another file than the one of eef's own release. Needs its SHA-256
+        /// and size; without these the version alone is enough.
+        #[arg(long, requires_all = ["sha256", "size_bytes"])]
+        url: Option<String>,
+        #[arg(long, requires = "url")]
+        sha256: Option<String>,
+        #[arg(long, requires = "url")]
+        size_bytes: Option<u64>,
         /// Explicit consent for this alpha/beta/RC artifact only.
         #[arg(long)]
         allow_prerelease: bool,
@@ -4209,6 +4215,19 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     operation_id,
                 },
         } => {
+            // The version alone names one of eef's own releases, and naming it
+            // is the consent to a test build.
+            let named = url.is_none();
+            let file = match (url, sha256, size_bytes) {
+                (Some(url), Some(sha256), Some(size)) => eefn::updater::UpdateManifest {
+                    version: version.clone(),
+                    url: url.clone(),
+                    sha256: sha256.clone(),
+                    size_bytes: Some(*size),
+                },
+                _ => eefn::updater::named_release("eefn", version).await?,
+            };
+            let version = &file.version;
             let request = eefn::updater::ExplicitUpdate {
                 schema_version: 1,
                 expected_node_id: node.clone(),
@@ -4216,10 +4235,10 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     .clone()
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                 version: version.clone(),
-                url: url.clone(),
-                sha256: sha256.clone(),
-                size_bytes: *size_bytes,
-                allow_prerelease: *allow_prerelease,
+                url: file.url.clone(),
+                sha256: file.sha256.clone(),
+                size_bytes: file.size_bytes.unwrap_or_default(),
+                allow_prerelease: *allow_prerelease || named,
             };
             request.validate()?;
             if *repair {
@@ -4911,7 +4930,17 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     .send()
                     .await?
             }
-            UpdateCommand::Apply => {
+            UpdateCommand::Apply {
+                version: Some(version),
+            } => {
+                client
+                    .post(format!("{base}/api/update/install"))
+                    .timeout(std::time::Duration::from_secs(600))
+                    .json(&json!({"schema_version":1,"version":version}))
+                    .send()
+                    .await?
+            }
+            UpdateCommand::Apply { version: None } => {
                 client
                     .post(format!("{base}/api/update/apply"))
                     .timeout(std::time::Duration::from_secs(600))

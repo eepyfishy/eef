@@ -39,6 +39,26 @@ manifest may be used only for an owner-supervised migration from an older node
 without this guard, with automatic checks disabled throughout and its original
 stable feed restored before launching the new build. It is never a default feed.
 
+## One version by its name
+
+Name a version and eef installs exactly that release, a test build too, whether
+[dev mode](DEV-MODE.md) is on or off and whatever the feed offers:
+
+```powershell
+eef update apply --version 0.5.0-alpha.70
+eef node update --node NODE --version 0.5.0-alpha.70
+```
+
+The first is for this coordinator, the second for an eef node, which still needs
+its owner's permission for remote updates. The version is looked up among eef's
+own releases on GitHub (the tag `v` and the version), and the download has to
+match the size and SHA-256 given there. It must be newer than the running one;
+to go back, use the rollback. The feed, the policy and dev mode stay as they
+were, and a restart is still a step of its own. For a file from elsewhere, give
+`--url`, `--sha256` and `--size-bytes` to `node update`.
+
+## The feed
+
 ```json
 {
   "version": "0.3.0",

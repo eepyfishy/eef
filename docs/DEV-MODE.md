@@ -3,6 +3,8 @@
 Dev mode is one switch per PC, off by default. With it on, that PC takes test
 builds and nightly builds of eef as well as stable releases. With it off,
 updates are stable-only, exactly as described in [UPDATES.md](UPDATES.md).
+To install one test build only, name it: `eef update apply --version VERSION`
+works without dev mode.
 
 It is turned on only at that PC, like the [bypass](BYPASS.md):
 

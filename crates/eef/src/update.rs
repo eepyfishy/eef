@@ -153,6 +153,23 @@ impl UpdateService {
         self.apply_checked(&check).await
     }
 
+    /// Install one version by its name, whatever the feed and dev mode say.
+    pub async fn apply_version(&self, version: &str) -> Result<eefn::updater::UpdateApplied> {
+        let applied = eefn::updater::apply_named(
+            version,
+            &self.install_dir,
+            Duration::from_secs(180),
+            "eef",
+            crate::VERSION,
+        )
+        .await?;
+        let mut state = self.state.write().await;
+        state.installed_version = Some(applied.new_version.clone());
+        state.restart_required = applied.restart;
+        state.update_available = false;
+        Ok(applied)
+    }
+
     async fn apply_checked(
         &self,
         check: &eefn::updater::UpdateCheck,

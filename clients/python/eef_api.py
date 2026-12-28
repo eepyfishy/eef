@@ -505,6 +505,10 @@ class EefClient:
         """POST /api/update/check (shape only)."""
         return self._call("POST", "/api/update/check", query=None)
 
+    def update_install(self, body):
+        """POST /api/update/install (shape only)."""
+        return self._call("POST", "/api/update/install", query=None, body=body)
+
     def update_status(self):
         """GET /api/update/status (shape only)."""
         return self._call("GET", "/api/update/status", query=None)

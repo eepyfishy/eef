@@ -1243,6 +1243,16 @@
       "contract": "shape_only"
     },
     {
+      "operation": "update_install",
+      "method": "POST",
+      "path": "/api/update/install",
+      "about": "Install one version of eef by its name",
+      "needs": "settings",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "update_status",
       "method": "GET",
       "path": "/api/update/status",

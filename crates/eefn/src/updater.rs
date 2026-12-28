@@ -213,6 +213,78 @@ pub async fn apply_explicit_for<G>(
     .await
 }
 
+/// One release of eef by its version, as it is on GitHub. Naming a version is a
+/// choice of its own: it needs no dev mode, and it may be a test build. GitHub
+/// gives the size and the SHA-256 that the download is then checked against.
+pub async fn named_release(program: &str, version: &str) -> Result<UpdateManifest> {
+    let version = version.trim().trim_start_matches('v');
+    validate_program(program)?;
+    validate_version(version)?;
+    let url = format!("https://api.github.com/repos/eepyfishy/eef/releases/tags/v{version}");
+    let bytes = fetch_with_policy(&url, Duration::from_secs(30), MAX_MANIFEST_BYTES, true)
+        .await
+        .map_err(|error| {
+            let missing = error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|e| e.status() == Some(reqwest::StatusCode::NOT_FOUND));
+            if missing {
+                anyhow::anyhow!("eef has no release {version}")
+            } else {
+                error.context("could not ask GitHub about this release")
+            }
+        })?;
+    release_file(&serde_json::from_slice(&bytes)?, program, version)
+}
+
+fn release_file(
+    release: &serde_json::Value,
+    program: &str,
+    version: &str,
+) -> Result<UpdateManifest> {
+    if release["tag_name"] != format!("v{version}") || release["draft"] == true {
+        bail!("eef has no release {version}")
+    }
+    let name = format!("{program}-installer.exe");
+    let file = release["assets"]
+        .as_array()
+        .and_then(|files| files.iter().find(|file| file["name"] == name))
+        .with_context(|| format!("release {version} has no {name}"))?;
+    let sha256 = file["digest"]
+        .as_str()
+        .and_then(|digest| digest.strip_prefix("sha256:"))
+        .context("GitHub gives no checksum for this release")?;
+    let size = file["size"].as_u64().unwrap_or_default();
+    let url = format!("https://github.com/eepyfishy/eef/releases/download/v{version}/{name}");
+    validate_artifact(version, &url, sha256, size, true)?;
+    Ok(UpdateManifest {
+        version: version.into(),
+        url,
+        sha256: sha256.into(),
+        size_bytes: Some(size),
+    })
+}
+
+/// Install the version somebody named, and nothing else.
+pub async fn apply_named(
+    version: &str,
+    install_dir: impl AsRef<Path>,
+    timeout: Duration,
+    program: &str,
+    current_version: &str,
+) -> Result<UpdateApplied> {
+    let manifest = named_release(program, version).await?;
+    install_manifest(
+        &manifest,
+        install_dir.as_ref(),
+        timeout,
+        program,
+        current_version,
+        true,
+        || Ok(()),
+    )
+    .await
+}
+
 /// eef's own feed of test and nightly builds. Only PCs in dev mode read it
 /// (crate::dev_mode), and only signed with a test key.
 pub const TEST_FEED: &str =
@@ -1203,7 +1275,9 @@ pub(crate) async fn fetch_with_policy(
         return Ok(bytes);
     }
     let client = if https_only {
+        // GitHub answers only programs that say what they are.
         reqwest::Client::builder()
+            .user_agent("eef")
             .https_only(true)
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 if attempt.previous().len() >= 5
@@ -1719,6 +1793,26 @@ mod tests {
             );
         }
         server.abort();
+    }
+
+    #[test]
+    fn a_named_version_is_exactly_that_release() {
+        let release = serde_json::json!({"tag_name":"v0.5.0-alpha.70","draft":false,"assets":[
+            {"name":"eef-installer.exe","size":7,"digest":format!("sha256:{}", "a".repeat(64)),
+             "browser_download_url":"https://example.invalid/other.exe"},
+            {"name":"eefn-installer.exe","size":7,"digest":null}]});
+        let found = release_file(&release, "eef", "0.5.0-alpha.70").unwrap();
+        assert_eq!(found.version, "0.5.0-alpha.70");
+        assert_eq!(found.size_bytes, Some(7));
+        assert_eq!(
+            found.url,
+            "https://github.com/eepyfishy/eef/releases/download/v0.5.0-alpha.70/eef-installer.exe"
+        );
+        assert!(release_file(&release, "eef", "0.5.0-alpha.71").is_err());
+        assert!(release_file(&release, "eefn", "0.5.0-alpha.70").is_err());
+        let mut draft = release.clone();
+        draft["draft"] = true.into();
+        assert!(release_file(&draft, "eef", "0.5.0-alpha.70").is_err());
     }
 
     #[test]

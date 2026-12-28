@@ -477,6 +477,7 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         .route("/api/update/status", get(update_status))
         .route("/api/update/check", post(update_check))
         .route("/api/update/apply", post(update_apply))
+        .route("/api/update/install", post(update_install))
         .layer(axum::middleware::from_fn_with_state(
             runtime.clone(),
             module_page_gate,
@@ -2368,6 +2369,26 @@ async fn update_check(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
 
 async fn update_apply(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
     Ok(Json(json!(runtime.update.apply().await?)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateInstall {
+    schema_version: u32,
+    version: String,
+}
+
+/// A route of its own, so that an older eef never installs another version.
+async fn update_install(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<UpdateInstall>,
+) -> ApiResult<Value> {
+    if request.schema_version != 1 {
+        return Err(anyhow::anyhow!("unsupported update request").into());
+    }
+    Ok(Json(json!(
+        runtime.update.apply_version(&request.version).await?
+    )))
 }
 
 #[allow(dead_code)]
