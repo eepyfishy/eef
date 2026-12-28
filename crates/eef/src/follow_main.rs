@@ -516,9 +516,11 @@ mod tests {
             coordinator_id: "eef-main".into(),
             epoch: 2,
             standing: None,
+            pass_on: false,
             since_ms: 5,
         };
         follow.save(Some(&following)).unwrap();
+        assert_eq!(follow.status().unwrap()["pass_on"], false);
         assert_eq!(follow.load().unwrap(), Some(following));
         follow.note(&Err(anyhow::anyhow!("not reached")));
         let status = follow.status().unwrap();
