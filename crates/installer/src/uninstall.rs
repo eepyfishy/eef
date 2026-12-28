@@ -127,6 +127,7 @@ const DATA_FILES: &[&str] = &[
     "current.before-manual-install-",
 ];
 const NODE_FILES: &[&str] = &[
+    "backup-coordinators.json",
     "bypass.json",
     "chat.key",
     "config.bootstrap.sqlite3",
@@ -135,6 +136,7 @@ const NODE_FILES: &[&str] = &[
     "config.json",
     "config.proposal.json",
     "config.service.instance.lock",
+    "coordinator-epoch.json",
     "dev-mode.json",
     "input-control-session.json",
     "local-eef.json",
@@ -817,6 +819,30 @@ mod tests {
             assert!(!folder.join(name).exists(), "{name}");
         }
         assert!(installed(folder).is_err());
+    }
+
+    /// A file that eefn starts to keep beside its settings goes too.
+    #[test]
+    fn every_file_eefn_names_is_known_here() {
+        let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../eefn/src");
+        let eefn = super::super::product("eefn").unwrap();
+        let mut found = 0;
+        for entry in fs::read_dir(sources).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|kind| kind != "rs") {
+                continue;
+            }
+            for line in fs::read_to_string(&path).unwrap().lines() {
+                let named = line
+                    .split_once("const FILE: &str = \"")
+                    .and_then(|(_, rest)| rest.split_once('"'));
+                if let Some((name, _)) = named {
+                    assert!(is_data(eefn, name, false), "{name} of {}", path.display());
+                    found += 1;
+                }
+            }
+        }
+        assert!(found >= 10, "only {found} names found");
     }
 
     #[test]
