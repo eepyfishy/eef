@@ -2,7 +2,7 @@
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
 import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, busyWord, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, jobTitle, paramsText, differs, inherited, jobState, limitOf, linePath, mayDiffers, mayInherit, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
-  moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, standsBy, store, stored, svg, toast, tookText, useOf, words, commandDiffers, commandInherit, commandsOf} from './lib.js';
+  moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, partOf, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, standsBy, store, stored, svg, toast, tookText, useOf, words, commandDiffers, commandInherit, commandsOf} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
 const state = {status: null, nodes: null, graphs: [], ui: null, groups: null, ratings: null, catalogue: null, feed: [], eventSeq: null, updates: null,
@@ -37,7 +37,7 @@ const options = (list, now) => list.map(([v, text]) => h('option', {value: v, se
 const section = (title, ...body) => h('section', {'data-key': `s-${title}`}, h('h2', null, title), body);
 const none = text => h('p', {class: 'soft'}, text);
 const elsewhere = () => standsBy(devices(), state.chat);
-const noNode = text => none(elsewhere() ? 'Your nodes are connected to the main coordinator, so they show on the dashboard there. The one here takes over when it is off. Chat and the apps in the menu work here as usual.' : text);
+const noNode = text => none(spareSince[0] === 'replaced' ? 'Your nodes are with another coordinator now.' : elsewhere() ? 'Your nodes are connected to the main coordinator, so they show on the dashboard there. The one here takes over when it is off. Chat and the apps in the menu work here as usual.' : text);
 const table = (heads, rows, empty) => rows.length ? h('div', {class: 'scroll'}, h('table', null, h('thead', null, h('tr', null, heads.map(t => h('th', {scope: 'col'}, t)))), h('tbody', null, rows))) : none(empty);
 const rowLink = (href, text, under) => h('th', {scope: 'row'}, h('a', {href}, text), under ? h('small', null, under) : null);
 const facts = list => h('ul', {class: 'list facts'}, list.filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => h('li', {'data-key': k}, h('span', null, k), h('span', null, v))));
@@ -844,7 +844,21 @@ function route() {
   if (state.ui?.active === 'eef.workbench' && location.pathname !== '/') window.history.replaceState(null, '', `/${location.hash}`);
   return {page, rest};
 }
-let shown = '', spareSince = 0;
+let shown = '', spareSince = [null, 0];
+// ---- two coordinators: what this one says about itself, and its button
+const SPARE = {
+  spare: [() => `This is your backup coordinator. Your nodes are on the main one, so change roles, invites and settings of the network there. ${state.status.coordinator?.follows ? 'This one copies names, groups and roles from it.' : 'What you change here counts only while this one stands in. Settings can keep both the same.'}`],
+  'standing in': [() => 'The main coordinator is not answering, so this backup stands in. Your nodes go back by themselves when it is there again. If it stays off, take over here.', 'Take over'],
+  'in charge': [() => 'This backup took over and is in charge now. To go back, open the dashboard of the main coordinator and press Take charge again.'],
+  replaced: [() => 'Another coordinator took over, and your nodes are with it. Take charge again here to bring them back.', 'Take charge again'],
+};
+ACT['take-charge'] = async () => {
+  const back = spareSince[0] === 'replaced';
+  if (!confirm(back ? 'Take charge again? Your nodes come back here. A job that runs on the other coordinator now is cut off.' : 'Take over? Your nodes stay here, also when the main coordinator is back, until you press Take charge again there. Do this only when the main one is really off.')) return;
+  const now = await get('/api/coordinator/epoch');
+  await post('/api/coordinator/epoch', {schema_version: 1, expected_epoch: now.epoch});
+  toast(back ? 'Your nodes come back within a few seconds.' : 'This coordinator is in charge now.');
+};
 // On a narrow screen the pages are behind this button.
 const menu = open => { $('side').classList.toggle('open', open); $('menu').setAttribute('aria-expanded', String(open)); };
 $('menu').addEventListener('click', () => menu(!$('side').classList.contains('open')));
@@ -899,10 +913,11 @@ function render() {
   $('about').textContent = state.status ? `eef ${state.status.version ?? ''}` : 'connecting…';
   $('conn').hidden = !state.failures;
   // Nodes need a few seconds to come back after this coordinator restarts.
-  spareSince = state.status && elsewhere() ? spareSince || Date.now() : 0;
-  const spare = !state.failures && ['home', 'nodes', 'network', 'roles', 'invites', 'settings'].includes(page) && spareSince && Date.now() - spareSince > 15000;
-  $('spare').hidden = !spare;
-  if (spare) $('spare').textContent = `This is your backup coordinator. Your nodes are on the main one, so change roles, invites and settings of the network there. ${state.status.coordinator?.follows ? 'This one copies names, groups and roles from it.' : 'What you change here counts only while this one stands in. Settings can keep both the same.'}`;
+  const part = state.status ? partOf(state.status.coordinator, devices(), state.chat) : null;
+  if (part !== spareSince[0]) spareSince = [part, Date.now()];
+  const says = !state.failures && ['home', 'nodes', 'network', 'roles', 'invites', 'settings'].includes(page) && (part !== 'spare' || Date.now() - spareSince[1] > 15000) && SPARE[part];
+  $('spare').hidden = !says;
+  morphChildren($('spare'), h('div', null, says ? h('span', null, says[0]()) : null, says?.[1] ? btn(says[1], 'take-charge', {}, 'slim') : null));
   if (state.failures) $('conn').textContent = `The coordinator is not answering${state.lastOk ? `. Last answer ${ago(state.lastOk, Date.now())}` : ''}. This page reconnects by itself.`;
 }
 function dialog(title, ...body) { const d = $('dialog'); d.replaceChildren(h('div', {class: 'stack'}, h('h2', null, title), body)); if (!d.open) d.showModal(); }

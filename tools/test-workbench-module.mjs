@@ -45,6 +45,15 @@ const people = {node_id: 'a', people: [{node_id: 'a'}, {node_id: 'b'}]};
 assert(v.standsBy([], people) && v.standsBy([{connected: false}], people));
 assert(!v.standsBy([{connected: true}], people), 'the main, or a backup that stands in');
 assert(!v.standsBy([], {node_id: 'a', people: [{node_id: 'a'}]}) && !v.standsBy([], null) && !v.standsBy([], {...people, problem: 'x'}));
+// Two coordinators: what each says about itself.
+const met = [{connected: true}], part = (c, d = [], chat = null) => v.partOf(c, d, chat);
+assert.equal(part({epoch: 2, epoch_seen: 2}, met), null, 'the main at work');
+assert.equal(part({epoch: 0, epoch_seen: 0}), null, 'a new one without nodes');
+assert.equal(part({epoch: 0, epoch_seen: 1}), 'replaced');
+assert.equal(part({epoch: 0, epoch_seen: 0, follows: 'main'}, met), 'standing in');
+assert.equal(part({epoch: 1, epoch_seen: 2, follows: 'main'}, met), 'standing in');
+assert.equal(part({epoch: 3, epoch_seen: 3, follows: 'main'}, met), 'in charge');
+assert.equal(part({epoch: 1, epoch_seen: 2, follows: 'main'}, [], people), 'spare');
 // Figures a node does not report are null, never 0.
 assert.deepEqual(v.useOf({telemetry: {}}), {cpu: null, memory: null, gpu: null, temp: null, vram: null});
 assert.equal(v.useOf({telemetry: {cpu: 0.5}}).cpu, 50);

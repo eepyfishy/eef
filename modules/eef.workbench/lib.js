@@ -240,6 +240,13 @@ export function roleId(name, roles) {
 // A backup coordinator has no connected node while the main one runs, though
 // the node on this PC still knows others in its network.
 export const standsBy = (devices, chat) => !devices.some(d => d.connected) && !chat?.problem && (chat?.people ?? []).some(p => p.node_id !== chat.node_id);
+// Which part this coordinator plays when there are two (docs/BACKUP-COORDINATOR.md).
+export const partOf = (c, devices, chat) => {
+  const here = devices.some(d => d.connected);
+  if (c?.follows && here) return c.epoch > 0 && c.epoch >= c.epoch_seen ? 'in charge' : 'standing in';
+  if (!c?.follows && !here && c?.epoch_seen > c?.epoch) return 'replaced';
+  return standsBy(devices, chat) ? 'spare' : null;
+};
 // view:end
 
 export const $ = id => document.getElementById(id);

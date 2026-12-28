@@ -150,7 +150,8 @@ by hand after a takeover. A newer copy replaces the older one.
 
 ## Takeover (main down)
 
-On the backup PC, as its owner:
+On the backup PC, as its owner, press **Take over** on its dashboard (shown while a
+backup that keeps the main's setup stands in), or:
 
 ```powershell
 eef coordinator status
@@ -200,7 +201,7 @@ with two PCs.
 
 When the main starts again, eef nodes that know the higher epoch refuse it,
 and `eef coordinator status` on the main shows `superseded: true`. To hand
-back, on the main:
+back, press **Take charge again** on the main's dashboard, or on the main:
 
 ```powershell
 eef coordinator takeover --expected-epoch 0 --yes
