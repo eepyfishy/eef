@@ -97,7 +97,11 @@ async fn the_main(
         .and_then(|whole| whole.as_str().strip_prefix("/main"))
         .unwrap_or_default();
     match runtime.see_main(address).await {
-        Ok((status, body)) => (status, axum::Json(body)).into_response(),
+        Ok((status, body)) => (
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+            axum::Json(body),
+        )
+            .into_response(),
         Err(error) => refusal(false, StatusCode::BAD_GATEWAY, &error),
     }
 }

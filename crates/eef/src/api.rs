@@ -155,7 +155,36 @@ pub fn router(runtime: Arc<Runtime>) -> Router {
     router_with_ui(runtime, true)
 }
 
+/// What this API answers at one address, for a backup that may see it
+/// (crate::main_view, which chose the address).
+async fn show(runtime: Arc<Runtime>, address: String) -> anyhow::Result<(u16, Value)> {
+    use axum::http::{Request, header};
+    let here = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+    let request = Request::get(address)
+        .header(header::HOST, "127.0.0.1")
+        .extension(axum::extract::ConnectInfo(here))
+        .body(axum::body::Body::empty())?;
+    let mut router = router_with_ui(runtime, false);
+    let Ok(answer) = tower_service::Service::call(&mut router, request).await;
+    let status = answer.status().as_u16();
+    let body = axum::body::to_bytes(answer.into_body(), crate::main_view::MAX_ANSWER)
+        .await
+        .context("the answer is too large")?;
+    Ok((
+        status,
+        serde_json::from_slice(&body).context("not an answer to show")?,
+    ))
+}
+
 pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
+    let weak = Arc::downgrade(&runtime);
+    let _ = runtime.show.set(Box::new(move |address| {
+        let runtime = weak.upgrade();
+        Box::pin(async move {
+            let runtime = runtime.context("this coordinator is stopping")?;
+            show(runtime, address).await
+        })
+    }));
     let app = Router::new();
     #[cfg(feature = "dashboard")]
     let app = if ui_enabled {
@@ -2035,7 +2064,7 @@ async fn main_view(
 ) -> ApiResult<Value> {
     let (status, body) = runtime.see_main(&query.address).await?;
     Ok(Json(
-        json!({"schema_version":1,"status":status.as_u16(),"body":body}),
+        json!({"schema_version":1,"status":status,"body":body}),
     ))
 }
 

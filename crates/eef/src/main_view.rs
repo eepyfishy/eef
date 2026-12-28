@@ -6,15 +6,19 @@
 use crate::node_trust::Trust;
 use crate::runtime::Runtime;
 use anyhow::{Context, Result, bail, ensure};
-use axum::http::{Request, StatusCode, header};
 use serde_json::{Value, json};
-use std::net::SocketAddr;
-use std::sync::{Arc, LazyLock};
+use std::pin::Pin;
+use std::sync::LazyLock;
 
 const MAX_PATH: usize = 2048;
 /// Below what one message to a node may hold.
-const MAX_ANSWER: usize = 6 * 1024 * 1024;
+pub(crate) const MAX_ANSWER: usize = 6 * 1024 * 1024;
 const MAY_SEE: [&str; 3] = ["see", "activity", "events"];
+
+type Shown = Pin<Box<dyn Future<Output = Result<(u16, Value)>> + Send>>;
+/// Answers one address of this coordinator's own API with its status and body.
+/// The API sets it, so nothing here knows how it is served.
+pub(crate) type Show = Box<dyn Fn(String) -> Shown + Send + Sync>;
 
 static ROUTES: LazyLock<Vec<String>> = LazyLock::new(|| {
     let listed: Value = serde_json::from_str(include_str!("../../../docs/api/v1/routes.json"))
@@ -58,7 +62,7 @@ fn shows(address: &str) -> bool {
 impl Runtime {
     /// The main's side: answer one address as its own page would see it.
     pub(crate) async fn backup_view(
-        self: &Arc<Self>,
+        &self,
         node: &str,
         credential_transport: bool,
         payload: &Value,
@@ -74,24 +78,16 @@ impl Runtime {
         );
         let path = payload["path"].as_str().unwrap_or_default();
         ensure!(shows(path), "only the main coordinator shows this");
-        let peer = SocketAddr::from(([127, 0, 0, 1], 0));
-        let request = Request::get(path)
-            .header(header::HOST, "127.0.0.1")
-            .extension(axum::extract::ConnectInfo(peer))
-            .body(axum::body::Body::empty())?;
-        let mut router = crate::api::router_with_ui(self.clone(), false);
-        let call = tower_service::Service::call(&mut router, request);
-        let Ok(answer) = Box::pin(call).await;
-        let status = answer.status().as_u16();
-        let body = axum::body::to_bytes(answer.into_body(), MAX_ANSWER)
-            .await
-            .context("the answer is too large")?;
-        let body: Value = serde_json::from_slice(&body).context("not an answer to show")?;
+        let show = self
+            .show
+            .get()
+            .context("this coordinator shows nothing yet")?;
+        let (status, body) = show(path.to_owned()).await?;
         Ok(json!({"status":status,"body":body}))
     }
 
     /// The backup's side: ask the main through the eef node on this PC.
-    pub(crate) async fn see_main(&self, address: &str) -> Result<(StatusCode, Value)> {
+    pub(crate) async fn see_main(&self, address: &str) -> Result<(u16, Value)> {
         ensure!(
             self.follow.load()?.is_some(),
             "this coordinator follows no main one"
@@ -105,8 +101,7 @@ impl Runtime {
         let Some(status) = answer["view"]["status"].as_u64() else {
             bail!("the eef node on this PC needs an update for this")
         };
-        let status = StatusCode::from_u16(u16::try_from(status)?)?;
-        Ok((status, answer["view"]["body"].take()))
+        Ok((u16::try_from(status)?, answer["view"]["body"].take()))
     }
 }
 

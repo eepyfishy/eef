@@ -107,6 +107,8 @@ pub struct Runtime {
     /// The backups of this one, if it is the main.
     pub(crate) backups: crate::backups::Backups,
     pub(crate) transfer: crate::transfer::Transfer,
+    /// Set when this coordinator's API is served (crate::main_view).
+    pub(crate) show: std::sync::OnceLock<crate::main_view::Show>,
     initialized: AtomicBool,
     node_event_loss_count: AtomicU64,
     node_state_reconciliation_count: AtomicU64,
@@ -814,6 +816,7 @@ impl Runtime {
                 epoch.path().with_file_name("follow-main.json"),
             ),
             backups: crate::backups::Backups::new(epoch.path().with_file_name("backups.json")),
+            show: std::sync::OnceLock::new(),
             transfer: crate::transfer::Transfer::new(
                 epoch.path().parent().unwrap_or(Path::new("")).to_owned(),
             ),
