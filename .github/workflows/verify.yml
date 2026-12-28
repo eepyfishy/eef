@@ -340,6 +340,12 @@ jobs:
         run: |
           node tools/test-failover.mjs
           exit $LASTEXITCODE
+      - name: Automations, scheduling, pairing and model start (synthetic; paired eef nodes, stand-in models)
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
+        shell: powershell
+        run: |
+          node tools/run-together.mjs test-automation-occurrences test-scheduling test-private-pairing test-request-preview test-model-startup test-ollama-preparation test-ollama-test-observer test-real-ollama-context-fixture test-real-ollama-context-options
+          exit $LASTEXITCODE
       - name: Local API conformance (published schemas and Python client; no eef nodes or model)
         if: ${{ !cancelled() && matrix.os == 'windows-2025' && matrix.mode == 'headless' && steps.native_build.outcome == 'success' }}
         shell: powershell
