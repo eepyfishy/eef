@@ -254,3 +254,20 @@ async fn the_secret_is_not_sent_to_another_coordinator() {
     );
     server.stop().await;
 }
+
+#[test]
+fn the_same_invite_again_leaves_a_working_pairing_alone() {
+    let place = |name: &str, expires_ms| crate::connect_helper::Place {
+        name: name.into(),
+        role: "guest".into(),
+        id: None,
+        expires_ms,
+    };
+    assert_eq!(free_name("one", &[]), "one");
+    assert_eq!(free_name("one", &[place("two", None)]), "one");
+    // An unfinished try starts over under its name.
+    assert_eq!(free_name("one", &[place("one", Some(5))]), "one");
+    assert_eq!(free_name("one", &[place("one", None)]), "one-again");
+    // After that one was accepted, the first name is free.
+    assert_eq!(free_name("one", &[place("one-again", None)]), "one");
+}

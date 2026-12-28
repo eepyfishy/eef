@@ -415,11 +415,27 @@ const HELPER_WAIT: Duration = Duration::from_secs(120);
 /// Joining through the connect helper on this PC.
 struct HelperJoin {
     helper: Helper,
+    /// What the pairing is called on this PC.
+    name: String,
     /// This PC's helper key, sent with the request.
     id: String,
     host: String,
     listen: std::net::SocketAddr,
 }
+/// What a try with this invite is called. A pairing that works keeps its name
+/// and stays until the coordinator accepted the new one: the same invite may
+/// be used again, and refused.
+fn free_name(invite_id: &str, places: &[crate::connect_helper::Place]) -> String {
+    let works = places
+        .iter()
+        .any(|place| place.name == invite_id && place.expires_ms.is_none());
+    if works {
+        format!("{invite_id}-again")
+    } else {
+        invite_id.into()
+    }
+}
+
 impl HelperJoin {
     /// None when the invite or this PC has no connect helper.
     async fn prepare(config: &Path, invitation: &Invitation) -> Option<Self> {
@@ -427,25 +443,21 @@ impl HelperJoin {
         let helper = Helper::installed(config)?;
         let prepared = async {
             let id = helper.id().await?;
+            let name = free_name(&invitation.invite_id, &helper.places().await?);
             // A repeated try starts over; the coordinator knows this PC's key.
-            let _ = helper.remove(&invitation.invite_id).await;
+            let _ = helper.remove(&name).await;
             let listen =
                 std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?.local_addr()?;
             let key = hex::encode(join_key(&invitation.secret)?);
             helper
-                .join(
-                    &invitation.invite_id,
-                    &key,
-                    invitation.expires_ms,
-                    &host,
-                    listen,
-                )
+                .join(&name, &key, invitation.expires_ms, &host, listen)
                 .await?;
-            anyhow::Ok((id, listen))
+            anyhow::Ok((name, id, listen))
         };
         match prepared.await {
-            Ok((id, listen)) => Some(Self {
+            Ok((name, id, listen)) => Some(Self {
                 helper,
+                name,
                 id,
                 host,
                 listen,
@@ -485,19 +497,19 @@ impl HelperJoin {
     /// Keep the pairing. One made with an invite for several PCs gets a secret
     /// of its own, as it does on the coordinator.
     async fn keep(&self, invitation: &Invitation, credential: &str) -> Result<()> {
-        let id = &invitation.invite_id;
+        let name = &self.name;
         if invitation.max_uses.is_none() {
-            return self.helper.confirm(id, Some(&self.host)).await;
+            return self.helper.confirm(name, Some(&self.host)).await;
         }
         let key = pair_key(credential)?;
-        self.helper.confirm_own(id, &self.host, id, &key).await
+        self.helper.confirm_own(name, &self.host, name, &key).await
     }
 }
 
 /// Drop the pairings for networks this PC left.
-async fn leave_others(helper: &Helper, invite_id: &str) -> Result<()> {
+async fn leave_others(helper: &Helper, kept: &str) -> Result<()> {
     for place in helper.places().await? {
-        if place.role == "guest" && place.name != invite_id {
+        if place.role == "guest" && place.name != kept {
             helper.remove(&place.name).await?;
         }
     }
@@ -647,14 +659,14 @@ impl crate::NodeService {
             Ok(Ok(address)) => address,
             other => {
                 if let Some(helper) = &helper {
-                    let _ = helper.helper.remove(&invitation.invite_id).await;
+                    let _ = helper.helper.remove(&helper.name).await;
                 }
                 let error = match other {
                     Ok(Err(refusal)) => anyhow::anyhow!("{refusal}"),
                     Ok(Ok(_)) => unreachable!("handled above"),
                     Err(error) => error,
                 };
-                if helper.is_none() && invitation.connect.is_some() {
+                if invitation.connect.is_some() && Helper::installed(&self.config_path).is_none() {
                     return Err(error.context(
                         "this invite also works between different home networks when the eef.connect module is on at this PC (eefn modules enable eef.connect)",
                     ));
@@ -697,8 +709,11 @@ impl crate::NodeService {
             &invitation.coordinator_certificate,
             &crate::enrollment::connection_snapshot(&before),
         )?;
+        let kept = helper
+            .as_ref()
+            .map_or(invitation.invite_id.as_str(), |helper| &helper.name);
         if let Some(helper) = Helper::installed(&self.config_path)
-            && let Err(error) = leave_others(&helper, &invitation.invite_id).await
+            && let Err(error) = leave_others(&helper, kept).await
         {
             tracing::warn!(
                 error = format!("{error:#}"),
