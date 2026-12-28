@@ -10,6 +10,7 @@ pub mod automation_policy;
 pub mod automation_schedule;
 mod automation_timer;
 mod automation_trigger;
+pub mod backups;
 pub mod brain;
 pub mod camera_submission;
 pub mod capability;

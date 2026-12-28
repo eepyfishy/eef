@@ -84,10 +84,27 @@ is not in the main's network.
 
 ## Several backups
 
+You choose on the main: **Settings, This coordinator, Backups** lists the backups
+that [keep its setup](#keep-the-mains-setup-on-the-backup), whether each may stand
+in, and which goes first. Or
+
+```powershell
+eef coordinator backups
+eef coordinator backups --node NODE_ID --place 1
+eef coordinator backups --node NODE_ID --off
+```
+
+with the eef node on the backup's PC. A new one may stand in and goes last. A change
+reaches a backup within a minute, and it keeps that while the main is away. One that
+may not stand in takes no eef node, unless you take over there by hand. The list
+adds nobody: each eef node still needs its own sign-in with each backup.
+
 When the main is gone, each eef node asks its backups for their priority and uses
-the one with the highest, so all of them go to the same one. It is a number, 100
-unless you change it: **Settings, This coordinator, Backup** on that backup, or
-`coordinator.priority` in its settings, then restart it. With the same number, the
+the one with the highest, so all of them go to the same one. Those on the main's
+list have 1000, 999 and so on, in its order. A backup that does not keep the main's
+setup has a number of its own, 100 unless you change it: **Settings, This
+coordinator, Backup** on that backup, or `coordinator.priority` in its settings,
+then restart it. With the same number, the
 one that was added first to that eef node goes first, which can differ between
 nodes. So give each backup its own number.
 

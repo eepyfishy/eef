@@ -30,7 +30,7 @@ Almost everything new is off until the owner of a PC turns it on.
 - **Nodes say it** before they restart, update or shut down.
 - **A log** of what happened on a node and on the network.
 - **A backup coordinator** can take over when the first one is gone. It can keep
-  the names, groups and roles of the first one, and several have an order.
+  the names, groups and roles of the first one. You choose which may, and their order.
 - **Uninstall** like any app, and keep your data if you want.
 
 eve, the assistant, is a module of her own with [her own page](https://github.com/eepyfishy/eve).

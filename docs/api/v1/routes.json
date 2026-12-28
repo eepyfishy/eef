@@ -516,6 +516,26 @@
       "contract": "shape_only"
     },
     {
+      "operation": "coordinator_backups",
+      "method": "GET",
+      "path": "/api/coordinator/backups",
+      "about": "The backup coordinators of this one, in their order",
+      "needs": "see",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "change_coordinator_backup",
+      "method": "POST",
+      "path": "/api/coordinator/backups",
+      "about": "Choose whether a backup may stand in, and its place",
+      "needs": "owner",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "coordinator_snapshot",
       "method": "GET",
       "path": "/api/coordinator/snapshot",

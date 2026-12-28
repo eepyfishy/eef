@@ -376,6 +376,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             "/api/coordinator/follow-main",
             get(follow_main_status).post(follow_main),
         )
+        .route(
+            "/api/coordinator/backups",
+            get(coordinator_backups).post(change_coordinator_backup),
+        )
         .route("/api/coordinator/snapshot", get(coordinator_snapshot))
         .route(
             "/api/coordinator/standby-copy",
@@ -1940,6 +1944,7 @@ async fn coordinator_takeover(
         runtime
             .epoch
             .take_over(request.expected_epoch, seen, eefn::notifications::now_ms())?;
+    runtime.stand_in_anyway()?;
     runtime
         .node_server
         .set_coordinator_epoch(&runtime.coordinator_id, record.epoch);
@@ -1968,6 +1973,20 @@ async fn follow_main(
     Json(request): Json<crate::follow_main::Request>,
 ) -> ApiResult<Value> {
     Ok(Json(runtime.follow_main(&request).await?))
+}
+
+/// The backups of this coordinator, and the owner's choice among them
+/// (crate::backups).
+async fn coordinator_backups(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    Ok(Json(runtime.backups.status()?))
+}
+
+async fn change_coordinator_backup(
+    State(runtime): State<Arc<Runtime>>,
+    Json(change): Json<crate::backups::Change>,
+) -> ApiResult<Value> {
+    runtime.backups.change(&change)?;
+    Ok(Json(runtime.backups.status()?))
 }
 
 /// This coordinator's setup, read-only, for the owner to keep on a standby

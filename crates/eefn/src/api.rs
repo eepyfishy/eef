@@ -506,9 +506,10 @@ async fn backup_setup(
     State(state): State<Arc<NodeService>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Extension(OwnPort(port)): Extension<OwnPort>,
+    Json(command): Json<crate::backup_setup::Command>,
 ) -> Result<Json<Value>, ApiError> {
     crate::chat::check_caller(peer, port)?;
-    Ok(Json(crate::backup_setup::ask(&state).await?))
+    Ok(Json(crate::backup_setup::ask(&state, &command).await?))
 }
 /// Node chat on this PC (crate::chat), for this Windows account only.
 async fn chat_command(

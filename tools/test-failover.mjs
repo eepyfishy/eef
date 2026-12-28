@@ -346,6 +346,29 @@ try {
   observed.back_to_first_ms = await until(() => uses(first), 'a moves to the one that goes first');
   await main.start();
   await until(() => uses(main), 'the main goes before every backup');
+
+  step('the main chooses which backup may stand in');
+  // a is the node beside the backup, which keeps the main's setup.
+  await follow();
+  const listed = async () => (await main.eef('coordinator', 'backups')).backups;
+  assert.deepEqual((await listed()).map(x => [x.node_id, x.coordinator_id, x.on, x.place]), [[a.id, 'backup', true, 1]]);
+  await follow();
+  await kill(main.process);
+  await until(() => uses(backup), 'the one the main has on its list goes before one with its own number');
+  await main.start();
+  await until(() => uses(main), 'on the main again');
+  await main.eef('coordinator', 'backups', '--node', a.id, '--off');
+  await follow();
+  assert.equal((await backup.eef('coordinator', 'follow-main')).standing.on, false);
+  // It keeps that after a restart, when nobody can be asked.
+  await kill(main.process);
+  await kill(backup.process);
+  await backup.start();
+  await until(() => uses(first), 'the backup that may not stand in is left out');
+  await sleep(6000);
+  assert(await uses(first), 'and stays left out');
+  await backup.takeOver();
+  await until(() => uses(backup), 'a takeover by hand counts more');
   passed = true;
   console.log('Failover passed: ' + JSON.stringify(observed));
 } catch (error) {

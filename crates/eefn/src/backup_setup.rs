@@ -14,11 +14,22 @@ pub const SETUP: &str = "backup.setup";
 /// Where this node's own API takes the question, from this account only.
 pub const COMMAND_PATH: &str = "/api/commands/backup-setup";
 
+/// Which coordinator asks, so that the main can list it.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct Command {
+    #[serde(default)]
+    pub coordinator_id: Option<String>,
+}
+
 /// The main's setup, and which network it is: the main's certificate, which
 /// this node checks whenever it connects, so no other coordinator can claim it.
-pub async fn ask(service: &NodeService) -> Result<Value> {
+pub async fn ask(service: &NodeService, command: &Command) -> Result<Value> {
     let network = network(service).context("this node is not signed in to a main coordinator")?;
-    let setup = submit(service, SETUP, json!({})).await?;
+    let asks = match &command.coordinator_id {
+        Some(id) => json!({"coordinator_id":id}),
+        None => json!({}),
+    };
+    let setup = submit(service, SETUP, asks).await?;
     anyhow::ensure!(
         self::network(service).as_ref() == Some(&network),
         "this node changed its network meanwhile"

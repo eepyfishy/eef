@@ -324,6 +324,22 @@ enum CoordinatorCommand {
         #[arg(long)]
         off: bool,
     },
+    /// On the main: the backup coordinators that keep its setup, whether each
+    /// may stand in, and which goes first.
+    Backups {
+        /// Change this one, by the eef node on its PC.
+        #[arg(long, requires = "change")]
+        node: Option<String>,
+        /// It may stand in while this coordinator is away.
+        #[arg(long, group = "change", requires = "node", conflicts_with = "off")]
+        on: bool,
+        /// It may not. A takeover by hand there still works.
+        #[arg(long, group = "change", requires = "node")]
+        off: bool,
+        /// Its place, 1 for the one that goes first.
+        #[arg(long, group = "change", requires = "node")]
+        place: Option<usize>,
+    },
     /// Show the read-only copy kept here.
     Copy,
     /// Become the active coordinator. eef nodes that connect here from now
@@ -4656,6 +4672,29 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             let url = format!("{base}/api/coordinator/follow-main");
             if *on || *off {
                 let body = json!({"schema_version":1,"on":on});
+                client.post(url).json(&body).send().await?
+            } else {
+                client.get(url).send().await?
+            }
+        }
+        Command::Coordinator {
+            command:
+                CoordinatorCommand::Backups {
+                    node,
+                    on,
+                    off,
+                    place,
+                },
+        } => {
+            let url = format!("{base}/api/coordinator/backups");
+            if let Some(node) = node {
+                let mut body = json!({"schema_version":1,"node_id":node});
+                if *on || *off {
+                    body["on"] = json!(on);
+                }
+                if let Some(place) = place {
+                    body["place"] = json!(place);
+                }
                 client.post(url).json(&body).send().await?
             } else {
                 client.get(url).send().await?

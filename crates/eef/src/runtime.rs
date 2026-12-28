@@ -104,6 +104,8 @@ pub struct Runtime {
     pub epoch: Arc<crate::takeover::Epoch>,
     /// The main coordinator this backup keeps the setup of.
     pub(crate) follow: crate::follow_main::Follow,
+    /// The backups of this one, if it is the main.
+    pub(crate) backups: crate::backups::Backups,
     initialized: AtomicBool,
     node_event_loss_count: AtomicU64,
     node_state_reconciliation_count: AtomicU64,
@@ -810,6 +812,7 @@ impl Runtime {
             follow: crate::follow_main::Follow::new(
                 epoch.path().with_file_name("follow-main.json"),
             ),
+            backups: crate::backups::Backups::new(epoch.path().with_file_name("backups.json")),
             coordinator_id,
             coordinator_priority,
             discovery,
@@ -2869,7 +2872,9 @@ impl Runtime {
                 )
                 .await
             }
-            eefn::backup_setup::SETUP => self.backup_setup(node_id, credential_transport),
+            eefn::backup_setup::SETUP => {
+                self.backup_setup(node_id, credential_transport, &message["payload"])
+            }
             kind if kind.starts_with("store.") => {
                 self.store_submission(
                     kind,

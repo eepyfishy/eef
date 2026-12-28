@@ -753,12 +753,12 @@ try {
   await until(() => run(`Boolean(document.querySelector('#view textarea[placeholder="invite"]'))`), 'the invite box on the first page');
   // eefn adds it only now: the page notices by itself.
   nodeModules.push({id: 'someone.pal', description: 'Someone to talk to', installed: true, enabled: true, level: 'sandboxed', needs_full_access: false, permissions: ['models', 'notices'], permitted: []});
-  await until(() => run(`document.querySelector('#view').textContent.includes('Pal would like to ask the model')`), 'what the module asks');
+  await until(() => run(`document.querySelector('#view').textContent.includes('Pal would like to think with the AI model')`), 'what the module asks');
   await run(`$('view').scrollTop = 0`).catch(() => {});
   await picture('node-first-steps');
   await press('allow');
   await until(() => nodeModules.at(-1).permitted.length === 1, 'the yes to be kept');
-  await until(() => run(`!document.querySelector('#view').textContent.includes('Pal would like to ask the model')`), 'the answered one to go');
+  await until(() => run(`!document.querySelector('#view').textContent.includes('Pal would like to think with the AI model')`), 'the answered one to go');
   await press('not now');
   await until(() => run(`!document.querySelector('#view').textContent.includes('would like to')`), 'the rest to go');
   assert.deepEqual(nodeModules.at(-1).permitted, ['models'], 'not now is not a yes');

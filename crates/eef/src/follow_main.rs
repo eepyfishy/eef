@@ -34,6 +34,17 @@ pub struct Setup {
     pub groups: crate::node_groups::Groups,
     pub roles: crate::roles::Roles,
     pub module_commands: Value,
+    /// What the main lets the backup that asks do. One from before says none.
+    #[serde(default)]
+    pub standing: Option<Standing>,
+}
+
+/// Whether a backup may stand in, and its priority among the backups. The
+/// owner chooses both at the main (crate::backups).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Standing {
+    pub on: bool,
+    pub priority: i32,
 }
 
 impl Setup {
@@ -73,6 +84,9 @@ pub struct Following {
     /// The main's, as last copied.
     #[serde(default)]
     pub epoch: u64,
+    /// What the main said last. It counts while the main is away.
+    #[serde(default)]
+    pub standing: Option<Standing>,
     pub since_ms: u64,
 }
 
@@ -154,15 +168,16 @@ impl Follow {
             "since_ms":following.as_ref().map(|f| f.since_ms),
             "copied_ms":last.copied_ms.filter(|_| on),
             "problem":last.problem.as_ref().filter(|_| on),
+            "standing":following.as_ref().and_then(|f| f.standing),
             "note":"While this is on, this coordinator takes over the main one's names, groups, roles, what modules may ask for, which nodes are yours, and who was removed. What is changed here is replaced at the next copy. Credentials, approvals and jobs are never copied."}))
     }
 }
 
 /// Ask the main, through the eef node on this PC.
-async fn ask() -> Result<(String, Setup)> {
+async fn ask(own_id: &str) -> Result<(String, Setup)> {
     let address = eefn::local_commands::advertised_node().context("no eef node runs on this PC")?;
     let path = eefn::backup_setup::COMMAND_PATH;
-    let answer = eefn::chat::ask_at(address, path, &json!({})).await?;
+    let answer = eefn::chat::ask_at(address, path, &json!({"coordinator_id":own_id})).await?;
     let network = answer["network"].as_str().context("no network")?.to_owned();
     let setup = serde_json::from_value(answer["setup"].clone())
         .context("the main coordinator's setup needs another version of eef here")?;
@@ -172,7 +187,12 @@ async fn ask() -> Result<(String, Setup)> {
 impl Runtime {
     /// The main's side: its setup, only for the owner's own nodes, and only
     /// over their own credentials.
-    pub(crate) fn backup_setup(&self, node: &str, credential_transport: bool) -> Result<Value> {
+    pub(crate) fn backup_setup(
+        &self,
+        node: &str,
+        credential_transport: bool,
+        payload: &Value,
+    ) -> Result<Value> {
         let policy = self.node_server.authentication_policy();
         let trust = self.registry.node_trust();
         if !(credential_transport
@@ -181,6 +201,22 @@ impl Runtime {
         {
             bail!("the setup of this network is only for the owner's own eef nodes")
         }
+        // A backup from before this could be chosen does not say its id.
+        let standing = match payload["coordinator_id"].as_str() {
+            Some(id) => {
+                ensure!(
+                    id != self.coordinator_id,
+                    "a coordinator is no backup of itself"
+                );
+                let own = |id: &str| {
+                    matches!(policy.credentials.get(id), Some(Some(_)))
+                        && trust.trust(id) == Trust::OwnerControlled
+                };
+                let now = eefn::protocol::now_ms();
+                Some(self.backups.asked(node, id, own, now)?)
+            }
+            None => None,
+        };
         let (mut nodes, mut removed) = (BTreeMap::new(), BTreeSet::new());
         for (id, credential) in &policy.credentials {
             if credential.is_some() {
@@ -199,6 +235,7 @@ impl Runtime {
             groups: self.node_groups.load()?,
             roles: self.roles.load()?,
             module_commands: self.module_commands.copy()?,
+            standing,
         }))
     }
 
@@ -210,23 +247,49 @@ impl Runtime {
         );
         let _busy = self.follow.busy.lock().await;
         if request.on {
-            let (network, setup) = ask().await?;
+            let (network, setup) = ask(&self.coordinator_id).await?;
             setup.validate(&self.coordinator_id)?;
             self.follow.save(Some(&Following {
                 schema_version: 1,
                 network,
                 coordinator_id: setup.coordinator_id.clone(),
                 epoch: setup.epoch,
+                standing: setup.standing,
                 since_ms: eefn::protocol::now_ms(),
             }))?;
+            self.stand(setup.standing);
             let result = self.copy_setup(&setup).await;
             self.node_server.note_coordinator_epoch(setup.epoch);
             self.follow.note(&result);
             result?;
         } else {
             self.follow.save(None)?;
+            self.stand(None);
         }
         self.follow.status()
+    }
+
+    /// Be the backup the main chose, or by this coordinator's own settings.
+    fn stand(&self, standing: Option<Standing>) {
+        self.node_server.set_coordinator_priority(
+            standing.map_or(self.coordinator_priority, |standing| standing.priority),
+        );
+        self.node_server
+            .set_stands_in(standing.is_none_or(|standing| standing.on));
+    }
+
+    /// The owner takes over here by hand: that counts more than what the main
+    /// said before, until it is back and says it again.
+    pub(crate) fn stand_in_anyway(&self) -> Result<()> {
+        if let Some(mut following) = self.follow.load()?
+            && let Some(standing) = &mut following.standing
+            && !standing.on
+        {
+            standing.on = true;
+            self.follow.save(Some(&following))?;
+        }
+        self.node_server.set_stands_in(true);
+        Ok(())
     }
 
     async fn follow_once(&self) -> Result<()> {
@@ -235,17 +298,19 @@ impl Runtime {
             return Ok(());
         };
         let result = async {
-            let (network, setup) = ask().await?;
+            let (network, setup) = ask(&self.coordinator_id).await?;
             ensure!(
                 network == following.network,
                 "the node on this PC is in another network now; turn this off, or on again to follow that one"
             );
             setup.validate(&self.coordinator_id)?;
             self.node_server.note_coordinator_epoch(setup.epoch);
-            if setup.epoch > following.epoch {
-                following.epoch = setup.epoch;
+            if setup.epoch > following.epoch || setup.standing != following.standing {
+                following.epoch = following.epoch.max(setup.epoch);
+                following.standing = setup.standing;
                 self.follow.save(Some(&following))?;
             }
+            self.stand(setup.standing);
             self.copy_setup(&setup).await
         }
         .await;
@@ -314,6 +379,7 @@ impl Runtime {
     pub(crate) fn start_following(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         if let Ok(Some(following)) = self.follow.load() {
             self.node_server.note_coordinator_epoch(following.epoch);
+            self.stand(following.standing);
         }
         let runtime = Arc::downgrade(self);
         tokio::spawn(async move {
@@ -352,6 +418,10 @@ mod tests {
                 {"id":"mods","name":"Mods","permissions":{"work":"allow"},"members":["laptop"]}]}))
             .unwrap(),
             module_commands: json!({"schema_version":1}),
+            standing: Some(Standing {
+                on: false,
+                priority: 999,
+            }),
         }
     }
 
@@ -387,6 +457,7 @@ mod tests {
             network: "sha256:aa".into(),
             coordinator_id: "eef-main".into(),
             epoch: 2,
+            standing: None,
             since_ms: 5,
         };
         follow.save(Some(&following)).unwrap();

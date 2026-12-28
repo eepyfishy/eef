@@ -610,6 +610,28 @@ impl Client {
         .await
     }
 
+    /// GET /api/coordinator/backups
+    pub async fn coordinator_backups(&self) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::GET,
+            "/api/coordinator/backups".to_owned(),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST /api/coordinator/backups
+    pub async fn change_coordinator_backup(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/coordinator/backups".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
     /// GET /api/coordinator/snapshot
     pub async fn coordinator_snapshot(&self) -> Result<Value, Error> {
         self.call(

@@ -108,6 +108,7 @@ struct Inner {
     epoch_seen: std::sync::atomic::AtomicU64,
     /// Which of several backups goes first; the higher one.
     priority: std::sync::atomic::AtomicI32,
+    stands_in: std::sync::atomic::AtomicBool,
     /// eef nodes that hold a higher epoch and so refuse this coordinator, but
     /// go on trying it: when that began and when it was last seen.
     refusing: std::sync::Mutex<HashMap<String, (u64, u64)>>,
@@ -316,6 +317,7 @@ impl NodeServer {
                 epoch: std::sync::Mutex::new(None),
                 epoch_seen: std::sync::atomic::AtomicU64::new(0),
                 priority: std::sync::atomic::AtomicI32::new(crate::backup::PRIORITY),
+                stands_in: std::sync::atomic::AtomicBool::new(true),
                 refusing: std::sync::Mutex::default(),
                 host: host.into(),
                 port: AtomicU16::new(port),
@@ -354,6 +356,10 @@ impl NodeServer {
     /// Offer this coordinator's id and epoch to eef nodes from now on.
     pub fn set_coordinator_epoch(&self, coordinator_id: &str, epoch: u64) {
         *self.inner.epoch.lock().expect("epoch") = Some((coordinator_id.into(), epoch));
+    }
+    /// Off for a backup that its main does not want: it takes no eef node.
+    pub fn set_stands_in(&self, on: bool) {
+        self.inner.stands_in.store(on, Ordering::Relaxed);
     }
     pub fn set_coordinator_priority(&self, priority: i32) {
         self.inner.priority.store(priority, Ordering::Relaxed);
@@ -1914,6 +1920,16 @@ impl NodeServer {
             .filter(|seen| reports_epoch && *seen <= crate::coordinator_epoch::MAX_EPOCH);
         if let Some(seen) = seen {
             self.inner.epoch_seen.fetch_max(seen, Ordering::Relaxed);
+        }
+        if !self.inner.stands_in.load(Ordering::Relaxed) {
+            let error = "the main coordinator does not use this one as a backup";
+            write_message(
+                &crypto,
+                &mut writer,
+                &json!({"type": "denied", "error": error}),
+            )
+            .await?;
+            bail!(error);
         }
         if auth["check"] == true {
             // Its old session may not have ended here yet, such as after its PC

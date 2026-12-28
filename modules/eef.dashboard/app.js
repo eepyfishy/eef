@@ -2770,8 +2770,8 @@ async function follow() {
 const LATER = 'eef.modules.later';
 const asksOf = () => (NODE.modules ?? []).filter(m => m.enabled && !stored(LATER, []).includes(m.id)).map(m => ({id: m.id, uses: usesOf(m).filter(u => !u.on)})).filter(m => m.uses.length);
 const shownAs = id => NODE.shows.find(p => p.module === id)?.title ?? id;
-const asksBox = asks => box('a module asks', 'It works without these, but can do less. You can change each one later on the Modules page.', asks.map(({id, uses}) => h('div', {class: 'table', 'data-key': id},
-  uses.map(u => keyRow(u.what, titled(`${shownAs(id)} would like to ${USES[u.what]}`), button('allow', () => moduleDo('permit', {module: id, what: u.what, off: false}, 'Allowed.'), 'chip on'))),
+const asksBox = asks => box('a module asks', 'You choose what it may do. You can change each one later on the Modules page.', asks.map(({id, uses}) => h('div', {class: 'table', 'data-key': id},
+  uses.map(u => keyRow(u.what, h('div', {class: 'title whole'}, `${shownAs(id)} would like to ${USES[u.what]}`, u.what === 'models' ? h('small', {class: 'dim'}, 'It cannot answer you without this.') : null), button('allow', () => moduleDo('permit', {module: id, what: u.what, off: false}, 'Allowed.'), 'chip on'))),
   button('not now', async () => { store(LATER, [...stored(LATER, []), id]); rebuild(); }))), {className: 'wide'});
 function pcPage() {
   const s = NODE.status ?? {};
@@ -2972,7 +2972,7 @@ async function moduleDo(action, fields, done) {
   return true;
 }
 // What a module may use here, of what its manifest asks for (docs/MODULE-LINK.md).
-const USES = {models: 'ask the model this PC uses, here or on the node you chose', notices: 'show notices on this screen', status: 'see how your nodes are', jobs: 'ask eef to do things; your lists and your yes still decide each one', settings: 'change some permissions, the camera and the microphone here, only after you ask it for something', groups: 'have group chats on its own page with people at other nodes'};
+const USES = {models: 'think with the AI model of this PC, or of the PC you chose', notices: 'show notices on this screen', status: 'see how your PCs are doing', jobs: 'do things you ask for; each one still needs your yes, or a permission you gave before', settings: 'change some permissions here, and which camera or microphone is used, only when you ask for something', groups: 'have group chats on its own page with people at other nodes'};
 const usesOf = m => m.installed && !m.needs_full_access ? Object.keys(USES).filter(w => m.permissions?.includes(w)).map(what => ({id: m.id, what, on: !!m.permitted?.includes(what)})) : [];
 // Everything a module remembers in one locked file (docs/SHARED-STORE.md).
 const askMemory = body => local('/api/v1/memory', 'POST', body);
