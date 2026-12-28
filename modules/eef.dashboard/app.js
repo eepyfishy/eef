@@ -2615,7 +2615,7 @@ const CONNECTION = {
   starting: ['starting', 'Preparing this eef node.'],
   error: ['needs attention', 'Something could not start. The details are on the network page.'],
 };
-const connectionWords = s => CONNECTION[s?.connection?.state === 'connected' && s.connection.backup ? 'backup'
+const connectionWords = s => /clocks of this PC/.test(s?.connection?.last_error) && s.connection.state !== 'connected' ? ['the clock is wrong', 'The clocks of this PC and the coordinator are more than 5 minutes apart. Set the time in the Windows settings; it connects again by itself.'] : CONNECTION[s?.connection?.state === 'connected' && s.connection.backup ? 'backup'
   : ['retrying', 'checking', 'connecting', 'disconnected'].includes(s?.connection?.state) && Date.now() < (s.coordinator_leaving_ms || 0) + 300000 ? 'leaving' : s?.connection?.state] ?? ['not reachable', 'This eef node is not answering. It may be restarting.'];
 function nodeRole() {
   const s = NODE.status;

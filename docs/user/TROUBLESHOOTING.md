@@ -18,7 +18,9 @@ there, start eef from the Start menu. If it says that eef needs attention, choos
    usually within seconds.
 2. Is it paused? The icon's menu shows **Resume eef node** then.
 3. On that PC, `.\eefn.exe connection show` says what it tries and why it fails.
-4. On the same PC as the coordinator: restart both. On another PC: make a
+4. Is the clock of both PCs right? More than 5 minutes apart, the coordinator lets
+   the node in no more. In Windows: **Settings, Time & language, Sync now**.
+5. On the same PC as the coordinator: restart both. On another PC: make a
    [new invite](INSTALLATION.md#another-pc) and use that.
 
 A different network, a VPN or a firewall rule for an older copy of eef are the

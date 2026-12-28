@@ -2782,7 +2782,7 @@ impl NodeServer {
             .unwrap_or_default()
             .as_millis() as i64;
         if local_ms.abs_diff(timestamp_ms) > AUTH_CLOCK_SKEW_MS as u64 {
-            bail!("stale auth timestamp")
+            bail!("the clocks of this PC and the coordinator are more than 5 minutes apart")
         }
         let raw = format!("{nonce}|{node_id}|{version}|{timestamp}");
         if !crypto.verify(raw.as_bytes(), signature) {
