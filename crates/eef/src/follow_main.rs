@@ -93,6 +93,9 @@ pub struct Following {
     /// What the main said last. It counts while the main is away.
     #[serde(default)]
     pub standing: Option<Standing>,
+    /// Nodes that cannot reach the main may come through here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pass_on: bool,
     pub since_ms: u64,
 }
 
@@ -101,6 +104,9 @@ pub struct Following {
 pub struct Request {
     pub schema_version: u32,
     pub on: bool,
+    /// Whether to pass nodes on to the main. Left out, it stays as it is.
+    #[serde(default)]
+    pub pass_on: Option<bool>,
 }
 
 #[derive(Default)]
@@ -175,19 +181,22 @@ impl Follow {
             "copied_ms":last.copied_ms.filter(|_| on),
             "problem":last.problem.as_ref().filter(|_| on),
             "standing":following.as_ref().and_then(|f| f.standing),
+            "pass_on":following.as_ref().is_some_and(|f| f.pass_on),
             "note":"While this is on, this coordinator takes over the main one's names, groups, roles, what modules may ask for, which nodes are yours, and who was removed. What is changed here is replaced at the next copy. Credentials, approvals and jobs are never copied."}))
     }
 }
 
-/// Ask the main, through the eef node on this PC.
-async fn ask(own_id: &str) -> Result<(String, Setup)> {
+/// Ask the main, through the eef node on this PC: its network, its setup, and
+/// where that node reaches it.
+async fn ask(own_id: &str) -> Result<(String, Setup, Option<String>)> {
     let address = eefn::local_commands::advertised_node().context("no eef node runs on this PC")?;
     let path = eefn::backup_setup::COMMAND_PATH;
     let answer = eefn::chat::ask_at(address, path, &json!({"coordinator_id":own_id})).await?;
     let network = answer["network"].as_str().context("no network")?.to_owned();
     let setup = serde_json::from_value(answer["setup"].clone())
         .context("the main coordinator's setup needs another version of eef here")?;
-    Ok((network, setup))
+    let address = answer["main_address"].as_str().map(str::to_owned);
+    Ok((network, setup, address))
 }
 
 impl Runtime {
@@ -265,17 +274,31 @@ impl Runtime {
             "unsupported follow-main request"
         );
         let _busy = self.follow.busy.lock().await;
+        // This has to work while the main is away, too.
+        if request.on
+            && request.pass_on == Some(false)
+            && let Some(mut following) = self.follow.load()?
+        {
+            following.pass_on = false;
+            self.follow.save(Some(&following))?;
+            self.node_server.set_pass_on(None);
+            return self.follow.status();
+        }
         if request.on {
-            let (network, setup) = ask(&self.coordinator_id).await?;
+            let (network, setup, address) = ask(&self.coordinator_id).await?;
             setup.validate(&self.coordinator_id)?;
+            let before = self.follow.load()?.is_some_and(|before| before.pass_on);
+            let pass_on = request.pass_on.unwrap_or(before);
             self.follow.save(Some(&Following {
                 schema_version: 1,
                 network,
                 coordinator_id: setup.coordinator_id.clone(),
                 epoch: setup.epoch,
                 standing: setup.standing,
+                pass_on,
                 since_ms: eefn::protocol::now_ms(),
             }))?;
+            self.node_server.set_pass_on(address.filter(|_| pass_on));
             self.stand(setup.standing);
             self.transfer.keep_mains(setup.takeover_copy.as_ref())?;
             let result = self.copy_setup(&setup).await;
@@ -284,6 +307,7 @@ impl Runtime {
             result?;
         } else {
             self.follow.save(None)?;
+            self.node_server.set_pass_on(None);
             self.stand(None);
         }
         self.follow.status()
@@ -315,6 +339,7 @@ impl Runtime {
     /// This coordinator becomes the main itself (crate::transfer).
     pub(crate) async fn stop_following(&self) -> Result<()> {
         let _busy = self.follow.busy.lock().await;
+        self.node_server.set_pass_on(None);
         self.follow.save(None)
     }
 
@@ -324,12 +349,16 @@ impl Runtime {
             return Ok(());
         };
         let result = async {
-            let (network, setup) = ask(&self.coordinator_id).await?;
+            let (network, setup, address) = ask(&self.coordinator_id).await?;
             ensure!(
                 network == following.network,
                 "the node on this PC is in another network now; turn this off, or on again to follow that one"
             );
             setup.validate(&self.coordinator_id)?;
+            if let Some(address) = address {
+                self.node_server
+                    .set_pass_on(following.pass_on.then_some(address));
+            }
             self.node_server.note_coordinator_epoch(setup.epoch);
             if setup.epoch > following.epoch || setup.standing != following.standing {
                 following.epoch = following.epoch.max(setup.epoch);

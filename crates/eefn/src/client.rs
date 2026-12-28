@@ -65,6 +65,9 @@ impl SelectedModel {
 pub struct CoordinatorEndpoint {
     pub address: String,
     pub priority: i32,
+    /// Reached through this one of the backups, whose address it is.
+    #[serde(skip)]
+    pub(crate) through: Option<usize>,
 }
 
 impl CoordinatorEndpoint {
@@ -72,6 +75,7 @@ impl CoordinatorEndpoint {
         Self {
             address: address.into(),
             priority,
+            through: None,
         }
     }
 }
@@ -179,6 +183,8 @@ const SILENCE: Duration = Duration::from_secs(90);
 /// shortest delay of an automatic takeover, so a main that was away only for a
 /// moment is not taken over.
 const MAIN_CHECK: Duration = Duration::from_secs(5);
+/// How often one that a backup passes on looks for a way of its own.
+const DIRECT_CHECK: Duration = Duration::from_secs(60);
 
 pub struct NodeClient {
     #[cfg(test)]
@@ -199,6 +205,8 @@ pub struct NodeClient {
     /// One client for each backup coordinator, tried when the main fails.
     backups: Vec<NodeClient>,
     is_backup: bool,
+    /// The connection now is through a backup, to the main.
+    passed_on: std::sync::atomic::AtomicBool,
     /// Leave a coordinator that pinged before and then says nothing this long.
     silence: Duration,
     own_pc: bool,
@@ -271,6 +279,7 @@ impl NodeClient {
             module_endpoints: None,
             backups: vec![],
             is_backup: false,
+            passed_on: std::sync::atomic::AtomicBool::new(false),
             silence: SILENCE,
             own_pc: false,
         })
@@ -364,6 +373,56 @@ impl NodeClient {
         for address in backups.chain(here) {
             if endpoints.iter().all(|e| e.address != address) {
                 endpoints.push(CoordinatorEndpoint::new(address, 0));
+            }
+        }
+    }
+
+    /// The main through each backup, for when no other way leads there.
+    fn through_backups(&self) -> Vec<CoordinatorEndpoint> {
+        if self.tls_config.is_none() {
+            return vec![];
+        }
+        let ways = self.backups.iter().enumerate().filter_map(|(index, b)| {
+            let mut way = b.config.endpoints.first()?.clone();
+            way.through = Some(index);
+            Some(way)
+        });
+        ways.collect()
+    }
+
+    /// This backup's line to the main. What goes through it is sealed for the
+    /// main, so nothing here has to be trusted with it.
+    fn line_to_main(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<(crate::tls::NodeStream, std::net::IpAddr)>>
+    {
+        Box::pin(async move {
+            let backup = self.config.endpoints.first().context("no address")?;
+            let (stream, local_ip) = self.open_endpoint(backup).await?;
+            let mut line = BufReader::new(stream);
+            let mut auth = build_auth(&self.crypto, &self.config.node_id, crate::VERSION);
+            // A backup from before this only answers the check, and closes.
+            auth["check"] = json!(true);
+            auth["pass_on"] = json!(true);
+            write_message(&self.crypto, line.get_mut(), &auth).await?;
+            let reply = read_message(&self.crypto, &mut line)
+                .await?
+                .context("the backup closed the connection")?;
+            if reply["type"] != "ok" || reply["passes_on"] != true {
+                bail!("the backup does not pass this eef node on to the main coordinator")
+            }
+            Ok((Box::new(line) as crate::tls::NodeStream, local_ip))
+        })
+    }
+
+    /// Ends once the main can be reached without a backup in between.
+    async fn a_way_of_its_own(&self) {
+        loop {
+            sleep(DIRECT_CHECK).await;
+            for endpoint in &self.endpoints() {
+                if self.open_endpoint(endpoint).await.is_ok() {
+                    return;
+                }
             }
         }
     }
@@ -481,6 +540,9 @@ impl NodeClient {
         if self.is_backup {
             status["connection"]["backup"] = json!(true);
         }
+        if self.passed_on.load(std::sync::atomic::Ordering::Relaxed) {
+            status["connection"]["through_backup"] = json!(true);
+        }
         status["registration_observation"] = Value::Null;
         if state == "connected" {
             status["coordinator_leaving_ms"] = Value::Null;
@@ -544,11 +606,27 @@ impl NodeClient {
         let mut last = None;
         let mut endpoints = self.endpoints();
         self.where_it_may_be(&mut endpoints);
+        endpoints.extend(self.through_backups());
         for endpoint in &endpoints {
+            let passed_on = endpoint.through.is_some();
+            self.passed_on
+                .store(passed_on, std::sync::atomic::Ordering::Relaxed);
             self.connection_status("checking", &endpoint.address, None, 0.0);
             // Keep the session's large protocol state out of caller/main-thread
             // future frames as optional control handlers grow.
-            match Box::pin(self.serve_endpoint(endpoint)).await {
+            let served = async {
+                if !passed_on {
+                    return Box::pin(self.serve_endpoint(endpoint)).await;
+                }
+                tokio::select! {
+                    served = Box::pin(self.serve_endpoint(endpoint)) => served,
+                    () = self.a_way_of_its_own() => {
+                        info!("the main coordinator can be reached without the backup now");
+                        Ok(())
+                    }
+                }
+            };
+            match served.await {
                 Ok(()) => return Ok(()),
                 Err(error) => {
                     self.connection_status(
@@ -640,7 +718,8 @@ impl NodeClient {
     async fn main_is_back(&self) {
         loop {
             sleep(MAIN_CHECK).await;
-            for endpoint in &self.endpoints() {
+            let ways = self.endpoints().into_iter().chain(self.through_backups());
+            for endpoint in &ways.collect::<Vec<_>>() {
                 match timeout(Duration::from_secs(10), self.ask(endpoint)).await {
                     Ok(Ok((true, _))) => return,
                     Ok(Ok(_)) => {}
@@ -770,11 +849,22 @@ impl NodeClient {
         endpoint: &CoordinatorEndpoint,
     ) -> Result<(crate::tls::NodeStream, std::net::IpAddr)> {
         let (host, port) = parse_endpoint(&endpoint.address)?;
-        timeout(Duration::from_secs(5), async {
-            let mut stream = TcpStream::connect((host.as_str(), port)).await?;
-            // Small answers must not wait for the network's acknowledgement.
-            let _ = stream.set_nodelay(true);
-            let local_ip = stream.local_addr()?.ip();
+        // Through a backup there are two of them to reach.
+        let limit = if endpoint.through.is_some() { 10 } else { 5 };
+        timeout(Duration::from_secs(limit), async {
+            let (mut stream, local_ip): (crate::tls::NodeStream, _) = match endpoint.through {
+                Some(index) => {
+                    let backup = self.backups.get(index).context("no such backup")?;
+                    backup.line_to_main().await?
+                }
+                None => {
+                    let stream = TcpStream::connect((host.as_str(), port)).await?;
+                    // Small answers must not wait for the network's acknowledgement.
+                    let _ = stream.set_nodelay(true);
+                    let local_ip = stream.local_addr()?.ip();
+                    (Box::new(stream) as crate::tls::NodeStream, local_ip)
+                }
+            };
             let stream: crate::tls::NodeStream = if let Some(config) = &self.tls_config {
                 crate::authentication::write_selector(&mut stream, &self.config.node_id).await?;
                 crate::tls::connect(
@@ -787,7 +877,7 @@ impl NodeClient {
                 )
                 .await?
             } else {
-                Box::new(stream)
+                stream
             };
             let mut connection = BufReader::new(stream);
             let nonce = Uuid::new_v4().simple().to_string();
@@ -821,7 +911,7 @@ impl NodeClient {
             bail!("eef returned an invalid reachability response")
         })
         .await
-        .context("eef unavailable: reachability check timed out after five seconds")?
+        .context("eef unavailable: reachability check timed out")?
     }
 
     async fn serve_endpoint(&self, endpoint: &CoordinatorEndpoint) -> Result<()> {

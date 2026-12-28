@@ -150,6 +150,31 @@ they belong to one run of one coordinator and end when it restarts
 ([AUTOMATION-SCHEDULES.md](AUTOMATION-SCHEDULES.md)). A new eef node still needs an
 invite from each coordinator.
 
+## Pass nodes on to the main
+
+The main PC may sit behind a home router while the backup can be reached. Such
+a backup can pass eef nodes on to the main. Off until you turn it on at the
+backup: **Settings, This coordinator, Pass nodes on to the main**, or
+
+```powershell
+eef coordinator follow-main --pass-on
+eef coordinator follow-main --no-pass-on
+```
+
+It needs the main's setup kept there (above), and a way from the backup's PC to
+the main that works by itself.
+
+- An eef node that has this backup and cannot reach the main signs in to the
+  backup and asks to be passed on. It is then on the main as always: jobs, chat
+  and roles work, and its status shows `connection.through_backup: true`.
+- The backup carries sealed bytes only. The node checks the main's certificate
+  and uses its credential there inside them, so the backup can read neither, and
+  it connects to nothing but the main.
+- Only an eef node with a credential of the backup can ask, at most 64 at once.
+  Removing the node, or turning this off, ends it within seconds.
+- Every minute the node looks for a way of its own and goes back to that one.
+  When the main is really off, the backup stands in as before.
+
 ## Read-only copy of the main's setup
 
 The backup starts empty. To have the main's setup at hand after a takeover:

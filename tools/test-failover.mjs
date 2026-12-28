@@ -11,6 +11,7 @@
 //   the witnesses, once per outage, and also after a handback;
 // - chat waits during the outage and arrives afterwards;
 // - of several backups, every node uses the one with the highest priority;
+// - a node that cannot reach the main comes to it through the backup;
 // - the backup keeps the main's setup, and a node removed there cannot use it.
 import {readLoopbackCoordinatorTemplate, coordinatorTemplatePorts} from './local-test-network.mjs';
 import assert from 'node:assert/strict';
@@ -124,8 +125,8 @@ async function newNode(name) {
   const api = `http://127.0.0.1:${apiPort}`;
   return {
     name, id, config, folder,
-    async start() {
-      this.process = launch('eefn', ['--config', config, '--no-ui']);
+    async start(extra) {
+      this.process = launch('eefn', ['--config', config, '--no-ui'], extra);
       await until(async () => (await get(api + '/api/status')).node_id === id, name + ' starts');
     },
     connection: async () => (await get(api + '/api/status')).connection,
@@ -209,6 +210,38 @@ try {
   const itself = await fetch(main.api + '/api/coordinator/follow-main', {method: 'POST',
     headers: {'Content-Type': 'application/json'}, body: JSON.stringify({schema_version: 1, on: true})});
   assert(!itself.ok, 'the main does not follow itself');
+
+  step('a node that cannot reach the main comes to it through the backup');
+  // Another folder for what the programs on one PC know of each other, as on
+  // a PC of its own: it does not find the main here.
+  const elsewhere = {EEF_DISCOVERY_DIR: join(scratch, 'elsewhere')};
+  const pointAt = async address => {
+    const saved = JSON.parse(await readFile(a.config, 'utf8'));
+    await writeFile(a.config, JSON.stringify({...saved, endpoints: [{address, priority: 0}]}));
+  };
+  const onMain = async () => (await get(main.api + '/api/diagnostics')).registered_node_count === 2;
+  await kill(a.process);
+  await pointAt(`127.0.0.1:${await port()}`);
+  await a.start(elsewhere);
+  await until(() => isOn(a, backup), 'without it, a uses the backup');
+  assert.equal((await backup.eef('coordinator', 'follow-main', '--pass-on')).pass_on, true);
+  const through = async () => { const c = await a.connection(); return c?.state === 'connected' && c.through_backup === true && !c.backup; };
+  observed.through_backup_ms = await until(through, 'a is on the main through the backup');
+  await until(onMain, 'the main has both');
+  await until(seesB, 'chat works that way');
+  await until(async () => (await get(backup.api + '/api/diagnostics')).registered_node_count === 0, 'the backup has nobody');
+  assert.equal((await backup.eef('coordinator', 'follow-main', '--no-pass-on')).pass_on, false);
+  await until(() => isOn(a, backup), 'turned off, it ends');
+  await backup.eef('coordinator', 'follow-main', '--pass-on');
+  await until(through, 'a goes back to the main through the backup');
+  await kill(main.process);
+  await until(() => isOn(a, backup), 'the backup stands in when the main is off');
+  await main.start();
+  await until(through, 'and passes on again');
+  await kill(a.process);
+  await pointAt(`127.0.0.1:${main.gateway}`);
+  await a.start(elsewhere);
+  await allOn(main, 'both on the main by themselves');
 
   step('a short outage, without a takeover');
   await kill(main.process);

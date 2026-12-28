@@ -109,6 +109,9 @@ struct Inner {
     /// Which of several backups goes first; the higher one.
     priority: std::sync::atomic::AtomicI32,
     stands_in: std::sync::atomic::AtomicBool,
+    /// Where the main is, while this backup passes eef nodes on to it.
+    pass_on: std::sync::RwLock<Option<String>>,
+    passing: Arc<tokio::sync::Semaphore>,
     /// eef nodes that hold a higher epoch and so refuse this coordinator, but
     /// go on trying it: when that began and when it was last seen.
     refusing: std::sync::Mutex<HashMap<String, (u64, u64)>>,
@@ -320,6 +323,8 @@ impl NodeServer {
                 epoch_seen: std::sync::atomic::AtomicU64::new(0),
                 priority: std::sync::atomic::AtomicI32::new(crate::backup::PRIORITY),
                 stands_in: std::sync::atomic::AtomicBool::new(true),
+                pass_on: std::sync::RwLock::new(None),
+                passing: Arc::new(tokio::sync::Semaphore::new(crate::pass_on::MAX_AT_ONCE)),
                 refusing: std::sync::Mutex::default(),
                 host: host.into(),
                 port: AtomicU16::new(port),
@@ -369,6 +374,13 @@ impl NodeServer {
     /// Off for a backup that its main does not want: it takes no eef node.
     pub fn set_stands_in(&self, on: bool) {
         self.inner.stands_in.store(on, Ordering::Relaxed);
+    }
+    /// Pass eef nodes that ask for it on to the main at this address, or none.
+    pub fn set_pass_on(&self, main: Option<String>) {
+        *self.inner.pass_on.write().expect("pass on") = main;
+    }
+    fn passes_on_to(&self) -> Option<String> {
+        self.inner.pass_on.read().expect("pass on").clone()
     }
     pub fn set_coordinator_priority(&self, priority: i32) {
         self.inner.priority.store(priority, Ordering::Relaxed);
@@ -1935,6 +1947,40 @@ impl NodeServer {
             {
                 self.inner.moved_elsewhere.store(true, Ordering::Relaxed);
             }
+        }
+        // Also from a backup that may not stand in: this uses only the main.
+        if auth["pass_on"] == true {
+            let ready = async {
+                ensure!(selected.is_some(), "this needs a sign-in of its own");
+                let main = self
+                    .passes_on_to()
+                    .context("this coordinator passes nobody on")?;
+                let place = self
+                    .inner
+                    .passing
+                    .clone()
+                    .try_acquire_owned()
+                    .context("too many eef nodes are passed on now")?;
+                anyhow::Ok((crate::pass_on::reach(&main).await?, place, main))
+            }
+            .await;
+            let (there, _place, main) = match ready {
+                Ok(ready) => ready,
+                Err(error) => {
+                    let denied = json!({"type": "denied", "error": format!("{error}")});
+                    write_message(&crypto, &mut writer, &denied).await?;
+                    return Err(error);
+                }
+            };
+            let answer = json!({"type": "ok", "protocol": PROTOCOL_VERSION, "passes_on": true});
+            write_message(&crypto, &mut writer, &answer).await?;
+            drop(turn);
+            let secret = selected.as_ref().map(|(_, secret)| secret.as_str());
+            return crate::pass_on::carry(tokio::io::join(reader, writer), there, || {
+                self.passes_on_to().as_ref() == Some(&main)
+                    && self.inner.authentication().permits(&node_id, secret)
+            })
+            .await;
         }
         if !self.inner.stands_in.load(Ordering::Relaxed) {
             let error = "the main coordinator does not use this one as a backup";

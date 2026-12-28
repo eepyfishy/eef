@@ -26,6 +26,17 @@ pub struct Command {
     pub view: Option<String>,
 }
 
+/// Where this node reaches the main now, so that the backup beside it can pass
+/// others on. None when it is itself passed on.
+fn main_address(service: &NodeService) -> Option<String> {
+    let live = service.live.lock().unwrap_or_else(|p| p.into_inner());
+    let connection = &live["connection"];
+    let direct = connection["state"] == "connected"
+        && connection["backup"] != true
+        && connection["through_backup"] != true;
+    direct.then(|| connection["address"].as_str().map(str::to_owned))?
+}
+
 /// The main's setup, and which network it is: the main's certificate, which
 /// this node checks whenever it connects, so no other coordinator can claim it.
 pub async fn ask(service: &NodeService, command: &Command) -> Result<Value> {
@@ -45,7 +56,9 @@ pub async fn ask(service: &NodeService, command: &Command) -> Result<Value> {
         self::network(service).as_ref() == Some(&network),
         "this node changed its network meanwhile"
     );
-    Ok(json!({"schema_version":1,"network":network,"setup":setup}))
+    Ok(
+        json!({"schema_version":1,"network":network,"setup":setup,"main_address":main_address(service)}),
+    )
 }
 
 #[cfg(test)]

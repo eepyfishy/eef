@@ -321,8 +321,14 @@ enum CoordinatorCommand {
     FollowMain {
         #[arg(long, conflicts_with = "off")]
         on: bool,
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["pass_on", "no_pass_on"])]
         off: bool,
+        /// Nodes that cannot reach the main may come through this PC. It
+        /// cannot read what they send.
+        #[arg(long, conflicts_with = "no_pass_on")]
+        pass_on: bool,
+        #[arg(long)]
+        no_pass_on: bool,
     },
     /// On the main: the backup coordinators that keep its setup, whether each
     /// may stand in, and which goes first.
@@ -4701,11 +4707,18 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .await?
         }
         Command::Coordinator {
-            command: CoordinatorCommand::FollowMain { on, off },
+            command:
+                CoordinatorCommand::FollowMain {
+                    on,
+                    off,
+                    pass_on,
+                    no_pass_on,
+                },
         } => {
             let url = format!("{base}/api/coordinator/follow-main");
-            if *on || *off {
-                let body = json!({"schema_version":1,"on":on});
+            let chosen = (*pass_on || *no_pass_on).then_some(*pass_on);
+            if *on || *off || chosen.is_some() {
+                let body = json!({"schema_version":1,"on":!off,"pass_on":chosen});
                 client.post(url).json(&body).send().await?
             } else {
                 client.get(url).send().await?

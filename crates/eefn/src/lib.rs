@@ -121,6 +121,7 @@ pub mod package_setup;
 #[path = "../../../shared/package_use.rs"]
 pub mod package_use;
 pub mod panic_report;
+mod pass_on;
 pub mod peer;
 pub mod permission_commands;
 pub mod pipeline;
