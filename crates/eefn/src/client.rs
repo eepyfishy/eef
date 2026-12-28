@@ -347,6 +347,27 @@ impl NodeClient {
         endpoints
     }
 
+    /// The main may have moved to the PC of a backup, or to this one
+    /// (docs/COORDINATOR-TRANSFER.md). Its pinned certificate still has to
+    /// match, so any other coordinator there learns nothing.
+    fn where_it_may_be(&self, endpoints: &mut Vec<CoordinatorEndpoint>) {
+        if self.is_backup || self.config.coordinator_certificate.is_none() {
+            return;
+        }
+        let here = crate::setup::local_connection()
+            .and_then(|local| local["address"].as_str().map(str::to_owned));
+        let backups = self
+            .backups
+            .iter()
+            .flat_map(|backup| &backup.config.endpoints)
+            .map(|endpoint| endpoint.address.clone());
+        for address in backups.chain(here) {
+            if endpoints.iter().all(|e| e.address != address) {
+                endpoints.push(CoordinatorEndpoint::new(address, 0));
+            }
+        }
+    }
+
     pub fn with_status(mut self, status: Arc<std::sync::Mutex<Value>>) -> Self {
         self.status = status;
         self.status.lock().expect("status")["workload_receipts"] =
@@ -521,7 +542,9 @@ impl NodeClient {
 
     pub async fn connect_once(&self) -> Result<()> {
         let mut last = None;
-        for endpoint in &self.endpoints() {
+        let mut endpoints = self.endpoints();
+        self.where_it_may_be(&mut endpoints);
+        for endpoint in &endpoints {
             self.connection_status("checking", &endpoint.address, None, 0.0);
             // Keep the session's large protocol state out of caller/main-thread
             // future frames as optional control handlers grow.
@@ -639,6 +662,7 @@ impl NodeClient {
         let (mut stream, _) = self.open_endpoint(endpoint).await?;
         let mut auth = build_auth(&self.crypto, &self.config.node_id, crate::VERSION);
         auth["coordinator_epoch_seen"] = json!(fence.epoch);
+        auth["coordinator_id_seen"] = json!(fence.coordinator_id);
         auth["check"] = json!(true);
         write_message(&self.crypto, &mut stream, &auth).await?;
         let reply = read_message(&self.crypto, &mut BufReader::new(stream))
@@ -817,6 +841,7 @@ impl NodeClient {
         if let Some(fence) = &fence {
             // Lets a fenced coordinator see that another took over.
             auth["coordinator_epoch_seen"] = json!(fence.epoch);
+            auth["coordinator_id_seen"] = json!(fence.coordinator_id);
         }
         write_session_frame(&self.crypto, &writer, &output_write_failed, &auth).await?;
         let reply = timeout(

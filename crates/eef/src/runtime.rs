@@ -106,6 +106,7 @@ pub struct Runtime {
     pub(crate) follow: crate::follow_main::Follow,
     /// The backups of this one, if it is the main.
     pub(crate) backups: crate::backups::Backups,
+    pub(crate) transfer: crate::transfer::Transfer,
     initialized: AtomicBool,
     node_event_loss_count: AtomicU64,
     node_state_reconciliation_count: AtomicU64,
@@ -813,6 +814,9 @@ impl Runtime {
                 epoch.path().with_file_name("follow-main.json"),
             ),
             backups: crate::backups::Backups::new(epoch.path().with_file_name("backups.json")),
+            transfer: crate::transfer::Transfer::new(
+                epoch.path().parent().unwrap_or(Path::new("")).to_owned(),
+            ),
             coordinator_id,
             coordinator_priority,
             discovery,
@@ -1753,6 +1757,7 @@ impl Runtime {
             .push(self.automation_timers.start(self.clone())?);
         self.background.lock().await.push(self.start_link_monitor());
         self.background.lock().await.push(self.start_following());
+        self.background.lock().await.push(self.start_transfer());
         self.background
             .lock()
             .await

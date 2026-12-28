@@ -536,6 +536,46 @@
       "contract": "shape_only"
     },
     {
+      "operation": "takeover_key_status",
+      "method": "GET",
+      "path": "/api/coordinator/takeover-key",
+      "about": "Whether there is a takeover key, and the copies it opens",
+      "needs": "owner",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "takeover_key",
+      "method": "POST",
+      "path": "/api/coordinator/takeover-key",
+      "about": "Make a new takeover key, or keep no copies any more",
+      "needs": "owner",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "takeover_copy",
+      "method": "GET",
+      "path": "/api/coordinator/takeover-copy",
+      "about": "The locked copy of what makes this the main coordinator",
+      "needs": "owner",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
+      "operation": "become_main",
+      "method": "POST",
+      "path": "/api/coordinator/become-main",
+      "about": "Make this PC the main coordinator, with the takeover key",
+      "needs": "owner",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "coordinator_snapshot",
       "method": "GET",
       "path": "/api/coordinator/snapshot",

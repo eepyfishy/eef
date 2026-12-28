@@ -340,6 +340,29 @@ enum CoordinatorCommand {
         #[arg(long, group = "change", requires = "node")]
         place: Option<usize>,
     },
+    /// The takeover key: with it another PC can become this main coordinator.
+    /// Shows whether there is one and which copies exist.
+    TakeoverKey {
+        /// Make a new one and show it, once. The one before opens no copy made
+        /// from now on.
+        #[arg(long, conflicts_with_all = ["off", "save"])]
+        new: bool,
+        /// Keep no copies any more.
+        #[arg(long, conflicts_with = "save")]
+        off: bool,
+        /// Write the locked copy to a file, such as on a USB stick.
+        #[arg(long)]
+        save: Option<std::path::PathBuf>,
+    },
+    /// Make this PC the main coordinator. Reads the takeover key from standard
+    /// input and shows what it found; --yes does it.
+    BecomeMain {
+        /// A saved copy. Without it, the one this backup got from the main.
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
+        #[arg(long)]
+        yes: bool,
+    },
     /// Show the read-only copy kept here.
     Copy,
     /// Become the active coordinator. eef nodes that connect here from now
@@ -4699,6 +4722,42 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             } else {
                 client.get(url).send().await?
             }
+        }
+        Command::Coordinator {
+            command: CoordinatorCommand::TakeoverKey { new, off, save },
+        } => {
+            if let Some(out) = save {
+                let url = format!("{base}/api/coordinator/takeover-copy");
+                let copy = command_response(client.get(url).send().await?).await?;
+                eefn::atomic_file::write(out, &serde_json::to_vec(&copy)?)?;
+                return Ok(
+                    json!({"schema_version":1,"written":out,"made_ms":copy["made_ms"],
+                    "note":"Only the takeover key opens it. Keep the two apart."}),
+                );
+            }
+            let url = format!("{base}/api/coordinator/takeover-key");
+            if *new || *off {
+                let body = json!({"schema_version":1,"on":new});
+                client.post(url).json(&body).send().await?
+            } else {
+                client.get(url).send().await?
+            }
+        }
+        Command::Coordinator {
+            command: CoordinatorCommand::BecomeMain { file, yes },
+        } => {
+            let copy: Option<eefn::takeover_key::Locked> = file
+                .as_ref()
+                .map(|file| anyhow::Ok(serde_json::from_slice(&std::fs::read(file)?)?))
+                .transpose()?;
+            eprintln!("Takeover key:");
+            let mut key = String::new();
+            std::io::stdin().read_line(&mut key)?;
+            client
+                .post(format!("{base}/api/coordinator/become-main"))
+                .json(&json!({"schema_version":1,"key":key.trim(),"copy":copy,"apply":yes}))
+                .send()
+                .await?
         }
         Command::Coordinator {
             command: CoordinatorCommand::Copy,

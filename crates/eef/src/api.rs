@@ -380,6 +380,17 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             "/api/coordinator/backups",
             get(coordinator_backups).post(change_coordinator_backup),
         )
+        .route(
+            "/api/coordinator/takeover-key",
+            get(takeover_key_status).post(takeover_key),
+        )
+        .route("/api/coordinator/takeover-copy", get(takeover_copy))
+        .route(
+            "/api/coordinator/become-main",
+            post(become_main).layer(axum::extract::DefaultBodyLimit::max(
+                eefn::takeover_key::MAX_COPY_BYTES * 2 + 4096,
+            )),
+        )
         .route("/api/coordinator/snapshot", get(coordinator_snapshot))
         .route(
             "/api/coordinator/standby-copy",
@@ -1945,6 +1956,7 @@ async fn coordinator_takeover(
             .epoch
             .take_over(request.expected_epoch, seen, eefn::notifications::now_ms())?;
     runtime.stand_in_anyway()?;
+    runtime.is_the_main_again()?;
     runtime
         .node_server
         .set_coordinator_epoch(&runtime.coordinator_id, record.epoch);
@@ -1987,6 +1999,36 @@ async fn change_coordinator_backup(
 ) -> ApiResult<Value> {
     runtime.backups.change(&change)?;
     Ok(Json(runtime.backups.status()?))
+}
+
+/// The takeover key and the copies it opens (crate::transfer).
+async fn takeover_key_status(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    Ok(Json(runtime.transfer.status()?))
+}
+
+/// Make a new key. Only this answer has it.
+async fn takeover_key(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<crate::transfer::KeyRequest>,
+) -> ApiResult<Value> {
+    Ok(Json(runtime.takeover_key(&request).await?))
+}
+
+/// The locked copy, to keep it somewhere else.
+async fn takeover_copy(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
+    Ok(Json(json!(runtime.takeover_copy()?)))
+}
+
+/// Make this coordinator the main one of a locked copy, with its key.
+async fn become_main(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<crate::transfer::BecomeRequest>,
+) -> ApiResult<Value> {
+    let result = runtime.become_main(request).await?;
+    if result["applied"] == true {
+        runtime.request_restart();
+    }
+    Ok(Json(result))
 }
 
 /// This coordinator's setup, read-only, for the owner to keep on a standby

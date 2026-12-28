@@ -63,9 +63,9 @@ struct Saved {
     people: BTreeMap<String, Vec<Record>>,
 }
 
-type Raw = [u8; KEY_BYTES];
+pub(crate) type Raw = [u8; KEY_BYTES];
 
-fn written(raw: &Raw) -> String {
+pub(crate) fn written(raw: &Raw) -> String {
     let mut text = String::new();
     let (mut held, mut bits) = (0u32, 0);
     for byte in raw {
@@ -83,7 +83,7 @@ fn written(raw: &Raw) -> String {
 }
 
 /// As someone types it from paper: any case, with or without dashes.
-fn typed(text: &str) -> Result<Raw> {
+pub(crate) fn typed(text: &str) -> Result<Raw> {
     let (mut raw, mut held, mut bits) = (vec![], 0u32, 0);
     let letters = text.chars().filter(|c| !c.is_whitespace() && *c != '-');
     for letter in letters {

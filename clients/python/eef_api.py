@@ -241,6 +241,22 @@ class EefClient:
         """POST /api/coordinator/backups (shape only)."""
         return self._call("POST", "/api/coordinator/backups", query=None, body=body)
 
+    def takeover_key_status(self):
+        """GET /api/coordinator/takeover-key (shape only)."""
+        return self._call("GET", "/api/coordinator/takeover-key", query=None)
+
+    def takeover_key(self, body):
+        """POST /api/coordinator/takeover-key (shape only)."""
+        return self._call("POST", "/api/coordinator/takeover-key", query=None, body=body)
+
+    def takeover_copy(self):
+        """GET /api/coordinator/takeover-copy (shape only)."""
+        return self._call("GET", "/api/coordinator/takeover-copy", query=None)
+
+    def become_main(self, body):
+        """POST /api/coordinator/become-main (shape only)."""
+        return self._call("POST", "/api/coordinator/become-main", query=None, body=body)
+
     def coordinator_snapshot(self):
         """GET /api/coordinator/snapshot (shape only)."""
         return self._call("GET", "/api/coordinator/snapshot", query=None)

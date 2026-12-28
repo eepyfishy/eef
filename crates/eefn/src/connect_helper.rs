@@ -107,6 +107,29 @@ impl Helper {
         Ok(id.into())
     }
 
+    /// Coordinator: what makes this helper the one its PCs look for. Secret.
+    pub async fn export(&self) -> Result<Value> {
+        // Its own message could quote a part.
+        serde_json::from_slice(&self.run("export", &[], None).await?)
+            .map_err(|_| anyhow::anyhow!("the connect helper answered something else"))
+    }
+
+    /// Coordinator: let nobody in while it is on. An older helper cannot, and
+    /// is left as it is.
+    pub async fn pause(&self, on: bool) -> Result<()> {
+        let args: &[&str] = if on { &[] } else { &["--off"] };
+        match self.run("pause", args, None).await {
+            Err(error) if on => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Become the helper of a coordinator that moves to this PC.
+    pub async fn import(&self, moved: &Value) -> Result<()> {
+        self.run("import", &[], Some(&moved.to_string())).await?;
+        Ok(())
+    }
+
     pub async fn places(&self) -> Result<Vec<Place>> {
         Ok(serde_json::from_slice(&self.run("list", &[], None).await?)?)
     }

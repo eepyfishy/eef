@@ -123,6 +123,8 @@ struct Inner {
     invites: std::sync::RwLock<Option<Arc<dyn crate::invites::Authority>>>,
     /// Whether an eef node's report of a coordinator epoch counts.
     epoch_reporters: std::sync::RwLock<Option<EpochReporters>>,
+    /// This same coordinator runs on another PC now.
+    moved_elsewhere: std::sync::atomic::AtomicBool,
     waiting: gate::Waiting,
     connect_task: Mutex<Option<(SocketAddr, GatewayTask)>>,
     connections: RwLock<HashMap<String, Connection>>,
@@ -329,6 +331,7 @@ impl NodeServer {
                 authentication: std::sync::RwLock::new(Applied::new(authentication)?),
                 invites: std::sync::RwLock::new(None),
                 epoch_reporters: std::sync::RwLock::new(None),
+                moved_elsewhere: std::sync::atomic::AtomicBool::new(false),
                 waiting: gate::Waiting::default(),
                 connect_task: Mutex::new(None),
                 connections: RwLock::new(HashMap::new()),
@@ -356,6 +359,12 @@ impl NodeServer {
     /// Offer this coordinator's id and epoch to eef nodes from now on.
     pub fn set_coordinator_epoch(&self, coordinator_id: &str, epoch: u64) {
         *self.inner.epoch.lock().expect("epoch") = Some((coordinator_id.into(), epoch));
+        self.inner.moved_elsewhere.store(false, Ordering::Relaxed);
+    }
+    /// A node that may say so knows this coordinator, by its id, at a higher
+    /// epoch than here: it moved to another PC.
+    pub fn moved_elsewhere(&self) -> bool {
+        self.inner.moved_elsewhere.load(Ordering::Relaxed)
     }
     /// Off for a backup that its main does not want: it takes no eef node.
     pub fn set_stands_in(&self, on: bool) {
@@ -1920,6 +1929,12 @@ impl NodeServer {
             .filter(|seen| reports_epoch && *seen <= crate::coordinator_epoch::MAX_EPOCH);
         if let Some(seen) = seen {
             self.inner.epoch_seen.fetch_max(seen, Ordering::Relaxed);
+            if let Some((id, own)) = self.coordinator_epoch()
+                && seen > own
+                && auth["coordinator_id_seen"].as_str() == Some(id.as_str())
+            {
+                self.inner.moved_elsewhere.store(true, Ordering::Relaxed);
+            }
         }
         if !self.inner.stands_in.load(Ordering::Relaxed) {
             let error = "the main coordinator does not use this one as a backup";

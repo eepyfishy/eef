@@ -85,6 +85,7 @@ pub mod standing_grants;
 pub mod store_relay;
 pub mod takeover;
 pub mod task;
+pub mod transfer;
 pub mod ui_modules;
 pub mod update;
 #[cfg(feature = "dashboard")]

@@ -223,20 +223,41 @@ struct Applied {
     _held: Option<File>,
 }
 
-async fn sync(runtime: &crate::Runtime, applied: &mut Option<Applied>) -> Result<()> {
+async fn sync(
+    runtime: &crate::Runtime,
+    applied: &mut Option<Applied>,
+    paused: &mut Option<bool>,
+) -> Result<()> {
     let helper = tokio::task::spawn_blocking(Helper::on_this_pc).await?;
     let Some(helper) = helper else {
+        *paused = None;
         if applied.take().is_some() {
             runtime.node_server.stop_connect_listener().await;
         }
         return Ok(());
     };
     let invites = runtime.engine.store.invite_list(eefn::protocol::now_ms())?;
-    let wants = wants(
+    // Two helpers with one key must not run at once (crate::transfer).
+    let away = runtime.transfer.moved_away();
+    if *paused != Some(away) {
+        helper.pause(away).await?;
+        *paused = Some(away);
+    }
+    if away {
+        applied.take();
+        runtime.node_server.stop_connect_listener().await;
+        return Ok(());
+    }
+    let mut wants = wants(
         &invites,
         runtime.invite_join_keys()?,
         runtime.invite_joined()?,
     );
+    for place in runtime.transfer.places() {
+        wants
+            .entry(place.name)
+            .or_insert(Want::Keep { id: place.id });
+    }
     let target = if wants.is_empty() {
         None
     } else {
@@ -286,11 +307,12 @@ pub(crate) fn start(runtime: &Arc<crate::Runtime>) -> JoinHandle<()> {
     let runtime: Weak<crate::Runtime> = Arc::downgrade(runtime);
     tokio::spawn(async move {
         let mut applied = None;
+        let mut paused = None;
         loop {
             let Some(current) = runtime.upgrade() else {
                 return;
             };
-            let result = sync(&current, &mut applied).await;
+            let result = sync(&current, &mut applied, &mut paused).await;
             drop(current);
             let pause = match result {
                 Ok(()) => EVERY,

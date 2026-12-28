@@ -157,7 +157,7 @@ pub struct Engine {
 fn used(store: &Store) -> Result<bool> {
     let state = store.load()?;
     store.offer_endpoint(&state)?;
-    Ok(state.peers.iter().any(|peer| peer.usable(now_ms())))
+    Ok(!state.paused && state.peers.iter().any(|peer| peer.usable(now_ms())))
 }
 
 /// Returns once a PC may connect. Until then the helper opens no port and asks
@@ -180,6 +180,21 @@ pub async fn wait_until_unused(store: &Store, quiet: Duration) {
             return;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Returns once this helper has another key, because its coordinator moved
+/// here, or is paused, because it moved away.
+pub async fn wait_until_moved(store: &Store) -> Result<()> {
+    let key = store.load()?.key;
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if store
+            .load()
+            .is_ok_and(|state| state.key != key || state.paused)
+        {
+            return Ok(());
+        }
     }
 }
 

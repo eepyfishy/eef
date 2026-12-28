@@ -37,6 +37,9 @@ pub struct Setup {
     /// What the main lets the backup that asks do. One from before says none.
     #[serde(default)]
     pub standing: Option<Standing>,
+    /// What only the owner's takeover key opens (crate::transfer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover_copy: Option<eefn::takeover_key::Locked>,
 }
 
 /// Whether a backup may stand in, and its priority among the backups. The
@@ -217,6 +220,18 @@ impl Runtime {
             }
             None => None,
         };
+        let mut setup = self.setup(&policy, standing)?;
+        setup.takeover_copy = self.transfer.copy()?;
+        Ok(json!(setup))
+    }
+
+    /// This coordinator's own, without any credential.
+    pub(crate) fn setup(
+        &self,
+        policy: &eefn::authentication::AuthenticationPolicy,
+        standing: Option<Standing>,
+    ) -> Result<Setup> {
+        let trust = self.registry.node_trust();
         let (mut nodes, mut removed) = (BTreeMap::new(), BTreeSet::new());
         for (id, credential) in &policy.credentials {
             if credential.is_some() {
@@ -225,7 +240,7 @@ impl Runtime {
                 removed.insert(id.clone());
             }
         }
-        Ok(json!(Setup {
+        Ok(Setup {
             schema_version: 1,
             coordinator_id: self.coordinator_id.clone(),
             epoch: self.epoch.load()?.epoch,
@@ -236,7 +251,8 @@ impl Runtime {
             roles: self.roles.load()?,
             module_commands: self.module_commands.copy()?,
             standing,
-        }))
+            takeover_copy: None,
+        })
     }
 
     /// Turn it on or off. Turning it on copies at once, or changes nothing.
@@ -258,6 +274,7 @@ impl Runtime {
                 since_ms: eefn::protocol::now_ms(),
             }))?;
             self.stand(setup.standing);
+            self.transfer.keep_mains(setup.takeover_copy.as_ref())?;
             let result = self.copy_setup(&setup).await;
             self.node_server.note_coordinator_epoch(setup.epoch);
             self.follow.note(&result);
@@ -292,6 +309,12 @@ impl Runtime {
         Ok(())
     }
 
+    /// This coordinator becomes the main itself (crate::transfer).
+    pub(crate) async fn stop_following(&self) -> Result<()> {
+        let _busy = self.follow.busy.lock().await;
+        self.follow.save(None)
+    }
+
     async fn follow_once(&self) -> Result<()> {
         let _busy = self.follow.busy.lock().await;
         let Some(mut following) = self.follow.load()? else {
@@ -311,6 +334,7 @@ impl Runtime {
                 self.follow.save(Some(&following))?;
             }
             self.stand(setup.standing);
+            self.transfer.keep_mains(setup.takeover_copy.as_ref())?;
             self.copy_setup(&setup).await
         }
         .await;
@@ -422,6 +446,7 @@ mod tests {
                 on: false,
                 priority: 999,
             }),
+            takeover_copy: None,
         }
     }
 

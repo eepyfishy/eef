@@ -97,6 +97,25 @@ enum Command {
         #[arg(long)]
         data: PathBuf,
     },
+    /// Coordinator only: print this helper's identity and the PCs that joined,
+    /// to move them with the coordinator. SECRET: whoever has it can take over.
+    Export {
+        #[arg(long)]
+        data: PathBuf,
+    },
+    /// Become the helper that `export` described, read from standard input.
+    /// What this one knew is replaced.
+    Import {
+        #[arg(long)]
+        data: PathBuf,
+    },
+    /// Coordinator only: let nobody in, because the coordinator moved away.
+    Pause {
+        #[arg(long)]
+        data: PathBuf,
+        #[arg(long)]
+        off: bool,
+    },
     /// Choose the relay: off, public, or your own relay's https address.
     Relay {
         #[arg(long)]
@@ -204,7 +223,8 @@ async fn main() -> Result<()> {
                 })
                 .await?;
                 let unused = engine::wait_until_unused(&store, UNUSED);
-                tokio::pin!(unused);
+                let moved = engine::wait_until_moved(&store);
+                tokio::pin!(unused, moved);
                 let done = loop {
                     tokio::select! {
                         event = events.recv() => match event {
@@ -212,6 +232,11 @@ async fn main() -> Result<()> {
                             None => break true,
                         },
                         () = &mut unused => break false,
+                        // It starts again with the new key.
+                        moved = &mut moved => {
+                            moved?;
+                            break false;
+                        }
                         _ = tokio::signal::ctrl_c() => break true,
                     }
                 };
@@ -307,6 +332,25 @@ async fn main() -> Result<()> {
                 })
                 .collect();
             println!("{}", serde_json::Value::from(peers));
+        }
+        Command::Pause { data, off } => Store::Folder(data).change(|state| {
+            state.paused = !off;
+            Ok(())
+        })?,
+        Command::Export { data } => {
+            let state = Store::Folder(data).load()?;
+            println!("{}", serde_json::to_string(&state.moved())?);
+        }
+        Command::Import { data } => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(
+                &mut std::io::Read::take(std::io::stdin(), 1 << 20),
+                &mut text,
+            )?;
+            // Its own message could quote a secret.
+            let moved = serde_json::from_str(&text)
+                .map_err(|_| anyhow::anyhow!("not what another helper exported"))?;
+            Store::Folder(data).change(|state| state.take_over(moved))?;
         }
         Command::Relay { data, choice } => {
             let relay = parse_relay(&choice)?;

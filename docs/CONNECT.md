@@ -114,6 +114,8 @@ eef-connect confirm --data DIR laptop [--id KEY]           # after eef has paire
 eef-connect confirm --data DIR INVITE --id KEY --own NAME  # the same, with a name and secret of its own (hex on stdin)
 eef-connect remove --data DIR laptop
 eef-connect list --data DIR
+eef-connect export --data DIR                              # coordinator; SECRET: its key and the PCs that joined
+eef-connect import --data DIR                              # become that helper; what export printed on stdin
 eef-connect run --data DIR --settings settings.json
 ```
 

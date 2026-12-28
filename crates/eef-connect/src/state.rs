@@ -86,6 +86,9 @@ pub struct State {
     pub target: Option<SocketAddr>,
     #[serde(default)]
     pub peers: Vec<Peer>,
+    /// The coordinator moved to another PC, whose helper has this key now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 impl State {
@@ -97,6 +100,7 @@ impl State {
             relay: Relay::Off,
             target: None,
             peers: Vec::new(),
+            paused: false,
         }
     }
 
@@ -244,6 +248,56 @@ impl State {
             self.peers = before;
             return Err(error);
         }
+        Ok(())
+    }
+}
+
+/// What makes this helper the one that the PCs of a coordinator look for. It
+/// moves with the coordinator (docs/COORDINATOR-TRANSFER.md) and is secret.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Moved {
+    pub version: u32,
+    key: [u8; 32],
+    relay: Relay,
+    /// The PCs that joined, without open invites.
+    peers: Vec<Peer>,
+}
+
+impl State {
+    pub fn moved(&self) -> Moved {
+        let joined = |peer: &&Peer| {
+            peer.role == Role::Host && peer.id.is_some() && peer.expires_ms.is_none()
+        };
+        Moved {
+            version: 1,
+            key: self.key,
+            relay: self.relay.clone(),
+            peers: self.peers.iter().filter(joined).cloned().collect(),
+        }
+    }
+
+    /// Become that helper. The way this PC took to its coordinator goes: that
+    /// coordinator is here now.
+    pub fn take_over(&mut self, moved: Moved) -> Result<()> {
+        if moved.version != 1 {
+            bail!("this was written by a newer helper");
+        }
+        let mut new = Self {
+            key: moved.key,
+            relay: moved.relay,
+            ..Self::new()
+        };
+        for peer in moved.peers {
+            if peer.role != Role::Host || peer.id.is_none() || peer.expires_ms.is_some() {
+                bail!("only PCs that joined can move");
+            }
+            new.add(Peer {
+                listen: None,
+                ..peer
+            })?;
+        }
+        *self = new;
         Ok(())
     }
 }
@@ -429,6 +483,40 @@ mod tests {
             hints: vec![],
             listen: None,
         }
+    }
+
+    #[test]
+    fn a_coordinators_helper_moves_with_the_pcs_that_joined() {
+        let mut main = State::new();
+        main.add(waiting("joined")).unwrap();
+        main.add(waiting("open")).unwrap();
+        let pc = SecretKey::generate().public();
+        main.confirm("joined", Some(pc), 1).unwrap();
+        let text = serde_json::to_vec(&main.moved()).unwrap();
+        // The other PC was a guest of the main until now.
+        let mut other = State::new();
+        other
+            .add(Peer {
+                role: Role::Guest,
+                id: Some(main.secret_key().public()),
+                expires_ms: None,
+                ..waiting("coordinator")
+            })
+            .unwrap();
+        other
+            .take_over(serde_json::from_slice(&text).unwrap())
+            .unwrap();
+        assert_eq!(other.secret_key().public(), main.secret_key().public());
+        let names: Vec<_> = other.peers.iter().map(|peer| &peer.name).collect();
+        assert_eq!(names, ["joined"]);
+        assert_eq!(other.peers[0].id, Some(pc));
+        assert_eq!(other.peers[0].secret, main.peers[0].secret);
+        // Something else changes nothing.
+        let mut wrong = main.moved();
+        wrong.peers[0].id = None;
+        let before = other.key;
+        assert!(other.take_over(wrong).is_err());
+        assert_eq!(other.key, before);
     }
 
     #[test]

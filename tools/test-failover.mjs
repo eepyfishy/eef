@@ -371,6 +371,49 @@ try {
   assert(await uses(first), 'and stays left out');
   await backup.takeOver();
   await until(() => uses(backup), 'a takeover by hand counts more');
+
+  step('with the takeover key the backup becomes the main');
+  await main.start();
+  await until(async () => (await main.epoch()).superseded, 'the main hears of the takeover');
+  await main.takeOver();
+  await until(() => uses(main), 'the main is in charge again');
+  const about = coordinator => coordinator.eef('coordinator', 'takeover-key');
+  assert.equal((await about(main)).on, false, 'no key until the owner makes one');
+  const {key} = await main.eef('coordinator', 'takeover-key', '--new');
+  assert(!JSON.stringify(await about(main)).includes(key), 'it is shown once');
+  for (const name of ['takeover-key.json', 'takeover-copy.json'])
+    assert(!(await readFile(join(main.folder, 'data', name), 'utf8')).includes(key), name);
+  await follow();
+  assert.equal((await about(backup)).mains_copy.coordinator_id, 'main');
+  const become = async (typed, ...args) => {
+    const child = spawn(join(bin, 'eef' + suffix), ['--config', backup.config, '--json', 'coordinator', 'become-main', ...args],
+      {cwd: backup.folder, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore']});
+    let out = '';
+    child.stdout.on('data', data => out += data);
+    child.stdin.end(typed + '\n');
+    const code = await new Promise(done => child.on('close', done));
+    return code === 0 ? JSON.parse(out) : null;
+  };
+  assert.equal(await become('00000-00000-00000-00000-00000-00000-00', '--yes'), null, 'another key opens nothing');
+  const found = await become(key.toLowerCase());
+  assert.deepEqual([found.coordinator_id, found.applied], ['main', false]);
+  assert.equal((await backup.epoch()).coordinator_id, 'backup', 'looking changes nothing');
+  await kill(main.process);
+  const {runtime_id: was} = await get(backup.api + '/api/diagnostics');
+  assert.equal((await become(key, '--yes')).applied, true);
+  await until(async () => (await get(backup.api + '/api/diagnostics')).runtime_id !== was, 'it restarts');
+  assert.equal((await backup.epoch()).coordinator_id, 'main');
+  observed.moved_ms = await until(async () => await uses(backup) && (await a.connection()).backup !== true, 'a signs in to the main at its new place', 90000);
+
+  step('the old main steps aside');
+  await main.start();
+  await kill(a.process);
+  await a.start();
+  await until(async () => await uses(backup) && (await a.connection()).backup !== true, 'a stays with the new one', 90000);
+  await until(async () => (await about(main)).moved_away, 'the old one knows that it moved');
+  await kill(main.process);
+  await main.start();
+  assert.equal((await about(main)).moved_away, true, 'also after a restart');
   passed = true;
   console.log('Failover passed: ' + JSON.stringify(observed));
 } catch (error) {
