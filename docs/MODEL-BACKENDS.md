@@ -58,7 +58,7 @@ asks for a short completion.
 config, or absolute). At each start the eef node reads the header of every
 `.gguf` file directly in it (at most 64; `mmproj` projector files are left
 out) and adds a model for each one no slot already names: the id comes from
-the file name, the context from the header (512 to 8192), the next free port
+the file name, the context from the header (512 to 16384), the next free port
 after the listed slots, and `models.llamacpp.folder_gpu_layers` layers on the
 graphics card (0 by default). `eefn models scan-folder <folder>` shows what
 it would find, reading headers only.
@@ -67,7 +67,7 @@ it would find, reading headers only.
 
 `gpu_layers` of a slot is a number of layers, or -1: llama-server then looks how
 much room the card has and puts as much there as fits. A model chosen on the
-dashboard or with `eefn models` gets -1 and a context of 8192. Without a
+dashboard or with `eefn models` gets -1 and a context of 16384. Without a
 graphics-card build it runs on the processor all the same.
 
 ## Load and unload

@@ -3047,7 +3047,7 @@ function selectFile(name, file) {
   let port = 8082;
   while (slots.some(s => s.port === port)) port += 1;
   nodeEdit('models.provider', 'llamacpp');
-  nodeEdit('models.llamacpp.slots', [...slots, {model_id: name, model_path: file, port, context: 8192, gpu_layers: -1}]);
+  nodeEdit('models.llamacpp.slots', [...slots, {model_id: name, model_path: file, port, context: 16384, gpu_layers: -1}]);
 }
 async function nodeLoadModels() { NODE.models = await local('/api/models'); render(); }
 async function nodeLoadModules() {

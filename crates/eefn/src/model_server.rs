@@ -17,7 +17,7 @@ use tokio::time::sleep;
 /// support for one runs the model on the processor.
 pub const AS_MUCH_AS_FITS: i32 = -1;
 /// Of a model that is newly chosen. An assistant with a memory needs that much.
-pub const NEW_CONTEXT: u32 = 8192;
+pub const NEW_CONTEXT: u32 = 16_384;
 
 /// Whether this llama-server can use a graphics card, from its libraries.
 fn uses_graphics_card(binary: &Path) -> bool {
