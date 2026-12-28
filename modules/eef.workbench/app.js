@@ -15,7 +15,7 @@ const online = () => devices().filter(d => d.connected);
 const device = id => devices().find(d => d.node_id === id);
 // A node's address uses its name; its id when another node has that name.
 const nodeLink = id => { const name = device(id)?.name; return routeTo('nodes', name && !device(name) && devices().filter(d => d.name === name).length === 1 ? name : id); };
-const nameOf = id => device(id)?.name || id || 'a node';
+const nameOf = id => device(id)?.name || id?.replace(/^device-([0-9a-f]{8})-[0-9a-f-]{27}$/, 'node $1') || 'a node';
 const about = id => (state.nodes?.nodes ?? []).find(n => n.node_id === id) ?? {};
 const isHub = d => { const pc = state.status?.coordinator?.pc; return Boolean(pc) && (d.specs?.hostname === pc || d.node_name === pc || d.name === pc); };
 const colour = id => `var(--c${Math.max(0, [...devices()].sort((a, b) => isHub(b) - isHub(a) || a.node_id.localeCompare(b.node_id)).findIndex(d => d.node_id === id)) % 8})`;
