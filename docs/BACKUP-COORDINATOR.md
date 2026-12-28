@@ -62,6 +62,9 @@ though, so give each eef node its own credential.
 
 - It uses the main whenever it can. Only when the main does not answer, or the
   fence refuses it, does it try the backups.
+- It notices a main that closed or crashed at once, and one that cannot be reached
+  any more as soon as Windows gives up on the connection, about 20 seconds. One
+  that hangs while its PC still works is left after 90 seconds without a word.
 - While it uses a backup it asks the main every 5 seconds whether that would
   accept it again, and returns by itself as soon as it can. That question opens
   no session: the main shows no eef node coming and going.

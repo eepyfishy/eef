@@ -170,6 +170,11 @@ const STABLE_SESSION: Duration = Duration::from_secs(10);
 /// sleep or comes back after an outage; one failed attempt every few seconds
 /// costs a single connection try.
 const MAX_RETRY_SECONDS: f64 = 8.0;
+/// A coordinator pings each eef node every ten seconds. When its program hangs,
+/// its PC still takes what is sent, so nothing but this silence tells. Long
+/// enough for the largest frame on a slow link, which pings wait behind.
+const SILENCE: Duration = Duration::from_secs(90);
+
 /// How often an eef node that uses a backup looks for its main. Well below the
 /// shortest delay of an automatic takeover, so a main that was away only for a
 /// moment is not taken over.
@@ -194,6 +199,8 @@ pub struct NodeClient {
     /// One client for each backup coordinator, tried when the main fails.
     backups: Vec<NodeClient>,
     is_backup: bool,
+    /// Leave a coordinator that pinged before and then says nothing this long.
+    silence: Duration,
     own_pc: bool,
     submissions: Arc<crate::submission::SubmissionMailbox>,
 }
@@ -264,6 +271,7 @@ impl NodeClient {
             module_endpoints: None,
             backups: vec![],
             is_backup: false,
+            silence: SILENCE,
             own_pc: false,
         })
     }
@@ -1040,6 +1048,9 @@ impl NodeClient {
             String,
             tokio::sync::oneshot::Sender<Result<Value>>,
         > = std::collections::HashMap::new();
+        let mut heard = tokio::time::Instant::now();
+        // One from before 0.5 may not ping at all.
+        let mut pings = false;
         loop {
             // Keep partial frame reads alive when local input arrives. Dropping a
             // read_message future mid-frame would corrupt the next message.
@@ -1056,6 +1067,9 @@ impl NodeClient {
                         bail!("Node heartbeat stopped; reconnect required; sent operations may be unconfirmed");
                     }
                     message = &mut incoming => break message?,
+                    _ = tokio::time::sleep_until(heard + self.silence), if pings => {
+                        bail!("the coordinator went silent; reconnect required; sent operations may be unconfirmed");
+                    }
                     _=source_readiness.changed()=>{
                         let capabilities=self.session_capabilities(&models,peer_advertisement.as_ref());
                         let registration=source_readiness.decorate(self.registration(&self.config.node_id,
@@ -1180,6 +1194,8 @@ impl NodeClient {
             let Some(message) = message else {
                 break;
             };
+            heard = tokio::time::Instant::now();
+            pings |= message["capability"] == "system.ping";
             while tasks.try_join_next().is_some() {}
             if message["type"] == "registration_accepted" {
                 let offer = receipt_offer
@@ -1898,6 +1914,53 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn a_coordinator_that_pinged_and_went_silent_is_left() {
+        for pinged in [true, false] {
+            let fixture = tempfile::tempdir().unwrap();
+            let engine = Arc::new(NodeEngine::new(false, vec![], fixture.path().into()).unwrap());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let config: NodeClientConfig = serde_json::from_value(json!({
+                "node_id":"listener","psk":"test-only-secret","heartbeat_seconds":0.2,
+                "endpoints":[format!("127.0.0.1:{}",listener.local_addr().unwrap().port())]}))
+            .unwrap();
+            let mut client = NodeClient::new(config, engine).unwrap();
+            client.silence = Duration::from_millis(1500);
+            let endpoint = client.config.endpoints[0].clone();
+            let mut node = tokio::spawn(async move { client.serve_endpoint(&endpoint).await });
+            let (peer, _) = listener.accept().await.unwrap();
+            let (input, mut output) = peer.into_split();
+            let mut input = BufReader::new(input);
+            let crypto = NodeCrypto::new("test-only-secret").unwrap();
+            let probe = read_message(&crypto, &mut input).await.unwrap().unwrap();
+            let pong =
+                json!({"type":"pong","nonce":probe["nonce"],"protocol":crate::PROTOCOL_VERSION});
+            write_message(&crypto, &mut output, &pong).await.unwrap();
+            read_message(&crypto, &mut input).await.unwrap().unwrap();
+            write_message(&crypto, &mut output, &json!({"type":"ok"}))
+                .await
+                .unwrap();
+            if pinged {
+                let ping = json!({"type":"request","id":"ping","capability":"system.ping","action":"run","params":{}});
+                write_message(&crypto, &mut output, &ping).await.unwrap();
+            }
+            // It goes on reading, like a program that hangs on a PC that works.
+            let reads = tokio::spawn(async move {
+                let _open = output;
+                while let Ok(Some(_)) = read_message(&crypto, &mut input).await {}
+            });
+            let ended = timeout(Duration::from_secs(5), &mut node).await;
+            if pinged {
+                let error = ended.unwrap().unwrap().unwrap_err();
+                assert!(error.to_string().contains("went silent"), "{error}");
+            } else {
+                assert!(ended.is_err(), "one that never pings is not left");
+                node.abort();
+            }
+            reads.abort();
+        }
     }
 
     #[tokio::test]
