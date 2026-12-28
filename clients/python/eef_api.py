@@ -253,6 +253,10 @@ class EefClient:
         """GET /api/coordinator/takeover-copy (shape only)."""
         return self._call("GET", "/api/coordinator/takeover-copy", query=None)
 
+    def main_view(self):
+        """GET /api/coordinator/main-view (shape only)."""
+        return self._call("GET", "/api/coordinator/main-view", query=None)
+
     def become_main(self, body):
         """POST /api/coordinator/become-main (shape only)."""
         return self._call("POST", "/api/coordinator/become-main", query=None, body=body)

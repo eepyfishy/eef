@@ -359,6 +359,20 @@ try {
   await until(() => uses(backup), 'the one the main has on its list goes before one with its own number');
   await main.start();
   await until(() => uses(main), 'on the main again');
+  // It sees what the main shows only when the main allows it, and nothing else.
+  const seen = async path => {
+    const response = await fetch(`${backup.api}/api/coordinator/main-view?address=${encodeURIComponent(path)}`);
+    return response.ok ? (await response.json()).body : null;
+  };
+  assert.equal(await seen('/api/commands/nodes'), null, 'off at first');
+  await main.eef('coordinator', 'backups', '--node', a.id, '--see');
+  await until(async () => await seen('/api/commands/nodes'), 'the backup sees the main');
+  assert.equal((await seen('/api/coordinator/backups')).backups[0].see, true);
+  assert.equal((await seen('/api/coordinator/epoch')).coordinator_id, 'main');
+  for (const path of ['/api/config', '/api/coordinator/takeover-copy', '/api/commands/credentials', '/api/commands/invites'])
+    assert.equal(await seen(path), null, path);
+  await main.eef('coordinator', 'backups', '--node', a.id, '--no-see');
+  assert.equal(await seen('/api/commands/nodes'), null, 'off again at once');
   await main.eef('coordinator', 'backups', '--node', a.id, '--off');
   await follow();
   assert.equal((await backup.eef('coordinator', 'follow-main')).standing.on, false);

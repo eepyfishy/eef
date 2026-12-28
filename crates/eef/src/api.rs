@@ -385,6 +385,7 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             get(takeover_key_status).post(takeover_key),
         )
         .route("/api/coordinator/takeover-copy", get(takeover_copy))
+        .route("/api/coordinator/main-view", get(main_view))
         .route(
             "/api/coordinator/become-main",
             post(become_main).layer(axum::extract::DefaultBodyLimit::max(
@@ -2017,6 +2018,25 @@ async fn takeover_key(
 /// The locked copy, to keep it somewhere else.
 async fn takeover_copy(State(runtime): State<Arc<Runtime>>) -> ApiResult<Value> {
     Ok(Json(json!(runtime.takeover_copy()?)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ViewQuery {
+    /// Such as /api/commands/nodes.
+    address: String,
+}
+
+/// What the main shows at one address, on a backup that may see it
+/// (crate::main_view).
+async fn main_view(
+    State(runtime): State<Arc<Runtime>>,
+    Query(query): Query<ViewQuery>,
+) -> ApiResult<Value> {
+    let (status, body) = runtime.see_main(&query.address).await?;
+    Ok(Json(
+        json!({"schema_version":1,"status":status.as_u16(),"body":body}),
+    ))
 }
 
 /// Make this coordinator the main one of a locked copy, with its key.

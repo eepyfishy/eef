@@ -26,6 +26,13 @@ pub(crate) fn router() -> Router<Arc<Runtime>> {
             "/this-node",
             get(|| async { axum::response::Redirect::permanent("/this-node/") }),
         )
+        .route(
+            "/main",
+            get(|| async { axum::response::Redirect::permanent("/main/") }),
+        )
+        // The pages of the main coordinator, only to look at.
+        .route("/main/", get(open_root))
+        .route("/main/api/{*path}", get(the_main))
         .route("/this-node/", any(this_node))
         .route("/this-node/{*path}", any(this_node))
 }
@@ -68,6 +75,30 @@ async fn this_node(
     match pass_on(node, request).await {
         Ok(response) => response,
         Err(error) => refusal(page, StatusCode::BAD_GATEWAY, &error),
+    }
+}
+/// One address of the main coordinator, for a backup that may see it
+/// (crate::main_view). The caller is checked as for this PC's eef node.
+async fn the_main(
+    State(runtime): State<Arc<Runtime>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    port: Option<Extension<OwnPort>>,
+    request: Request,
+) -> Response {
+    let ours = crate::ui_modules::active(&runtime.ui_modules)
+        .is_none_or(|id| OWN_DASHBOARDS.contains(&id.as_str()));
+    let port = port.map(|port| port.0.0);
+    if let Err(error) = may_pass(peer, port, ours, request.headers()) {
+        return refusal(false, StatusCode::FORBIDDEN, &error);
+    }
+    let address = request
+        .uri()
+        .path_and_query()
+        .and_then(|whole| whole.as_str().strip_prefix("/main"))
+        .unwrap_or_default();
+    match runtime.see_main(address).await {
+        Ok((status, body)) => (status, axum::Json(body)).into_response(),
+        Err(error) => refusal(false, StatusCode::BAD_GATEWAY, &error),
     }
 }
 const OWN_DASHBOARDS: [&str; 2] = ["eef.workbench", "eef.dashboard"];

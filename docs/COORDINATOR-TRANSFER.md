@@ -1,6 +1,6 @@
 # Moving the coordinator to another PC
 
-Status: built, except for the dashboard page and the question at both PCs when
+Status: built, except for the question at both PCs when
 handing over. `tools/test-failover.mjs` runs it with two coordinators.
 
 ```
@@ -54,7 +54,8 @@ what modules remember, models.
 ## Using the key
 
 1. On the other PC, with an eef coordinator installed: `eef coordinator
-   become-main`, then the key. A PC without a copy needs the file.
+   become-main` or **Settings, This coordinator, Use a key**, then the key. A PC
+   without a copy needs the file.
 2. It shows what it found before it changes anything: the network, when the copy
    was made, how many nodes.
 3. It keeps its own earlier identity in `data/before-main-…`, takes the main's

@@ -92,12 +92,19 @@ in, and which goes first. Or
 eef coordinator backups
 eef coordinator backups --node NODE_ID --place 1
 eef coordinator backups --node NODE_ID --off
+eef coordinator backups --node NODE_ID --see     # it shows what the main shows
 ```
 
 with the eef node on the backup's PC. A new one may stand in and goes last. A change
 reaches a backup within a minute, and it keeps that while the main is away. One that
 may not stand in takes no eef node, unless you take over there by hand. The list
 adds nobody: each eef node still needs its own sign-in with each backup.
+
+With **sees what this one sees** the backup's dashboard gets a second page set,
+**The main**: nodes, jobs and events as the main shows them, only to look at. It is
+off until you allow it. The main answers only what its API lists as something to
+see, so credentials, invites and settings that hold keys stay there, and nothing
+can be changed from the backup.
 
 When the main is gone, each eef node asks its backups for their priority and uses
 the one with the highest, so all of them go to the same one. Those on the main's

@@ -48,6 +48,9 @@ pub struct Setup {
 pub struct Standing {
     pub on: bool,
     pub priority: i32,
+    /// It may see what the main shows (crate::main_view).
+    #[serde(default)]
+    pub see: bool,
 }
 
 impl Setup {
@@ -445,6 +448,7 @@ mod tests {
             standing: Some(Standing {
                 on: false,
                 priority: 999,
+                see: false,
             }),
             takeover_copy: None,
         }

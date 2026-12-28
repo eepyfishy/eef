@@ -2397,6 +2397,7 @@ impl Runtime {
             && !kind.starts_with("store.")
             && !kind.starts_with("lend.")
             && kind != eefn::backup_setup::SETUP
+            && kind != eefn::backup_setup::VIEW
             && kind != eefn::submission::LOG
             && kind != eefn::leaving::LEAVING
             && kind != eefn::module_link::NODES
@@ -2879,6 +2880,10 @@ impl Runtime {
             }
             eefn::backup_setup::SETUP => {
                 self.backup_setup(node_id, credential_transport, &message["payload"])
+            }
+            eefn::backup_setup::VIEW => {
+                self.backup_view(node_id, credential_transport, &message["payload"])
+                    .await
             }
             kind if kind.starts_with("store.") => {
                 self.store_submission(

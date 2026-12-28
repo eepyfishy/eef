@@ -566,6 +566,16 @@
       "contract": "shape_only"
     },
     {
+      "operation": "main_view",
+      "method": "GET",
+      "path": "/api/coordinator/main-view",
+      "about": "What the main coordinator shows, on a backup that may see it",
+      "needs": "owner",
+      "request": null,
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "become_main",
       "method": "POST",
       "path": "/api/coordinator/become-main",

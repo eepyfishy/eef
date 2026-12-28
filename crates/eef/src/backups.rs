@@ -24,6 +24,9 @@ struct Entry {
     node_id: String,
     coordinator_id: String,
     on: bool,
+    /// It shows what this one shows. It can change nothing here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    see: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,6 +64,9 @@ pub struct Change {
     /// Whether it may stand in.
     #[serde(default)]
     pub on: Option<bool>,
+    /// Whether it may see what this coordinator shows.
+    #[serde(default)]
+    pub see: Option<bool>,
     /// Its new place, 1 for the first.
     #[serde(default)]
     pub place: Option<usize>,
@@ -125,6 +131,7 @@ impl Backups {
                     node_id: node.to_owned(),
                     coordinator_id: coordinator.to_owned(),
                     on: true,
+                    see: false,
                 });
             }
         }
@@ -140,6 +147,7 @@ impl Backups {
             .context("not on the list")?;
         Ok(Standing {
             on: saved.backups[place].on,
+            see: saved.backups[place].see,
             priority: priority(place),
         })
     }
@@ -147,8 +155,8 @@ impl Backups {
     pub fn change(&self, change: &Change) -> Result<()> {
         ensure!(change.schema_version == 1, "unsupported change of a backup");
         ensure!(
-            change.on.is_some() || change.place.is_some(),
-            "say whether it may stand in, or its place"
+            change.on.is_some() || change.place.is_some() || change.see.is_some(),
+            "say whether it may stand in or see this network, or its place"
         );
         let _guard = self.asked.lock().unwrap_or_else(|p| p.into_inner());
         let mut saved = self.read()?;
@@ -159,6 +167,9 @@ impl Backups {
             .context("that eef node has no backup coordinator that keeps this one's setup")?;
         if let Some(on) = change.on {
             saved.backups[at].on = on;
+        }
+        if let Some(see) = change.see {
+            saved.backups[at].see = see;
         }
         if let Some(place) = change.place {
             ensure!(
@@ -172,6 +183,15 @@ impl Backups {
         self.write(&saved)
     }
 
+    /// Whether the owner lets this backup see what this coordinator shows.
+    pub fn may_see(&self, node: &str, coordinator: &str) -> Result<bool> {
+        Ok(self
+            .read()?
+            .backups
+            .iter()
+            .any(|entry| entry.node_id == node && entry.coordinator_id == coordinator && entry.see))
+    }
+
     pub fn status(&self) -> Result<Value> {
         let asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
         let backups: Vec<_> = self
@@ -181,7 +201,7 @@ impl Backups {
             .enumerate()
             .map(|(place, entry)| {
                 json!({"node_id":entry.node_id,"coordinator_id":entry.coordinator_id,
-                    "on":entry.on,"place":place + 1,"asked_ms":asked.get(&entry.node_id)})
+                    "on":entry.on,"see":entry.see,"place":place + 1,"asked_ms":asked.get(&entry.node_id)})
             })
             .collect();
         Ok(json!({"schema_version":1,"backups":backups,
@@ -202,6 +222,7 @@ mod tests {
             schema_version: 1,
             node_id: node.into(),
             on,
+            see: None,
             place,
         }
     }
@@ -233,6 +254,17 @@ mod tests {
         assert_eq!(shown["backups"][0]["node_id"], "server");
         assert_eq!(shown["backups"][1]["asked_ms"], 8);
         assert_eq!(shown["backups"][1]["on"], false);
+
+        // To see this network is a choice of its own, and off at first.
+        assert!(!backups.may_see("server", "eef-server").unwrap());
+        let see = Change {
+            see: Some(true),
+            ..change("server", None, None)
+        };
+        backups.change(&see).unwrap();
+        assert!(backups.may_see("server", "eef-server").unwrap());
+        assert!(!backups.may_see("server", "eef-other").unwrap());
+        assert!(!backups.may_see("laptop", "eef-laptop").unwrap());
 
         for wrong in [
             change("server", None, None),

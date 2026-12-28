@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 
 /// The submission kind the main answers.
 pub const SETUP: &str = "backup.setup";
+/// A look at what the main shows, for a backup that may see it.
+pub const VIEW: &str = "backup.view";
 /// Where this node's own API takes the question, from this account only.
 pub const COMMAND_PATH: &str = "/api/commands/backup-setup";
 
@@ -19,6 +21,9 @@ pub const COMMAND_PATH: &str = "/api/commands/backup-setup";
 pub struct Command {
     #[serde(default)]
     pub coordinator_id: Option<String>,
+    /// One read-only address of the main's API, instead of its setup.
+    #[serde(default)]
+    pub view: Option<String>,
 }
 
 /// The main's setup, and which network it is: the main's certificate, which
@@ -29,6 +34,12 @@ pub async fn ask(service: &NodeService, command: &Command) -> Result<Value> {
         Some(id) => json!({"coordinator_id":id}),
         None => json!({}),
     };
+    if let Some(path) = &command.view {
+        let mut asks = asks;
+        asks["path"] = json!(path);
+        let view = submit(service, VIEW, asks).await?;
+        return Ok(json!({"schema_version":1,"network":network,"view":view}));
+    }
     let setup = submit(service, SETUP, asks).await?;
     anyhow::ensure!(
         self::network(service).as_ref() == Some(&network),

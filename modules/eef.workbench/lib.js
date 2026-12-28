@@ -307,10 +307,13 @@ export function morphChildren(from, to) {
 }
 export const forget = el => typed.delete(el);
 
+// A backup shows its main coordinator under /main/, only to look at.
+export const MAIN = location.pathname.startsWith('/main/');
 export async function send(method, path, body) {
+  if (MAIN && method !== 'GET') throw new Error('Only the main coordinator can change this.');
   let response;
   try {
-    response = await fetch(path, {method, headers: {Accept: 'application/json', ...(body === undefined ? {} : {'Content-Type': 'application/json'})}, body: body === undefined ? undefined : JSON.stringify(body)});
+    response = await fetch(MAIN ? `/main${path}` : path, {method, headers: {Accept: 'application/json', ...(body === undefined ? {} : {'Content-Type': 'application/json'})}, body: body === undefined ? undefined : JSON.stringify(body)});
   } catch { throw new Error('The coordinator is not answering. Try again in a moment.'); }
   const value = await response.json().catch(() => ({}));
   if (!response.ok || value.success === false && !value.prompt_required) throw new Error(value.error || value.message || `${path} answered ${response.status}`);

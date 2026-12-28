@@ -1,7 +1,7 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {$, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, busyWord, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, jobTitle, paramsText, differs, inherited, jobState, limitOf, linePath, mayDiffers, mayInherit, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
+import {MAIN, $, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, busyWord, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, jobTitle, paramsText, differs, inherited, jobState, limitOf, linePath, mayDiffers, mayInherit, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
   moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, partOf, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, standsBy, store, stored, svg, toast, tookText, useOf, words, commandDiffers, commandInherit, commandsOf} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
@@ -484,13 +484,17 @@ const line = (title, note, control) => h('div', {class: 'option', 'data-key': `o
 const pick = (act_, now, list, props = {}) => h('select', {'data-on': act_, 'data-key': `${act_}-${props['data-id'] ?? ''}`, ...props}, options(list, now));
 const YESNO = [['true', 'yes'], ['false', 'no']];
 const number = (act_, id, now, min, max, label) => h('input', {type: 'number', 'data-on': act_, 'data-id': id, 'data-key': `${act_}-${id}`, 'aria-label': label, min, max, value: now});
-const READS = {general: {backups: '/api/coordinator/backups', follow: '/api/coordinator/follow-main', startup: '/api/startup', update: '/api/update/status', config: '/api/config'}, work: {scheduling: '/api/commands/scheduling', config: '/api/config'}, joining: {credentials: '/api/commands/credentials'}, approvals: {standing: '/api/commands/standing-grants', principals: '/api/commands/principals'}};
+const READS = {general: {key: '/api/coordinator/takeover-key', backups: '/api/coordinator/backups', follow: '/api/coordinator/follow-main', startup: '/api/startup', update: '/api/update/status', config: '/api/config'}, work: {scheduling: '/api/commands/scheduling', config: '/api/config'}, joining: {credentials: '/api/commands/credentials'}, approvals: {standing: '/api/commands/standing-grants', principals: '/api/commands/principals'}};
 const SECTIONS = {
   general: ['This coordinator', s => [
     section('Starting', s.startup?.supported ? line('Start with Windows', 'When you sign in to this PC.', pick('startup', String(s.startup.enabled), YESNO)) : null, line('Restart it', 'Nodes connect again by themselves within a minute.', btn('Restart', 'restart'))),
-    s.follow && (s.follow.on || elsewhere()) ? section('Backup', line('Keep the setup of the main coordinator', s.follow.problem ? `The last copy did not work: ${s.follow.problem}` : s.follow.on ? `Copied from ${s.follow.main}${s.follow.copied_ms ? ` ${ago(s.follow.copied_ms, Date.now())}` : ''}. What you change here is replaced.` : 'Its names, groups, roles, module commands and removed nodes, every minute. This one’s own are replaced.', pick('follow', String(s.follow.on), YESNO)), s.config && !s.follow.standing ? line('Priority among backups', 'If you have several, nodes use the one with the highest number first. Give each its own.', number('config', 'coordinator.priority', s.config.coordinator?.priority ?? 100, 0, 1000, 'Priority among backups')) : null, s.follow.standing ? line('Chosen on the main coordinator', s.follow.standing.on ? 'This one may stand in. The order of the backups is set there too.' : 'This one may not stand in. Taking over here by hand still works.') : null) : null,
+    s.follow && (s.follow.on || elsewhere()) ? section('Backup', line('Keep the setup of the main coordinator', s.follow.problem ? `The last copy did not work: ${s.follow.problem}` : s.follow.on ? `Copied from ${s.follow.main}${s.follow.copied_ms ? ` ${ago(s.follow.copied_ms, Date.now())}` : ''}. What you change here is replaced.` : 'Its names, groups, roles, module commands and removed nodes, every minute. This one’s own are replaced.', pick('follow', String(s.follow.on), YESNO)), s.config && !s.follow.standing ? line('Priority among backups', 'If you have several, nodes use the one with the highest number first. Give each its own.', number('config', 'coordinator.priority', s.config.coordinator?.priority ?? 100, 0, 1000, 'Priority among backups')) : null, s.follow.standing ? line('Chosen on the main coordinator', s.follow.standing.on ? 'This one may stand in. The order of the backups is set there too.' : 'This one may not stand in. Taking over here by hand still works.') : null, s.key?.mains_copy ? line('Become the main', `With the takeover key of ${s.key.mains_copy.coordinator_id}, when that one is lost or moves here.`, btn('Use the key', 'become', {}, 'slim')) : null) : null,
     s.backups && !s.follow?.on && !elsewhere() ? section('Backups', s.backups.backups.length ? s.backups.backups.map((b, i) => line(nameOf(b.node_id), `${i ? `Number ${i + 1} in line` : 'Goes first when this coordinator is away'}. ${b.asked_ms ? `In touch ${ago(b.asked_ms, Date.now())}.` : 'Not heard from since this coordinator started.'}`,
-      [i ? btn('Move up', 'backup-up', {'data-id': b.node_id, 'data-place': i}, 'slim') : null, pick('backup', b.on ? 'on' : 'off', [['on', 'may stand in'], ['off', 'may not']], {'data-id': b.node_id, 'aria-label': `Whether ${nameOf(b.node_id)} may stand in`})])) : line('No backup yet', 'A second coordinator can stand in while this one is off. On that PC, open Settings, This coordinator, and turn on Keep the setup of the main coordinator. Then you choose here.')) : null,
+      [i ? btn('Move up', 'backup-up', {'data-id': b.node_id, 'data-place': i}, 'slim') : null, pick('backup', b.on ? 'on' : 'off', [['on', 'may stand in'], ['off', 'may not']], {'data-id': b.node_id, 'aria-label': `Whether ${nameOf(b.node_id)} may stand in`}), pick('backup-see', b.see ? 'on' : 'off', [['off', 'sees its own'], ['on', 'sees what this one sees']], {'data-id': b.node_id, title: 'It can look at this network and change nothing.', 'aria-label': `What ${nameOf(b.node_id)} sees`})])) : line('No backup yet', 'A second coordinator can stand in while this one is off. On that PC, open Settings, This coordinator, and turn on Keep the setup of the main coordinator. Then you choose here.')) : null,
+    s.key && !s.follow?.on ? section('Takeover key', s.key.moved_away ? line('This coordinator moved to another PC', 'Your nodes use that one now.') : null,
+      line(s.key.on ? `You have a key, made ${ago(s.key.key_made_ms, Date.now())}` : 'If this PC is lost', s.key.on ? 'With it and the locked copy another PC can become this coordinator. Backups get the copy by themselves.' : 'With a key that only you have, another PC can become this coordinator, and your nodes stay.',
+        [btn(s.key.on ? 'Make a new key' : 'Make a key', 'takeover-key', {}, 'slim'), s.key.copy ? h('a', {class: 'btn slim', href: '/api/coordinator/takeover-copy', download: 'eef-takeover-copy.json'}, 'Save the copy') : null]),
+      s.key.on ? null : line('Move a coordinator here', 'From another PC, with its key and its saved copy.', btn('Use a key', 'become', {}, 'slim'))) : null,
     section('Updates', s.update ? line(s.update.restart_required ? 'Restart to finish the update' : s.update.update_available ? `eef ${s.update.latest_version} is ready` : 'eef is up to date', `You have ${s.update.current_version}.${s.update.last_checked_ms ? ` Last looked ${ago(s.update.last_checked_ms, Date.now())}.` : ''}${s.update.last_error ? ` It could not look: ${s.update.last_error}` : ''}`, s.update.restart_required ? btn('Restart', 'restart') : s.update.update_available ? btn('Install it', 'update-apply', {}, 'main') : btn('Look now', 'update-check')) : null,
       s.config ? line('New versions', null, pick('config', s.config.update?.policy, POLICIES, {'data-id': 'update.policy'})) : null),
     section('About', coordinatorFacts())]],
@@ -523,6 +527,25 @@ const after = async (el, restart) => { forget(el); if (restart) state.restart = 
 const setBackup = async (el, change) => { await post('/api/coordinator/backups', {schema_version: 1, node_id: el.dataset.id, ...change}); await after(el); toast('Saved. Each backup knows within a minute.'); };
 ACT.backup = el => setBackup(el, {on: el.value === 'on'});
 ACT['backup-up'] = el => setBackup(el, {place: Number(el.dataset.place)});
+ACT['backup-see'] = el => setBackup(el, {see: el.value === 'on'});
+ACT['takeover-key'] = async () => {
+  if (state.set.key?.on && !confirm('Make a new key? The one you have will not open copies made from now on.')) return;
+  const {key} = await post('/api/coordinator/takeover-key', {schema_version: 1, on: true});
+  dialog('Your takeover key', h('textarea', {readonly: true, rows: 2, 'aria-label': 'Takeover key', value: key}), h('p', null, 'It is shown only now. Write it down and keep it away from this PC.'), h('p', {class: 'soft'}, 'Whoever has it and a copy can take over your network, so give it to nobody else.'), h('div', {class: 'row'}, btn('I have it', 'close', {}, 'main')));
+  await readSettings();
+};
+ACT.become = () => dialog('Become the main coordinator', h('form', {class: 'form', 'data-form': 'become'}, h('label', {class: 'field'}, 'Takeover key', h('input', {name: 'key', required: true, autocomplete: 'off', spellcheck: 'false'})),
+  h('label', {class: 'field'}, state.set.key?.mains_copy ? 'Saved copy, only if you want another one than this backup has' : 'Saved copy', h('input', {name: 'copy', type: 'file', accept: '.json', required: !state.set.key?.mains_copy})),
+  h('div', {class: 'row'}, h('button', {class: 'btn main'}, 'Look at it'), btn('Cancel', 'close'))));
+async function become(form) {
+  const file = form.elements.copy.files[0], ask = {schema_version: 1, key: form.elements.key.value.trim()};
+  if (file) { try { ask.copy = JSON.parse(await file.text()); } catch { throw new Error('That file is not a saved copy.'); } }
+  const found = await post('/api/coordinator/become-main', ask);
+  if (!confirm(`This is ${found.coordinator_id} with ${found.nodes} nodes, saved ${ago(found.made_ms, Date.now())}. Make this PC that coordinator? What this one was is kept in a folder. Jobs, automations and open invites do not move.`)) return;
+  await post('/api/coordinator/become-main', {...ask, apply: true});
+  $('dialog').close();
+  toast('Done. eef restarts, and your nodes find it by themselves.');
+}
 ACT.follow = async el => { await post('/api/coordinator/follow-main', {schema_version: 1, on: el.value === 'true'}); toast('Saved.'); await after(el); };
 ACT.startup = async el => { await send('PUT', '/api/startup', {enabled: el.value === 'true'}); await after(el); };
 ACT.restart = async () => { if (!confirm('Restart the coordinator? Work that runs now may be interrupted. Nodes connect again by themselves.')) return; await post('/api/restart', {}); state.restart = false; toast('Restarting. This page comes back by itself.'); };
@@ -795,7 +818,9 @@ const PAGES = [
   {id: 'settings', title: 'Settings', build: settingsPage},
 ];
 const pageLink = p => routeTo(...p.id.split('/'));
-const modulePages = () => views().pages.map(v => ({id: `modules/${v.module}/${v.id}`, title: v.title, build: () => h('div', {class: 'page'}, frame(v)), heading: () => [v.title, `Added by ${v.module}`]}));
+// What only the main itself can use is left out when a backup looks at it.
+if (MAIN) for (let i = PAGES.length; i--;) if (['chat', 'notices', 'invites', 'settings'].includes(PAGES[i].id)) PAGES.splice(i, 1);
+const modulePages = () => MAIN ? [] : views().pages.map(v => ({id: `modules/${v.module}/${v.id}`, title: v.title, build: () => h('div', {class: 'page'}, frame(v)), heading: () => [v.title, `Added by ${v.module}`]}));
 
 // ---- what programs of modules on this PC show, such as eve. They describe it
 // in blocks (docs/MODULE-LINK.md) and this draws it; none of it is their code.
@@ -911,13 +936,14 @@ function render() {
   document.title = `${title} · eef`;
   const link = p => h('a', {href: pageLink(p), 'data-key': p.id, 'aria-current': p.id === page ? 'page' : null}, h('span', null, p.title), h('span', null, String(p.count?.() ?? '')));
   morphChildren($('nav'), h('nav', null, PAGES.filter(p => p.when?.() ?? true).map(link), extra.length ? h('i', {class: 'sep', 'data-key': 'sep'}) : null, extra.map(link)));
-  morphChildren($('actions'), h('div', null, def.actions?.(rest) ?? []));
+  morphChildren($('actions'), h('div', null, MAIN ? [] : def.actions?.(rest) ?? []));
   const log = document.querySelector('.log'), atEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
   const view = state.status || page === 'chat' ? def.build(rest) : none('Connecting to eef…'), now = $('view').firstChild;
   if (shown !== key || !now) { $('view').replaceChildren(view); if (shown !== key) scrollTo(0, 0); shown = key; menu(false); } else morph(now, view);
   const fresh = document.querySelector('.log');
   if (fresh && atEnd) fresh.scrollTop = fresh.scrollHeight;
   renderFlock();
+  morphChildren($('which'), h('div', null, h('a', {href: '/', 'aria-current': MAIN ? null : 'page'}, MAIN || state.sees ? 'This backup' : 'Network'), MAIN || state.sees ? h('a', {href: '/main/', 'aria-current': MAIN ? 'page' : null}, 'The main') : null, h('a', {href: '/this-node/'}, 'This node')));
   $('about').textContent = state.status ? `eef ${state.status.version ?? ''}` : 'connecting…';
   $('conn').hidden = !state.failures;
   // Nodes need a few seconds to come back after this coordinator restarts.
@@ -937,6 +963,7 @@ async function giveName(id, name) {
   toast(name ? `Renamed to ${name}.` : `Back to its own name${own ? `, ${own}` : ''}.`);
 }
 const FORMS = {
+  become,
   name: async f => {
     const id = f.dataset.id, name = f.elements.name.value.trim();
     if (state.naming !== id) return;
@@ -1023,10 +1050,11 @@ async function refresh() {
       slow ? quiet(get('/api/commands/node-ratings')) : null, state.catalogue ? null : quiet(get('/api/commands/modules/catalogue')), state.roles === false || !slow && state.route.page !== 'roles' ? null : get('/api/commands/roles').catch(() => state.roles || false), state.lists === false || !slow && !['settings', 'jobs'].includes(state.route.page) ? null : get('/api/commands/module-commands').catch(() => state.lists || false)]);
     Object.assign(state, {status, nodes, graphs: graphs.graphs ?? [], ui: ui ?? state.ui, groups: groups ?? state.groups, ratings: ratings ?? state.ratings, catalogue: catalogue?.modules ?? state.catalogue, roles: roles ?? state.roles, lists: lists ?? state.lists, failures: 0, lastOk: Date.now()});
     notePings();
+    if (!MAIN && (slow && state.status.coordinator?.follows)) state.sees = (await quiet(get('/api/coordinator/follow-main')))?.standing?.see;
     if (state.route.page === 'settings') await quiet(readSettings());
     if (state.route.page === 'log' && state.log !== false) await readLog().catch(() => { state.log ??= false; });
     if (state.route.page === 'invites') state.invites = await get('/api/commands/invites').catch(e => ({error: e.message}));
-    await Promise.all([quiet(readEvents()), slow || state.route.page === 'chat' ? quiet(readChat()) : null, slow || showing() ? ask('list').then(r => { state.shows = r.pages ?? []; }, () => { state.shows = []; }) : null]);
+    await Promise.all([quiet(readEvents()), !MAIN && (slow || state.route.page === 'chat') ? quiet(readChat()) : null, slow || showing() ? ask('list').then(r => { state.shows = r.pages ?? []; }, () => { state.shows = []; }) : null]);
     follow();
   } catch { state.failures += 1; }
   busy = false;

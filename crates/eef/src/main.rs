@@ -336,6 +336,12 @@ enum CoordinatorCommand {
         /// It may not. A takeover by hand there still works.
         #[arg(long, group = "change", requires = "node")]
         off: bool,
+        /// It shows what this coordinator shows, and can change nothing.
+        #[arg(long, group = "change", requires = "node", conflicts_with = "no_see")]
+        see: bool,
+        /// It shows only its own.
+        #[arg(long, group = "change", requires = "node")]
+        no_see: bool,
         /// Its place, 1 for the one that goes first.
         #[arg(long, group = "change", requires = "node")]
         place: Option<usize>,
@@ -353,6 +359,11 @@ enum CoordinatorCommand {
         /// Write the locked copy to a file, such as on a USB stick.
         #[arg(long)]
         save: Option<std::path::PathBuf>,
+    },
+    /// On a backup that may see the main: what the main shows at one address of
+    /// its API, such as /api/commands/nodes.
+    SeeMain {
+        address: String,
     },
     /// Make this PC the main coordinator. Reads the takeover key from standard
     /// input and shows what it found; --yes does it.
@@ -4706,6 +4717,8 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     node,
                     on,
                     off,
+                    see,
+                    no_see,
                     place,
                 },
         } => {
@@ -4714,6 +4727,9 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 let mut body = json!({"schema_version":1,"node_id":node});
                 if *on || *off {
                     body["on"] = json!(on);
+                }
+                if *see || *no_see {
+                    body["see"] = json!(see);
                 }
                 if let Some(place) = place {
                     body["place"] = json!(place);
@@ -4742,6 +4758,15 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             } else {
                 client.get(url).send().await?
             }
+        }
+        Command::Coordinator {
+            command: CoordinatorCommand::SeeMain { address },
+        } => {
+            client
+                .get(format!("{base}/api/coordinator/main-view"))
+                .query(&[("address", address)])
+                .send()
+                .await?
         }
         Command::Coordinator {
             command: CoordinatorCommand::BecomeMain { file, yes },
