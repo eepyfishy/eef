@@ -480,7 +480,7 @@ const POLICIES = [['prompt', 'tell me'], ['auto', 'install by itself'], ['off', 
 const presetOf = t => { const g = state.groups?.groups; return t === 'network' ? g?.network : t.startsWith('node:') ? g?.nodes?.[t.slice(5)] : g?.groups?.find(x => x.id === t)?.preset; };
 // Sections on the left, settings on the right. READS are what a section asks
 // the coordinator for when it opens; #settings/<section> leads straight to it.
-const line = (title, note, control) => h('div', {class: 'option', 'data-key': `o-${title}`}, h('span', null, title, note ? h('small', null, note) : null), control);
+const line = (title, note, control) => h('div', {class: 'option', 'data-key': `o-${title}`}, h('span', null, title, note ? h('small', null, note) : null), Array.isArray(control) ? h('div', {class: 'both'}, control) : control);
 const pick = (act_, now, list, props = {}) => h('select', {'data-on': act_, 'data-key': `${act_}-${props['data-id'] ?? ''}`, ...props}, options(list, now));
 const YESNO = [['true', 'yes'], ['false', 'no']];
 const number = (act_, id, now, min, max, label) => h('input', {type: 'number', 'data-on': act_, 'data-id': id, 'data-key': `${act_}-${id}`, 'aria-label': label, min, max, value: now});
@@ -943,7 +943,7 @@ function render() {
   const fresh = document.querySelector('.log');
   if (fresh && atEnd) fresh.scrollTop = fresh.scrollHeight;
   renderFlock();
-  morphChildren($('which'), h('div', null, h('a', {href: '/', 'aria-current': MAIN ? null : 'page'}, MAIN || state.sees ? 'This backup' : 'Network'), MAIN || state.sees ? h('a', {href: '/main/', 'aria-current': MAIN ? 'page' : null}, 'The main') : null, h('a', {href: '/this-node/'}, 'This node')));
+  morphChildren($('which'), h('div', null, h('a', {href: '/', 'aria-current': MAIN ? null : 'page'}, MAIN || state.sees ? 'Backup' : 'Network'), MAIN || state.sees ? h('a', {href: '/main/', 'aria-current': MAIN ? 'page' : null}, 'Main') : null, h('a', {href: '/this-node/'}, 'This node')));
   $('about').textContent = state.status ? `eef ${state.status.version ?? ''}` : 'connecting…';
   $('conn').hidden = !state.failures;
   // Nodes need a few seconds to come back after this coordinator restarts.

@@ -210,8 +210,10 @@ pub fn remove(root: &Path, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The dashboard shipped with eef and selected on first start.
+/// The dashboard shipped with eef that also has the pages of one eef node.
 pub const DEFAULT: &str = "eef.dashboard";
+/// Selected on first start, the first of these that is there.
+const FIRST: [&str; 2] = ["eef.workbench", DEFAULT];
 const SEEDED: &str = "seeded.json";
 const MAX_SEED_FILES: usize = 256;
 
@@ -325,8 +327,12 @@ pub fn seed(root: &Path, source: &Path) -> anyhow::Result<Vec<String>> {
         eefn::atomic_file::write(&record_path, &serde_json::to_vec_pretty(&record)?)?;
         changed.push(module.id);
     }
-    if !root.join("active.json").exists() && installed(root).iter().any(|m| m.id == DEFAULT) {
-        set_active(root, Some(DEFAULT))?;
+    if !root.join("active.json").exists() {
+        let there = installed(root);
+        let first = FIRST.iter().find(|id| there.iter().any(|m| m.id == **id));
+        if let Some(id) = first {
+            set_active(root, Some(id))?;
+        }
     }
     Ok(changed)
 }
@@ -566,6 +572,18 @@ mod tests {
         let kept = std::fs::read_dir(root.join(".removed")).unwrap().count();
         assert_eq!(kept, 1);
         assert!(installed(&root).is_empty());
+    }
+
+    #[test]
+    fn a_new_coordinator_starts_with_the_newer_dashboard() {
+        let dir = tempfile::tempdir().unwrap();
+        let modules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules");
+        seed(dir.path(), &modules).unwrap();
+        assert_eq!(active(dir.path()).as_deref(), Some("eef.workbench"));
+        // One that already started with the other one keeps it.
+        set_active(dir.path(), Some(DEFAULT)).unwrap();
+        seed(dir.path(), &modules).unwrap();
+        assert_eq!(active(dir.path()).as_deref(), Some(DEFAULT));
     }
 
     #[test]

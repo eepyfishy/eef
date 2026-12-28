@@ -1,6 +1,7 @@
 # Module pages
 
-eef ships two dashboards: `eef.dashboard`, the default, and `eef.workbench`.
+eef ships two dashboards: `eef.workbench`, which a new coordinator starts with,
+and the older `eef.dashboard`, which also has the pages of one eef node.
 Both show what other modules add; `eef ui use <id>` switches between them. The
 workbench can also put a block on the page of each eef node: the block's frame
 then has `#node=<node id>` in its address.
