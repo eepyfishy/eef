@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_LINES: usize = 200;
 
 /// The events that can become a line.
-const TOPICS: [&str; 20] = [
+const TOPICS: [&str; 21] = [
     "node.connected",
     "node.leaving",
     "node.disconnected",
