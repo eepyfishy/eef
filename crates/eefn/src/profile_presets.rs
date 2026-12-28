@@ -66,7 +66,10 @@ pub const PRESETS: &[Preset] = &[
         title: "Remote control target",
         summary: "A PC you manage from another PC: updates and app restarts.",
         allow: &[Feature::RemoteManagement, Feature::RemoteUpdates],
-        notes: &["Remote updates never install prereleases automatically."],
+        notes: &[
+            "Whoever runs the coordinator chooses the update file, which is a program. Use this only for somebody you trust with the whole PC.",
+            "Remote updates never install prereleases automatically.",
+        ],
     },
 ];
 

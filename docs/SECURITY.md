@@ -62,8 +62,10 @@ artifact scans; a clean scan does not constitute a malware-free guarantee.
 - Updates verify the artifact SHA-256 from the manifest and use versioned
   directories with rollback. Manifest authenticity still depends on HTTPS and
   control of the manifest host; signing is a future hardening item.
-  In v0.4 development, remote installation additionally requires
-  `permissions.remote_updates`; the requester cannot choose another manifest.
+- `permissions.remote_updates` (off at first) lets the coordinator's owner update
+  this node. With `eef node update` they choose the file: the hash proves that it
+  is the one they chose, not that it comes from eef. So it allows them to run any
+  program here. Turn it on only for somebody you trust with the whole PC.
   Public signing remains unconfigured; see [SIGNING.md](SIGNING.md).
 - Firmware source contains Wi-Fi and node secrets. Generated firmware belongs
   in the ignored `data/firmware` directory and should not be published.

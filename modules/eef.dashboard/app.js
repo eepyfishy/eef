@@ -3067,7 +3067,7 @@ const PERMISSION_GROUPS = [
     ['text_to_speech', 'voice', 'Read text aloud with the system voice.'], ['speech_to_text', 'speech recognition', 'Send audio to the speech service you choose.', true]]],
   ['camera and screen', [['camera', 'camera', 'Take pictures with this PC’s camera.', true], ['screen_capture', 'screen', 'Capture what is on screen.', true]]],
   ['mouse and keyboard', [['input_control', 'mouse and keyboard', 'Click and type on this PC. Other nodes also need the person here to accept a session, unless set to Always on the requests page.', true]]],
-  ['updates', [['remote_updates', 'remote updates', 'Let eef install updates from your update feed.', true]]],
+  ['updates', [['remote_updates', 'remote updates', 'Let whoever runs this network’s coordinator update this PC. They choose the file, and an update is a program, so allow it only to someone you would let use this PC.', true]]],
 ];
 const PRIVATE = '/api/v1/settings/private-folders';
 async function privateDo(action, folder) { NODE.private = await local(PRIVATE, 'PUT', {[action]: {folder}}); rebuild(); }
