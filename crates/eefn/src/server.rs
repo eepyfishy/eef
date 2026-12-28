@@ -383,6 +383,12 @@ impl NodeServer {
     pub fn coordinator_epoch_seen(&self) -> u64 {
         self.inner.epoch_seen.load(Ordering::Relaxed)
     }
+    /// Another way to learn it: a backup hears the main's with its setup.
+    pub fn note_coordinator_epoch(&self, epoch: u64) {
+        if epoch <= crate::coordinator_epoch::MAX_EPOCH {
+            self.inner.epoch_seen.fetch_max(epoch, Ordering::Relaxed);
+        }
+    }
     /// The sign-in policy in force now.
     pub fn authentication_policy(&self) -> crate::authentication::AuthenticationPolicy {
         self.inner.authentication().policy.clone()

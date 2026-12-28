@@ -317,6 +317,13 @@ try {
   assert.notEqual(may.state, 'provisioned');
   await sleep(6000);
   assert.notEqual((await b.connection())?.state, 'connected', 'b is out');
+
+  step('the backup knows after a restart how far the main is');
+  await kill(backup.process);
+  await backup.start();
+  const {epoch: mains} = await main.epoch();
+  assert(mains > (await backup.epoch()).epoch);
+  assert.equal((await backup.epoch()).epoch_seen, mains, 'before any node comes');
   passed = true;
   console.log('Failover passed: ' + JSON.stringify(observed));
 } catch (error) {

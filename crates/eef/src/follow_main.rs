@@ -23,6 +23,9 @@ const MAX_NODES: usize = 4096;
 pub struct Setup {
     pub schema_version: u32,
     pub coordinator_id: String,
+    /// So that a takeover here goes above it, also right after a restart.
+    #[serde(default)]
+    pub epoch: u64,
     /// Every node that may sign in there, and whether it is the owner's.
     pub nodes: BTreeMap<String, Trust>,
     /// Nodes the owner removed there.
@@ -46,6 +49,10 @@ impl Setup {
             self.nodes.len() <= MAX_NODES && self.removed.len() <= MAX_NODES,
             "too many nodes"
         );
+        ensure!(
+            self.epoch <= eefn::coordinator_epoch::MAX_EPOCH,
+            "coordinator epoch is out of range"
+        );
         for node in self.nodes.keys().chain(&self.removed) {
             eefn::network::validate_remote_node_id(node)?;
         }
@@ -63,6 +70,9 @@ pub struct Following {
     pub schema_version: u32,
     pub network: String,
     pub coordinator_id: String,
+    /// The main's, as last copied.
+    #[serde(default)]
+    pub epoch: u64,
     pub since_ms: u64,
 }
 
@@ -182,6 +192,7 @@ impl Runtime {
         Ok(json!(Setup {
             schema_version: 1,
             coordinator_id: self.coordinator_id.clone(),
+            epoch: self.epoch.load()?.epoch,
             nodes,
             removed,
             names: self.node_names.load()?,
@@ -205,9 +216,11 @@ impl Runtime {
                 schema_version: 1,
                 network,
                 coordinator_id: setup.coordinator_id.clone(),
+                epoch: setup.epoch,
                 since_ms: eefn::protocol::now_ms(),
             }))?;
             let result = self.copy_setup(&setup).await;
+            self.node_server.note_coordinator_epoch(setup.epoch);
             self.follow.note(&result);
             result?;
         } else {
@@ -218,7 +231,7 @@ impl Runtime {
 
     async fn follow_once(&self) -> Result<()> {
         let _busy = self.follow.busy.lock().await;
-        let Some(following) = self.follow.load()? else {
+        let Some(mut following) = self.follow.load()? else {
             return Ok(());
         };
         let result = async {
@@ -228,6 +241,11 @@ impl Runtime {
                 "the node on this PC is in another network now; turn this off, or on again to follow that one"
             );
             setup.validate(&self.coordinator_id)?;
+            self.node_server.note_coordinator_epoch(setup.epoch);
+            if setup.epoch > following.epoch {
+                following.epoch = setup.epoch;
+                self.follow.save(Some(&following))?;
+            }
             self.copy_setup(&setup).await
         }
         .await;
@@ -294,6 +312,9 @@ impl Runtime {
     }
 
     pub(crate) fn start_following(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        if let Ok(Some(following)) = self.follow.load() {
+            self.node_server.note_coordinator_epoch(following.epoch);
+        }
         let runtime = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(EVERY);
@@ -321,6 +342,7 @@ mod tests {
         Setup {
             schema_version: 1,
             coordinator_id: "eef-main".into(),
+            epoch: 2,
             nodes: BTreeMap::from([("laptop".into(), Trust::OwnerControlled)]),
             removed: BTreeSet::from(["gone".into()]),
             names: serde_json::from_value(json!({"schema_version":1,"names":{"laptop":"Desk"}}))
@@ -346,6 +368,9 @@ mod tests {
         let mut wrong = setup();
         wrong.roles.schema_version = 9;
         assert!(wrong.validate("eef-backup").is_err());
+        let mut wrong = setup();
+        wrong.epoch = u64::MAX;
+        assert!(wrong.validate("eef-backup").is_err());
         // Passed on as JSON, it stays the same.
         let sent = json!(setup());
         let read: Setup = serde_json::from_value(sent.clone()).unwrap();
@@ -361,6 +386,7 @@ mod tests {
             schema_version: 1,
             network: "sha256:aa".into(),
             coordinator_id: "eef-main".into(),
+            epoch: 2,
             since_ms: 5,
         };
         follow.save(Some(&following)).unwrap();
