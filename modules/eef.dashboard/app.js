@@ -2690,7 +2690,7 @@ function banners() {
   if (job?.state && job.state !== 'idle' && NODE.seen !== told_) {
     const known = Number.isFinite(job.completed) && Number.isFinite(job.total) && job.total > 0;
     const text = job.state === 'downloading'
-      ? `${job.phase ?? 'downloading'}${known ? ` · ${gb(job.completed)} of ${gb(job.total)}` : ''}`
+      ? `${job.phase ?? 'downloading'}${known ? ` · ${sizeText(job.completed)} of ${sizeText(job.total)}` : ''}`
       : job.error ?? job.message ?? job.state;
     const bar = element('progress');
     bar.max = 100;
@@ -2880,7 +2880,7 @@ function nodeModelsPage() {
     const chosen = selected.some(s => s.model_id === model.id);
     const row = keyRow(model.id);
     row.append(titled(model.name ?? model.id),
-      dim(`${model.source ?? 'local file'}${model.size || model.bytes ? ` · ${gb(model.size || model.bytes)}` : ''}`),
+      dim(`${model.source ?? 'local file'}${model.size || model.bytes ? ` · ${sizeText(model.size || model.bytes)}` : ''}`),
       element('span', `status${chosen ? ' ok' : ''}`, model.available === false ? 'file missing' : chosen ? 'offered' : 'not offered'),
       chosen ? button('stop offering', async () => { nodeEdit(path, selected.filter(s => s.model_id !== model.id)); render(); })
         : button('offer it', async () => {
@@ -2896,7 +2896,7 @@ function nodeModelsPage() {
   }
   page.append(box('models on this node', ollama ? 'From the Ollama service on this PC.' : 'Run by the bundled llama.cpp.',
     [installed.length ? list : empty('No models yet. Install one below or add your own file.'),
-      dimP(m.storage ? `${m.storage.free_bytes != null ? `${gb(m.storage.free_bytes)} free. ` : ''}${m.storage.message ?? ''}` : '')],
+      dimP(m.storage ? `${m.storage.free_bytes != null ? `${sizeText(m.storage.free_bytes)} free. ` : ''}${m.storage.message ?? ''}` : '')],
     {actions: [button('check again', nodeLoadModels)]}));
   if (NODE.lending) page.append(...lendingBoxes());
   // Catalogue: nothing downloads until Install.
@@ -2907,7 +2907,7 @@ function nodeModelsPage() {
   for (const c of (m.catalog ?? []).filter(c => `${c.name} ${c.description ?? ''}`.toLowerCase().includes(NODE.modelSearch.toLowerCase()))) {
     const row = keyRow(c.id);
     row.append(h('div', {class: 'title rest'}, c.name, h('small', {class: 'dim'}, [c.description, sizeText(c.bytes), c.recommended_ram_gb ? `about ${c.recommended_ram_gb} GB memory${ram && ram < c.recommended_ram_gb ? ' (more than this PC has)' : ''}` : ''].filter(Boolean).join(' · '))),
-      button('install', async () => { await local('/api/models/install', 'POST', {id: c.id}); toast('Downloading. It is not offered until you choose it.'); await nodeLoadModels(); }));
+      installed.some(x => x.id === c.id && x.available !== false) ? element('span', 'status ok', 'installed') : button('install', async () => { await local('/api/models/install', 'POST', {id: c.id}); toast('Downloading. It is not offered until you choose it.'); await nodeLoadModels(); }));
     catalogue.append(row);
   }
   page.append(box('get a model', 'Downloads start only when you choose Install.', [search, catalogue]));
@@ -3008,7 +3008,7 @@ function memoryBox() {
       toast(new_records ? 'It is back.' : 'Everything in that file is already here.');
     }), smallP('This only adds what is missing here.')], {className: 'wide'});
 }
-const getModule = id => { toast(`Getting ${id}…`); return moduleDo('get', {id}, 'Installed and in use.'); };
+const getModule = id => { toast(`Getting ${MODULE_NAMES[id] ?? id}…`); return moduleDo('get', {id}, 'Installed and in use.'); };
 function nodeModulesPage() {
   const page = nodePage('page cols');
   if (!NODE.modules) { page.append(box('modules', 'reading…')); return page; }
