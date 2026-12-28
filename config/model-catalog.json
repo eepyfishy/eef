@@ -1,5 +1,19 @@
 [
   {
+    "id": "gemma4-e4b",
+    "name": "Gemma 4 E4B",
+    "description": "The one eve is tested with. Best on a graphics card with 6 GB or more.",
+    "modality": "text",
+    "ollama": "gemma4:e4b",
+    "source": "Google / ggml-org / Hugging Face",
+    "license": "Apache-2.0",
+    "source_page": "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/blob/8903cb408c7df39cde2ed15fac397e6d7be92951/README.md",
+    "url": "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/8903cb408c7df39cde2ed15fac397e6d7be92951/gemma-4-E4B-it-Q4_0.gguf",
+    "sha256": "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2",
+    "bytes": 4590807392,
+    "recommended_ram_gb": 8
+  },
+  {
     "id": "qwen2.5-small",
     "name": "Qwen 2.5 0.5B",
     "description": "The smallest one, good for a first try. Text only.",
