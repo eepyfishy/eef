@@ -139,9 +139,32 @@ fn configure_cpu_threads(command: &mut Command, threads: Option<u16>) -> Result<
     Ok(())
 }
 
+/// What llama-server keeps of earlier prompts in this PC's memory, in MiB. Its
+/// own choice is 8192, which can fill the memory and then the page file. As a
+/// variable, because a server from before this setting refuses the argument.
+const PROMPT_CACHE: (&str, &str) = ("LLAMA_ARG_CACHE_RAM", "1024");
+
+fn limit_prompt_cache(command: &mut Command) {
+    let (name, mib) = PROMPT_CACHE;
+    if std::env::var_os(name).is_none() {
+        command.env(name, mib);
+    }
+}
+
 #[cfg(test)]
 mod advertisement_tests {
     use super::*;
+    #[test]
+    fn the_prompt_cache_has_a_limit() {
+        let mut command = Command::new("llama-server");
+        limit_prompt_cache(&mut command);
+        let (name, mib) = PROMPT_CACHE;
+        let set = command
+            .as_std()
+            .get_envs()
+            .any(|(key, value)| key == name && value == Some(mib.as_ref()));
+        assert!(set || std::env::var_os(name).is_some());
+    }
     #[tokio::test]
     async fn concurrent_demand_waiters_share_one_load_and_atomic_active_pin_handoff() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2404,6 +2427,7 @@ impl ModelServer {
             command.arg("--mmproj").arg(mmproj);
         }
         configure_cpu_threads(&mut command, slot.cpu_threads)?;
+        limit_prompt_cache(&mut command);
         if slot.gpu_layers != AS_MUCH_AS_FITS {
             command.arg("-ngl").arg(slot.gpu_layers.to_string());
         }

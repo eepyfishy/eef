@@ -170,9 +170,7 @@ fn discovery_dir() -> Option<PathBuf> {
 }
 
 /// The coordinator advertises its owner API for local clients.
-pub fn coordinator_marker() -> Option<PathBuf> {
-    Some(discovery_dir()?.join("owner-eef.json"))
-}
+const OWNER_MARKER: &str = "owner-eef.json";
 
 /// The settings file of the running eef node on this PC, as it advertises
 /// it, so a tray started without the eef node's own tray (after an install
@@ -192,8 +190,19 @@ fn node_config_from(advertisement: &Path) -> Option<PathBuf> {
 }
 
 pub fn coordinator_address() -> Option<SocketAddr> {
-    let marker = read_small(&coordinator_marker()?)?;
-    loopback(marker["owner_address"].as_str())
+    coordinator_address_in(&discovery_dir()?)
+}
+
+/// A coordinator that takes nodes at one address of this PC only writes no
+/// owner marker; the port of its dashboard is in what it writes every time.
+fn coordinator_address_in(directory: &Path) -> Option<SocketAddr> {
+    let marked = read_small(&directory.join(OWNER_MARKER))
+        .and_then(|marker| loopback(marker["owner_address"].as_str()));
+    marked.or_else(|| {
+        let local = read_small(&directory.join("local-eef.json"))?;
+        let port = u16::try_from(local["dashboard_port"].as_u64()?).ok()?;
+        (port != 0).then(|| SocketAddr::from(([127, 0, 0, 1], port)))
+    })
 }
 
 /// The node's saved choice; pausing is an existing owner setting.
@@ -347,6 +356,25 @@ mod tests {
         assert_eq!(node_remote_mode(&config), "prompt");
         std::fs::write(&config, br#"{"management":{"allow_remote":true}}"#).unwrap();
         assert_eq!(node_remote_mode(&config), "always");
+    }
+
+    #[test]
+    fn finds_a_coordinator_that_wrote_no_owner_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, value: Value| {
+            std::fs::write(dir.path().join(name), value.to_string()).unwrap();
+        };
+        let found = || coordinator_address_in(dir.path()).map(|address| address.port());
+        assert_eq!(found(), None);
+        write("local-eef.json", json!({"dashboard_port": 0}));
+        assert_eq!(found(), None);
+        write("local-eef.json", json!({"dashboard_port": 51334}));
+        assert_eq!(found(), Some(51334));
+        write(
+            "owner-eef.json",
+            json!({"owner_address": "127.0.0.1:51400"}),
+        );
+        assert_eq!(found(), Some(51400));
     }
 
     #[test]

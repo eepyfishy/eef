@@ -89,3 +89,11 @@ The public native process-lifetime regression `process-lifetime-9KKnsl` passes.
 Final-binary `real-model-z3cqpf` passes the same real ceiling/error/reset/restart
 and CPU lifecycle acceptance, with no downloaded/copied weights or retained test
 processes. These results do not complete broader quotas or stable release gates.
+
+## Earlier prompts
+
+llama-server keeps what it worked out of earlier prompts in this PC's memory,
+so that an answer in a known conversation starts sooner. Its own limit is 8
+GiB, which on a small PC fills the memory and then the page file on the disk.
+eefn sets 1 GiB (`LLAMA_ARG_CACHE_RAM=1024`), unless the variable is already
+set for eefn.
