@@ -2995,10 +2995,10 @@ async function saveMemory(module) {
 const copiesOf = m => Object.entries(m.copies ?? {}).filter(([, at]) => Date.now() - at < 7 * 864e5).map(([id]) => nodeCalled(id));
 function memoryBox() {
   const key = element('p', 'mono'), typed = entry({autocomplete: 'off', placeholder: 'only when it was saved on another PC'});
-  return box('what modules remember', 'Only this Windows account can open it on this disk. Save a locked file on another disk, so it survives when this PC doesn’t. Opening that file elsewhere takes the recovery key. Another node of yours with the same module turned on keeps a copy by itself.', [
-    NODE.memory.modules.length ? h('div', {class: 'table'}, NODE.memory.modules.map(m => keyRow(m.module, titled(m.module), dim(m.saved_ms ? `last saved ${new Date(m.saved_ms).toLocaleString()}` : 'never saved'), dim(sizeText(m.bytes ?? 0)), copiesOf(m).length ? dim(`also on ${copiesOf(m).join(', ')}`) : danger('only on this PC'), button('save a copy…', () => saveMemory(m.module))))) : empty('No module remembers anything here yet.'),
+  return h('details', {'data-key': 'memory'}, h('summary', null, 'Saved memories and the recovery key'),
+    smallP('What a module remembers can be opened only by this Windows account on this disk. A saved file opens elsewhere with the recovery key. Write the key down and keep it away from this PC. Anyone with the key and a saved file can read everything in it; without the key nobody can.'),
+    NODE.memory.modules.filter(m => !(NODE.modules ?? []).some(x => x.id === m.module && x.installed)).map(m => memoryRow(m, `${shownAs(m.module)}, not installed: `)),
     button('show the recovery key', async () => { key.textContent = (await askMemory({key: {}})).recovery_key; }), key,
-    smallP('Write the key down and keep it away from this PC. Anyone with the key and a saved file can read everything in it; without the key nobody can.'),
     field('recovery key', typed),
     button('put a saved file back…', async () => {
       const file = await pick('memory');
@@ -3006,38 +3006,50 @@ function memoryBox() {
       const {new_records} = await askMemory({restore: {file, ...(typed.value.trim() ? {key: typed.value.trim()} : {})}});
       typed.value = '';
       toast(new_records ? 'It is back.' : 'Everything in that file is already here.');
-    }), smallP('This only adds what is missing here.')], {className: 'wide'});
+    }), smallP('This only adds what is missing here.'));
 }
 const getModule = id => { toast(`Getting ${MODULE_NAMES[id] ?? id}…`); return moduleDo('get', {id}, 'Installed and in use.'); };
+// One row for each module; everything about it is inside, and nowhere else.
+const moduleLine = (key, words, ...acts) => keyRow(key, h('div', {class: 'title rest'}, words), ...acts);
+function memoryRow(kept, name = '') {
+  const copies = copiesOf(kept);
+  return moduleLine(`memory-${kept.module}`, [name, `Remembers ${sizeText(kept.bytes ?? 0)}. `, copies.length ? `Another copy is on ${copies.join(', ')}. ` : danger('It is only on this PC. '), kept.saved_ms ? `Last saved ${new Date(kept.saved_ms).toLocaleString()}.` : 'Never saved to a file.'],
+    button('save a copy…', () => saveMemory(kept.module)));
+}
+function moduleRow(m) {
+  const kept = NODE.memory?.modules.find(x => x.module === m.id), shows = NODE.shows.find(p => p.module === m.id), full = m.level === 'full_access';
+  const flip = button(m.enabled ? 'on' : 'off', () => moduleDo(m.enabled ? 'disable' : 'enable', {id: m.id}, m.enabled ? 'Disabled.' : 'Enabled.'), 'chip onoff');
+  flip.setAttribute('aria-pressed', String(Boolean(m.enabled)));
+  flip.setAttribute('aria-label', `${shownAs(m.id)} is ${m.enabled ? 'on' : 'off'}`);
+  return h('div', {class: 'mod', 'data-key': m.id},
+    h('details', {'data-key': 'about'}, h('summary', null, h('b', null, shownAs(m.id)), m.needs_full_access ? danger('waits for your answer') : null, h('small', {class: 'dim'}, m.description)),
+      usesOf(m).map(({what, on}) => moduleLine(what, `${on ? 'May' : 'May not'} ${USES[what]}`,
+        button(on ? 'stop allowing' : 'allow', () => moduleDo('permit', {module: m.id, what, off: on}, on ? 'It can no longer do that.' : 'Allowed.'), on ? 'chip' : 'chip on'))),
+      kept ? memoryRow(kept) : null,
+      full ? moduleLine('access', danger('Has full access: it can do anything you can on this PC.'), button('take full access away', () => moduleDo('disallow', {module: m.id}, 'It no longer has full access.')))
+        : m.level ? moduleLine('access', 'Sandboxed: it sees only its own folder and what eef hands it.') : null,
+      keyRow('end', h('div', {class: 'title rest dim'}, [m.id, m.version].filter(Boolean).join(' ')), m.removable ? button('uninstall', () => confirm(`Uninstall ${shownAs(m.id)}? Its files are deleted. Its settings stay.`) && moduleDo('uninstall', {id: m.id}, 'Uninstalled.'), 'remove') : null)),
+    actsRow(shows && m.enabled ? h('a', {class: 'chip', href: `#${shows.key}`}, 'open') : null,
+      m.needs_full_access ? button('answer', () => moduleDo('allow', {module: m.id}, 'It has full access now.'), 'chip on') : flip));
+}
 function nodeModulesPage() {
-  const page = nodePage('page cols');
+  const page = nodePage('page');
   if (!NODE.modules) { page.append(box('modules', 'reading…')); return page; }
-  const offered = moduleOffers(), known = new Set(NODE.modules.map(m => m.id));
-  const level = m => m.level === 'full_access' ? danger('full access') : m.level ? dim('sandboxed') : null;
-  const get = id => button(`get (${sizeText(offered.get(id).size_bytes)})`, () => getModule(id));
-  const installed = NODE.modules.map(m => {
-    return keyRow(m.id, h('div', {class: 'title rest', title: m.id}, shownAs(m.id), h('small', {class: 'dim'}, m.description, m.installed ? '' : ' · not installed')), m.installed ? level(m) : null,
-      m.needs_full_access ? [danger('waits for your answer'), button('answer', () => moduleDo('allow', {module: m.id}, 'It has full access now.'), 'chip on')]
-        : m.installed && m.level === 'full_access' ? button('take it away', () => moduleDo('disallow', {module: m.id}, 'It no longer has full access.')) : null,
-      m.installed && !m.needs_full_access ? button(m.enabled ? 'disable' : 'enable', () => moduleDo(m.enabled ? 'disable' : 'enable', {id: m.id}, m.enabled ? 'Disabled.' : 'Enabled.')) : null,
-      m.removable ? button('uninstall', () => confirm(`Uninstall ${shownAs(m.id)}? Its files are deleted. Its settings stay.`) && moduleDo('uninstall', {id: m.id}, 'Uninstalled.'), 'remove') : null,
-      !m.installed && offered.has(m.id) ? get(m.id) : null);
-  });
-  page.append(box('modules on this node', 'A sandboxed module sees only its own folder and what eef hands it. One with full access can do anything you can.', [h('div', {class: 'table'}, installed)], {className: 'wide', actions: [button('check again', nodeLoadModules)]}));
-  const uses = NODE.modules.flatMap(usesOf);
-  if (uses.length) page.append(box('what modules may use', 'Only after your yes here. You can take it away again.', [h('div', {class: 'table'}, uses.map(({id, what, on}) =>
-    keyRow(`${id}/${what}`, titled(id), dim(USES[what]),
-      button(on ? 'take it away' : 'allow', () => moduleDo('permit', {module: id, what, off: on}, on ? 'It can no longer do that.' : 'Allowed.'), on ? 'chip' : 'chip on'))))], {className: 'wide'}));
-  if (NODE.memory) page.append(memoryBox());
-  const more = [...offered.values()].filter(e => !known.has(e.id));
-  page.append(box('get a module', 'Nothing is installed until you choose Get.', [more.length ? h('div', {class: 'table'}, more.map(e => keyRow(e.id, titled(e.id), dim(e.description ?? ''), get(e.id))))
-    : empty('Nothing more is offered. Add an index with: eefn modules add-index <file>')]));
+  const offered = moduleOffers(), here = NODE.modules.filter(m => m.installed), known = new Set(here.map(m => m.id));
+  const own = here.filter(m => !m.id.startsWith('eef.')), parts = here.filter(m => m.id.startsWith('eef.'));
+  const rest = [...NODE.modules.filter(m => !m.installed), ...[...offered.values()].filter(e => !known.has(e.id) && !NODE.modules.some(m => m.id === e.id))];
+  const again = {actions: [button('check again', nodeLoadModules)]};
+  if (own.length) page.append(box('your modules', 'Choose one to see what it may do.', [h('div', {class: 'mods'}, own.map(moduleRow))], again));
+  page.append(box('parts of eef', 'They come with eef. Turn off what you do not need.', [h('div', {class: 'mods'}, parts.map(moduleRow))], own.length ? {} : again));
+  page.append(box('not installed', 'Nothing is installed until you choose Get.', [rest.length ? h('div', {class: 'table'}, rest.map(m => keyRow(m.id, h('div', {class: 'title rest', title: m.id}, shownAs(m.id), h('small', {class: 'dim'}, m.description ?? '', offered.has(m.id) ? '' : ' · not offered here')),
+    offered.has(m.id) ? button(`get (${sizeText(offered.get(m.id).size_bytes)})`, () => getModule(m.id)) : null))) : empty('Nothing more is offered. Add an index with: eefn modules add-index <file>')]));
   const archive = entry({placeholder: 'full path of the .zip'}), sha256 = entry({placeholder: '64 hex characters'});
-  page.append(box('install from a file', 'The SHA-256 comes from whoever made the module. eef checks the file against it.', [field('file', archive), field('SHA-256', sha256),
+  page.append(box('more', '', [NODE.memory ? memoryBox() : null, h('details', {'data-key': 'file'}, h('summary', null, 'Install from a file'),
+    smallP('The SHA-256 comes from whoever made the module. eef checks the file against it.'), field('file', archive), field('SHA-256', sha256),
     button('install', async () => {
       if (!archive.value.trim()) throw new Error('Give the path of the module’s .zip file.');
       if (await moduleDo('install', {archive: archive.value.trim(), ...(sha256.value.trim() ? {sha256: sha256.value.trim().toLowerCase()} : {})}, 'Installed and in use.')) archive.value = sha256.value = '';
-    })]));
+    }))]));
   return page;
 }
 function selectFile(name, file) {

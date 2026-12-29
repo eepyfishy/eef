@@ -403,7 +403,8 @@ ACT['apply-models'] = async () => { const list = [...state.models.values()]; sta
 function moduleList() {
   const known = state.catalogue ?? [], extra = new Set(devices().flatMap(d => d.telemetry?.modules ?? []));
   for (const m of known) extra.delete(m.id);
-  return [...known, ...[...extra].sort().map(id => ({id, description: 'Not part of eef itself. Someone added it on a node', requires: [], capabilities: [], permissions: []}))];
+  // What people added, such as eve, before the parts of eef.
+  return [...[...extra].sort().map(id => ({id, description: 'Added on a node. That node’s own page says more', requires: [], capabilities: [], permissions: []})), ...known];
 }
 const modulesOnNode = (node, id) => { const d = device(node), m = moduleList().find(x => x.id === id); return Boolean(d && m && moduleOn(d, m)); };
 const modulesPlan = () => modulePlan([...state.modules.values()], moduleList(), modulesOnNode);

@@ -569,19 +569,26 @@ try {
   await run(`[...document.querySelectorAll('#view button')].find(b => b.textContent === 'check again')?.click()`);
   const row = `document.querySelector('[data-key="someone.clock"]')`, buttons = `[...${row}.querySelectorAll('button')]`;
   await until(() => run(`Boolean(${row})`), 'the clock module');
-  assert.deepEqual(await run(`${buttons}.map(b => b.textContent)`), ['disable', 'uninstall']);
-  assert(await run(`getComputedStyle(${buttons}[1]).color !== getComputedStyle(${buttons}[0]).color`), 'uninstall is red');
+  const onOff = `${row}.querySelector('.onoff')`, uninstall = `${row}.querySelector('.remove')`;
+  assert.deepEqual(await run(`${buttons}.map(b => b.textContent).sort()`), ['on', 'uninstall']);
+  assert(await run(`getComputedStyle(${uninstall}).color !== getComputedStyle(${onOff}).color`), 'uninstall is red');
+  // The row is short; what is inside shows when it is chosen, and stays open.
+  assert.equal(await run(`${uninstall}.checkVisibility()`), false, 'closed at first');
+  assert(await run(`${row}.compareDocumentPosition(document.querySelector('[data-key="eef.python"]')) & Node.DOCUMENT_POSITION_FOLLOWING`), 'one’s own modules come first');
+  await run(`${row}.querySelector('summary').click()`);
+  assert.equal(await run(`${uninstall}.checkVisibility()`), true, 'open when chosen');
   assert(!await run(`document.querySelector('[data-key="eef.python"]').textContent.includes('uninstall')`), 'what came with eefn stays');
   if (process.env.EEF_TEST_SHOTS) writeFileSync(join(process.env.EEF_TEST_SHOTS, 'node-module-row.png'), Buffer.from((await cdp('Page.captureScreenshot', {format: 'png'})).result.data, 'base64'));
-  await run(`${buttons}[0].click()`);
-  await until(() => run(`${buttons}[0].textContent === 'enable'`), 'the module to be off');
+  await run(`${onOff}.click()`);
+  await until(() => run(`${onOff}.textContent === 'off' && ${onOff}.getAttribute('aria-pressed') === 'false'`), 'the module to be off');
+  assert.equal(await run(`${row}.querySelector('details').open`), true, 'a change does not close it');
   posts.length = 0;
   await run(`window.confirm = () => false`);
-  await run(`${buttons}[1].click()`);
+  await run(`${uninstall}.click()`);
   await sleep(300);
   assert(!posts.some(([, body]) => body?.uninstall), 'nothing is uninstalled without a yes');
   await run(`window.confirm = () => true`);
-  await run(`${buttons}[1].click()`);
+  await run(`${uninstall}.click()`);
   await until(() => run(`${row} === null`), 'the module to be gone');
   assert.deepEqual(posts.filter(([, body]) => body?.uninstall).map(([, body]) => body), [{uninstall: {id: 'someone.clock'}}]);
   // Asking the network goes to the coordinator only, never to the chat.
@@ -628,7 +635,7 @@ try {
   await until(() => run(`!document.querySelector('#view').textContent.includes('bypass is on')`), 'the note to go');
   // Full access: the warning as it is, and nothing until the name is typed.
   await run(`location.hash = '#modules'`);
-  await until(() => run(`document.querySelectorAll('#view .trow').length === 4`), 'the modules of this PC');
+  await until(() => run(`document.querySelectorAll('#view .mod').length === 3 && document.querySelector('[data-key="someone.weather"]') !== null`), 'the modules of this PC');
   const press = text => run(`[...document.querySelectorAll('dialog button, #view button')].find(b => b.textContent.toLowerCase().startsWith(${JSON.stringify(text)})).click()`);
   const askedAccess = () => until(() => run(`document.querySelector('dialog.access')?.open === true`), 'the question');
   const picture = async name => { if (process.env.EEF_TEST_SHOTS) writeFileSync(join(process.env.EEF_TEST_SHOTS, `${name}.png`), Buffer.from((await cdp('Page.captureScreenshot', {format: 'png'})).result.data, 'base64')); };
@@ -654,7 +661,7 @@ try {
   await press('give it full access');
   await until(() => run(`!document.querySelector('#view').textContent.includes('waits for your answer')`), 'the answer to count');
   // The button that takes its place must ask, not run the old button's action.
-  await press('take it away');
+  await press('take full access away');
   await until(() => run(`document.querySelector('#view').textContent.includes('waits for your answer')`), 'full access to be taken away');
   await press('answer');
   await askedAccess();
@@ -664,17 +671,17 @@ try {
   await run(`location.hash = '#pc'`);
   await sleep(300);
   await run(`location.hash = '#modules'`);
-  await until(() => run(`document.querySelector('#view').textContent.includes('never saved')`), 'what modules remember');
-  assert(await run(`document.querySelector('#view').textContent.includes('2.4 MBonly on this PC')`), 'its size, and that one copy is a risk');
+  await until(() => run(`document.querySelector('#view').textContent.includes('Never saved')`), 'what modules remember');
+  assert(await run(`document.querySelector('#view').textContent.includes('2.4 MB. It is only on this PC')`), 'its size, and that one copy is a risk');
   assert(!await run(`document.querySelector('#view').textContent.includes('ABCD-')`), 'the key is not shown by itself');
   await press('show the recovery key');
   await until(() => run(`document.querySelector('#view').textContent.includes('ABCD-EFGH')`), 'the recovery key');
   await run(`document.querySelector('#view .mono').scrollIntoView({block: 'center'})`);
   await picture('node-memory');
   await press('save a copy');
-  await until(() => run(`document.querySelector('#view').textContent.includes('last saved')`), 'when it was saved');
-  assert(await run(`document.querySelector('#view').textContent.includes(${JSON.stringify(`also on ${names['node-b']}`)})`), 'by its name');
-  assert(await run(`(t => t.includes('also on') && !t.includes('only on this PC'))(document.querySelector('#view').textContent)`), 'where else it is');
+  await until(() => run(`document.querySelector('#view').textContent.includes('Last saved')`), 'when it was saved');
+  assert(await run(`document.querySelector('#view').textContent.includes(${JSON.stringify(`Another copy is on ${names['node-b']}`)})`), 'by its name');
+  assert(await run(`(t => t.includes('Another copy is on') && !t.includes('only on this PC'))(document.querySelector('#view').textContent)`), 'where else it is');
   assert.match(memoryCalls.find(call => call.save).save.file, /^D:\\someone\.memory-\d{4}-\d\d-\d\d\.eef$/);
   await run(`(() => { const f = document.querySelector('#view input[placeholder^="only when it was saved"]'); f.value = ' ABCD '; f.dispatchEvent(new Event('input', {bubbles: true})); })()`);
   await press('put a saved file back');
