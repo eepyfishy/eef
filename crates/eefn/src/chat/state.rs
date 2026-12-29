@@ -486,11 +486,11 @@ impl Chat {
         }
         chat.save("parts", &Vec::<std::path::PathBuf>::new())?;
         if chat.store.fact::<Keyring>("keys")?.is_none() {
-            // Chat is on without being asked for, so nothing shows on the
-            // screen until someone here wants it to.
+            // Chat is on without being asked for, so only what is meant for
+            // this PC shows on its screen; the channel for everyone does not.
             if old.is_none() && chat.store.fact::<Settings>("settings")?.is_none() {
                 let quiet = Settings {
-                    notices: Notices::None,
+                    notices: Notices::Direct,
                     ..Settings::default()
                 };
                 chat.save("settings", &quiet)?;

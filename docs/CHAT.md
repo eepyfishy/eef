@@ -200,8 +200,8 @@ can still cross: a message sent in that instant may reach the PC being removed.
 - The overlay is left out of screenshots, recordings and streams while it shows
   chat text. If Windows refuses that, it shows "New message" instead.
 - Each PC's owner chooses what the overlay shows: the text (default), only who
-  wrote, or nothing; and for which messages: none (a new node), all, direct
-  messages and rooms, or only those sent with "also show on their screen".
+  wrote, or nothing; and for which messages: direct messages and rooms (a
+  new node), all, none, or only those sent with "also show on their screen".
 - Text is shown as text: no markup, no link previews, no fetching.
 
 ## Files

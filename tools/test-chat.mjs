@@ -118,9 +118,9 @@ try {
   const {mika, ploy, desk} = nodes;
   const chat = (node, command, status) => post(node.api + '/api/commands/chat', command, status);
   const state = node => chat(node, {operation: 'state'});
-  // A new node shows nothing on its screen until its owner wants it.
+  // A new node shows direct messages and rooms on its screen, not the channel for everyone.
   for (const node of Object.values(nodes)) {
-    assert.equal((await state(node)).settings.notices, 'none');
+    assert.equal((await state(node)).settings.notices, 'direct');
     await chat(node, {operation: 'settings', changes: {notices: 'all'}});
   }
   const texts = async (node, conversation) => (await chat(node, {operation: 'messages', conversation}))
