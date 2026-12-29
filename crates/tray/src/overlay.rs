@@ -481,8 +481,24 @@ impl Canvas {
         self.pixels[at + 3] = (255.0 * a + old * keep).round() as u8;
     }
 
-    /// A rounded box of opacity `alpha`, with smooth edges.
+    /// Everything in one colour of opacity `alpha`; the canvas is empty.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn fill(&mut self, rgb: [u8; 3], alpha: f32) {
+        let a = clamp01(alpha);
+        let part = |value: u8| (f32::from(value) * a).round() as u8;
+        let point = [part(rgb[2]), part(rgb[1]), part(rgb[0]), part(255)];
+        for pixel in self.pixels.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&point);
+        }
+    }
+
+    /// The box of a notice, of opacity `alpha`.
     pub fn rounded_box(&mut self, area: [f32; 4], radius: f32, alpha: f32) {
+        self.rounded(area, radius, BOX_RGB, alpha);
+    }
+
+    /// A rounded box with smooth edges.
+    pub fn rounded(&mut self, area: [f32; 4], radius: f32, rgb: [u8; 3], alpha: f32) {
         let [x0, y0, x1, y1] = area;
         let radius = radius.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.5);
         let rows = (y0.floor().max(0.0) as usize)..(y1.ceil().min(self.height as f32) as usize);
@@ -501,7 +517,7 @@ impl Canvas {
                     -inside_x.min(inside_y)
                 };
                 let coverage = clamp01(0.5 - distance);
-                self.over(x, y, BOX_RGB, coverage * alpha);
+                self.over(x, y, rgb, coverage * alpha);
             }
         }
     }

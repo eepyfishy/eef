@@ -168,6 +168,12 @@ enum Commands {
         #[command(subcommand)]
         command: eefn::local_activity::Command,
     },
+    /// Show a text, a picture or a colour over this PC's screen, or hide what
+    /// is there. Clicks go through it; Ctrl+Alt+End hides everything.
+    Overlay {
+        #[command(subcommand)]
+        command: eefn::overlays::Action,
+    },
     /// Chat with the people at the other nodes of this network (needs the
     /// eef.chat module). Only the PCs in a conversation can read it.
     Chat {
@@ -3485,6 +3491,27 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
     }
     if let Commands::Busy { command } = command {
         return execute_busy(args, command).await;
+    }
+    if let Commands::Overlay { command } = command {
+        let mut command = command.clone();
+        if let eefn::overlays::Action::Show(item) = &mut command
+            && let Some(picture) = &mut item.picture
+        {
+            *picture = std::path::absolute(&*picture)?;
+        }
+        if eefn::setup::instance_lock(&args.config)?.is_some() {
+            bail!("this eef node is not running; it shows things only while it runs")
+        }
+        let file = load_file(&args.config)?;
+        let local = file.dashboard.unwrap_or_default();
+        let address = eefn::local_commands::endpoint(
+            &args.config,
+            &file.node_id,
+            &local.host,
+            local.port,
+            local.enabled,
+        )?;
+        return eefn::chat::ask_at(address, eefn::overlays::COMMAND_PATH, &command).await;
     }
     if let Commands::Chat { command } = command {
         return execute_chat(args, command).await;

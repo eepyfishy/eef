@@ -342,6 +342,10 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
             post(node_busy).layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route(
+            "/api/commands/node/overlay",
+            post(node_overlay).layer(axum::extract::DefaultBodyLimit::max(1 << 20)),
+        )
+        .route(
             "/api/commands/node/modules",
             post(node_modules).layer(axum::extract::DefaultBodyLimit::max(8192)),
         )
@@ -830,6 +834,44 @@ struct NodeBusyRequest {
     schema_version: u32,
     node_id: String,
     command: eefn::local_activity::Command,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeOverlayRequest {
+    schema_version: u32,
+    node_id: String,
+    command: eefn::overlays::Action,
+}
+/// Show something over an eef node's screen, or hide it (docs/OVERLAYS.md),
+/// where that PC allows changes from other nodes. What it showed is not logged.
+async fn node_overlay(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<NodeOverlayRequest>,
+) -> ApiResult<Value> {
+    if request.schema_version != 1 {
+        return Err(anyhow::anyhow!("Unsupported overlay schema").into());
+    }
+    eefn::network::validate_remote_node_id(&request.node_id)?;
+    let shows = matches!(request.command, eefn::overlays::Action::Show(_));
+    let response = runtime
+        .node_server
+        .invoke_remote(
+            &request.node_id,
+            "node.configure",
+            "overlay",
+            serde_json::to_value(&request.command).map_err(anyhow::Error::from)?,
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+    runtime
+        .bus
+        .publish(
+            "node.overlay_command",
+            serde_json::json!({"node_id":request.node_id,"shows":shows,
+                "applied":response.as_ref().is_ok_and(|r| r["success"] != false)}),
+        )
+        .await;
+    Ok(Json(response?))
 }
 /// Show an eef node's use against its busy limits, set or clear an override,
 /// or change the limits. Changes apply only where that PC allows remote

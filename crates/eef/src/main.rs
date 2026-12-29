@@ -747,6 +747,14 @@ enum NodeCommand {
         #[arg(long, default_value = "")]
         reason: String,
     },
+    /// Show a text or a colour over another node's screen, or hide it, where
+    /// that node allows changes from other nodes.
+    Overlay {
+        #[arg(long)]
+        node: String,
+        #[command(subcommand)]
+        command: eefn::overlays::Action,
+    },
     /// Show another PC's use against its busy limits, or set or clear its busy
     /// override; changes apply only where that PC allows remote settings.
     Busy {
@@ -4501,11 +4509,18 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .await?
         }
         Command::Node {
-            command: NodeCommand::Busy { node, command },
+            command: command @ (NodeCommand::Busy { node, .. } | NodeCommand::Overlay { node, .. }),
         } => {
             eefn::network::validate_remote_node_id(node)?;
+            let (path, command) = match command {
+                NodeCommand::Busy { command, .. } => ("/api/commands/node/busy", json!(command)),
+                NodeCommand::Overlay { command, .. } => {
+                    ("/api/commands/node/overlay", json!(command))
+                }
+                _ => unreachable!("matched above"),
+            };
             let body = json!({"schema_version":1,"node_id":node,"command":command});
-            let url = format!("{base}/api/commands/node/busy");
+            let url = format!("{base}{path}");
             let client = client.clone();
             return Box::pin(async move {
                 let response = client

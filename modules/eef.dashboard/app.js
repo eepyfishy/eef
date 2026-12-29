@@ -2976,7 +2976,7 @@ async function moduleDo(action, fields, done) {
   return true;
 }
 // What a module may use here, of what its manifest asks for (docs/MODULE-LINK.md).
-const USES = {models: 'think with the AI model of this PC, or of the PC you chose', notices: 'show notices on this screen', status: 'see how your PCs are doing', jobs: 'do things you ask for; each one still needs your yes, or a permission you gave before', settings: 'change some permissions here, and which camera or microphone is used, only when you ask for something', groups: 'have group chats on its own page with people at other nodes'};
+const USES = {models: 'think with the AI model of this PC, or of the PC you chose', notices: 'show notices on this screen', overlay: 'show things over this screen; clicks go through them, its name stands beside them, and Ctrl+Alt+End hides everything', status: 'see how your PCs are doing', jobs: 'do things you ask for; each one still needs your yes, or a permission you gave before', settings: 'change some permissions here, and which camera or microphone is used, only when you ask for something', groups: 'have group chats on its own page with people at other nodes'};
 const usesOf = m => m.installed && !m.needs_full_access ? Object.keys(USES).filter(w => m.permissions?.includes(w)).map(what => ({id: m.id, what, on: !!m.permitted?.includes(what)})) : [];
 // Everything a module remembers in one locked file (docs/SHARED-STORE.md).
 const askMemory = body => local('/api/v1/memory', 'POST', body);

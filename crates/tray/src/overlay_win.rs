@@ -61,13 +61,13 @@ thread_local! {
     static OVERLAY: RefCell<Option<Overlay>> = const { RefCell::new(None) };
 }
 
-fn wide(text: &str) -> Vec<u16> {
+pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// The eef nodes this tray renders notices for. A node handed over by a
 /// second tray at sign-in is added later, so it is read on every poll.
-static NODE_CONFIGS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+pub(crate) static NODE_CONFIGS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// Add eef node configs to ask for notices (from start or a hand-over).
 pub fn add_node_configs(configs: impl IntoIterator<Item = PathBuf>) {
@@ -204,12 +204,12 @@ pub fn close() {
     OVERLAY.with(|cell| cell.borrow_mut().take());
 }
 
-struct Sprite {
-    width: usize,
-    pixels: Vec<u8>,
+pub(crate) struct Sprite {
+    pub width: usize,
+    pub pixels: Vec<u8>,
 }
 impl Sprite {
-    fn height(&self) -> usize {
+    pub fn height(&self) -> usize {
         if self.width == 0 {
             0
         } else {
@@ -220,10 +220,10 @@ impl Sprite {
 
 /// An image or animated GIF, decoded once at its shown size: straight-alpha
 /// BGRA frames with rounded corners, and each frame's delay in seconds.
-struct Media {
-    width: usize,
-    height: usize,
-    frames: Vec<Vec<u8>>,
+pub(crate) struct Media {
+    pub width: usize,
+    pub height: usize,
+    pub frames: Vec<Vec<u8>>,
     delays: Vec<f32>,
 }
 impl Media {
@@ -363,7 +363,7 @@ fn load_video(path: &str, max: (i32, i32), radius: f32) -> Option<Media> {
 }
 
 /// Decode `path` with GDI+ (PNG, JPEG, GIF, BMP), scaled down to fit `max`.
-fn load_media(path: &str, max: (i32, i32), radius: f32) -> Option<Media> {
+pub(crate) fn load_media(path: &str, max: (i32, i32), radius: f32) -> Option<Media> {
     if crate::video_win::is_video(path) {
         return load_video(path, max, radius);
     }
@@ -516,13 +516,22 @@ struct Fonts {
     marker: HFONT,
 }
 
-struct Overlay {
-    window: HWND,
-    screen: HDC,
-    memory: HDC,
+/// A window that shows only what is drawn: over everything else, without a
+/// taskbar entry, never in front of the keyboard, and every click goes
+/// through it.
+pub(crate) struct Surface {
+    pub window: HWND,
+    pub screen: HDC,
+    pub memory: HDC,
     bitmap: HBITMAP,
     bits: *mut u8,
-    position: POINT,
+    pub position: POINT,
+    pub height: i32,
+    shown: bool,
+}
+
+struct Overlay {
+    surface: Surface,
     canvas: Canvas,
     scale: f32,
     max_text: i32,
@@ -535,13 +544,12 @@ struct Overlay {
     logos: HashMap<(u16, u16), Sprite>,
     timeline: Timeline,
     started: Instant,
-    shown_window: bool,
     box_opacity: f32,
     wpm: u32,
     reported: usize,
 }
 
-fn font(height: f32, weight: i32) -> HFONT {
+pub(crate) fn font(height: f32, weight: i32) -> HFONT {
     let face = wide("Segoe UI");
     // SAFETY: a standard font request; the handle is deleted with the overlay.
     unsafe {
@@ -564,8 +572,145 @@ fn font(height: f32, weight: i32) -> HFONT {
     }
 }
 
+/// Pixel size of `text` in `font`, wrapped at `max_width`.
+fn measure(memory: HDC, font: HFONT, text: &str, max_width: i32) -> (i32, i32) {
+    let text: Vec<u16> = text.encode_utf16().collect();
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: max_width,
+        bottom: 0,
+    };
+    // SAFETY: measuring only, on our memory DC.
+    unsafe {
+        let previous = SelectObject(memory, font);
+        DrawTextW(
+            memory,
+            text.as_ptr(),
+            text.len() as i32,
+            &mut rect,
+            DT_CALCRECT | DT_WORDBREAK | DT_CENTER | DT_NOPREFIX,
+        );
+        SelectObject(memory, previous);
+    }
+    (rect.right - rect.left, rect.bottom - rect.top)
+}
+
+/// The texts below each other, centred and wrapped, drawn white on black by
+/// GDI; the brightness becomes the alpha.
+pub(crate) fn text_sprite(
+    memory: HDC,
+    blocks: &[(HFONT, &str, [u8; 3])],
+    max_width: i32,
+    scale: f32,
+) -> Sprite {
+    let air = (4.0 * scale) as i32;
+    let sizes: Vec<(i32, i32)> = blocks
+        .iter()
+        .map(|(font, text, _)| {
+            if text.is_empty() {
+                (0, 0)
+            } else {
+                measure(memory, *font, text, max_width)
+            }
+        })
+        .collect();
+    let width = sizes.iter().map(|size| size.0).max().unwrap_or(0) + 8;
+    let height = sizes.iter().map(|size| size.1 + air).sum::<i32>() + air;
+    let (width, height) = (width.max(1), height.max(1));
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    // SAFETY: a temporary DIB on our memory DC, released before return.
+    unsafe {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let dc = CreateCompatibleDC(memory);
+        let bitmap = CreateDIBSection(
+            dc,
+            &info,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
+        if bitmap.is_null() || bits.is_null() {
+            DeleteDC(dc);
+            return Sprite {
+                width: 0,
+                pixels: vec![],
+            };
+        }
+        let previous_bitmap = SelectObject(dc, bitmap);
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, 0x00FF_FFFF);
+        let gray = std::slice::from_raw_parts_mut(bits.cast::<u8>(), pixels.len());
+        gray.fill(0);
+        let mut top = air;
+        let mut tints = vec![];
+        for ((font, text, rgb), (_, block_height)) in blocks.iter().zip(&sizes) {
+            if text.is_empty() {
+                continue;
+            }
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let mut rect = RECT {
+                left: 0,
+                top,
+                right: width,
+                bottom: top + block_height,
+            };
+            let previous = SelectObject(dc, *font);
+            DrawTextW(
+                dc,
+                units.as_ptr(),
+                units.len() as i32,
+                &mut rect,
+                DT_WORDBREAK | DT_CENTER | DT_NOPREFIX,
+            );
+            SelectObject(dc, previous);
+            tints.push((top, top + block_height, *rgb));
+            top += block_height + air;
+        }
+        GdiFlush();
+        for (index, chunk) in gray.chunks(4).enumerate() {
+            let alpha = chunk[0].max(chunk[1]).max(chunk[2]);
+            if alpha == 0 {
+                continue;
+            }
+            let row = index as i32 / width;
+            let rgb = tints
+                .iter()
+                .find(|(from, to, _)| (*from..*to).contains(&row))
+                .map_or(overlay::TEXT_RGB, |tint| tint.2);
+            pixels[index * 4..index * 4 + 4].copy_from_slice(&[rgb[2], rgb[1], rgb[0], alpha]);
+        }
+        SelectObject(dc, previous_bitmap);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+    }
+    Sprite {
+        width: width as usize,
+        pixels,
+    }
+}
+
 /// The primary display: its work area (above the taskbar) and DPI scale.
 fn primary_display() -> (RECT, f32) {
+    let (work, _, scale) = screens();
+    (work, scale)
+}
+
+/// The primary display: its work area, all of it, and its DPI scale.
+pub(crate) fn screens() -> (RECT, RECT, f32) {
     // SAFETY: plain queries about the primary monitor.
     unsafe {
         let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
@@ -578,7 +723,7 @@ fn primary_display() -> (RECT, f32) {
         if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) != 0 {
             dpi_x = 96;
         }
-        (info.rcWork, dpi_x as f32 / 96.0)
+        (info.rcWork, info.rcMonitor, dpi_x as f32 / 96.0)
     }
 }
 
@@ -735,34 +880,9 @@ fn play_sound(settings: &Value, notices: &[Value]) {
     }
 }
 
-impl Overlay {
-    fn create(settings: &Value, with_media: bool) -> Option<Self> {
-        let (work, scale) = primary_display();
-        let work_width = (work.right - work.left) as f32;
-        let percent = settings["max_width_percent"].as_f64().unwrap_or(45.0) as f32;
-        let max_text = (work_width * percent / 100.0).round() as i32;
-        let work_height = (work.bottom - work.top) as f32;
-        // Media up to 40% by 35% of the screen, above the title.
-        let media_max = if with_media {
-            ((work_width * 0.40) as i32, (work_height * 0.35) as i32)
-        } else {
-            (0, 0)
-        };
-        let width = max_text.max(media_max.0) + (120.0 * scale) as i32;
-        // Placed for the text; room for media is added above it, except at
-        // the top of the screen, where the text moves down below the media.
-        let base = (340.0 * scale) as i32;
-        let height = base + media_max.1;
-        let margin = (36.0 * scale) as i32;
-        let x = work.left + ((work.right - work.left) - width) / 2;
-        let y = match settings["anchor"].as_str() {
-            Some("top-centre") => work.top + margin - (base as f32 * 0.55) as i32,
-            Some("centre") => {
-                work.top + ((work.bottom - work.top) - base) / 2 + (base as f32 * 0.2) as i32
-                    - media_max.1
-            }
-            _ => work.bottom - base - margin - media_max.1,
-        };
+impl Surface {
+    pub fn new(position: POINT, width: i32, height: i32) -> Option<Self> {
+        let POINT { x, y } = position;
         let class = wide(CLASS);
         // SAFETY: a plain popup window owned by this thread, drawn only with
         // UpdateLayeredWindow; the GDI objects are released in Drop.
@@ -832,29 +952,128 @@ impl Overlay {
                 memory,
                 bitmap,
                 bits: bits.cast(),
-                position: POINT { x, y },
-                canvas: Canvas::new(width as usize, height as usize),
-                scale,
-                max_text,
-                fonts: Fonts {
-                    title: font(24.0 * scale, 600),
-                    body: font(18.7 * scale, 400),
-                    marker: font(13.0 * scale, 400),
-                },
-                pages: vec![],
-                sprites: vec![],
-                logos: HashMap::new(),
-                media_max,
-                media: HashMap::new(),
-                media_started: HashMap::new(),
-                timeline: Timeline::default(),
-                started: Instant::now(),
-                shown_window: false,
-                box_opacity: settings["box_opacity"].as_f64().unwrap_or(0.28) as f32,
-                wpm: settings["hold_wpm"].as_u64().unwrap_or(250) as u32,
-                reported: 0,
+                position,
+                height,
+                shown: false,
             })
         }
+    }
+
+    /// Put the picture on screen; the canvas has the size of the window.
+    pub fn present(&mut self, canvas: &Canvas) {
+        let size = SIZE {
+            cx: canvas.width as i32,
+            cy: canvas.height as i32,
+        };
+        let source = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        // SAFETY: the DIB holds exactly width x height BGRA pixels.
+        unsafe {
+            std::ptr::copy_nonoverlapping(canvas.pixels.as_ptr(), self.bits, canvas.pixels.len());
+            GdiFlush();
+            UpdateLayeredWindow(
+                self.window,
+                self.screen,
+                &self.position,
+                &size,
+                self.memory,
+                &source,
+                0,
+                &blend,
+                ULW_ALPHA,
+            );
+            if !self.shown {
+                // Shown without activating, after its first frame.
+                ShowWindow(self.window, SW_SHOWNOACTIVATE);
+                self.shown = true;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl Surface {
+    /// What was drawn last.
+    pub fn picture(&self) -> Vec<u8> {
+        let mut size = BITMAP::default();
+        // SAFETY: our own DIB, read within the size Windows gives for it.
+        unsafe {
+            let bytes = std::mem::size_of::<BITMAP>() as i32;
+            GetObjectW(self.bitmap, bytes, (&raw mut size).cast());
+            let length = (size.bmWidthBytes * size.bmHeight) as usize;
+            std::slice::from_raw_parts(self.bits, length).to_vec()
+        }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        // SAFETY: releasing the objects this window was made with.
+        unsafe {
+            DestroyWindow(self.window);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.memory);
+            ReleaseDC(std::ptr::null_mut(), self.screen);
+        }
+    }
+}
+
+impl Overlay {
+    fn create(settings: &Value, with_media: bool) -> Option<Self> {
+        let (work, scale) = primary_display();
+        let work_width = (work.right - work.left) as f32;
+        let percent = settings["max_width_percent"].as_f64().unwrap_or(45.0) as f32;
+        let max_text = (work_width * percent / 100.0).round() as i32;
+        let work_height = (work.bottom - work.top) as f32;
+        // Media up to 40% by 35% of the screen, above the title.
+        let media_max = if with_media {
+            ((work_width * 0.40) as i32, (work_height * 0.35) as i32)
+        } else {
+            (0, 0)
+        };
+        let width = max_text.max(media_max.0) + (120.0 * scale) as i32;
+        // Placed for the text; room for media is added above it, except at
+        // the top of the screen, where the text moves down below the media.
+        let base = (340.0 * scale) as i32;
+        let height = base + media_max.1;
+        let margin = (36.0 * scale) as i32;
+        let x = work.left + ((work.right - work.left) - width) / 2;
+        let y = match settings["anchor"].as_str() {
+            Some("top-centre") => work.top + margin - (base as f32 * 0.55) as i32,
+            Some("centre") => {
+                work.top + ((work.bottom - work.top) - base) / 2 + (base as f32 * 0.2) as i32
+                    - media_max.1
+            }
+            _ => work.bottom - base - margin - media_max.1,
+        };
+        let surface = Surface::new(POINT { x, y }, width, height)?;
+        Some(Self {
+            surface,
+            canvas: Canvas::new(width as usize, height as usize),
+            scale,
+            max_text,
+            fonts: Fonts {
+                title: font(24.0 * scale, 600),
+                body: font(18.7 * scale, 400),
+                marker: font(13.0 * scale, 400),
+            },
+            pages: vec![],
+            sprites: vec![],
+            logos: HashMap::new(),
+            media_max,
+            media: HashMap::new(),
+            media_started: HashMap::new(),
+            timeline: Timeline::default(),
+            started: Instant::now(),
+            box_opacity: settings["box_opacity"].as_f64().unwrap_or(0.28) as f32,
+            wpm: settings["hold_wpm"].as_u64().unwrap_or(250) as u32,
+            reported: 0,
+        })
     }
 
     /// Move to where the screen is emptiest, before anything is drawn. With
@@ -891,37 +1110,18 @@ impl Overlay {
         let recent = last
             .filter(|(_, at)| at.elapsed() < SAME_PLACE)
             .map(|(window, _)| corner(window));
-        if let Some((x, y)) = room.place(size, corner(self.position), recent, mouse) {
-            self.position = POINT {
+        if let Some((x, y)) = room.place(size, corner(self.surface.position), recent, mouse) {
+            self.surface.position = POINT {
                 x: x + work.left - (width - size.0) / 2,
                 y: y + work.top + size.1 + below - height,
             };
         }
-        *last = Some((self.position, Instant::now()));
+        *last = Some((self.surface.position, Instant::now()));
     }
 
-    /// Pixel height of `text` in `font`, wrapped at the text width.
+    /// Pixel size of `text` in `font`, wrapped at the text width.
     fn measure(&self, font: HFONT, text: &str) -> (i32, i32) {
-        let text: Vec<u16> = text.encode_utf16().collect();
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: self.max_text,
-            bottom: 0,
-        };
-        // SAFETY: measuring only, on our memory DC.
-        unsafe {
-            let previous = SelectObject(self.memory, font);
-            DrawTextW(
-                self.memory,
-                text.as_ptr(),
-                text.len() as i32,
-                &mut rect,
-                DT_CALCRECT | DT_WORDBREAK | DT_CENTER | DT_NOPREFIX,
-            );
-            SelectObject(self.memory, previous);
-        }
-        (rect.right - rect.left, rect.bottom - rect.top)
+        measure(self.surface.memory, font, text, self.max_text)
     }
 
     fn add(&mut self, notices: &[Value]) {
@@ -936,7 +1136,8 @@ impl Overlay {
             // that, only who wrote is shown.
             // SAFETY: our own window.
             if notice["private"] == true
-                && unsafe { SetWindowDisplayAffinity(self.window, WDA_EXCLUDEFROMCAPTURE) } == 0
+                && unsafe { SetWindowDisplayAffinity(self.surface.window, WDA_EXCLUDEFROMCAPTURE) }
+                    == 0
             {
                 body = "New message";
             }
@@ -960,111 +1161,13 @@ impl Overlay {
         self.timeline.more(now);
     }
 
-    /// The page's title, body and marker, centred and wrapped, drawn white on
-    /// black by GDI; the brightness becomes the alpha.
     fn text_sprite(&self, page: &Page) -> Sprite {
         let blocks = [
             (self.fonts.title, page.title.as_str(), overlay::TEXT_RGB),
             (self.fonts.body, page.body.as_str(), overlay::TEXT_RGB),
             (self.fonts.marker, page.marker.as_str(), overlay::MARKER_RGB),
         ];
-        let air = (4.0 * self.scale) as i32;
-        let sizes: Vec<(i32, i32)> = blocks
-            .iter()
-            .map(|(font, text, _)| {
-                if text.is_empty() {
-                    (0, 0)
-                } else {
-                    self.measure(*font, text)
-                }
-            })
-            .collect();
-        let width = sizes.iter().map(|size| size.0).max().unwrap_or(0) + 8;
-        let height = sizes.iter().map(|size| size.1 + air).sum::<i32>() + air;
-        let (width, height) = (width.max(1), height.max(1));
-        let mut pixels = vec![0u8; (width * height * 4) as usize];
-        // SAFETY: a temporary DIB on our memory DC, released before return.
-        unsafe {
-            let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: width,
-                    biHeight: -height,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits = std::ptr::null_mut();
-            let dc = CreateCompatibleDC(self.screen);
-            let bitmap = CreateDIBSection(
-                dc,
-                &info,
-                DIB_RGB_COLORS,
-                &mut bits,
-                std::ptr::null_mut(),
-                0,
-            );
-            if bitmap.is_null() || bits.is_null() {
-                DeleteDC(dc);
-                return Sprite {
-                    width: 0,
-                    pixels: vec![],
-                };
-            }
-            let previous_bitmap = SelectObject(dc, bitmap);
-            SetBkMode(dc, TRANSPARENT as i32);
-            SetTextColor(dc, 0x00FF_FFFF);
-            let gray = std::slice::from_raw_parts_mut(bits.cast::<u8>(), pixels.len());
-            gray.fill(0);
-            let mut top = air;
-            let mut tints = vec![];
-            for ((font, text, rgb), (_, block_height)) in blocks.iter().zip(&sizes) {
-                if text.is_empty() {
-                    continue;
-                }
-                let units: Vec<u16> = text.encode_utf16().collect();
-                let mut rect = RECT {
-                    left: 0,
-                    top,
-                    right: width,
-                    bottom: top + block_height,
-                };
-                let previous = SelectObject(dc, *font);
-                DrawTextW(
-                    dc,
-                    units.as_ptr(),
-                    units.len() as i32,
-                    &mut rect,
-                    DT_WORDBREAK | DT_CENTER | DT_NOPREFIX,
-                );
-                SelectObject(dc, previous);
-                tints.push((top, top + block_height, *rgb));
-                top += block_height + air;
-            }
-            GdiFlush();
-            for (index, chunk) in gray.chunks(4).enumerate() {
-                let alpha = chunk[0].max(chunk[1]).max(chunk[2]);
-                if alpha == 0 {
-                    continue;
-                }
-                let row = index as i32 / width;
-                let rgb = tints
-                    .iter()
-                    .find(|(from, to, _)| (*from..*to).contains(&row))
-                    .map_or(overlay::TEXT_RGB, |tint| tint.2);
-                pixels[index * 4..index * 4 + 4].copy_from_slice(&[rgb[2], rgb[1], rgb[0], alpha]);
-            }
-            SelectObject(dc, previous_bitmap);
-            DeleteObject(bitmap);
-            DeleteDC(dc);
-        }
-        Sprite {
-            width: width as usize,
-            pixels,
-        }
+        text_sprite(self.surface.memory, &blocks, self.max_text, self.scale)
     }
 
     fn logo(&mut self, progress: f32, size: f32) -> &Sprite {
@@ -1189,47 +1292,8 @@ impl Overlay {
                     .blit(media.frame(now - started), media.width, x, y, *fade);
             }
         }
-        self.present();
+        self.surface.present(&self.canvas);
         true
-    }
-
-    fn present(&mut self) {
-        let size = SIZE {
-            cx: self.canvas.width as i32,
-            cy: self.canvas.height as i32,
-        };
-        let source = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        // SAFETY: the DIB holds exactly width x height BGRA pixels.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                self.canvas.pixels.as_ptr(),
-                self.bits,
-                self.canvas.pixels.len(),
-            );
-            GdiFlush();
-            UpdateLayeredWindow(
-                self.window,
-                self.screen,
-                &self.position,
-                &size,
-                self.memory,
-                &source,
-                0,
-                &blend,
-                ULW_ALPHA,
-            );
-            if !self.shown_window {
-                // Shown without activating, after its first frame.
-                ShowWindow(self.window, SW_SHOWNOACTIVATE);
-                self.shown_window = true;
-            }
-        }
     }
 }
 
@@ -1237,10 +1301,6 @@ impl Drop for Overlay {
     fn drop(&mut self) {
         // SAFETY: releasing the objects this overlay created.
         unsafe {
-            DestroyWindow(self.window);
-            DeleteObject(self.bitmap);
-            DeleteDC(self.memory);
-            ReleaseDC(std::ptr::null_mut(), self.screen);
             for font in [self.fonts.title, self.fonts.body, self.fonts.marker] {
                 DeleteObject(font);
             }
@@ -1263,7 +1323,7 @@ mod tests {
             "body":"Two parts ran. Both finished without errors, and the results are saved."})]);
         // SAFETY: reading window state only.
         let before = unsafe { GetForegroundWindow() };
-        let style = unsafe { GetWindowLongPtrW(overlay.window, GWL_EXSTYLE) } as u32;
+        let style = unsafe { GetWindowLongPtrW(overlay.surface.window, GWL_EXSTYLE) } as u32;
         for flag in [
             WS_EX_LAYERED,
             WS_EX_TRANSPARENT,
@@ -1279,7 +1339,7 @@ mod tests {
             drawn |= overlay.canvas.pixels.chunks(4).any(|pixel| pixel[3] > 0);
             let now = unsafe { GetForegroundWindow() };
             assert_ne!(
-                now, overlay.window,
+                now, overlay.surface.window,
                 "the overlay became the foreground window"
             );
             assert_eq!(
@@ -1312,7 +1372,7 @@ mod tests {
         let mut plain = Overlay::create(&settings, false).expect("overlay window");
         plain.add(&[serde_json::json!({"id":"a","title":"Job finished","body":"Both parts ran."})]);
         assert_eq!(
-            affinity(plain.window),
+            affinity(plain.surface.window),
             WDA_NONE,
             "an ordinary notice is not hidden"
         );
@@ -1323,7 +1383,7 @@ mod tests {
             .pages
             .iter()
             .any(|page| page.body.contains("old pier"));
-        match affinity(private.window) {
+        match affinity(private.surface.window) {
             WDA_EXCLUDEFROMCAPTURE => assert!(shown, "the text shows on this screen"),
             other => {
                 eprintln!("no capture exclusion here ({other:#x}); only who wrote is shown");

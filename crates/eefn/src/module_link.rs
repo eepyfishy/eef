@@ -109,6 +109,16 @@ enum Call {
     About(Nothing),
     #[serde(rename = "notice.show")]
     Notice(Notice),
+    #[serde(rename = "overlay.show")]
+    OverlayShow(Box<crate::overlays::Item>),
+    #[serde(rename = "overlay.hide")]
+    OverlayHide(OverlayHide),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlayHide {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -355,6 +365,7 @@ pub struct Host {
     pub stores: Arc<Stores>,
     pub thinks: Thinks,
     pub views: Arc<Views>,
+    pub overlays: Arc<crate::overlays::Overlays>,
     /// How the owner's own nodes are.
     pub nodes: Nodes,
     /// Asks the owner for work, at the coordinator.
@@ -381,6 +392,7 @@ impl Host {
                 Box::pin(async move { models.think_somewhere(params).await })
             }),
             views: service.views.clone(),
+            overlays: service.overlays.clone(),
             nodes: Arc::new(move || {
                 let nodes = nodes.clone();
                 Box::pin(async move {
@@ -526,6 +538,8 @@ impl Link {
                 | Call::Show(_)
                 | Call::About(_)
                 | Call::Notice(_)
+                | Call::OverlayShow(_)
+                | Call::OverlayHide(_)
         );
         let result = match call {
             Call::Show(view) => {
@@ -554,6 +568,15 @@ impl Link {
             Call::About(Nothing {}) => Ok(json!({"node": self.node, "module": self.module,
                 "uses": crate::module_uses::given(&self.config, &self.module)})),
             Call::Notice(notice) => self.notice(notice),
+            Call::OverlayShow(item) => {
+                self.allowed(crate::module_uses::OVERLAY)?;
+                let by = crate::overlays::By::Module(&self.module);
+                self.host.overlays.show(by, *item)
+            }
+            Call::OverlayHide(OverlayHide { name }) => {
+                let by = crate::overlays::By::Module(&self.module);
+                Ok(self.host.overlays.hide(by, &name))
+            }
             Call::Forget(Forget { person, note }) => self.with(person.as_deref(), |store| {
                 store.forget(&note, now_ms)?;
                 Ok(json!({}))
@@ -921,6 +944,7 @@ impl Link {
         let mut line = Vec::new();
         let mut news = self.host.stores.news();
         let mut page = self.host.views.open(&self.module);
+        let _overlays = self.host.overlays.open(&self.module);
         let mut thinking: Option<(u64, BoxFuture<'static, Result<Value>>)> = None;
         // Ends with this line.
         let mut watch = tokio::task::JoinSet::new();
@@ -1160,6 +1184,7 @@ mod tests {
             stores: Arc::default(),
             thinks: echo(),
             views: Arc::default(),
+            overlays: Arc::default(),
             nodes: Arc::new(|| {
                 Box::pin(async { Ok(json!({"nodes": [{"node": "here", "cpu": 0.5}]})) })
             }),
@@ -1699,6 +1724,20 @@ mod tests {
         };
         assert_eq!(facts(9), ["a", "c"]);
         assert_eq!(facts(1), ["c"]);
+    }
+
+    #[test]
+    fn a_module_shows_over_the_screen_only_after_a_yes() {
+        let folder = tempfile::tempdir().unwrap();
+        let link = link(folder.path(), "someone.one");
+        let show = json!({"name": "timer", "text": "3 minutes left"});
+        let no = ask(&link, "overlay.show", show.clone())["error"].to_string();
+        assert!(no.contains("permit someone.one overlay"), "{no}");
+        crate::module_uses::set(&link.config, "someone.one", "overlay", true).unwrap();
+        let yes = ask(&link, "overlay.show", show);
+        assert_eq!(yes["result"]["shown"], true, "{yes}");
+        let hidden = ask(&link, "overlay.hide", json!({"name": "timer"}));
+        assert_eq!(hidden["result"]["hidden"], true);
     }
 
     #[tokio::test]

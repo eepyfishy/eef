@@ -735,6 +735,16 @@
       "contract": "shape_only"
     },
     {
+      "operation": "node_overlay",
+      "method": "POST",
+      "path": "/api/commands/node/overlay",
+      "about": "Show a text or a colour over a PC's screen, or hide it",
+      "needs": "node_settings",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "node_notification_settings",
       "method": "POST",
       "path": "/api/commands/node/notification-settings",

@@ -49,6 +49,8 @@ pub struct NodeService {
     pub lending: Arc<crate::model_lending::Lending>,
     /// What modules here show (crate::module_views).
     pub views: Arc<crate::module_views::Views>,
+    /// What is over this PC's screen (crate::overlays).
+    pub overlays: Arc<crate::overlays::Overlays>,
     pub(crate) local_enrollment: Arc<tokio::sync::Mutex<()>>,
     pub(crate) installed_selection: Arc<tokio::sync::Mutex<()>>,
     pub(crate) download_receipts: Arc<std::sync::Mutex<crate::download_receipts::Journal>>,
@@ -177,6 +179,7 @@ impl NodeService {
             config_lock: Arc::new(std::sync::Mutex::new(())),
             chat: Default::default(),
             views: Default::default(),
+            overlays: Default::default(),
             stores: Default::default(),
             lending: Default::default(),
             local_enrollment: Arc::new(tokio::sync::Mutex::new(())),
@@ -1795,6 +1798,19 @@ impl NodeService {
                         remote_allowed: allowed,
                     },
                 )
+            }
+            // What is over the screen here is for the person here to know.
+            "overlay" => {
+                let action: crate::overlays::Action = serde_json::from_value(params)?;
+                if !allowed && !(remote && self.bypassed()) {
+                    bail!("this PC does not allow changes from other nodes")
+                }
+                if matches!(action, crate::overlays::Action::List { .. }) {
+                    bail!("what is over the screen is told only at this PC")
+                }
+                self.overlays
+                    .execute(crate::overlays::By::Coordinator, action)
+                    .await
             }
             // The network's default notice sound: used only where the person
             // here chose no sound of their own, so it follows no remote mode.

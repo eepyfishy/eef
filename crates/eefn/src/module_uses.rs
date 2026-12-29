@@ -22,7 +22,9 @@ pub const JOBS: &str = "jobs";
 pub const SETTINGS: &str = "settings";
 /// Have groups with people at other nodes, on its own page (docs/CHAT.md).
 pub const GROUPS: &str = "groups";
-pub const KNOWN: &[&str] = &[MODELS, NOTICES, STATUS, JOBS, SETTINGS, GROUPS];
+/// Show things over this PC's screen (crate::overlays).
+pub const OVERLAY: &str = "overlay";
+pub const KNOWN: &[&str] = &[MODELS, NOTICES, STATUS, JOBS, SETTINGS, GROUPS, OVERLAY];
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -47,6 +47,7 @@ Every `store.*` call takes a `person` too and then uses that person's own store
 | `page.show` | show a page and hear what the person does there | always, only its own page |
 | `about` | its own id, this node's id, and what it may use here (`uses`) | always |
 | `notice.show` | show a notice with a `title` and `body` on this PC, at most 20 an hour; answers `shown: false` and shows nothing while the module's page is open in front of someone | the person at this PC said yes once |
+| `overlay.show`, `overlay.hide` | put a text, a picture or a colour [over the screen](OVERLAYS.md), and take it away | the person at this PC said yes once |
 | `model.run` | ask a model on this node, or the one another node [lends](MODEL-LENDING.md) | the person at this PC said yes once |
 | `job.propose`, `job.withdraw` | ask for any other work | the person at this PC lets it ask, and its [commands](MODULE-COMMANDS.md) say whether the owner is asked each time |
 | `job.commands` | what it can ask for from here, by node | like `job.propose` |

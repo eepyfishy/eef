@@ -836,6 +836,17 @@ impl Client {
         .await
     }
 
+    /// POST /api/commands/node/overlay
+    pub async fn node_overlay(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/commands/node/overlay".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
     /// POST /api/commands/node/notification-settings
     pub async fn node_notification_settings(&self, body: &Value) -> Result<Value, Error> {
         self.call(

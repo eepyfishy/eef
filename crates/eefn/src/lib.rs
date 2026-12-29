@@ -116,6 +116,7 @@ pub mod network;
 mod network_interpretation;
 pub mod network_sound;
 pub mod notifications;
+pub mod overlays;
 mod own_pc;
 pub mod package_health;
 pub mod package_repair;

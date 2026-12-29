@@ -126,6 +126,10 @@ impl NodeService {
             .route(crate::backup_setup::COMMAND_PATH, post(backup_setup))
             .route("/api/commands/notifications", post(notifications_command))
             .route("/api/commands/busy", post(busy_command))
+            .route(
+                crate::overlays::COMMAND_PATH,
+                post(overlay_command).layer(axum::extract::DefaultBodyLimit::max(1 << 20)),
+            )
             .route("/api/commands/remote", post(remote_command))
             .route(
                 "/api/v1/settings/bypass",
@@ -671,13 +675,33 @@ async fn modules_command(
         ));
     }
     let config = state.config_path.clone();
-    Ok(Json(
-        tokio::task::spawn_blocking(move || {
-            crate::modules::execute(&config, &action, crate::modules::Origin::Local)
-        })
-        .await
-        .map_err(anyhow::Error::from)??,
-    ))
+    let hides = match &action {
+        crate::modules::Action::Permit { module, what, off } => {
+            (*off && what == crate::module_uses::OVERLAY).then(|| module.clone())
+        }
+        _ => None,
+    };
+    let report = tokio::task::spawn_blocking(move || {
+        crate::modules::execute(&config, &action, crate::modules::Origin::Local)
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    if let Some(module) = hides {
+        state.overlays.gone(&module);
+    }
+    Ok(Json(report))
+}
+
+/// What is over the screen (docs/OVERLAYS.md), for this account only.
+async fn overlay_command(
+    State(state): State<Arc<NodeService>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(OwnPort(port)): Extension<OwnPort>,
+    Json(action): Json<crate::overlays::Action>,
+) -> Result<Json<Value>, ApiError> {
+    crate::chat::check_caller(peer, port)?;
+    let by = crate::overlays::By::Person;
+    Ok(Json(state.overlays.execute(by, action).await?))
 }
 
 /// Coordinators on the local network that turned discovery on
