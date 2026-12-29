@@ -109,7 +109,7 @@ try {
   await until(async () => { const now = await diagnostics(); return now.initialized && now.runtime_id !== before; }, 'credentials applied');
   // The last eef node started is this PC's own, which the coordinator's page uses.
   for (const node of Object.values(nodes)) {
-    await cli('eefn', node.config, ['modules', 'enable', 'eef.chat']);
+    // Chat is on for a new node; nobody turns it on here.
     node.process = launch('eefn', ['--config', node.config, '--no-ui']);
     await until(async () => (await get(node.api + '/api/status')).node_id === node.id, 'eef node startup');
     await cli('eefn', node.config, ['connection', 'pair', '--code-file', node.code]);
@@ -118,6 +118,11 @@ try {
   const {mika, ploy, desk} = nodes;
   const chat = (node, command, status) => post(node.api + '/api/commands/chat', command, status);
   const state = node => chat(node, {operation: 'state'});
+  // A new node shows nothing on its screen until its owner wants it.
+  for (const node of Object.values(nodes)) {
+    assert.equal((await state(node)).settings.notices, 'none');
+    await chat(node, {operation: 'settings', changes: {notices: 'all'}});
+  }
   const texts = async (node, conversation) => (await chat(node, {operation: 'messages', conversation}))
     .messages.filter(m => m.kind === 'text' && !m.deleted).map(m => m.text);
   const ready = (reply, count) => reply.people.filter(p => p.chat === 'ready' && p.online).length === count;

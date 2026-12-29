@@ -827,6 +827,31 @@ pub fn keep_earlier_python(config: &Path, kept: &[PathBuf]) -> Result<Option<Pat
     Ok(Some(root.clone()))
 }
 
+/// Chat is on until someone at this PC turns it off: a record of either kind
+/// is kept as it is. Returns whether this start turned it on.
+pub fn start_with_chat(config: &Path) -> Result<bool> {
+    let path = State::path_for(config);
+    let mut state = State::load(&path)?;
+    if state.modules.contains_key(crate::chat::MODULE) {
+        return Ok(false);
+    }
+    let manifests = catalogue();
+    let manifest = manifests
+        .get(crate::chat::MODULE)
+        .context("eef.chat is not a known module")?;
+    state.modules.insert(
+        manifest.id.clone(),
+        Installed {
+            version: manifest.version.clone(),
+            kind: manifest.kind,
+            enabled: true,
+            location: None,
+        },
+    );
+    state.save(&path)?;
+    Ok(true)
+}
+
 const SHIPPED_FILE: &str = "shipped-modules.json";
 
 /// Which version of each shipped module this PC was given. It is what keeps a
@@ -1806,6 +1831,21 @@ mod tests {
         assert_eq!(installed_python(&config), None);
     }
 
+    #[test]
+    fn chat_starts_on_and_stays_off_once_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        assert!(!crate::chat::enabled(&config));
+        assert!(start_with_chat(&config).unwrap());
+        assert!(crate::chat::enabled(&config));
+        assert!(!start_with_chat(&config).unwrap());
+        let path = State::path_for(&config);
+        let mut state = State::load(&path).unwrap();
+        state.modules.get_mut("eef.chat").unwrap().enabled = false;
+        state.save(&path).unwrap();
+        assert!(!start_with_chat(&config).unwrap());
+        assert!(!crate::chat::enabled(&config));
+    }
     #[test]
     fn llama_server_comes_from_an_enabled_llamacpp_module() {
         let dir = tempfile::tempdir().unwrap();

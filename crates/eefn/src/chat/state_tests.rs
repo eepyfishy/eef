@@ -46,6 +46,8 @@ impl Net {
             self.now,
         )
         .unwrap();
+        assert_eq!(chat.settings().unwrap().notices, Notices::None);
+        chat.save("settings", &Settings::default()).unwrap();
         self.pcs.insert(
             name.into(),
             Pc {

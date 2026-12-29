@@ -87,7 +87,7 @@ try{
  assert.equal(await readFile(file,'utf8'),before,'the settings underneath are untouched');
  await until(offered,'the coordinator hears what this PC offers');
  assert.equal(await ran('allowed',write('yes')),true,JSON.stringify(last));assert.equal(await readFile(marker,'utf8'),'yes');
- await owner(['modules','apply','--node',id,'--enable','eef.chat','--yes']);
+ await owner(['modules','apply','--node',id,'--disable','eef.chat','--yes']);
  const log=JSON.stringify(await here(['remote','show']));assert(log.includes('"how":"here"'));assert(log.includes('"how":"bypass"'));
 
  step('modules change while eefn runs');

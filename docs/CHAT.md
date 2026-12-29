@@ -2,8 +2,8 @@
 
 Text chat between the people at the PCs of one eef network: a channel for
 everyone, direct messages and rooms. It is people-to-people only; talking to a
-model is eve's. Chat is the optional module `eef.chat`, off until a PC's owner
-enables it. This page describes v2.
+model is eve's. Chat is the optional module `eef.chat`. It is on for a new eef
+node; once someone turns it off there, it stays off. This page describes v2.
 
 v1 (0.5 test builds up to test.7) let the coordinator read and store every
 message as plain text, direct messages included. v2 replaces it.
@@ -200,8 +200,8 @@ can still cross: a message sent in that instant may reach the PC being removed.
 - The overlay is left out of screenshots, recordings and streams while it shows
   chat text. If Windows refuses that, it shows "New message" instead.
 - Each PC's owner chooses what the overlay shows: the text (default), only who
-  wrote, or nothing; and for which messages: all (default), direct messages
-  and rooms, or only those sent with "also show on their screen".
+  wrote, or nothing; and for which messages: none (a new node), all, direct
+  messages and rooms, or only those sent with "also show on their screen".
 - Text is shown as text: no markup, no link previews, no fetching.
 
 ## Files

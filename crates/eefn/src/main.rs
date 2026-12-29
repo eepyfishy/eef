@@ -3525,6 +3525,7 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
         if let Ok(layout) = eefn::runtime_layout::RuntimeLayout::current() {
             eefn::modules::keep_earlier_python(&args.config, &layout.earlier_python_folders())?;
         }
+        eefn::modules::start_with_chat(&args.config)?;
         if let Err(error) = eefn::modules::add_shipped_here(&args.config) {
             eprintln!("could not add a module that comes with eefn: {error:#}");
         }
@@ -5390,6 +5391,9 @@ async fn run_node(
             Ok(None) => {}
             Err(error) => warn!(%error, "could not record the earlier bundled Python"),
         }
+    }
+    if let Err(error) = eefn::modules::start_with_chat(&args.config) {
+        warn!(%error, "could not turn chat on");
     }
     match eefn::modules::add_shipped_here(&args.config) {
         Ok(added) => added

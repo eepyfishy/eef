@@ -486,6 +486,15 @@ impl Chat {
         }
         chat.save("parts", &Vec::<std::path::PathBuf>::new())?;
         if chat.store.fact::<Keyring>("keys")?.is_none() {
+            // Chat is on without being asked for, so nothing shows on the
+            // screen until someone here wants it to.
+            if old.is_none() && chat.store.fact::<Settings>("settings")?.is_none() {
+                let quiet = Settings {
+                    notices: Notices::None,
+                    ..Settings::default()
+                };
+                chat.save("settings", &quiet)?;
+            }
             chat.store.set_fact("keys", &Keyring::generate(now_ms)?)?;
         }
         if let Some(messages) = old {
