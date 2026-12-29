@@ -51,6 +51,20 @@ try {
     $last = Wait-Until 'the node is connected to it' { Joined }
     Check 'still as the same node' ($last.node_id -eq $first.node_id -and @((Status 51334).world.devices).Count -eq 1)
     Check 'the same version again is refused' (Ask eef @('update', '--version', $Version) -Refused)
+    # And back to what the installer brought, then to the new one again. The
+    # old one may not know the command yet, so the new one is asked.
+    $before = (Get-Content -Raw -LiteralPath (Join-Path $places.eef 'bundle.json') | ConvertFrom-Json).version
+    $back = Ask eef @('update', 'back')
+    Check "back to $before" ($back.version -eq $before -and $back.restarted)
+    Wait-Until 'and runs it' { (Get-Process eef -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $places.eef 'eef.exe') }) -and -not (Runs-New eef) } | Out-Null
+    $old = Wait-Until 'the node is connected to the earlier one' { Joined }
+    Check 'as the same node there too' ($old.node_id -eq $first.node_id)
+    $new = Join-Path $places.eef "versions\$Version\eef.exe"
+    Push-Location $places.eef
+    try { $said = & $new --config config/default_identity.yaml --json update back | Out-String } finally { Pop-Location }
+    Check "and to $Version again" (($said | ConvertFrom-Json).version -eq $Version)
+    Wait-Until 'which runs' { Runs-New eef } | Out-Null
+    Wait-Until 'with its node' { Joined } | Out-Null
     Write-Host "Updated by its name to ${Version}: passed"
     # The last command was meant to be refused.
     $global:LASTEXITCODE = 0

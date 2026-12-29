@@ -819,17 +819,61 @@ pub fn rollback_for(install_dir: impl AsRef<Path>, program: &str) -> Result<Stri
             }
         }
     }
+    // Before its first update an installation runs what the installer put at
+    // its root; that is the version before the first update.
+    let base = base_version(&install);
+    let left = installed_version(&install)?.or_else(|| base.clone());
     let previous = read_version_selector(&install.join("previous.txt"))?
+        .or_else(|| base.clone())
+        .filter(|previous| Some(previous) != left.as_ref())
         .context("no previous version is available")?;
+    for version in [Some(&previous), left.as_ref()].into_iter().flatten() {
+        if base.as_ref() == Some(version)
+            && !install.join("versions").join(version).exists()
+            && crate::bundle_selection::read(&install, version)?.is_none()
+        {
+            fs::create_dir_all(install.join("versions"))?;
+            crate::bundle_selection::write(
+                &install,
+                &crate::bundle_selection::BundleSelection {
+                    schema_version: 1,
+                    version: version.clone(),
+                    slot: crate::bundle_selection::ROOT_SLOT.into(),
+                    previous_slot: None,
+                },
+            )?;
+        }
+    }
     let target = crate::bundle_selection::selected_directory(&install, &previous)?;
-    if !target.is_dir() || !contains_binary(&target, program) {
+    // An installer may have put another version at the root since.
+    if !target.is_dir()
+        || !contains_binary(&target, program)
+        || (target == install && base.as_ref() != Some(&previous))
+    {
         bail!("previous version is incomplete")
+    }
+    // So that doing it again returns here.
+    if let Some(left) = &left {
+        crate::atomic_file::write(
+            &install.join("previous.txt"),
+            format!("{left}\n").as_bytes(),
+        )?;
     }
     crate::atomic_file::write(
         &install.join("current.txt"),
         format!("{previous}\n").as_bytes(),
     )?;
     Ok(previous)
+}
+
+/// The version that the installer put at the root of the installation.
+fn base_version(install: &Path) -> Option<String> {
+    let bytes = fs::read(install.join("bundle.json")).ok()?;
+    let bundle: serde_json::Value =
+        serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()?;
+    let version = bundle["version"].as_str()?;
+    validate_version(version).ok()?;
+    Some(version.to_owned())
 }
 
 pub fn installation_root(executable: impl AsRef<Path>) -> Result<PathBuf> {
@@ -1557,6 +1601,45 @@ mod tests {
             );
             assert_eq!(fs::read(&journal).unwrap(), b"pending setup fixture");
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+        }
+    }
+
+    #[test]
+    fn going_back_returns_to_the_installers_version_and_forward_again() {
+        for program in ["eef", "eefn"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let binary = |folder: &Path| {
+                fs::create_dir_all(folder).unwrap();
+                let binary = folder.join(format!("{program}.exe"));
+                fs::write(&binary, b"fixture only, never executed").unwrap();
+                binary
+            };
+            let bundle = |version: &str| {
+                let text = serde_json::json!({"name": program, "version": version});
+                fs::write(root.join("bundle.json"), format!("\u{feff}{text}")).unwrap();
+            };
+            let (old, new) = ("0.5.0-alpha.1", "0.5.0-alpha.2");
+            let first = binary(&root);
+            bundle(old);
+            assert!(rollback_for(&root, program).is_err(), "never updated");
+            let second = binary(&root.join("versions").join(new));
+            fs::write(root.join("current.txt"), new).unwrap();
+            // What the running version `from` starts instead of itself.
+            let next = |version: &str, from: &Path| {
+                crate::bundle_selection::pending_executable(&root, version, program, from).unwrap()
+            };
+            assert_eq!(rollback_for(&root, program).unwrap(), old);
+            assert_eq!(next(new, &second).as_ref(), Some(&first));
+            assert_eq!(next(old, &first), None);
+            assert!(restart_required(&root, new, program).unwrap());
+            assert_eq!(rollback_for(&root, program).unwrap(), new);
+            assert_eq!(next(old, &first).as_ref(), Some(&second));
+            assert_eq!(next(new, &second), None);
+            // The installer put another version there meanwhile.
+            bundle("0.5.0-alpha.3");
+            assert!(rollback_for(&root, program).is_err());
+            assert_eq!(installed_version(&root).unwrap().as_deref(), Some(new));
         }
     }
 

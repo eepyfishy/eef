@@ -54,10 +54,25 @@ ID, which still needs its owner's permission for remote updates. Without
 `--version` both install the newest version their feed offers. The version is looked up among eef's
 own releases on GitHub (the tag `v` and the version), and the download has to
 match the size and SHA-256 given there. It must be newer than the running one;
-to go back, use the rollback. The feed, the policy and dev mode stay as they
+to go back, use `eef update back`. The feed, the policy and dev mode stay as they
 were. What was updated restarts right away and runs the new version; with
 `--no-restart` it does so at its next restart. For a file from elsewhere, give
 `--url`, `--sha256` and `--size-bytes` to `eef node update`.
+
+## Going back
+
+```powershell
+eef update back
+eefn --rollback
+```
+
+The first returns this coordinator to the version that ran before its last
+update, or to the one from the installer, and restarts it. The second does the
+same for the eef node, from its next start. Settings, jobs and memories stay as
+they are. Run it once more to return to the newer version. It works also when
+the newer version does not start: use the `eef.exe` in the installation folder.
+
+## Asking from an app
 
 An app or eve uses the same call as the command: `POST /api/update` with
 `{"node": NAME_OR_ID, "version": VERSION, "restart": false}`, all optional. It

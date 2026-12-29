@@ -463,6 +463,9 @@ enum UpdateCommand {
     Check,
     /// Install the newest version, the same as `eef update`.
     Apply,
+    /// Go back to the version that ran before the last update. Once more
+    /// returns to the newer one. Works also when eef does not start.
+    Back,
 }
 
 #[derive(Debug, Subcommand)]
@@ -3430,6 +3433,21 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         }
         return Ok(eefn::dev_mode::report(&config));
     }
+    if let Command::Update {
+        command: Some(UpdateCommand::Back),
+        ..
+    } = command
+    {
+        let install = eefn::updater::installation_root(std::env::current_exe()?)?;
+        let version = eefn::updater::rollback_for(&install, "eef")?;
+        // Only what runs already needs to hear it; otherwise the next start
+        // takes that version.
+        let restarted = Box::pin(run_command(args, &Command::Restart)).await.is_ok();
+        return Ok(
+            json!({"schema_version":1,"success":true,"version":version,"restarted":restarted,
+            "note":"Settings and jobs stay. To return to the newer version, run eef update back again."}),
+        );
+    }
     if let Command::Doctor { options } = command {
         return eefn::package_health::execute(
             &eefn::package_health::Context::current("eef")?,
@@ -4992,6 +5010,10 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .await?
         }
         Command::Update {
+            command: Some(UpdateCommand::Back),
+            ..
+        } => unreachable!("handled above"),
+        Command::Update {
             command: Some(UpdateCommand::Status),
             ..
         } => {
@@ -5437,6 +5459,10 @@ async fn run_application(
                     | Command::Repair { .. }
                     | Command::RepairSetup { .. }
                     | Command::Doctor { .. }
+                    | Command::Update {
+                        command: Some(UpdateCommand::Back),
+                        ..
+                    }
             )
         )
     });
