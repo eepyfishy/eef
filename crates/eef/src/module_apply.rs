@@ -20,6 +20,10 @@ pub struct Request {
     pub enable: Vec<String>,
     #[serde(default)]
     pub disable: Vec<String>,
+    /// Bring the modules eef releases up to date there: these, or all with an
+    /// empty list. Goes alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<Vec<String>>,
     /// False: plan only.
     #[serde(default)]
     pub apply: bool,

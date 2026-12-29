@@ -665,6 +665,11 @@ async fn modules_command(
             .await?,
         ));
     }
+    if let crate::modules::Action::Update { ids } = &action {
+        return Ok(Json(
+            crate::module_index::update(&state.config_path, ids).await?,
+        ));
+    }
     let config = state.config_path.clone();
     Ok(Json(
         tokio::task::spawn_blocking(move || {

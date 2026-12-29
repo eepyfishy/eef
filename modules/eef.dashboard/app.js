@@ -3008,6 +3008,14 @@ function memoryBox() {
       toast(new_records ? 'It is back.' : 'Everything in that file is already here.');
     }), smallP('This only adds what is missing here.'));
 }
+const updateModule = m => { toast(`Getting ${shownAs(m.id)} ${m.update.version}…`); return moduleDo('update', {ids: [m.id]}, `${shownAs(m.id)} is up to date.`); };
+// Such as Python for the camera: what it needs and is not here yet comes first.
+async function turnOnModule(m) {
+  const offered = moduleOffers(), here = new Set(NODE.modules.filter(x => x.installed).map(x => x.id)), missing = (m.requires ?? []).filter(id => !here.has(id) && offered.has(id));
+  if (missing.length && !confirm(`${shownAs(m.id)} needs ${missing.map(id => `${shownAs(id)} (${sizeText(offered.get(id).size_bytes)})`).join(' and ')}. Get it now?`)) return;
+  for (const id of missing) if (!await getModule(id)) return;
+  await moduleDo('enable', {id: m.id}, 'Enabled.');
+}
 const getModule = id => { toast(`Getting ${MODULE_NAMES[id] ?? id}…`); return moduleDo('get', {id}, 'Installed and in use.'); };
 // One row for each module; everything about it is inside, and nowhere else.
 const moduleLine = (key, words, ...acts) => keyRow(key, h('div', {class: 'title rest'}, words), ...acts);
@@ -3018,7 +3026,7 @@ function memoryRow(kept, name = '') {
 }
 function moduleRow(m) {
   const kept = NODE.memory?.modules.find(x => x.module === m.id), shows = NODE.shows.find(p => p.module === m.id), full = m.level === 'full_access';
-  const flip = button(m.enabled ? 'on' : 'off', () => moduleDo(m.enabled ? 'disable' : 'enable', {id: m.id}, m.enabled ? 'Disabled.' : 'Enabled.'), 'chip onoff');
+  const flip = button(m.enabled ? 'on' : 'off', () => m.enabled ? moduleDo('disable', {id: m.id}, 'Disabled.') : turnOnModule(m), 'chip onoff');
   flip.setAttribute('aria-pressed', String(Boolean(m.enabled)));
   flip.setAttribute('aria-label', `${shownAs(m.id)} is ${m.enabled ? 'on' : 'off'}`);
   return h('div', {class: 'mod', 'data-key': m.id},
@@ -3029,7 +3037,7 @@ function moduleRow(m) {
       full ? moduleLine('access', danger('Has full access: it can do anything you can on this PC.'), button('take full access away', () => moduleDo('disallow', {module: m.id}, 'It no longer has full access.')))
         : m.level ? moduleLine('access', 'Sandboxed: it sees only its own folder and what eef hands it.') : null,
       keyRow('end', h('div', {class: 'title rest dim'}, [m.id, m.version].filter(Boolean).join(' ')), m.removable ? button('uninstall', () => confirm(`Uninstall ${shownAs(m.id)}? Its files are deleted. Its settings stay.`) && moduleDo('uninstall', {id: m.id}, 'Uninstalled.'), 'remove') : null)),
-    actsRow(shows && m.enabled ? h('a', {class: 'chip', href: `#${shows.key}`}, 'open') : null,
+    actsRow(m.update ? button(`update (${sizeText(m.update.size_bytes)})`, () => updateModule(m), 'chip on') : null, shows && m.enabled ? h('a', {class: 'chip', href: `#${shows.key}`}, 'open') : null,
       m.needs_full_access ? button('answer', () => moduleDo('allow', {module: m.id}, 'It has full access now.'), 'chip on') : flip));
 }
 function nodeModulesPage() {

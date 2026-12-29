@@ -403,7 +403,17 @@ try {
     $connectModule = $connectText | ConvertFrom-Json
     Write-Utf8NoBom -Path (Join-Path $eefnPackage 'module-pins.json') -Content (([ordered]@{schema_version=1;modules=[ordered]@{'eef.python'=[ordered]@{version=$pythonVersion;sha256=$pythonModuleSha256};'eef.connect'=[ordered]@{version=$connectModule.version;sha256=$connectModule.sha256}}}) | ConvertTo-Json -Depth 4)
     # Modules that can be downloaded on request, such as the graphics-card builds.
-    Copy-Item -LiteralPath (Join-Path $workspace 'config\module-index.json') -Destination $eefnPackage
+    # This version's own Python module is one of them; it is released beside the
+    # installers.
+    $index = Get-Content -LiteralPath (Join-Path $workspace 'config\module-index.json') -Raw | ConvertFrom-Json
+    $index.body.modules = @($index.body.modules) + [pscustomobject][ordered]@{
+        id = 'eef.python'; version = $pythonVersion; kind = 'runtime'
+        description = "Python $pythonVersion for the camera, sound and input parts of eef"
+        min_engine = '0.5.0'; requires = @(); permissions = @(); archive = $pythonModuleName
+        sha256 = $pythonModuleSha256; size_bytes = (Get-Item -LiteralPath $pythonModule).Length
+        url = "https://github.com/eepyfishy/eef/releases/download/v$version/$pythonModuleName"
+    }
+    Write-Utf8NoBom -Path (Join-Path $eefnPackage 'module-index.json') -Content ($index | ConvertTo-Json -Depth 8)
     & $scanScript -Path $pythonModule -ReportPath (Join-Path $validation "$pythonModuleName.scan.json")
     Write-Host "Python module archive $pythonModuleName sha256 $pythonModuleSha256"
     # A fresh eef node is core-only: the runtime ships only as that module.

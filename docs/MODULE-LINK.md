@@ -105,6 +105,10 @@ means the thinking used it all. Set `thinking` to false for short answers.
   at that PC allows it once, on the eef node's Modules page
   or with `eefn modules permit <module> models`, with `--off`
   to take it back. Uninstalling the module takes it back too. `notices`, `status` and `jobs` work the same way.
+- `temperature`, from 0 to 2, says how freely the model picks its words: low for
+  facts and sums, higher for stories. Left out it is 0.7. An eef node before
+  0.5.0-alpha.83 refuses the question with "unknown field `temperature`", also
+  when only the node that lends its model is that old: ask again without it.
 - `sense` lets the model see or hear this PC with the last message: `screen` (one
   picture of it), `camera` (one picture) or `microphone` (the next 8 seconds). Each
   needs its own `allow` in this PC's [list](MODULE-COMMANDS.md) (`screen.capture`,

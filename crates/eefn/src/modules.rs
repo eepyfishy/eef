@@ -215,13 +215,14 @@ impl Manifest {
 
     /// Whether this eef version is new enough for the module.
     pub fn supports(&self, engine_version: &str) -> bool {
-        match (
-            version_numbers(engine_version),
-            version_numbers(&self.min_engine),
-        ) {
-            (Some(engine), Some(min)) => engine >= min,
-            _ => false,
-        }
+        supports(&self.min_engine, engine_version)
+    }
+}
+
+pub(crate) fn supports(min_engine: &str, engine_version: &str) -> bool {
+    match (version_numbers(engine_version), version_numbers(min_engine)) {
+        (Some(engine), Some(min)) => engine >= min,
+        _ => false,
     }
 }
 
@@ -558,6 +559,14 @@ pub enum Action {
         #[arg(long, value_name = "NAME")]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         full_access: Option<String>,
+    },
+    /// Bring installed modules that eef itself releases, such as llama.cpp, to
+    /// the version this eef node offers. Other people's modules stay as they
+    /// are. A module that is off stays off.
+    Update {
+        /// Only these; all of them without a name.
+        #[serde(default)]
+        ids: Vec<String>,
     },
     /// Give an installed module, or a Python plugin file, full access to this
     /// PC. Asks for its name first. Only on this PC.
@@ -1111,6 +1120,24 @@ fn removal_mark(config: &Path, id: &str) -> PathBuf {
     files_dir(config).join(format!(".removed-{id}"))
 }
 
+/// After an update: a module that was off stays off, and the files of the
+/// version before it go unless a program still runs from them.
+pub(crate) fn settle_update(config: &Path, id: &str, before: &Installed) -> Result<()> {
+    let path = State::path_for(config);
+    let mut state = State::load(&path)?;
+    let Some(now) = state.modules.get_mut(id) else {
+        bail!("{id} is not installed any more")
+    };
+    if now.enabled && !before.enabled {
+        now.enabled = false;
+        state.save(&path)?;
+    }
+    if state.modules[id].version != before.version && before.location.is_none() {
+        let _ = std::fs::remove_dir_all(files_dir(config).join(id).join(&before.version));
+    }
+    Ok(())
+}
+
 /// Delete an uninstalled module's files. Fails while a program of it still
 /// runs; then the files are left whole and it is tried again.
 fn remove_files(config: &Path, id: &str) -> Result<()> {
@@ -1333,6 +1360,9 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
                 "note":"Offering an API grants nothing; calls still need permissions and grants."}),
             );
         }
+        Action::Update { .. } => {
+            bail!("a module is brought up to date by the running eef node or eefn modules update")
+        }
         Action::Get { .. } => {
             bail!(if origin == Origin::Local {
                 "downloading a module runs in eefn modules get on this PC"
@@ -1490,13 +1520,21 @@ pub fn execute(config: &Path, action: &Action, origin: Origin) -> Result<serde_j
     }
     let manifests = known_manifests(config, &state);
     let waiting = waiting(config, &state, &manifests);
+    // Only the list shows them; a broken index is told by `available`.
+    let newer = match action {
+        Action::List {} => crate::module_index::newer(config).unwrap_or_default(),
+        _ => Vec::new(),
+    };
     let modules = manifests
         .values()
         .map(|manifest| (manifest, false))
         .chain(waiting.iter().map(|manifest| (manifest, true)))
         .map(|(manifest, waiting)| {
             let installed = state.modules.get(&manifest.id);
-            serde_json::json!({"level":manifest.level(),"needs_full_access":waiting,
+            let newer = newer.iter().find(|entry| entry.id == manifest.id);
+            serde_json::json!({"version":installed.map(|m| &m.version),
+                "update":newer.map(|entry| serde_json::json!({"version":entry.version,"size_bytes":entry.size_bytes})),
+                "level":manifest.level(),"needs_full_access":waiting,
                 "id":manifest.id,"kind":manifest.kind,"description":manifest.description,
                 "requires":manifest.requires,"capabilities":manifest.capabilities,
                 "permissions":manifest.permissions,

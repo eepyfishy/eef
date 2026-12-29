@@ -28,7 +28,22 @@ eefn modules get someone.weather [--version 1.2.0]
 downloads its `url` (https only, no more than `size_bytes`, resumed by byte
 range if the connection drops) into `module-downloads/` beside the config,
 checks the SHA-256 and installs it like `install`, then deletes the download.
-It runs only on that PC: the coordinator cannot ask for it. `eefn modules remove-index <file>` stops
+
+```powershell
+eefn modules update [eef.llamacpp-vulkan ...]
+```
+
+`update` does the same for installed modules when the index that came with this
+eef node (or an official one) has a newer version: all of them, or those named.
+A module from an index the owner added is never updated by it. What was off
+stays off, and the files of the version before go. `eefn modules list` shows
+`update` with such a version, and the Modules page has a button for it. The
+coordinator can ask for it with `eef modules update --node <id> [module ...]`
+where that node allows changes from other nodes; the node then downloads by
+itself. The Python module of this eef version is in the index too, so
+`eefn modules get eef.python` needs no file.
+
+`get` runs only on that PC: the coordinator cannot ask for it. `eefn modules remove-index <file>` stops
 using an index. Adding and removing indexes is local only; the coordinator
 can read `available` through the eef node's session (`node.configure`
 action `modules`).

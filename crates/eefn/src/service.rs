@@ -1733,6 +1733,29 @@ impl NodeService {
                     )
                     .await;
                 }
+                if let (true, Action::Update { ids }) = (remote, &command) {
+                    if !bypass && !allowed {
+                        bail!(
+                            "remote module changes are disabled on this eef node; the owner can allow them locally"
+                        )
+                    }
+                    // Minutes of download; the list shows the new version after.
+                    let waiting = crate::module_index::newer(&self.config_path)?
+                        .into_iter()
+                        .filter(|entry| ids.is_empty() || ids.contains(&entry.id))
+                        .map(|entry| json!({"id":entry.id,"to":entry.version}))
+                        .collect::<Vec<_>>();
+                    if !waiting.is_empty() {
+                        let (config, ids) = (self.config_path.clone(), ids.clone());
+                        tokio::spawn(async move {
+                            if let Err(error) = crate::module_index::update(&config, &ids).await {
+                                tracing::warn!(%error, "modules were not brought up to date");
+                            }
+                        });
+                    }
+                    return Ok(json!({"schema_version":1,"report_type":"module_update",
+                        "success":true,"started":waiting,"remote_allowed":allowed}));
+                }
                 if !bypass
                     && matches!(
                         command,

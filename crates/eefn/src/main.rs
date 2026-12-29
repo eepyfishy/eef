@@ -657,6 +657,8 @@ async fn execute_modules(
         {
             eefn::module_index::get(&args.config, id, version.as_deref(), full_access.as_deref())
                 .await?
+        } else if let Action::Update { ids } = &command {
+            return eefn::module_index::update(&args.config, ids).await;
         } else {
             execute(&args.config, &command, Origin::Local)?
         };

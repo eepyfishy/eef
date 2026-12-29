@@ -470,6 +470,81 @@ pub async fn download(config: &Path, entry: &Entry) -> Result<PathBuf> {
     }
 }
 
+/// The entries that are newer than an installed module, from what came with
+/// this eef node or is signed by eef. An index the owner added vouches for
+/// nobody, so what it lists is only installed when they name it.
+pub fn newer(config: &Path) -> Result<Vec<Entry>> {
+    newer_in(config, shipped_index().as_deref())
+}
+
+fn newer_in(config: &Path, shipped: Option<&Path>) -> Result<Vec<Entry>> {
+    use crate::modules::State;
+    let state = State::load(&State::path_for(config))?;
+    let mut found: Vec<Entry> = Vec::new();
+    for (_, loaded) in load_all(config, shipped)? {
+        let Ok(loaded) = loaded else { continue };
+        if loaded.trust == Trust::Local {
+            continue;
+        }
+        for entry in loaded.body.modules {
+            let installed = state.modules.get(&entry.id);
+            let newer = installed.is_some_and(|have| {
+                have.location.is_none() && version_key(&entry.version) > version_key(&have.version)
+            });
+            if !newer
+                || entry.url.is_none()
+                || !crate::modules::supports(&entry.min_engine, crate::VERSION)
+            {
+                continue;
+            }
+            match found.iter_mut().find(|other| other.id == entry.id) {
+                Some(other) if version_key(&entry.version) > version_key(&other.version) => {
+                    *other = entry;
+                }
+                Some(_) => {}
+                None => found.push(entry),
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// `eefn modules update`: the newer versions of the named modules, or of all.
+pub async fn update(config: &Path, ids: &[String]) -> Result<serde_json::Value> {
+    use crate::modules::State;
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE
+        .try_lock()
+        .context("modules are being brought up to date already")?;
+    let state = State::load(&State::path_for(config))?;
+    if let Some(id) = ids.iter().find(|id| !state.modules.contains_key(*id)) {
+        bail!("module {id} is not installed")
+    }
+    let mut updated = Vec::new();
+    for entry in newer(config)? {
+        if !ids.is_empty() && !ids.contains(&entry.id) {
+            continue;
+        }
+        let before = state.modules[&entry.id].clone();
+        let report = get(config, &entry.id, Some(&entry.version), None)
+            .await
+            .with_context(|| format!("{} {}", entry.id, entry.version))?;
+        if report["needs_full_access"].is_object() {
+            bail!(
+                "{} asks for full access now; install it with eefn modules get {0}",
+                entry.id
+            )
+        }
+        crate::modules::settle_update(config, &entry.id, &before)?;
+        updated.push(serde_json::json!({"id":entry.id,"from":before.version,"to":entry.version}));
+    }
+    Ok(
+        serde_json::json!({"schema_version":1,"report_type":"module_update","success":true,
+        "updated":updated,
+        "note":"A running model or helper uses the new version from its next start."}),
+    )
+}
+
 /// `eefn modules get`: find, download, check and install a module an added
 /// index offers. Only for the person at this PC (the command line or the
 /// local app); never from another PC. The archive is kept while the person
@@ -551,6 +626,35 @@ mod tests {
         let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/module-index.json");
         let own = load(&own, &shipped_keys()).unwrap();
         assert!(own.body.modules.iter().all(|entry| entry.url.is_some()));
+    }
+
+    #[test]
+    fn only_what_eef_releases_is_brought_up_to_date() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let shipped = dir.path().join(SHIPPED_INDEX);
+        let installed = |version: &str| {
+            json!({"schema_version":1,"modules":{"someone.weather":
+                {"version":version,"kind":"capabilities","enabled":false}}})
+            .to_string()
+        };
+        let modules = dir.path().join("modules.json");
+        let newer = || {
+            let found = newer_in(&config, Some(&shipped)).unwrap();
+            found.into_iter().map(|e| e.version).collect::<Vec<_>>()
+        };
+        // Its index was added by the owner: offered, never by itself.
+        let own = dir.path().join("own.json");
+        std::fs::write(&own, json!({"body": body()}).to_string()).unwrap();
+        add_source(&config, &own).unwrap();
+        std::fs::write(&modules, installed("1.0.0")).unwrap();
+        assert!(newer().is_empty());
+        std::fs::write(&shipped, json!({"body": body()}).to_string()).unwrap();
+        assert_eq!(newer(), ["1.2.0"]);
+        std::fs::write(&modules, installed("1.2.0")).unwrap();
+        assert!(newer().is_empty());
+        std::fs::remove_file(&modules).unwrap();
+        assert!(newer().is_empty(), "nothing new is installed");
     }
 
     #[test]

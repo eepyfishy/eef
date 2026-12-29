@@ -208,6 +208,9 @@ struct Think {
     /// Left out, the model does what it usually does.
     #[serde(default)]
     thinking: Option<bool>,
+    /// How freely it picks its words, from 0 to 2: low for facts and sums.
+    #[serde(default)]
+    temperature: Option<f64>,
     /// A person is waiting for this answer, so it does not wait for a game.
     #[serde(default)]
     waited_for: bool,
@@ -446,6 +449,13 @@ pub(crate) fn question(params: Value) -> Result<Value> {
         "timeout": THINK_WITHIN.as_secs(), "waited_for": think.waited_for});
     if let Some(thinking) = think.thinking {
         params["thinking"] = json!(thinking);
+    }
+    if let Some(temperature) = think.temperature {
+        ensure!(
+            (0.0..=2.0).contains(&temperature),
+            "a temperature is 0 to 2"
+        );
+        params["temperature"] = json!(temperature);
     }
     if let Some(schema) = think.schema {
         ensure!(

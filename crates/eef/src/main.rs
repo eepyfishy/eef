@@ -431,6 +431,15 @@ enum ModulesCommand {
         #[arg(long)]
         yes: bool,
     },
+    /// Bring the modules eef itself releases, such as llama.cpp, up to date on
+    /// a node that allows changes from other nodes. Other modules stay as
+    /// they are.
+    Update {
+        #[arg(long)]
+        node: String,
+        /// Only these; all of them without a name.
+        ids: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -4869,8 +4878,14 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                 .await?
         }
         Command::Modules { command } => {
+            let none = Vec::new();
+            let mut update = None;
             let (node, enable, disable, apply) = match command {
                 ModulesCommand::Catalogue => unreachable!("handled above"),
+                ModulesCommand::Update { node, ids } => {
+                    update = Some(ids.clone());
+                    (node, &none, &none, true)
+                }
                 ModulesCommand::Plan {
                     node,
                     enable,
@@ -4895,6 +4910,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
                     node_id: node.clone(),
                     enable: enable.clone(),
                     disable: disable.clone(),
+                    update,
                     apply,
                 })
                 .send()

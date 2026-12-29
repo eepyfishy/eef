@@ -906,6 +906,14 @@ async fn node_modules(
             Ok::<Value, anyhow::Error>(data)
         }
     };
+    if let Some(ids) = request.update {
+        if !request.enable.is_empty() || !request.disable.is_empty() {
+            return Err(anyhow::anyhow!("an update of modules goes alone").into());
+        }
+        let mut report = call(eefn::modules::Action::Update { ids }).await?;
+        report["node_id"] = serde_json::json!(request.node_id);
+        return Ok(Json(report));
+    }
     let listed = call(eefn::modules::Action::List {}).await?;
     let steps = plan(
         &Known::from_report(&listed)?,
