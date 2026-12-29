@@ -3495,7 +3495,8 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         | Command::DevMode { .. }
         | Command::Repair { .. }
         | Command::RepairSetup { .. }
-        | Command::Doctor { .. } => {
+        | Command::Doctor { .. }
+        | Command::Versions { .. } => {
             unreachable!("local package repair returned above")
         }
         Command::AutomationSchedules { command } => {
