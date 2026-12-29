@@ -37,7 +37,9 @@ Windows account of the eef node is answered. A module's program calls
 
 - A module shows nothing before the person here allowed it: its manifest lists
   `overlay` under `permissions`, then the Modules page or
-  `eefn modules permit <module> overlay`. Taking that back removes what it shows.
+  `eefn modules permit <module> overlay`. Taking that back removes
+  what it shows, at once from the page and within 20 seconds from the command
+  line.
 - It never takes a click or a key: clicks reach what lies below. So it cannot
   ask for a password, whatever it looks like.
 - The name of the module, or "coordinator", always stands beside what it shows.

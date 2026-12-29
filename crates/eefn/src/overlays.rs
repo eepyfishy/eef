@@ -275,6 +275,15 @@ impl Overlays {
         self.keep(|shown| shown.by.as_deref() != Some(module));
     }
 
+    /// Take away what modules show that may not any more. The command line
+    /// changes that in a file, so the tray's next question finds out.
+    pub fn only(&self, may: impl Fn(&str) -> bool) {
+        self.keep(|shown| match shown.by.as_deref() {
+            None | Some(COORDINATOR) => true,
+            Some(module) => may(module),
+        });
+    }
+
     /// Keep only these; whether any went.
     fn keep(&self, which: impl Fn(&Shown) -> bool) -> bool {
         let mut board = self.lock();
@@ -460,6 +469,8 @@ mod tests {
             all.show(one, item(json!({"name": "more", "text": "x"})))
                 .is_err()
         );
+        all.only(|_| true);
+        assert_eq!(all.list().0["overlays"].as_array().unwrap().len(), 9);
         // One module cannot take away what another shows.
         assert_eq!(all.hide(By::Module("someone.two"), "a")["hidden"], false);
         let seen = all.list().0["revision"].as_u64();
@@ -469,6 +480,13 @@ mod tests {
             drop(line);
         });
         assert_eq!(names(after.unwrap()), [r#"null "a""#]);
+        all.show(one, item(json!({"text": "x"}))).unwrap();
+        all.only(|module| module != "someone.one");
+        assert_eq!(
+            names(all.list().0),
+            [r#"null "a""#],
+            "its yes was taken back"
+        );
 
         all.show(
             By::Person,

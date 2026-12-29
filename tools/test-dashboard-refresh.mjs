@@ -642,6 +642,11 @@ try {
   const picture = async name => { if (process.env.EEF_TEST_SHOTS) writeFileSync(join(process.env.EEF_TEST_SHOTS, `${name}.png`), Buffer.from((await cdp('Page.captureScreenshot', {format: 'png'})).result.data, 'base64')); };
   await picture('node-modules-levels');
   const typeName = text => run(`(() => { const f = document.querySelector('dialog input'); f.value = ${JSON.stringify(text)}; f.dispatchEvent(new Event('input', {bubbles: true})); return document.querySelector('dialog .btn.main').disabled; })()`);
+  await run(`location.hash = '#pc'`);
+  await until(() => run(`document.querySelector('#view').textContent.includes('Python 3.12.1')`), 'the newer version on the first page');
+  await picture('node-home-newer');
+  await run(`location.hash = '#modules'`);
+  await until(() => run(`document.querySelectorAll('#view .mod').length === 3`), 'the modules again');
   // A newer version of a part of eef, and a module that needs another first.
   await press('update (12');
   await until(() => run(`!document.querySelector('#view').textContent.includes('update (')`), 'the update');

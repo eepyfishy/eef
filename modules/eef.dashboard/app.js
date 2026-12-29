@@ -2782,8 +2782,10 @@ function pcPage() {
   const paused = s.connection?.state === 'paused';
   // First things first: joining, then what modules ask, then their pages.
   if (NODE.config && NODE.config.auth_mode !== 'node_credential' && s.connection?.state !== 'connected') page.append(joinBox());
-  const asks = asksOf(), here = new Set((NODE.modules ?? []).map(m => m.id)), came = (NODE.offers ?? []).filter(o => o.trust === 'shipped' && !here.has(o.entry.id));
-  if (NODE.modules && came.length) page.append(box('came with eef', 'Not installed yet. Get it if you want it.', came.map(({entry: e}) => h('div', {class: 'table', 'data-key': e.id}, keyRow('get', h('div', {class: 'title whole'}, e.description), button(`get ${e.id.split('.').pop()}`, () => getModule(e.id), 'chip on'))))));
+  const asks = asksOf(), here = new Set((NODE.modules ?? []).map(m => m.id)), came = (NODE.offers ?? []).filter(o => o.index === 'this eef node' && !here.has(o.entry.id)), newer = (NODE.modules ?? []).filter(m => m.update);
+  const offers = (title, help, rows) => rows.length && page.append(box(title, help, rows.map(([id, words, name, act]) => h('div', {class: 'table', 'data-key': id}, keyRow('get', h('div', {class: 'title whole'}, words), button(name, act, 'chip on'))))));
+  if (NODE.modules) offers('came with eef', 'Not installed yet. Get it if you want it.', came.map(({entry: e}) => [e.id, e.description, `get ${e.id.split('.').pop()}`, () => getModule(e.id)]));
+  offers('newer versions', 'Yours keeps working until you choose this.', newer.map(m => [m.id, `${shownAs(m.id)} ${m.update.version}`, newerSize(m), () => updateModule(m)]));
   if (asks.length) page.append(asksBox(asks));
   if (NODE.shows.length) page.append(box('on this node', '', NODE.shows.map(p => h('a', {class: 'btn main', href: `#${p.key}`}, `Open ${p.title}`))));
   page.append(box(title, help, [
@@ -2976,7 +2978,7 @@ async function moduleDo(action, fields, done) {
   return true;
 }
 // What a module may use here, of what its manifest asks for (docs/MODULE-LINK.md).
-const USES = {models: 'think with the AI model of this PC, or of the PC you chose', notices: 'show notices on this screen', overlay: 'show things over this screen; clicks go through them, its name stands beside them, and Ctrl+Alt+End hides everything', status: 'see how your PCs are doing', jobs: 'do things you ask for; each one still needs your yes, or a permission you gave before', settings: 'change some permissions here, and which camera or microphone is used, only when you ask for something', groups: 'have group chats on its own page with people at other nodes'};
+const USES = {models: 'think with the AI model of this PC, or of the PC you chose', notices: 'show notices on this screen', overlay: 'show things over this screen, with its name; Ctrl+Alt+End hides them', status: 'see how your PCs are doing', jobs: 'do things you ask for; each one still needs your yes, or a permission you gave before', settings: 'change some permissions here, and which camera or microphone is used, only when you ask for something', groups: 'have group chats on its own page with people at other nodes'};
 const usesOf = m => m.installed && !m.needs_full_access ? Object.keys(USES).filter(w => m.permissions?.includes(w)).map(what => ({id: m.id, what, on: !!m.permitted?.includes(what)})) : [];
 // Everything a module remembers in one locked file (docs/SHARED-STORE.md).
 const askMemory = body => local('/api/v1/memory', 'POST', body);
@@ -3008,12 +3010,12 @@ function memoryBox() {
       toast(new_records ? 'It is back.' : 'Everything in that file is already here.');
     }), smallP('This only adds what is missing here.'));
 }
+const newerSize = m => `update (${sizeText(m.update.size_bytes)})`;
 const updateModule = m => { toast(`Getting ${shownAs(m.id)} ${m.update.version}…`); return moduleDo('update', {ids: [m.id]}, `${shownAs(m.id)} is up to date.`); };
 // Such as Python for the camera: what it needs and is not here yet comes first.
 async function turnOnModule(m) {
   const offered = moduleOffers(), here = new Set(NODE.modules.filter(x => x.installed).map(x => x.id)), missing = (m.requires ?? []).filter(id => !here.has(id) && offered.has(id));
-  if (missing.length && !confirm(`${shownAs(m.id)} needs ${missing.map(id => `${shownAs(id)} (${sizeText(offered.get(id).size_bytes)})`).join(' and ')}. Get it now?`)) return;
-  for (const id of missing) if (!await getModule(id)) return;
+  for (const id of missing) if (!confirm(`${shownAs(m.id)} needs ${shownAs(id)} (${sizeText(offered.get(id).size_bytes)}). Get it now?`) || !await getModule(id)) return;
   await moduleDo('enable', {id: m.id}, 'Enabled.');
 }
 const getModule = id => { toast(`Getting ${MODULE_NAMES[id] ?? id}…`); return moduleDo('get', {id}, 'Installed and in use.'); };
@@ -3037,7 +3039,7 @@ function moduleRow(m) {
       full ? moduleLine('access', danger('Has full access: it can do anything you can on this PC.'), button('take full access away', () => moduleDo('disallow', {module: m.id}, 'It no longer has full access.')))
         : m.level ? moduleLine('access', 'Sandboxed: it sees only its own folder and what eef hands it.') : null,
       keyRow('end', h('div', {class: 'title rest dim'}, [m.id, m.version].filter(Boolean).join(' ')), m.removable ? button('uninstall', () => confirm(`Uninstall ${shownAs(m.id)}? Its files are deleted. Its settings stay.`) && moduleDo('uninstall', {id: m.id}, 'Uninstalled.'), 'remove') : null)),
-    actsRow(m.update ? button(`update (${sizeText(m.update.size_bytes)})`, () => updateModule(m), 'chip on') : null, shows && m.enabled ? h('a', {class: 'chip', href: `#${shows.key}`}, 'open') : null,
+    actsRow(m.update ? button(newerSize(m), () => updateModule(m), 'chip on') : null, shows && m.enabled ? h('a', {class: 'chip', href: `#${shows.key}`}, 'open') : null,
       m.needs_full_access ? button('answer', () => moduleDo('allow', {module: m.id}, 'It has full access now.'), 'chip on') : flip));
 }
 function nodeModulesPage() {

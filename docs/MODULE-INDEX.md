@@ -41,7 +41,8 @@ stays off, and the files of the version before go. `eefn modules list` shows
 coordinator can ask for it with `eef modules update --node <id> [module ...]`
 where that node allows changes from other nodes; the node then downloads by
 itself. The Python module of this eef version is in the index too, so
-`eefn modules get eef.python` needs no file.
+`eefn modules get eef.python` needs no file. eve is in it as well: an update of
+eef brings a newer index, and the node's first page then offers the newer eve.
 
 `get` runs only on that PC: the coordinator cannot ask for it. `eefn modules remove-index <file>` stops
 using an index. Adding and removing indexes is local only; the coordinator

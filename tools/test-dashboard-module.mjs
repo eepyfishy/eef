@@ -13,7 +13,7 @@ assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
 assert(!('capabilities' in manifest), 'a dashboard advertises no capabilities');
 for (const name of ['index.html', 'app.js', 'app.css']) assert(files.includes(name), name);
 const total = files.reduce((sum, name) => sum + statSync(join(dir.pathname.replace(/^\/(\w:)/, '$1'), name)).size, 0);
-assert(total <= 276 * 1024, `dashboard is ${total} bytes, over its 276 KiB budget`);
+assert(total <= 280 * 1024, `dashboard is ${total} bytes, over its 280 KiB budget`);
 const text = name => readFileSync(new URL(name, dir), 'utf8');
 const html = text('index.html'), js = text('app.js'), css = text('app.css');
 // The CSP allows only its own files and this coordinator.

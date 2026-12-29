@@ -701,6 +701,9 @@ async fn overlay_command(
 ) -> Result<Json<Value>, ApiError> {
     crate::chat::check_caller(peer, port)?;
     let by = crate::overlays::By::Person;
+    state.overlays.only(|module| {
+        crate::module_uses::given(&state.config_path, module).contains(crate::module_uses::OVERLAY)
+    });
     Ok(Json(state.overlays.execute(by, action).await?))
 }
 
