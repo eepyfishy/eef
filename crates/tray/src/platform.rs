@@ -56,6 +56,13 @@ const INSTANCE: &str = "Local\\eef-tray";
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_REFRESH: u32 = WM_APP + 2;
 const WM_FINISHED: u32 = WM_APP + 3;
+/// Asks a tray how new it is ([`args::age`]); one from before 0.5.0-alpha.83
+/// answers 0.
+const WM_AGE: u32 = WM_APP + 20;
+/// Asks a tray to end without stopping what it watches; 1 when it does.
+const WM_MAKE_WAY: u32 = WM_APP + 21;
+/// Set by eef and eefn when they start the tray that came with an update.
+const TAKE_OVER: &str = "EEF_TRAY_TAKE_OVER";
 const HAND_OVER: usize = 0x4545_4654;
 const ICON_ID: u32 = 1;
 
@@ -219,6 +226,11 @@ pub fn run() -> i32 {
         message_box("eef tray", text, true);
         return 2;
     }
+    if std::env::var_os(TAKE_OVER).is_some() {
+        if let Some(code) = take_over(&mut launch) {
+            return code;
+        }
+    }
     let name = wide(INSTANCE);
     // SAFETY: valid name; the handle stays open for the life of the process.
     let (instance, existing) = unsafe {
@@ -297,6 +309,69 @@ pub fn run() -> i32 {
         }
     }
     0
+}
+
+/// Take the place of an older tray, such as after an update, which cannot
+/// replace the program of the running one. What that tray watches keeps
+/// running and is watched here. An exit code when there is nothing to do.
+fn take_over(launch: &mut Launch) -> Option<i32> {
+    let class = wide(CLASS);
+    // SAFETY: a valid class name, plain messages to that window and owned
+    // process handles.
+    unsafe {
+        let window = FindWindowW(class.as_ptr(), std::ptr::null());
+        if window.is_null() {
+            // Whoever uses no tray gets none by an update.
+            return Some(0);
+        }
+        let ask = |message| {
+            let mut answer = 0;
+            let flags = SMTO_ABORTIFHUNG;
+            let sent = SendMessageTimeoutW(window, message, 0, 0, flags, 5000, &mut answer);
+            if sent == 0 { 0 } else { answer as u64 }
+        };
+        let theirs = ask(WM_AGE);
+        if theirs >= args::age(env!("CARGO_PKG_VERSION")) {
+            return Some(hand_over(launch));
+        }
+        let mut id = 0;
+        GetWindowThreadProcessId(window, &mut id);
+        let Some((process, image)) = open_program(id) else {
+            return Some(1);
+        };
+        if !image.ends_with("\\eef-tray.exe") {
+            return Some(1);
+        }
+        // The icon goes with a tray that ends by itself only.
+        let gone = if theirs > 0 {
+            ask(WM_MAKE_WAY) == 1
+        } else {
+            Shell_NotifyIconW(NIM_DELETE, &icon_data(window));
+            TerminateProcess(process.as_raw_handle() as HANDLE, 0) != 0
+        };
+        let ended = WaitForSingleObject(process.as_raw_handle() as HANDLE, 10_000);
+        if !gone || ended != WAIT_OBJECT_0 {
+            return Some(1);
+        }
+    }
+    for role in [TrayRole::Coordinator, TrayRole::Node] {
+        if launch.roles.iter().all(|spec| spec.role != role) {
+            launch.roles.extend(running_installed(role));
+        }
+    }
+    None
+}
+
+/// The role a sign-in or Start menu shortcut belongs to, when it runs now. One
+/// from elsewhere, such as a test, is nobody's business here.
+fn running_installed(role: TrayRole) -> Option<RoleSpec> {
+    let entries = crate::startup_link::user_entries(role).ok()?;
+    let links = [entries.startup, entries.menu];
+    let mut links = links.iter().filter_map(|link| std::fs::read(link).ok());
+    let folder = links.find_map(|link| args::linked_folder(&link, role))?;
+    let spec = args::parse([role.flag().into(), folder.into_os_string()]).ok()?;
+    let spec = spec.roles.into_iter().next()?;
+    find_instance(&spec).is_some().then_some(spec)
 }
 
 /// Give this launch's roles to the tray that is already running.
@@ -720,6 +795,14 @@ unsafe extern "system" fn window_proc(
                     None => 0,
                 }
             }
+            WM_AGE => args::age(env!("CARGO_PKG_VERSION")) as LRESULT,
+            WM_MAKE_WAY => {
+                if shared().snapshot.lock().unwrap().quitting {
+                    return 0;
+                }
+                finish(window);
+                1
+            }
             WM_REFRESH => {
                 refresh(window);
                 0
@@ -957,6 +1040,14 @@ fn find_instance(spec: &RoleSpec) -> Option<Process> {
 }
 
 fn open_inside(id: u32, prefix: &str) -> Option<Process> {
+    let (handle, image) = open_program(id)?;
+    image
+        .starts_with(prefix)
+        .then_some(Process::Found(handle, id))
+}
+
+/// A process and the path of its program in small letters.
+fn open_program(id: u32) -> Option<(OwnedHandle, String)> {
     let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
     // SAFETY: the handle is owned immediately; the buffer length is passed in.
     unsafe {
@@ -973,12 +1064,7 @@ fn open_inside(id: u32, prefix: &str) -> Option<Process> {
             return None;
         }
         let image = String::from_utf16_lossy(&buffer[..length as usize]);
-        let image = image.to_lowercase();
-        if image.starts_with(prefix) {
-            Some(Process::Found(handle, id))
-        } else {
-            None
-        }
+        Some((handle, image.to_lowercase()))
     }
 }
 

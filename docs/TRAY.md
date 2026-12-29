@@ -26,6 +26,14 @@ unchanged: `eef.exe` and `eefn.exe` still run directly from a terminal.
   the updater), the tray watches that instance instead of starting a second
   one.
 
+- **Renews itself after an update.** An update cannot replace the program of a
+  tray that runs. The updated eef or eef node therefore starts the tray that
+  came with it (from `versions\`), once each time it starts. That tray asks
+  the running one how new it is, takes its place when it is older and watches
+  the same roles, which keep running; else it ends at once. Where no tray runs,
+  none appears. The same happens at sign-in, when the shortcut still starts the
+  tray of the first installation.
+
 ## Menu
 
 | Item | Effect |

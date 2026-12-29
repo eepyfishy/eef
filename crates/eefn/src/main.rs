@@ -4961,6 +4961,9 @@ async fn run_application(mut args: Args, install_dir: PathBuf) -> Result<()> {
     {
         warn!(%error, "could not tell the tray where this eef node's settings are");
     }
+    if interactive {
+        eefn::startup::renew_tray("eefn", &install_dir, &args.config);
+    }
     if args.open_dashboard
         && !args.no_ui
         && dashboard_config.ui_enabled

@@ -99,6 +99,43 @@ pub fn installed_beside(directory: &Path) -> Vec<RoleSpec> {
         .collect()
 }
 
+/// A version as a number that grows with it: 0.5.0-alpha.83 is less than
+/// 0.5.0-beta.1 and that less than 0.5.0.
+pub fn age(version: &str) -> u64 {
+    let (numbers, stage) = version.split_once('-').unwrap_or((version, ""));
+    let mut parts = numbers.split('.');
+    let mut next = || parts.next().and_then(|part| part.parse::<u64>().ok());
+    let numbers = [next(), next(), next()].map(|part| part.unwrap_or(0).min(0x7ff));
+    let (name, count) = stage.split_once('.').unwrap_or((stage, "0"));
+    let count = count.parse::<u64>().unwrap_or(0).min(0xfff);
+    let stage = match name {
+        "" => 0xffff,
+        "alpha" => 0x1000 + count,
+        "beta" => 0x2000 + count,
+        "rc" => 0x3000 + count,
+        _ => count,
+    };
+    (numbers.iter().fold(0, |all, part| (all << 11) | part) << 16) | stage
+}
+
+/// The installation folder in the arguments of a tray shortcut.
+pub fn linked_folder(link: &[u8], role: TrayRole) -> Option<PathBuf> {
+    let start: Vec<u8> = format!("{} \"", role.flag())
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let at = link.windows(start.len()).position(|part| part == start)?;
+    let units = link[at + start.len()..]
+        .chunks_exact(2)
+        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+        .take_while(|unit| *unit != u16::from(b'"'))
+        .collect::<Vec<_>>();
+    String::from_utf16(&units)
+        .ok()
+        .filter(|text| !text.is_empty())
+        .map(PathBuf::from)
+}
+
 /// Text sent to an already running tray: one role or flag per line.
 pub fn encode(launch: &Launch) -> String {
     let mut lines = Vec::new();
@@ -198,6 +235,40 @@ mod tests {
         assert_eq!(installed_beside(Path::new(version))[0].config(), real);
         let told = decode(&format!("node\t{version}")).unwrap();
         assert_eq!(told.roles[0].config(), real);
+    }
+
+    #[test]
+    fn a_newer_version_has_a_larger_number() {
+        let versions = [
+            "0.4.0",
+            "0.5.0-alpha.9",
+            "0.5.0-alpha.83",
+            "0.5.0-alpha.100",
+            "0.5.0-beta.1",
+            "0.5.0-rc.1",
+            "0.5.0",
+            "0.5.1",
+            "0.10.0",
+            "1.0.0",
+        ];
+        assert!(versions.windows(2).all(|two| age(two[0]) < age(two[1])));
+        assert!(age("0.0.1-alpha.1") > 0);
+        // It has to come through a window message as it is.
+        assert!(age("9.99.99") < 1 << 62);
+    }
+
+    #[test]
+    fn a_shortcut_names_its_folder() {
+        use crate::startup_link::{link_bytes, tray_arguments};
+        let folder = Path::new(r"C:\Users\A b\eefn");
+        let arguments = tray_arguments(TrayRole::Node, folder, true).unwrap();
+        let link = link_bytes(&[4, 0, 1, 2, 0, 0], r"C:\x", &arguments, "Open").unwrap();
+        assert_eq!(
+            linked_folder(&link, TrayRole::Node).as_deref(),
+            Some(folder)
+        );
+        assert_eq!(linked_folder(&link, TrayRole::Coordinator), None);
+        assert_eq!(linked_folder(b"no link", TrayRole::Node), None);
     }
 
     #[test]

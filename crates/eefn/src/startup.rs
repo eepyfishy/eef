@@ -84,6 +84,46 @@ fn tray_installation(role: TrayRole, executable: &Path, arguments: &[String]) ->
     (flag == "--config" && same).then(|| directory.to_path_buf())
 }
 
+/// The tray that came with an update, when this program runs from one: its
+/// folder under `versions` and not the installation folder, with the settings
+/// of that installation.
+fn updated_tray(install: &Path, executable: &Path, config: &Path) -> Option<PathBuf> {
+    let install = install.canonicalize().ok()?;
+    let directory = executable.canonicalize().ok()?.parent()?.to_path_buf();
+    let tray = directory.join(startup_link::TRAY_EXECUTABLE);
+    let own = config.canonicalize().ok()?.starts_with(&install);
+    let updated = directory != install && directory.starts_with(install.join("versions"));
+    (own && updated && tray.is_file()).then_some(tray)
+}
+
+/// An update cannot replace the program of the tray that runs. So the updated
+/// eef or eef node starts the tray that came with it, which takes the place of
+/// an older one and ends at once where no tray is used.
+pub fn renew_tray(program: &str, install: &Path, config: &Path) {
+    let Some(role) = TrayRole::from_product(program).filter(|_| cfg!(windows)) else {
+        return;
+    };
+    let Ok(executable) = std::env::current_exe() else {
+        return;
+    };
+    let Some(tray) = updated_tray(install, &executable, config) else {
+        return;
+    };
+    let null = std::process::Stdio::null;
+    let started = std::process::Command::new(plain(&tray))
+        .arg(role.flag())
+        .arg(plain(install))
+        .env("EEF_TRAY_TAKE_OVER", "1")
+        .current_dir(plain(install))
+        .stdin(null())
+        .stdout(null())
+        .stderr(null())
+        .spawn();
+    if let Err(error) = started {
+        eprintln!("The tray of this version could not be started: {error}");
+    }
+}
+
 #[cfg(windows)]
 fn enable_tray(role: TrayRole, directory: &Path, legacy: &Path) -> Result<()> {
     let entries = startup_link::user_entries(role)?;
@@ -204,6 +244,31 @@ mod tests {
         assert!(startup_status("../bad").is_err());
         assert!(reject_cmd_metacharacters("ok").is_ok());
         assert!(reject_cmd_metacharacters("bad & command").is_err());
+    }
+
+    #[test]
+    fn only_an_update_brings_its_own_tray() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join("eefn");
+        let version = install.join("versions").join("0.5.0-alpha.83");
+        std::fs::create_dir_all(&version).unwrap();
+        let config = install.join("config.json");
+        let elsewhere = dir.path().join("config.json");
+        for file in [&config, &elsewhere] {
+            std::fs::write(file, b"{}").unwrap();
+        }
+        for folder in [&install, &version] {
+            std::fs::write(folder.join("eefn.exe"), b"node").unwrap();
+        }
+        let from = |folder: &Path, config: &Path| {
+            updated_tray(&install, &folder.join("eefn.exe"), config).is_some()
+        };
+        std::fs::write(install.join("eef-tray.exe"), b"tray").unwrap();
+        assert!(!from(&version, &config));
+        std::fs::write(version.join("eef-tray.exe"), b"tray").unwrap();
+        assert!(from(&version, &config));
+        assert!(!from(&install, &config));
+        assert!(!from(&version, &elsewhere));
     }
 
     #[test]

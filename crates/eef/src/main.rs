@@ -5794,6 +5794,7 @@ async fn run_application(
     {
         tokio::fs::create_dir_all(parent).await?;
     }
+    eefn::startup::renew_tray("eef", &install_root, &args.config);
     let mut handoff = false;
     loop {
         let config = eef::config::Config::load(Some(&args.config))?;
