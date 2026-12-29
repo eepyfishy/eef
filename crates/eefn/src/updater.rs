@@ -798,14 +798,7 @@ pub fn rollback(install_dir: impl AsRef<Path>) -> Result<String> {
 pub fn rollback_for(install_dir: impl AsRef<Path>, program: &str) -> Result<String> {
     validate_program(program)?;
     let install = install_dir.as_ref().canonicalize()?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(install.join(".update.lock"))?;
-    fs2::FileExt::try_lock_exclusive(&lock).context("another update is in progress")?;
-    crate::setup_state::require_complete(&install)?;
+    let _lock = lock(&install)?;
     if let Some(version) = installed_version(&install)? {
         if let Some(mut selection) = crate::bundle_selection::read(&install, &version)? {
             if let Some(previous) = selection.previous_slot.take() {
@@ -864,6 +857,24 @@ pub fn rollback_for(install_dir: impl AsRef<Path>, program: &str) -> Result<Stri
         format!("{previous}\n").as_bytes(),
     )?;
     Ok(previous)
+}
+
+/// Nobody else changes the installed versions while this is held.
+pub(crate) fn lock(install: &Path) -> Result<File> {
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(install.join(".update.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&lock).context("another update is in progress")?;
+    crate::setup_state::require_complete(install)?;
+    Ok(lock)
+}
+
+/// The version that going back returns to, unless it is the installer's.
+pub(crate) fn version_before(install: &Path) -> Result<Option<String>> {
+    read_version_selector(&install.join("previous.txt"))
 }
 
 /// The version that the installer put at the root of the installation.

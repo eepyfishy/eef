@@ -248,6 +248,12 @@ enum Commands {
         #[command(flatten)]
         options: eefn::package_health::Args,
     },
+    /// The versions that updates left on this PC, and how to delete the ones
+    /// that are not needed.
+    Versions {
+        #[command(subcommand)]
+        command: eefn::old_versions::Action,
+    },
     /// Restore this exact application package; preserve settings and restart separately.
     Repair {
         #[command(flatten)]
@@ -3573,6 +3579,9 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
             command,
         )
         .await;
+    }
+    if let Commands::Versions { command } = command {
+        return eefn::old_versions::execute(*command, "eefn");
     }
     if let Commands::Repair { artifact } = command {
         return eefn::package_repair::execute_local(artifact, "eefn").await;

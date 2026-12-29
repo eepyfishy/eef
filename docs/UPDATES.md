@@ -72,6 +72,22 @@ same for the eef node, from its next start. Settings, jobs and memories stay as
 they are. Run it once more to return to the newer version. It works also when
 the newer version does not start: use the `eef.exe` in the installation folder.
 
+## Versions left behind
+
+Each update keeps the version before it, about 100 MB. To see them and to
+delete those that are not needed any more:
+
+```powershell
+eefn versions list
+eefn versions clean
+```
+
+`eef versions` does the same for the coordinator. The running version, the one
+before it, and one that a program or module still uses stay. Only files that
+eef brought and nobody changed are deleted, by the list with SHA-256 that each
+version carries. Anything else in those folders stays, `config.json` too.
+Nothing is deleted without this command.
+
 ## Asking from an app
 
 An app or eve uses the same call as the command: `POST /api/update` with
