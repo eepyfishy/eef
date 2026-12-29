@@ -22,7 +22,7 @@
         "version": "0.5.24",
         "kind": "runtime",
         "description": "eve, an assistant you can talk with. She remembers what you tell her, reminds you of things and asks before she does anything",
-        "min_engine": "0.5.0-alpha.52",
+        "min_engine": "0.5.0",
         "requires": [],
         "permissions": [
           "models",
