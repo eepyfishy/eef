@@ -10,8 +10,6 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 const INVENTORY: &str = "files.sha256.json";
-/// Settings that somebody may have written into a version's own folder.
-const SETTINGS: &str = "config.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -101,10 +99,9 @@ fn own_files(folder: &Path) -> Result<(Vec<PathBuf>, u64)> {
     for File { path, sha256 } in list {
         let relative = PathBuf::from(path.replace('\\', "/"));
         let parts = relative.components().collect::<Vec<_>>();
-        if relative == Path::new(SETTINGS)
-            || !parts
-                .iter()
-                .all(|part| matches!(part, Component::Normal(_)))
+        if !parts
+            .iter()
+            .all(|part| matches!(part, Component::Normal(_)))
         {
             continue;
         }
@@ -244,8 +241,7 @@ mod tests {
         fs::write(old.join("eefn.exe"), "old").unwrap();
         fs::write(a2.join("python/lib/b.py"), "changed").unwrap();
         fs::write(a2.join("notes.txt"), "mine").unwrap();
-        fs::remove_file(a1.join("config.json")).unwrap();
-        fs::remove_file(a4.join("config.json")).unwrap();
+        fs::write(a2.join("config.json"), "their settings").unwrap();
         let used = [a3.join("eefn.exe")];
 
         let kept = |report: &Value| {

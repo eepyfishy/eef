@@ -85,7 +85,8 @@ eefn versions clean
 `eef versions` does the same for the coordinator. The running version, the one
 before it, and one that a program or module still uses stay. Only files that
 eef brought and nobody changed are deleted, by the list with SHA-256 that each
-version carries. Anything else in those folders stays, `config.json` too.
+version carries. Anything else in those folders stays, such as a `config.json`
+that somebody changed.
 Nothing is deleted without this command.
 
 ## Asking from an app

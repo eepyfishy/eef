@@ -822,7 +822,8 @@ pub fn rollback_for(install_dir: impl AsRef<Path>, program: &str) -> Result<Stri
         .context("no previous version is available")?;
     for version in [Some(&previous), left.as_ref()].into_iter().flatten() {
         if base.as_ref() == Some(version)
-            && !install.join("versions").join(version).exists()
+            // What cleaning left there is no version.
+            && !contains_binary(&install.join("versions").join(version), program)
             && crate::bundle_selection::read(&install, version)?.is_none()
         {
             fs::create_dir_all(install.join("versions"))?;
@@ -1635,6 +1636,8 @@ mod tests {
             bundle(old);
             assert!(rollback_for(&root, program).is_err(), "never updated");
             let second = binary(&root.join("versions").join(new));
+            fs::create_dir_all(root.join("versions").join(old)).unwrap();
+            fs::write(root.join("versions").join(old).join("notes.txt"), b"left").unwrap();
             fs::write(root.join("current.txt"), new).unwrap();
             // What the running version `from` starts instead of itself.
             let next = |version: &str, from: &Path| {
