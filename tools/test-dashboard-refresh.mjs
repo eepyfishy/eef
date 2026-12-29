@@ -182,8 +182,8 @@ let dev = {schema_version: 1, enabled: false, takes: 'stable releases only', tes
 let bypass = {enabled: false, since_ms: null, skips: ['Asking before a module uses this PC'], keeps: ['Stop']};
 // Modules of this PC; one asks for full access (docs/MODULE-SANDBOX.md).
 const warning = 'This module can do anything you can do on this PC.';
-const nodeModules = [{id: 'eef.python', description: 'Python runtime', installed: true, enabled: true, level: null, needs_full_access: false},
-  {id: 'someone.lights', description: 'Lights on a timer', installed: true, enabled: true, level: 'sandboxed', needs_full_access: false},
+const nodeModules = [{id: 'eef.python', description: 'Python runtime', version: '3.11.9', update: {version: '3.12.1', size_bytes: 12e6}, installed: true, enabled: true, level: null, needs_full_access: false},
+  {id: 'someone.lights', description: 'Lights on a timer', requires: ['someone.weather'], installed: true, enabled: true, level: 'sandboxed', needs_full_access: false},
   {id: 'someone.backup', description: 'Copies files at night', installed: true, enabled: false, level: 'full_access', needs_full_access: true}];
 function moduleReply(body) {
   if (body.available) return {modules: [{entry: {id: 'someone.weather', version: '1.0.0', description: 'Weather for your area', size_bytes: 3e6}, get: 'eefn modules get someone.weather'}]};
@@ -193,6 +193,7 @@ function moduleReply(body) {
   if (action === 'allow' || action === 'disallow') nodeModules.find(m => m.id === id).needs_full_access = action === 'disallow';
   if (action === 'permit') { const m = nodeModules.find(m => m.id === id); m.permitted = [...(m.permitted ?? []).filter(w => w !== fields.what), ...(fields.off ? [] : [fields.what])]; }
   if (action === 'enable' || action === 'disable') nodeModules.find(m => m.id === id).enabled = action === 'enable';
+  if (action === 'update') for (const m of nodeModules) if (fields.ids.includes(m.id)) { m.version = m.update.version; m.update = null; }
   if (action === 'uninstall') nodeModules.splice(nodeModules.findIndex(m => m.id === id), 1);
   return {success: true, modules: nodeModules};
 }
@@ -641,6 +642,19 @@ try {
   const picture = async name => { if (process.env.EEF_TEST_SHOTS) writeFileSync(join(process.env.EEF_TEST_SHOTS, `${name}.png`), Buffer.from((await cdp('Page.captureScreenshot', {format: 'png'})).result.data, 'base64')); };
   await picture('node-modules-levels');
   const typeName = text => run(`(() => { const f = document.querySelector('dialog input'); f.value = ${JSON.stringify(text)}; f.dispatchEvent(new Event('input', {bubbles: true})); return document.querySelector('dialog .btn.main').disabled; })()`);
+  // A newer version of a part of eef, and a module that needs another first.
+  await press('update (12');
+  await until(() => run(`!document.querySelector('#view').textContent.includes('update (')`), 'the update');
+  assert.equal(nodeModules[0].version, '3.12.1');
+  const flipLights = () => run(`document.querySelector('[data-key="someone.lights"] .onoff').click()`);
+  await flipLights();
+  await until(() => run(`document.querySelector('[data-key="someone.lights"] .onoff').textContent === 'off'`), 'it to be off');
+  await run(`window.confirm = text => { window.asked = text; return false; }`);
+  await flipLights();
+  assert.match(await run(`window.asked`), /needs weather \(3(\.0)? MB\)/);
+  assert(!nodeModules[1].enabled, 'it stays off after a no');
+  nodeModules[1].requires = [];
+  await run(`delete window.confirm`);
   await press('get (');
   await askedAccess();
   assert.equal(await run(`document.querySelector('dialog .danger').textContent`), warning);
