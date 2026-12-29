@@ -18,6 +18,18 @@ pub(crate) enum ResolvedSource {
     Camera(eefn::camera_submission::CameraInput),
 }
 
+/// Says which permission is missing. A node learns nothing about nodes it may
+/// not use: turned off and not shared read the same.
+fn allowed_somewhere(input: &eefn::request_planning::PlanInput, allowed: &[String]) -> Result<()> {
+    let needed = eefn::request_planning::concrete_capabilities(input)?;
+    if let Some(missing) = needed.iter().find(|needed| !allowed.contains(needed)) {
+        bail!(
+            "No connected node you may use allows '{missing}'. Turn it on in that node's settings, or ask its owner."
+        )
+    }
+    Ok(())
+}
+
 fn matches_source(
     plan: &crate::task::Plan,
     input: &ConcreteInput,
@@ -162,6 +174,7 @@ impl crate::Runtime {
                         }
                     }
                 }
+                allowed_somewhere(&input.input, &capabilities)?;
                 let proposal = input.proposal()?;
                 eefn::interpretation::validate_concrete(&input, &capabilities)?;
                 let draft = eefn::request_drafts::DraftRecord {
@@ -405,6 +418,18 @@ mod tests {
             json!(reopened.get(&saved.plan.plan_id).unwrap()),
             json!(saved.plan)
         );
+    }
+    #[test]
+    fn a_missing_permission_is_named() {
+        let input = eefn::request_planning::PlanInput {
+            schema_version: 1,
+            template: "http_request".into(),
+            params: json!({"url":"http://node.example/","method":"GET"}),
+            constraints: json!({}),
+        };
+        assert!(allowed_somewhere(&input, &["http.request".into()]).is_ok());
+        let error = allowed_somewhere(&input, &["system.info".into()]).unwrap_err();
+        assert!(error.to_string().contains("'http.request'"));
     }
     #[test]
     fn explicit_peer_content_survives_review_without_authorizing_execution() {

@@ -519,6 +519,10 @@ fn start(
         } else {
             program
         };
+        #[cfg(windows)]
+        if crate::frozen_helpers::end_leftovers(&program) > 0 {
+            tracing::info!(module = id, "ended a helper that never started");
+        }
         let mut command = tokio::process::Command::new(&program);
         command.current_dir(&data);
         (command, data)

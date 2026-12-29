@@ -47,6 +47,8 @@ pub mod engine;
 pub mod enrollment;
 pub mod execution_boundary;
 pub mod firmware;
+#[cfg(windows)]
+mod frozen_helpers;
 mod generation_payload;
 pub mod gguf;
 pub mod gpu_sensors;
