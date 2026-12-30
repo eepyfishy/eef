@@ -166,6 +166,32 @@ pub fn current(config: &Path) -> Report {
     }
 }
 
+/// Looking and listening. Nobody is asked in between, so without a yes in the
+/// list a module can't do it at all.
+const SENSES: [&str; 3] = ["screen.capture", "camera.capture", "audio.capture"];
+
+/// What counts right now. While the bypass is on, modules on this PC may look
+/// and listen without a yes in the list. What was turned off stays off, and
+/// the saved list is left as it is.
+pub fn effective(config: &Path) -> Report {
+    let mut report = current(config);
+    if report.closed || !crate::bypass::enabled(config) {
+        return report;
+    }
+    for module in crate::modules::enabled_ids(config).unwrap_or_default() {
+        for sense in SENSES {
+            let before = report.modules.clone();
+            let commands = report.modules.entry(module.clone()).or_default();
+            commands.entry(sense.into()).or_insert(Choice::Allow);
+            // A report that is too long would close everything.
+            if bounded(&report.modules).is_err() {
+                report.modules = before;
+            }
+        }
+    }
+    report
+}
+
 fn save(config: &Path, modules: Lists) -> Result<()> {
     let path: PathBuf = config.with_file_name(FILE);
     let saved = Saved {
@@ -226,7 +252,7 @@ pub fn admit(config: &Path, asked: &AskedBy, capability: &str, action: &str) -> 
         Choice::Ask
     };
     ensure!(
-        current(config).choice(&asked.module, &command) >= needed,
+        effective(config).choice(&asked.module, &command) >= needed,
         "not allowed for this module on this PC"
     );
     Ok(())
@@ -258,6 +284,29 @@ mod tests {
             names(&all).into_iter().collect::<Vec<_>>(),
             ["filesystem.read", "filesystem.write", "system.info"]
         );
+    }
+
+    #[test]
+    fn the_bypass_lets_modules_here_look_but_keeps_what_is_off() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.json");
+        let state = json!({"schema_version": 1, "modules": {EVE: {"version": "1.0.0", "kind": "runtime", "enabled": true}}});
+        std::fs::write(crate::modules::State::path_for(&config), state.to_string()).unwrap();
+        assert_eq!(crate::modules::enabled_ids(&config).unwrap(), [EVE]);
+        set(&config, EVE, "camera.capture", Choice::Off).unwrap();
+        let saved = current(&config);
+        assert_eq!(effective(&config), saved);
+        crate::bypass::set(&config, true, 1).unwrap();
+        let now = effective(&config);
+        assert_eq!(now.choice(EVE, "screen.capture"), Choice::Allow);
+        assert_eq!(now.choice(EVE, "audio.capture"), Choice::Allow);
+        assert_eq!(now.choice(EVE, "camera.capture"), Choice::Off);
+        // Other work still asks, and a module that is not here gets nothing.
+        assert_eq!(now.choice(EVE, "filesystem.write"), Choice::Ask);
+        assert_eq!(now.choice("other.one", "screen.capture"), Choice::Ask);
+        assert_eq!(current(&config), saved);
+        crate::bypass::set(&config, false, 2).unwrap();
+        assert_eq!(effective(&config), saved);
     }
 
     #[test]

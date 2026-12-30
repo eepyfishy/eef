@@ -184,7 +184,7 @@ impl crate::NodeService {
             }
         }
         // Its own list, so it opens nothing it could not use then.
-        let commands = crate::module_commands::current(&self.config_path);
+        let commands = crate::module_commands::effective(&self.config_path);
         let commands = commands.modules.get(module).cloned().unwrap_or_default();
         let mut now = json!({"permissions": permissions, "commands": commands});
         if show.devices {

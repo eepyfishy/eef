@@ -1187,7 +1187,7 @@ impl NodeClient {
                             crate::modules::enabled_ids(&path),
                             crate::bypass::enabled(&path),
                             crate::module_offers::current(&path),
-                            crate::module_commands::current(&path),
+                            crate::module_commands::effective(&path),
                         )
                     };
                     if let Ok((ids, bypass, offers, commands)) =

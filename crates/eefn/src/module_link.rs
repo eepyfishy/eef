@@ -661,7 +661,7 @@ impl Link {
         if let Some(sense) = params.get("sense") {
             let sense: Sense = serde_json::from_value(sense.clone())?;
             // Nobody is asked in between, so only a clear yes counts.
-            let list = crate::module_commands::current(&self.config);
+            let list = crate::module_commands::effective(&self.config);
             ensure!(
                 list.choice(&self.module, sense.command()) == crate::module_commands::Choice::Allow,
                 "not allowed yet: the person at this PC can run eefn modules command {} {} allow",

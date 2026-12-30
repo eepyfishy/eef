@@ -33,6 +33,11 @@ use the local API: `GET /api/v1/settings/bypass`, and `PUT` with
   question about full access, and Python plugins run outside the sandbox
   ([MODULE-SANDBOX.md](MODULE-SANDBOX.md)). A module made for the sandbox stays
   in it. A hash that is given still has to match. A request from the coordinator counts as one made at this PC.
+- **Looking and listening by modules.** A module on this PC, such as eve, may
+  look at the screen, look through the camera and listen without a yes in the
+  list of what modules may do ([MODULE-COMMANDS.md](MODULE-COMMANDS.md)). What
+  was turned off for a module there stays off, everything else on that list
+  still asks, and a module on another PC gets nothing from this.
 - **Remote settings.** Changes from the coordinator apply as under Always
   ([REMOTE-SETTINGS.md](REMOTE-SETTINGS.md)).
 - **Disruptive actions.** Restarting the PC, ending a program and mouse and
