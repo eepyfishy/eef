@@ -115,7 +115,8 @@ means the thinking used it all. Set `thinking` to false for short answers.
   needs its own `allow` in this PC's [list](MODULE-COMMANDS.md) (`screen.capture`,
   `camera.capture`, `audio.capture`), its media permission and a llama.cpp model
   that takes pictures or sound. The picture or sound goes to that model only: the
-  module does not get it, it never goes to another node, and it is not kept.
+  module does not get it and it is not kept. It stays on this PC, unless the person
+  here lets another node of their own see [pictures](MODEL-LENDING.md#pictures).
   When nobody speaks, `text` is empty and no model is asked.
 - eefn picks the model: one that is in memory first, else the first one it can
   load. The module does not name one.

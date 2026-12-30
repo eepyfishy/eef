@@ -2837,7 +2837,9 @@ function pcPage() {
   return page;
 }
 
-const byRole = (way, on, text, small) => { const t = entry({type: 'checkbox', checked: Boolean(on)}), l = element('label', 'tick'); hear(t, 'change', attempt(async () => { try { NODE.lending = {nodes: NODE.lending?.nodes, ...await local(LENDING, 'POST', {roles: {[way]: t.checked}})}; } finally { rebuild(); } })); l.append(t, h('span', null, text, h('small', null, small))); return l; };
+const lendTick = (on, text, small, call) => { const t = entry({type: 'checkbox', checked: Boolean(on)}), l = element('label', 'tick'); hear(t, 'change', attempt(async () => { try { NODE.lending = {nodes: NODE.lending?.nodes, ...await local(LENDING, 'POST', call(t.checked))}; } finally { rebuild(); } })); l.append(t, h('span', null, text, h('small', null, small))); return l; };
+const byRole = (way, on, text, small) => lendTick(on, text, small, now => ({roles: {[way]: now}}));
+const pictureTick = () => NODE.lending.pictures === undefined ? '' : lendTick(NODE.lending.pictures, 'Let it see pictures of this node', 'When eve looks at this screen or through this camera, the picture goes to that node. Only to a node marked as yours, never to a friend’s.', now => ({pictures: {off: !now}}));
 const nodeCalled = id => NODE.lending?.nodes?.find(n => n.node === id)?.name || chatPeople().find(p => p.node_id === id)?.name || id;
 // Whose model asks whom (docs/MODEL-LENDING.md). Counts right away.
 const LENDING = '/api/v1/lending';
@@ -2863,6 +2865,7 @@ function lendingBoxes() {
       : button('invite a friend', async () => { const {invite: made, ...lending} = await local(LENDING, 'POST', {invite: {}}); NODE.friendInvite = made; NODE.lending = {nodes: NODE.lending?.nodes, ...lending}; rebuild(); })]),
   box('ask another node’s model', 'Used when no model on this node can answer.', [
     byRole('ask', NODE.lending.asks_by_role, 'Use the network’s models when my role allows it', 'What modules here ask, such as your conversation with eve, can be read on the node that answers.'),
+    pictureTick(),
     rows(id => asks === id ? [element('span', 'status ok', 'asked'), button('stop asking it', () => lendDo('from', id, true), 'remove')]
       : [button('ask this one', () => confirm(`Ask the model on ${nodeCalled(id)}? What modules here ask it, such as your conversation with eve, can be read there.`) && lendDo('from', id, false))]),
     smallP('Its owner has to let this node ask too, and that node has to be on.')])];

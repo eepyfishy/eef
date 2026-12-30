@@ -175,8 +175,14 @@ impl SubmissionMailbox {
             crate::model_lending::ASK,
             crate::model_lending::GIVE,
         ];
-        let limit = if large.contains(&kind) { 256 } else { 64 };
-        if !KINDS.contains(&kind) || serde_json::to_vec(&payload)?.len() > limit * 1024 {
+        let limit = if kind == crate::model_lending::ASK && payload["pictures"] == true {
+            crate::model_lending::MAX_PICTURE_QUESTION
+        } else if large.contains(&kind) {
+            256 * 1024
+        } else {
+            64 * 1024
+        };
+        if !KINDS.contains(&kind) || serde_json::to_vec(&payload)?.len() > limit {
             bail!("Unsupported or oversized node request")
         }
         let (reply, response) = oneshot::channel();

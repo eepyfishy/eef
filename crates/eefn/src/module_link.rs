@@ -232,8 +232,9 @@ struct Think {
     sense: Option<Sense>,
 }
 
-/// What a model may be shown for a module. Only the model gets it: not the
-/// module, no other node, and it is not kept.
+/// What a model may be shown for a module. Only the model gets it, not the
+/// module, and it is not kept. A picture goes to another of the owner's nodes
+/// only where the person turned that on (crate::model_lending).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Sense {

@@ -118,6 +118,7 @@ function showReply({operation, module, after}) {
 function lendingReply(call) {
   if (!lending) return {error: 'an older eef node'};
   if (call.roles) Object.assign(lending, ...Object.entries(call.roles).map(([way, on]) => ({[`${way}s_by_role`]: on})));
+  if (call.pictures) lending.pictures = !call.pictures.off;
   if (call.to) lending.lends_to = [...lending.lends_to.filter(id => id !== call.to.node), ...(call.to.off ? [] : [call.to.node])];
   if (call.invite) return {schema_version: 1, ...lending, invite: {id: 'i-f', code: inviteCode, expires_ms: Date.now() + 864e5, private: true}};
   if (call.from) lending.asks = call.from.off ? null : call.from.node;
@@ -707,7 +708,7 @@ try {
   await until(() => memoryCalls.some(call => call.restore), 'the file to be put back');
   assert.deepEqual(memoryCalls.at(-1), {restore: {file: 'D:\\old.eef', key: 'ABCD'}});
   // A model lent to another node, and another node's asked.
-  lending = {lends_to: [], asks: null};
+  lending = {lends_to: [], asks: null, pictures: false};
   await run(`location.hash = '#models'`);
   await until(() => run(`document.querySelector('#view').textContent.includes('lend your model')`), 'who may ask the model');
   await press('invite a friend');
@@ -723,6 +724,8 @@ try {
   await until(async () => await ticked() === 'true,false', 'the tick to show it');
   await tick('my role allows it');
   await until(() => lending.asks_by_role === true, 'roles to count for asking');
+  await tick('Let it see pictures');
+  await until(() => lending.pictures === true, 'pictures to go to the other node');
   await tick('Let the roles of the network');
   await until(() => lending.lends_by_role === false, 'roles not to count for lending');
   await press('let it ask');

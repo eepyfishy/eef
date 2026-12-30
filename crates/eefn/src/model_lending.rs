@@ -29,6 +29,10 @@ const SCHEMA: u32 = 1;
 /// Nodes one lends to.
 pub const MAX_NODES: usize = 64;
 const MAX_WANTS: usize = 8;
+/// A picture as base64. A sealed question with one stays below
+/// `MAX_PICTURE_QUESTION`, and that below a line between two PCs.
+const MAX_PICTURE: usize = 2 << 20;
+pub const MAX_PICTURE_QUESTION: usize = 4 << 20;
 const INVITE_MINUTES: u32 = 24 * 60;
 const MAX_INVITES: usize = 32;
 /// This PC may be off when a friend joins, and hear of it later.
@@ -77,6 +81,15 @@ pub enum Action {
         #[serde(default)]
         ask: Option<bool>,
     },
+    /// Let the model of another of your own nodes see what a module here asks it
+    /// to look at, such as this screen, when no model on this PC can see. Never
+    /// a node that is not marked as yours.
+    Pictures {
+        /// No longer let it.
+        #[arg(long)]
+        #[serde(default)]
+        off: bool,
+    },
     /// Make an invite for a friend: whoever joins with it may ask the model
     /// here. Only on the PC with the network's coordinator.
     Invite {
@@ -110,6 +123,9 @@ pub struct Choice {
     pub lends_by_role: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks_by_role: Option<bool>,
+    /// Whether a picture may go to the model of another of the owner's nodes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pictures: bool,
 }
 
 fn load(config: &Path) -> Result<Choice> {
@@ -157,11 +173,31 @@ pub fn asks_elsewhere(config: &Path) -> bool {
     choice.asks.is_some() || choice.asks_by_role == Some(true)
 }
 
+/// Whether the model of another of the owner's nodes may see a picture.
+pub fn shows_pictures(config: &Path) -> bool {
+    settled(config).pictures
+}
+
+/// What is shown to a model: one picture, and nothing else in its place.
+fn picture(data: Value) -> Result<String> {
+    use base64::Engine;
+    let data = data.as_str().context("that is not a picture")?;
+    ensure!(data.len() <= MAX_PICTURE, "the picture is too large");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .context("that is not a picture")?;
+    ensure!(
+        bytes.starts_with(&[0xff, 0xd8, 0xff]) || bytes.starts_with(b"\x89PNG"),
+        "that is not a picture"
+    );
+    Ok(data.to_owned())
+}
+
 fn report(config: &Path) -> Value {
     let choice = settled(config);
     json!({"schema_version": SCHEMA, "lends_to": choice.lends_to, "asks": choice.asks,
         "lends_by_role": choice.lends_by_role == Some(true),
-        "asks_by_role": choice.asks_by_role == Some(true)})
+        "asks_by_role": choice.asks_by_role == Some(true), "pictures": choice.pictures})
 }
 
 fn save(config: &Path, choice: &Choice) -> Result<()> {
@@ -269,6 +305,7 @@ pub fn run(config: &Path, me: &str, action: &Action) -> Result<Value> {
             choice.lends_by_role = lend.or(choice.lends_by_role);
             choice.asks_by_role = ask.or(choice.asks_by_role);
         }
+        Action::Pictures { off } => choice.pictures = !off,
         Action::Invite { .. } => bail!("making an invite needs the coordinator"),
     }
     if choice != before {
@@ -298,6 +335,9 @@ pub struct Look {
     pub lends_by_role: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asks_by_role: bool,
+    /// For a picture: only between two nodes that are the owner's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pictures: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -338,6 +378,10 @@ pub struct Want {
     /// Only the coordinator says this: the role of the one asking allows it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_role: bool,
+    /// It comes with a picture. The coordinator passes such a question on only
+    /// between two nodes that are the owner's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pictures: bool,
 }
 
 impl Choice {
@@ -494,8 +538,18 @@ impl Lending {
             "a question to the model has a wrong card"
         );
         let place = place("question", &question.node, me, &question.id);
-        let params = self.unseal(&place, &question.sealed, card)?;
+        let mut params: Value = self.unseal(&place, &question.sealed, card)?;
+        let shown = params.as_object_mut().and_then(|p| p.remove("picture"));
+        // Said outside too, where the coordinator can see it.
+        ensure!(
+            shown.is_some() == want.pictures,
+            "a question to the model has an unknown form"
+        );
+        let shown = shown.map(picture).transpose()?;
         let mut params = crate::module_link::question(params)?;
+        if let Some(shown) = shown {
+            params["images"] = json!([shown]);
+        }
         // Whoever is at this PC goes before someone who waits elsewhere.
         params["waited_for"] = json!(false);
         Ok(params)
@@ -515,7 +569,13 @@ impl Lending {
         })
     }
 
-    async fn look(&self, service: &NodeService, network: &str, choice: &Choice) -> Result<Found> {
+    async fn look(
+        &self,
+        service: &NodeService,
+        network: &str,
+        choice: &Choice,
+        pictures: bool,
+    ) -> Result<Found> {
         let now = now_ms();
         let invites = choice.invites.iter();
         let request = Look {
@@ -524,6 +584,7 @@ impl Lending {
             asks: choice.asks.clone(),
             lends_by_role: lends_by_role(service, choice),
             asks_by_role: choice.asks_by_role == Some(true),
+            pictures,
             invites: invites
                 .filter(|(_, until)| **until + INVITE_KEPT_MS > now)
                 .map(|(id, _)| id.clone())
@@ -533,17 +594,30 @@ impl Lending {
             .map_err(|_| anyhow::anyhow!("the coordinator's answer is malformed"))
     }
 
-    /// Ask the model of the node the person here chose.
-    pub async fn think(&self, service: &NodeService, params: Value) -> Result<Value> {
+    /// Ask the model of the node the person here chose, with a picture only
+    /// when they turned that on and the other node is the owner's own.
+    pub async fn think(
+        &self,
+        service: &NodeService,
+        params: Value,
+        shown: Option<String>,
+    ) -> Result<Value> {
         let choice = settled(&service.config_path);
+        let pictures = shown.is_some();
+        ensure!(
+            !pictures || choice.pictures,
+            "no other PC may see pictures of this one"
+        );
         ensure!(
             choice.asks.is_some() || choice.asks_by_role == Some(true),
             "no model to ask"
         );
         let network = network(service).context("this eef node has no credential of its own")?;
         let me = &service.node_id;
-        let lender = self.look(service, &network, &choice).await?.lender;
-        let lender = lender.context(if choice.asks.is_some() {
+        let found = self.look(service, &network, &choice, pictures).await?;
+        let lender = found.lender.context(if pictures {
+            "no other node that is marked as yours lets this one ask its model now"
+        } else if choice.asks.is_some() {
             "the PC with the model is off or not connected, or its owner has not let you use it"
         } else {
             "no model on this PC can answer now, and no other node lets this one ask"
@@ -558,12 +632,16 @@ impl Lending {
         let mut params = params;
         if let Some(params) = params.as_object_mut() {
             params.remove("timeout");
+            if let Some(shown) = shown {
+                params.insert("picture".into(), json!(picture(json!(shown))?));
+            }
         }
         let (question, mut waiting) = self.ask(me, &lender, &params)?;
         let want = Want {
             card: self.card(me, &network)?,
             question,
             by_role: false,
+            pictures,
         };
         submit(service, ASK, json!(want)).await?;
         let end = tokio::time::Instant::now() + THINK_WITHIN;
@@ -579,7 +657,7 @@ impl Lending {
                 tokio::time::Instant::now() < end,
                 "the PC with the model did not answer"
             );
-            let found = self.look(service, &network, &choice).await;
+            let found = self.look(service, &network, &choice, pictures).await;
             still_there(&lender, found.ok().and_then(|f| f.lender), &mut missed)?;
         };
         self.read(me, &lender, &waiting.id, &sealed)
@@ -611,7 +689,7 @@ impl Lending {
             let Some(network) = network(service) else {
                 continue;
             };
-            match self.look(service, &network, &choice).await {
+            match self.look(service, &network, &choice, false).await {
                 Ok(found) => {
                     if !found.joined.is_empty()
                         && let Err(error) =
@@ -707,7 +785,68 @@ mod tests {
             card: card.clone(),
             question,
             by_role: false,
+            pictures: false,
         }
+    }
+
+    #[test]
+    fn a_picture_goes_along_only_when_it_is_said_and_is_one() {
+        use base64::Engine;
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let (laptop, desk) = (Lending::default(), Lending::default());
+        let theirs = laptop.card("laptop", NETWORK).unwrap();
+        let mine = desk.card("desk", NETWORK).unwrap();
+        let jpeg = b64(&[0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+        let opened = |shown: Value, said: bool| {
+            let mut params = params();
+            if !shown.is_null() {
+                params["picture"] = shown;
+            }
+            let (question, _waiting) = laptop.ask("laptop", &mine, &params).unwrap();
+            let mut want = passed("laptop", &theirs, &question);
+            want.pictures = said;
+            desk.open(&lends(&["laptop"]), "desk", NETWORK, &want)
+        };
+        let asked = opened(json!(jpeg), true).unwrap();
+        assert_eq!(asked["images"], json!([jpeg]));
+        assert!(
+            opened(json!(jpeg), false).is_err(),
+            "the coordinator was not told"
+        );
+        assert!(opened(Value::Null, true).is_err());
+        assert!(opened(Value::Null, false).unwrap().get("images").is_none());
+        for other in [
+            json!("not base64!"),
+            json!(b64(b"MZ a program")),
+            json!([jpeg]),
+        ] {
+            assert!(opened(other, true).is_err());
+        }
+        let large = b64(&[&[0xff, 0xd8, 0xff][..], &vec![0; MAX_PICTURE]].concat());
+        assert!(opened(json!(large), true).is_err());
+        // The largest still fits into what one PC may send.
+        let full = b64(&[&[0xff, 0xd8, 0xff][..], &vec![0; MAX_PICTURE / 4 * 3 - 6]].concat());
+        let mut params = params();
+        params["picture"] = json!(full);
+        let (question, _waiting) = laptop.ask("laptop", &mine, &params).unwrap();
+        let mut want = passed("laptop", &theirs, &question);
+        want.pictures = true;
+        assert!(serde_json::to_vec(&want).unwrap().len() < MAX_PICTURE_QUESTION);
+        assert!(MAX_PICTURE_QUESTION < crate::protocol::MAX_WIRE_LINE);
+    }
+
+    #[test]
+    fn pictures_are_off_until_the_person_turns_them_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.json");
+        assert!(!shows_pictures(&config));
+        let pictures = |off| run(&config, "me", &Action::Pictures { off }).unwrap();
+        assert_eq!(pictures(false)["pictures"], true);
+        assert!(shows_pictures(&config));
+        assert_eq!(pictures(true)["pictures"], false);
+        pictures(false);
+        std::fs::write(config.with_file_name(FILE), "{").unwrap();
+        assert!(!shows_pictures(&config));
     }
 
     #[test]
@@ -873,7 +1012,7 @@ mod tests {
         assert_eq!(
             shown,
             json!({"schema_version": 1, "lends_to": ["friend"], "asks": "owner",
-                "lends_by_role": false, "asks_by_role": false})
+                "lends_by_role": false, "asks_by_role": false, "pictures": false})
         );
         run(&config, "me", &from("someone", true)).unwrap();
         assert_eq!(choice(&config).asks.as_deref(), Some("owner"));

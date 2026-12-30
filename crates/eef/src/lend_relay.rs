@@ -29,6 +29,11 @@ pub struct Says<'a> {
 }
 
 impl Says<'_> {
+    /// Pictures of a PC go only from one of the owner's own nodes to another.
+    fn both_own(&self, node: &str, of: &str) -> bool {
+        (self.own)(node) && (self.own)(of)
+    }
+
     /// Whether `node` may ask, and whether only its role says so.
     fn may(&self, node: &str, of: &str, lender: &Lender) -> Option<bool> {
         if self.choice == Choice::No || node == of {
@@ -88,8 +93,12 @@ impl LendRelay {
             };
             lenders.insert(node.to_owned(), lender);
         }
+        let pictures = look.pictures;
         let may = |id: &str| {
             let lender = lenders.get(id).filter(|_| present(id))?;
+            if pictures && !says.both_own(node, id) {
+                return None;
+            }
             says.may(node, id, lender).map(|_| lender.card.clone())
         };
         // The one the person chose, else any that the role allows.
@@ -119,6 +128,10 @@ impl LendRelay {
             .get(&of)
             .and_then(|lender| says.may(node, &of, lender))
             .context("that node does not lend its model to this one, or is offline")?;
+        ensure!(
+            !want.pictures || says.both_own(node, &of),
+            "pictures go only between the owner's own nodes"
+        );
         let mut asks = lock(&self.asks);
         asks.retain(|_, (_, since)| since.elapsed() < ANSWER_WITHIN);
         let mine = asks.keys().filter(|(asks, _)| asks == node).count();
@@ -174,6 +187,7 @@ mod tests {
             invites: Default::default(),
             lends_by_role: false,
             asks_by_role: false,
+            pictures: false,
         }
     }
 
@@ -243,6 +257,7 @@ mod tests {
                 card: friend.clone(),
                 question: text(of, id),
                 by_role: false,
+                pictures: false,
             };
             relay.ask("friend", NETWORK, want, &says(choice))
         };
@@ -254,6 +269,45 @@ mod tests {
         assert!(!ask("mine", 4, Choice::Ask).unwrap().1.by_role);
         assert!(ask("mine", 5, Choice::No).is_err());
         assert_eq!(finds(Choice::No, Some("mine"), true, true), None);
+    }
+
+    #[test]
+    fn pictures_go_only_between_the_owners_own_nodes() {
+        let relay = LendRelay::default();
+        let card = |node: &str| {
+            let ring = Keyring::generate(1).unwrap();
+            ring.card(node, NETWORK).unwrap()
+        };
+        let own = |id: &str| ["desk", "laptop"].contains(&id);
+        let says = Says {
+            choice: Choice::Allow,
+            own: &own,
+        };
+        let all = ["laptop", "friend", "desk"];
+        for node in ["desk", "borrowed"] {
+            let lend = look(&card(node), &all, None);
+            relay.look(node, NETWORK, lend, |_| true, &says).unwrap();
+        }
+        let tries = |node: &str, of: &str, id, pictures| {
+            let card = card(node);
+            let mut asks = look(&card, &[], Some(of));
+            asks.pictures = pictures;
+            let found = relay.look(node, NETWORK, asks, |_| true, &says).unwrap();
+            let want = Want {
+                card,
+                question: text(of, id),
+                by_role: false,
+                pictures,
+            };
+            let passed = relay.ask(node, NETWORK, want, &says);
+            assert_eq!(found.lender.is_some(), passed.is_ok(), "{node} {of}");
+            passed.is_ok_and(|(_, want)| want.pictures == pictures)
+        };
+        assert!(tries("laptop", "desk", 1, true));
+        assert!(!tries("friend", "desk", 2, true), "a friend's screen");
+        assert!(!tries("laptop", "borrowed", 3, true), "to a friend's PC");
+        assert!(tries("friend", "desk", 4, false));
+        assert!(tries("laptop", "borrowed", 5, false));
     }
 
     #[test]
@@ -288,6 +342,7 @@ mod tests {
             card: card.clone(),
             question: text("owner", id),
             by_role: true,
+            pictures: false,
         };
         assert!(relay.ask("other", NETWORK, want(&other, 1), &OPEN).is_err());
         assert!(

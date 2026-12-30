@@ -212,15 +212,39 @@ impl crate::NodeService {
     /// Ask a model for a module: the one here, or without one that of the node
     /// the person here chose (crate::model_lending).
     pub async fn think_somewhere(&self, mut params: Value) -> Result<Value> {
-        // What the model is shown never leaves this PC.
         if let Some(sense) = params.as_object_mut().and_then(|p| p.remove("sense")) {
+            let sense: crate::module_link::Sense = serde_json::from_value(sense)?;
+            let engine = self.model_engine();
+            let sees = engine.as_ref().is_some_and(|e| e.seeing_model().is_some());
+            // What the model hears never leaves this PC, and a picture only
+            // when the person here turned that on.
+            if sees
+                || sense == crate::module_link::Sense::Microphone
+                || !crate::model_lending::asks_elsewhere(&self.config_path)
+            {
+                return self.think_with(params, Some(sense)).await;
+            }
+            anyhow::ensure!(
+                crate::model_lending::shows_pictures(&self.config_path),
+                "no model on this PC can see. One of your other nodes can look for it after you \
+                 allow pictures on the Models page of this one"
+            );
+            let engine = engine.context("models are not ready on this PC yet")?;
+            let (action, mut how) = sense.action();
+            // It goes over the network, and a model sees no more in a larger one.
+            if how["quality"].is_number() {
+                how["quality"] = json!(60);
+            }
+            let taken = engine.execute(sense.command(), action, how).await?;
+            let shown = taken["data_base64"].as_str().context("nothing was taken")?;
             return self
-                .think_with(params, Some(serde_json::from_value(sense)?))
+                .lending
+                .think(self, params, Some(shown.to_owned()))
                 .await;
         }
         let own = self.model_engine().and_then(|engine| engine.text_model());
         if own.is_none() && crate::model_lending::asks_elsewhere(&self.config_path) {
-            return self.lending.think(self, params).await;
+            return self.lending.think(self, params, None).await;
         }
         self.think(params).await
     }
@@ -248,11 +272,13 @@ impl crate::NodeService {
         let engine = self
             .model_engine()
             .context("models are not ready on this PC yet")?;
+        // Another of the owner's nodes sent a picture (crate::model_lending).
+        let shown = params.get("images").is_some();
         let (model, backend) = match sense {
-            None => engine
+            None if !shown => engine
                 .text_model()
                 .context("no model on this PC can answer now")?,
-            Some(_) => engine
+            _ => engine
                 .seeing_model()
                 .context("no model on this PC can see or hear")?,
         };
@@ -263,9 +289,8 @@ impl crate::NodeService {
         params["backend"] = json!(backend);
         let asked = async {
             let Some(sense) = sense else {
-                return engine
-                    .infer_with_schema("llm.infer", params, schema, None)
-                    .await;
+                let kind = if shown { "vlm.analyze" } else { "llm.infer" };
+                return engine.infer_with_schema(kind, params, schema, None).await;
             };
             let (action, how) = sense.action();
             let taken = engine.execute(sense.command(), action, how).await?;

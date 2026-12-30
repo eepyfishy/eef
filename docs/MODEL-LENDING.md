@@ -42,6 +42,24 @@ eefn lend roles --ask true      modules here may ask the network's models
 - A role reaches only models on nodes marked as the owner's, never a friend's.
 - `no` in a role also stops what was chosen for single nodes.
 
+## Pictures
+
+What eve looks at stays on its PC, unless you turn this on at the PC that has no
+model that can see:
+
+```
+eefn lend pictures           pictures of this PC may go to the model it asks
+eefn lend pictures --off
+```
+
+or the tick on its Models page. It is off at first, and "Bypass everything" does
+not turn it on. The picture is taken when eve is asked to look, sealed for the
+other PC like every question, at most 2 MB, and kept nowhere. The coordinator
+passes it on only when both nodes are marked as the owner's
+([NODE-TRUST.md](NODE-TRUST.md)): never to a friend's PC and never from one. Sound
+from the microphone never goes to another PC. Older versions refuse such a
+question.
+
 ## Inviting a friend
 
 `eefn lend invite`, or **Invite a friend** on the Models page, does both at once. It
