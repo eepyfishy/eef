@@ -19,7 +19,7 @@ function launch(name,config,args,extra={},input){const c=spawn(join(bin,name+'.e
  c.logs=()=>({out,err});c.result=new Promise((r,j)=>{c.on('error',j);c.on('close',code=>r({code,out,err}));});children.push(c);
  if(input!==undefined){c.stdin.on('error',()=>{});c.stdin.end(input);}return c;}
 async function cli(name,config,args,ok=true,input){const c=launch(name,config,['--json',...args],{},input),timer=setTimeout(()=>c.kill(),30000);
- try{const r=await c.result;assert.equal(r.code,ok?0:1,'CLI failed; private '+scratch);return JSON.parse(r.out);}finally{clearTimeout(timer);}}
+ try{const r=await c.result;assert.equal(r.code,ok?0:1,`${name} ${args.slice(0,2).join(' ')}: ${/^Error:.*/m.exec(r.err)?.[0]||'no error text'}; private ${scratch}`);return JSON.parse(r.out);}finally{clearTimeout(timer);}}
 const local=(args,ok=true,input)=>cli('eefn',configPath,args,ok,input),owner=(args,ok=true)=>cli('eef',eefConfig,args,ok);
 async function json(url,body,method){const r=await fetch(url,{method:method||(body?'POST':'GET'),headers:{'Content-Type':'application/json'},
  body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(5000)});assert(r.ok);return r.json();}

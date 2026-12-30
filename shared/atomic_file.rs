@@ -375,6 +375,29 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn atomic_settings_wait_for_a_file_that_is_held_briefly() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("settings.json");
+        write(&target, b"first").unwrap();
+        // As a virus scanner does: no deleting while it reads.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&target)
+            .unwrap();
+        let scanner = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        write(&target, b"second").unwrap();
+        scanner.join().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"second");
+        assert!(staging_files(dir.path()).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn atomic_settings_backup_replacement_refuses_a_delete_lock() {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = tempfile::tempdir().unwrap();
