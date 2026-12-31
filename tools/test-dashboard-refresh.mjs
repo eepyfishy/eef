@@ -840,7 +840,7 @@ try {
   socket.close();
   // The newer dashboard: data use and speed on its Network page.
   ({cdp, run, socket} = await open(`http://127.0.0.1:${benchServer.address().port}/app/eef.workbench/#network`));
-  const says = text => until(() => run(`document.querySelector('main, #view, body').textContent.includes(${JSON.stringify(text)})`), `"${text}"`);
+  const says = text => until(() => run(`Boolean(document.body?.textContent.includes(${JSON.stringify(text)}))`), `"${text}"`);
   for (const text of ['2 Mbit/s', '3.0 MB', '1.2 GB', 'eve and AI models', 'Radmin VPN', '160 Mbit/s', '5.5 Mbit/s', ', by iroh']) await says(text);
   await until(() => run(`(() => { const i = document.getElementById('intro'); return !i || i.hidden || !i.getClientRects().length || getComputedStyle(i).visibility === 'hidden' || getComputedStyle(i).opacity === '0'; })()`), 'the start animation to end', 30_000);
   await run(`document.querySelector('[data-do="speed"][data-id="node-a"]').scrollIntoView({block: 'center'})`);
