@@ -9,8 +9,9 @@ It is built apart from the eef workspace, from `crates/eef-connect`, on
 [iroh](https://docs.iroh.computer) 1.6. eef and eefn never link it.
 
 Status: tested with real eef and eefn between two network namespaces behind
-simulated routers, and the helper alone between two PCs. Not yet tested between
-two real internet connections.
+simulated routers, and the helper alone between two PCs, also between a home and
+a public Wi-Fi. Not yet tested with eef itself between two real internet
+connections.
 
 ## Using it
 
@@ -64,6 +65,12 @@ try the ordinary addresses first and the helper last.
    first next time, without waiting for any lookup.
 4. Each keeps dialing the other from one fixed UDP port. Its own packets open
    its router and firewall for the other's.
+5. If two tries fail, they take turns. Some routers, measured on a public Wi-Fi,
+   close a way when a packet from outside arrives before one from inside, and
+   open it again only after 30 seconds without any packet. So in rounds of 50
+   seconds both are quiet for 35, then one goes first and the other follows 4
+   seconds later. Who goes first changes every round. This goes by the PCs'
+   clocks, and helps only if both helpers are 0.4.2 or newer.
 
 | PC A | PC B | Direct path |
 |---|---|---|

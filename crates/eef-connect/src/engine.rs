@@ -37,6 +37,14 @@ const FIRST_LOOK: Duration = Duration::from_secs(8);
 /// The first wait before looking for a missing PC again. It grows from here.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 const KEEP_CLIENT: Duration = Duration::from_secs(15);
+/// Some routers close a way for good if a packet from outside comes before one
+/// from inside, until about 30 seconds passed without any. So after this many
+/// tries PCs stop dialing at will: in each round both are quiet, then one goes
+/// first and the other follows. Who goes first changes every round.
+const FREE_TRIES: u32 = 2;
+const ROUND: Duration = Duration::from_secs(50);
+const QUIET: Duration = Duration::from_secs(35);
+const HEAD_START: Duration = Duration::from_secs(4);
 const PUBLISH_EVERY: Duration = Duration::from_secs(30 * 60);
 /// eef cannot tell PCs apart behind the helper, so each gets its own limit.
 const TUNNELS_PER_PEER: usize = 8;
@@ -604,6 +612,37 @@ async fn supervise(shared: Arc<Shared>) {
     }
 }
 
+/// How long this side may dial now, or how long it has to wait. Goes by the
+/// clock, which both PCs share closely enough: they cannot reach each other yet.
+fn turn(role: Role, now_ms: u64) -> std::result::Result<Duration, Duration> {
+    let round = ROUND.as_millis() as u64;
+    let host_first = (now_ms / round).is_multiple_of(2);
+    let at = Duration::from_millis(now_ms % round);
+    let from = if (role == Role::Host) == host_first {
+        QUIET
+    } else {
+        QUIET + HEAD_START
+    };
+    let left = ROUND - at;
+    if at < from {
+        Err(from - at)
+    } else if left < Duration::from_secs(1) {
+        Err(left)
+    } else {
+        Ok(left)
+    }
+}
+
+/// Whether the way leads through a router that may need taking turns. A relay
+/// lets iroh find the way itself.
+fn needs_turns(target: &EndpointAddr) -> bool {
+    target.relay_urls().next().is_none()
+        && target.ip_addrs().any(|address| match address.ip().to_canonical() {
+            IpAddr::V4(ip) => !ip.is_private() && !ip.is_loopback() && !ip.is_link_local(),
+            IpAddr::V6(_) => false,
+        })
+}
+
 /// Dials one PC until a path exists, then watches it.
 async fn keep(shared: Arc<Shared>, peer: Peer) {
     let mut children = JoinSet::new();
@@ -614,6 +653,7 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
     let mut pause = Duration::from_millis(500);
     let mut shown: Option<PathKind> = None;
     let mut told = String::new();
+    let mut failed_tries = 0;
     // The connection, the addresses named on it, and when.
     let mut named: Option<(usize, Vec<SocketAddr>, Instant)> = None;
     loop {
@@ -657,6 +697,7 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
             });
             started = Instant::now();
             pause = Duration::from_millis(500);
+            failed_tries = 0;
             shared.look_now.notify_one();
         }
         let tried = shared.places(&peer.name);
@@ -665,13 +706,29 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
         let id = known.as_ref().and_then(|known| known.id);
         let target = known.and_then(|known| shared.dial_target(id?, &known));
         if let Some(target) = target {
+            let mut limit = STEP;
+            if failed_tries >= FREE_TRIES && needs_turns(&target) {
+                match turn(peer.role, now_ms()) {
+                    Ok(left) => limit = limit.min(left),
+                    Err(wait) => {
+                        // The other side may still come in, or name new addresses.
+                        tokio::select! {
+                            () = tokio::time::sleep(wait.min(Duration::from_secs(1))) => {}
+                            () = shared.moved_from(&peer.name, &tried) => failed_tries = 0,
+                        }
+                        continue;
+                    }
+                }
+                pause = Duration::from_millis(500);
+            }
             let addresses = target.ip_addrs().count();
-            let dial = tokio::time::timeout(STEP, shared.endpoint.connect(target, ALPN));
+            let dial = tokio::time::timeout(limit, shared.endpoint.connect(target, ALPN));
             let dialed = tokio::select! {
                 dialed = dial => dialed,
                 // The addresses being tried are out of date: use the new ones.
                 () = shared.moved_from(&peer.name, &tried) => {
                     pause = Duration::from_millis(500);
+                    failed_tries = 0;
                     continue;
                 }
             };
@@ -693,6 +750,7 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
                     }
                 }
                 failed => {
+                    failed_tries += 1;
                     let detail = match failed {
                         Ok(Err(error)) => without_addresses(&format!("{error:#}")),
                         _ => "no answer".into(),
@@ -722,7 +780,10 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
         }
         tokio::select! {
             () = tokio::time::sleep(pause) => {}
-            () = shared.moved_from(&peer.name, &tried) => pause = Duration::from_millis(500),
+            () = shared.moved_from(&peer.name, &tried) => {
+                pause = Duration::from_millis(500);
+                failed_tries = 0;
+            }
         }
     }
 }
@@ -1226,6 +1287,33 @@ async fn moved(shared: &Shared, seen: SocketAddrV4) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_side_goes_first_after_both_were_quiet() {
+        let round = ROUND.as_millis() as u64;
+        for start in [0, round] {
+            let begins = |role| (0..round).find(|at| turn(role, start + at).is_ok()).unwrap();
+            let (host, guest) = (begins(Role::Host), begins(Role::Guest));
+            assert!(host.min(guest) >= 33_000, "routers forget after 30 seconds");
+            assert_eq!(host.abs_diff(guest), HEAD_START.as_millis() as u64);
+            assert_eq!(host < guest, start == 0);
+            // Nothing is sent once the round is over.
+            let left = turn(Role::Host, start + 40_000).unwrap();
+            assert_eq!(left, Duration::from_secs(10));
+        }
+    }
+
+    #[test]
+    fn only_ways_through_a_router_take_turns() {
+        let id = State::new().secret_key().public();
+        let to = |text: &str| EndpointAddr::new(id).with_ip_addr(text.parse().unwrap());
+        assert!(needs_turns(&to("203.0.113.5:9999")));
+        assert!(!needs_turns(&to("192.168.1.5:9999")));
+        assert!(!needs_turns(&to("[2001:db8::1]:9999")));
+        let relayed = to("203.0.113.5:9999")
+            .with_relay_url("https://relay.example.com".parse().unwrap());
+        assert!(!needs_turns(&relayed));
+    }
 
     #[tokio::test]
     async fn the_helper_sleeps_until_a_pc_may_connect() {
