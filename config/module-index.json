@@ -19,7 +19,7 @@
       },
       {
         "id": "eepyfishy.eve",
-        "version": "0.5.32",
+        "version": "0.5.33",
         "kind": "runtime",
         "description": "eve, an assistant you can talk with. She remembers what you tell her, reminds you of things and does what your nodes allow",
         "min_engine": "0.5.0",
@@ -32,10 +32,10 @@
           "settings",
           "groups"
         ],
-        "archive": "eve-0.5.32.zip",
-        "sha256": "cdc03c1eb3be923519b173718a38f6ea15b9d9e62563053aea997db19dac0fcb",
-        "size_bytes": 768426,
-        "url": "https://github.com/eepyfishy/eve/releases/download/v0.5.32/eve-0.5.32.zip"
+        "archive": "eve-0.5.33.zip",
+        "sha256": "78c2b404d93cb0b4f79ac3f052d71afc78de1d0c2f23ef6a2aa32063384cdf6d",
+        "size_bytes": 770492,
+        "url": "https://github.com/eepyfishy/eve/releases/download/v0.5.33/eve-0.5.33.zip"
       }
     ]
   }
