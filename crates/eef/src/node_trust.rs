@@ -110,7 +110,7 @@ struct State {
     /// Recent pings to each connected node (crate::link_quality).
     links: BTreeMap<String, crate::link_quality::Window>,
     /// A short rolling history of each node's use, for charts that open
-    /// with data. Kept in memory only.
+    /// with data. crate::last_seen keeps it over a restart.
     history: BTreeMap<String, std::collections::VecDeque<UsageSample>>,
 }
 
@@ -266,6 +266,15 @@ impl NodeTrust {
         points.push_back(sample);
         while points.len() > HISTORY_POINTS {
             points.pop_front();
+        }
+    }
+    /// The history from before eef restarted, for a node without one.
+    pub fn restore_history(&self, node_id: &str, points: Vec<UsageSample>) {
+        let mut state = self.state.write().expect("node trust lock");
+        if state.history.len() < MAX_RECORDS {
+            let from = points.len().saturating_sub(HISTORY_POINTS);
+            let points = points.into_iter().skip(from).collect();
+            state.history.entry(node_id.into()).or_insert(points);
         }
     }
     pub fn history(&self, node_id: &str) -> Vec<UsageSample> {

@@ -236,6 +236,27 @@ impl WorldState {
         }
     }
 
+    /// List nodes of the last run as offline (crate::last_seen).
+    pub async fn restore(&self, nodes: impl IntoIterator<Item = Value>) {
+        let mut state = self.state.write().await;
+        for mut node in nodes {
+            let Some(id) = node["node_id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let own = node["node_name"].as_str().unwrap_or(&id);
+            let name = state.display_names.get(&id).map_or(own, String::as_str);
+            node["name"] = json!(name);
+            node["connected"] = json!(false);
+            node["capabilities"] = json!([]);
+            state.nodes.entry(id).or_insert(node);
+        }
+    }
+
+    /// Every node it lists, as the pages get them.
+    pub async fn nodes(&self) -> Vec<Value> {
+        self.state.read().await.nodes.values().cloned().collect()
+    }
+
     pub async fn event_loss_count(&self) -> u64 {
         self.state.read().await.event_loss_count
     }

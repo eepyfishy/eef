@@ -35,6 +35,7 @@ pub mod invites;
 pub mod job_graph;
 mod job_graph_driver;
 pub mod jobs;
+pub mod last_seen;
 pub mod lend_relay;
 pub mod link_quality;
 pub mod main_view;

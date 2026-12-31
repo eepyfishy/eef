@@ -96,6 +96,8 @@ pub struct Runtime {
     pub module_commands: Arc<crate::module_commands::Commands>,
     /// Data used by each eef node, and how fast it is (crate::traffic).
     pub traffic: Arc<crate::traffic::Store>,
+    /// What offline nodes last said (crate::last_seen).
+    last_seen: crate::last_seen::Store,
     speed_test: tokio::sync::Mutex<()>,
     /// Hardware ratings and tiers (crate::node_ratings).
     pub node_ratings: Arc<crate::node_ratings::Store>,
@@ -590,6 +592,12 @@ impl Runtime {
             .keys()
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
+        let removed_nodes = authentication
+            .credentials
+            .iter()
+            .filter(|(_, credential)| credential.is_none())
+            .map(|(node, _)| node.clone())
+            .collect();
         let node_server = NodeServer::with_authentication(&psk, host, port, authentication)?;
         let instance_id = node_server.runtime_id().to_owned();
 
@@ -733,6 +741,14 @@ impl Runtime {
             node_groups.clone(),
             registry.node_trust().clone(),
         ));
+        let last_seen = crate::last_seen::Store::new(
+            layout.default_data_directory(
+                config.source().unwrap_or_else(|| Path::new("")),
+                Path::new("config/default_identity.yaml"),
+                Path::new("data/last-seen.json"),
+            ),
+            removed_nodes,
+        );
         let traffic = Arc::new(crate::traffic::Store::new(layout.default_data_directory(
             config.source().unwrap_or_else(|| Path::new("")),
             Path::new("config/default_identity.yaml"),
@@ -843,6 +859,7 @@ impl Runtime {
             roles,
             module_commands,
             traffic,
+            last_seen,
             speed_test: Default::default(),
             node_ratings,
             module_offers: Default::default(),
@@ -1104,6 +1121,17 @@ impl Runtime {
             node["traffic"] = self.traffic.view(&id, &today);
         }
         Ok(report)
+    }
+
+    async fn keep_last_seen(&self) {
+        let trust = self.registry.node_trust();
+        let nodes = self.world.nodes().await;
+        if let Err(error) = self
+            .last_seen
+            .save(&nodes, &trust.credentialed(), |node| trust.history(node))
+        {
+            warn!(%error, "what nodes last said could not be saved");
+        }
     }
 
     /// Measure the connection to an eef node now (crate::speed_test).
@@ -1780,6 +1808,22 @@ impl Runtime {
             Ok(names) => self.world.set_display_names(names.names).await,
             Err(error) => tracing::warn!(%error, "eef node display names could not be read"),
         }
+        match self
+            .last_seen
+            .load(&self.registry.node_trust().credentialed())
+        {
+            Ok(nodes) => {
+                let mut listed = Vec::new();
+                for (id, seen) in nodes {
+                    self.registry
+                        .node_trust()
+                        .restore_history(&id, seen.history);
+                    listed.push(seen.node);
+                }
+                self.world.restore(listed).await;
+            }
+            Err(error) => tracing::warn!(%error, "what nodes last said could not be read"),
+        }
         self.sync_tiers();
         background.push(self.world.start(&self.bus));
         background.push(self.assistant.start_event_listener());
@@ -1922,6 +1966,9 @@ impl Runtime {
                     && let Err(error) = runtime.traffic.save()
                 {
                     warn!(%error, "data use could not be saved");
+                }
+                if rounds.is_multiple_of(6) {
+                    runtime.keep_last_seen().await;
                 }
                 if let Some(node) = runtime.unmeasured_node(&mut tried).await {
                     let runtime = runtime.clone();
@@ -3265,6 +3312,7 @@ impl Runtime {
             warn!(%error,"Schedule shutdown checkpoint failed; no cancellation proof");
         }
         self.brain.stop().await;
+        self.keep_last_seen().await;
         self.traffic.add(
             &eefn::notifications::local_date(),
             self.node_server.take_traffic(),

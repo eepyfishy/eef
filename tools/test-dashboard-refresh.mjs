@@ -29,13 +29,14 @@ const posts = [], moduleCalls = [];
 const MB = 1024 ** 2, GB = 1024 ** 3, T0 = Date.now();
 const names = {'node-a': 'Laptop', 'node-b': 'Desk', 'node-c': 'Old PC'}, own = {...names};
 const device = (id, connected, cpu, ram) => ({node_id: id, name: names[id], connected, last_seen_ms: Date.now() - (connected ? 0 : 9e6), capabilities: ['system.info', 'notify.show'],
-  telemetry: connected ? {cpu, ram_total_bytes: ram * GB, ram_used_bytes: ram * GB * 0.6, disk_free_gb: 32} : null});
+  // An offline node keeps what it last said.
+  telemetry: cpu === undefined ? null : {cpu, ram_total_bytes: ram * GB, ram_used_bytes: ram * GB * 0.6, disk_free_gb: 32}});
 const part = (part_id, placed_on, state, from, to, depends_on = []) => ({part_id, node_id: placed_on, placed_on, status: state, depends_on, capability: 'http.request',
   attempts: from ? 1 : 0, windows: 0, moves: 0, timeline: {windows: [], moves: [], attempts: from ? [{node_id: placed_on, started_ms: T0 - from * 1000, finished_ms: to === null ? null : T0 - to * 1000, outcome: to === null ? null : 'succeeded'}] : []}});
 function status() {
   statusCalls += 1;
   return {version: '0.5.0-test', coordinator: {id: 'coordinator', pc: 'Desk', state: 'active', connected_nodes: 2, firewall_blocks: true}, world: {uptime: 7200,
-    devices: [device('node-a', true, 0.2 + statusCalls % 10 / 100, 8 + statusCalls), device('node-b', true, 0.6, 32), device('node-c', false)], active_tasks: []},
+    devices: [device('node-a', true, 0.2 + statusCalls % 10 / 100, 8 + statusCalls), device('node-b', true, 0.6, 32), device('node-c', false, 0.12, 16)], active_tasks: []},
     models: [{node_id: 'node-b', model_id: 'gemma4:latest', backend: 'llamacpp', status: 'loaded'}, {node_id: 'node-a', model_id: 'gemma4:latest', backend: 'ollama', status: 'unloaded'}]};
 }
 const groups = {network: {}, groups: [{id: 'games', name: 'Games', members: ['node-b'], preset: {}}], nodes: {}, apply_on_connect: false};
@@ -859,6 +860,12 @@ try {
   await says('The firewall on Desk blocks eef');
   await run(`document.querySelector('[data-key="firewall"] summary').click()`);
   await picture('bench-home');
+  await run(`location.hash = '#nodes/node-c'`);
+  await says('Offline. Last heard 2 h ago, with:');
+  await says('12%');
+  await run(`location.hash = '#nodes'`);
+  await says('Last heard 2 h ago, with');
+  await picture('bench-nodes');
   await run(`location.hash = '#nodes/node-a'`);
   await says('Data use this month');
   await cdp('Emulation.setDeviceMetricsOverride', {width: 1400, height: 1700, deviceScaleFactor: 1, mobile: false});
