@@ -278,12 +278,15 @@ enum Command {
         #[command(subcommand)]
         command: eef::discovery::DiscoveryCommand,
     },
-    /// Export minimal diagnostics or explicitly ping a connected node.
+    /// Export minimal diagnostics, or ping a connected node or test its speed.
     Diagnostics {
         #[arg(long)]
         node: Option<String>,
         #[arg(long, default_value_t = 3)]
         samples: usize,
+        /// Measure how fast the connection to the node is; sends up to 12 MB.
+        #[arg(long, requires = "node")]
+        speed: bool,
     },
     /// Create a PRIVATE pairing code using a reachable coordinator endpoint.
     Invite {
@@ -4731,7 +4734,20 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         }
         Command::Diagnostics {
             node: Some(node),
+            speed: true,
+            ..
+        } => {
+            client
+                .post(format!("{base}/api/diagnostics/speed"))
+                .timeout(std::time::Duration::from_secs(120))
+                .json(&json!({"node_id":node}))
+                .send()
+                .await?
+        }
+        Command::Diagnostics {
+            node: Some(node),
             samples,
+            ..
         } => {
             if !(1..=10).contains(samples) {
                 bail!("samples must be 1-10")

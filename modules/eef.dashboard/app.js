@@ -1418,7 +1418,7 @@ function networkPage() {
     return openRow('node', d.node_id, {class: d.connected ? '' : 'away', vars: pcVars(d.node_id)}, h('th', null, pcLabel(d)), h('td', null, h('span', {class: quality === 'poor' ? 'warn' : ''}, quality)),
       h('td', null, ms(link?.rtt_ms)), h('td', null, ms(link?.rtt_p95_ms)), h('td', null, ms(link?.jitter_ms)), h('td', null, link ? `${link.loss_percent}%` : '–'), h('td', null, spark));
   }), 'No other node has joined, so there is no link to measure yet.'),
-  smallP('Measured with the coordinator’s own pings over the last few minutes. Good is under 60 ms with nothing lost; poor is over 150 ms or 2% lost. Speed is not measured.'));
+  smallP('Measured with the coordinator’s own pings over the last few minutes. Good is under 60 ms with nothing lost; poor is over 150 ms or 2% lost.'));
   page.append(h('div', {class: 'two'}, h('section', null, h('h2', null, 'How each node connects'), tableOf(['Node', 'Address', 'State'], devices.map(d => h('tr', {'data-key': d.node_id, vars: pcVars(d.node_id)}, h('th', null, pcLabel(d)),
     h('td', null, d.network?.advertised_address ?? 'not reported'), h('td', null, d.connected ? `online${d.connected_since_ms ? ` since ${dateTime(d.connected_since_ms)}` : ''}` : 'offline'))), 'No node yet.')),
   h('section', null, h('h2', null, 'Joining and leaving'), feedList(state.feed.filter(([, text]) => /joined|left|coordinator/.test(text)).slice(-10).reverse(), 'Nothing seen yet.'))));

@@ -1073,6 +1073,17 @@ impl Client {
         .await
     }
 
+    /// POST /api/diagnostics/speed
+    pub async fn diagnostic_speed(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/diagnostics/speed".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
     /// POST /api/firmware/generate
     pub async fn firmware_generate(&self, body: &Value) -> Result<Value, Error> {
         self.call(

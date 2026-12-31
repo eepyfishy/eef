@@ -497,6 +497,30 @@ pub fn parse_quiet(text: &str) -> Result<Quiet> {
     Ok(window)
 }
 
+/// Today's date on this PC, `2026-12-31`.
+pub fn local_date() -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::SYSTEMTIME;
+        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+        // SAFETY: SYSTEMTIME is plain data that GetLocalTime fills in.
+        let mut time: SYSTEMTIME = unsafe { std::mem::zeroed() };
+        unsafe { GetLocalTime(&mut time) };
+        format!("{:04}-{:02}-{:02}", time.wYear, time.wMonth, time.wDay)
+    }
+    #[cfg(not(windows))]
+    {
+        // Without a local-time source here, other systems use UTC.
+        let now = time::OffsetDateTime::now_utc();
+        format!(
+            "{:04}-{:02}-{:02}",
+            now.year(),
+            u8::from(now.month()),
+            now.day()
+        )
+    }
+}
+
 /// Local weekday (0 = Monday) and minute of the day on this PC.
 pub fn local_now() -> (u8, u32) {
     #[cfg(windows)]

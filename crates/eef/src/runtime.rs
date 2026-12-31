@@ -94,6 +94,9 @@ pub struct Runtime {
     pub roles: Arc<crate::roles::Store>,
     /// What each node's modules may ask of others (crate::module_commands).
     pub module_commands: Arc<crate::module_commands::Commands>,
+    /// Data used by each eef node, and how fast it is (crate::traffic).
+    pub traffic: Arc<crate::traffic::Store>,
+    speed_test: tokio::sync::Mutex<()>,
     /// Hardware ratings and tiers (crate::node_ratings).
     pub node_ratings: Arc<crate::node_ratings::Store>,
     /// What each PC's modules offer, as that PC last told it.
@@ -730,6 +733,11 @@ impl Runtime {
             node_groups.clone(),
             registry.node_trust().clone(),
         ));
+        let traffic = Arc::new(crate::traffic::Store::new(layout.default_data_directory(
+            config.source().unwrap_or_else(|| Path::new("")),
+            Path::new("config/default_identity.yaml"),
+            Path::new("data/traffic.json"),
+        )));
         let node_ratings = Arc::new(crate::node_ratings::Store::new(
             layout.default_data_directory(
                 config.source().unwrap_or_else(|| Path::new("")),
@@ -834,6 +842,8 @@ impl Runtime {
             node_names,
             roles,
             module_commands,
+            traffic,
+            speed_test: Default::default(),
             node_ratings,
             module_offers: Default::default(),
             module_tokens: Default::default(),
@@ -1078,13 +1088,65 @@ impl Runtime {
             .await
             .into_keys()
             .collect::<std::collections::BTreeSet<_>>();
-        Ok(crate::node_trust::report(
+        let mut report = crate::node_trust::report(
             &self.instance_id,
             self.registry.node_trust(),
             &connected,
             &self.engine.store.node_trust_changes(50)?,
             changed,
-        ))
+        );
+        let today = eefn::notifications::local_date();
+        for node in report["nodes"].as_array_mut().into_iter().flatten() {
+            let Some(id) = node["node_id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            node["way"] = json!(self.node_server.way(&id).await);
+            node["traffic"] = self.traffic.view(&id, &today);
+        }
+        Ok(report)
+    }
+
+    /// Measure the connection to an eef node now (crate::speed_test).
+    pub async fn node_speed(&self, node_id: &str) -> Result<Value> {
+        let speed = self
+            .measure_speed(node_id, crate::speed_test::MAX_BYTES)
+            .await?;
+        Ok(
+            json!({"schema_version":1,"success":true,"report_type":"node_speed",
+            "node_id":node_id,"speed":speed}),
+        )
+    }
+
+    async fn measure_speed(&self, node_id: &str, most: usize) -> Result<crate::traffic::Speed> {
+        let Ok(_only) = self.speed_test.try_lock() else {
+            bail!("Another speed test is running. Try again in a moment.")
+        };
+        let speed = crate::speed_test::run(&self.node_server, node_id, most).await?;
+        self.traffic.set_speed(node_id, speed.clone());
+        Ok(speed)
+    }
+
+    /// The first eef node that connects in a way that was never measured. Not
+    /// one that just came, or whose person is busy, such as in a game.
+    async fn unmeasured_node(
+        &self,
+        tried: &mut std::collections::BTreeSet<(String, u64)>,
+    ) -> Option<String> {
+        let ready = eefn::protocol::now_ms().saturating_sub(60_000);
+        for (id, info) in self.node_server.registered_nodes().await {
+            let Some(way) = self.node_server.way(&id).await else {
+                continue;
+            };
+            if way != "this_pc"
+                && info.connected_since_ms < ready
+                && !self.traffic.measured(&id, way)
+                && self.registry.node_trust().busy_reasons(&id).is_empty()
+                && tried.insert((id.clone(), info.connected_since_ms))
+            {
+                return Some(id);
+            }
+        }
+        None
     }
 
     /// Start a proposed graph. `by_list` is for a module's job that the lists
@@ -1840,11 +1902,36 @@ impl Runtime {
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(crate::link_quality::INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut counted = std::time::Instant::now();
+            let mut rounds = 0_u32;
+            // Once per connection, also when the eef node is too old to answer.
+            let mut tried = std::collections::BTreeSet::new();
             loop {
                 ticker.tick().await;
                 let Some(runtime) = runtime.upgrade() else {
                     break;
                 };
+                runtime.traffic.add(
+                    &eefn::notifications::local_date(),
+                    runtime.node_server.take_traffic(),
+                    counted.elapsed(),
+                );
+                counted = std::time::Instant::now();
+                rounds = rounds.wrapping_add(1);
+                if rounds.is_multiple_of(6)
+                    && let Err(error) = runtime.traffic.save()
+                {
+                    warn!(%error, "data use could not be saved");
+                }
+                if let Some(node) = runtime.unmeasured_node(&mut tried).await {
+                    let runtime = runtime.clone();
+                    tokio::spawn(async move {
+                        let most = crate::speed_test::SMALL_BYTES;
+                        if let Err(error) = runtime.measure_speed(&node, most).await {
+                            tracing::debug!(%error, %node, "speed not measured");
+                        }
+                    });
+                }
                 let nodes = runtime
                     .node_server
                     .registered_nodes()
@@ -3167,6 +3254,14 @@ impl Runtime {
             warn!(%error,"Schedule shutdown checkpoint failed; no cancellation proof");
         }
         self.brain.stop().await;
+        self.traffic.add(
+            &eefn::notifications::local_date(),
+            self.node_server.take_traffic(),
+            crate::link_quality::INTERVAL,
+        );
+        if let Err(error) = self.traffic.save() {
+            warn!(%error, "data use could not be saved");
+        }
         self.setup_model_checks.close().await;
         for task in self.background.lock().await.drain(..) {
             task.abort();

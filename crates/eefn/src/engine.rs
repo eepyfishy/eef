@@ -17,6 +17,14 @@ use crate::model_server::ModelServer;
 use crate::python::{PythonPlugin, PythonRuntime};
 use crate::updater;
 
+/// The most a speed test sends in one message; far below what a line may hold.
+pub const MAX_FILLER: usize = 4 * 1024 * 1024;
+
+/// Text for a speed test. It is encrypted on the way, so nothing can shrink it.
+pub fn filler(bytes: usize) -> String {
+    "0".repeat(bytes)
+}
+
 pub const CAPABILITIES: &[&str] = &[
     "system.ping",
     "system.info",
@@ -1342,12 +1350,22 @@ impl NodeEngine {
                     .remote(action, params)
                     .await
             }
-            "system.ping" => Ok(json!({
-                "pong": true,
-                "time": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
-                "runtime": "rust",
-                "version": crate::VERSION,
-            })),
+            "system.ping" => {
+                let mut pong = json!({
+                    "pong": true,
+                    "time": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
+                    "runtime": "rust",
+                    "version": crate::VERSION,
+                });
+                // For a speed test the coordinator asks for filler back.
+                if let Some(bytes) = params["reply_bytes"].as_u64() {
+                    if bytes > MAX_FILLER as u64 {
+                        bail!("a speed test sends at most {MAX_FILLER} bytes")
+                    }
+                    pong["filler"] = json!(filler(bytes as usize));
+                }
+                Ok(pong)
+            }
             "system.info" => self.system_info(action).await,
             "notify.show" => self.notify_show(action, params),
             "node.busy" => crate::local_activity::granted(

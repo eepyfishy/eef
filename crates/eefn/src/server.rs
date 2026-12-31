@@ -63,6 +63,23 @@ pub struct ConnectionInfo {
     pub connected_since_ms: u64,
 }
 
+fn way(source_ip: &str) -> Option<&'static str> {
+    let address = source_ip.parse::<std::net::IpAddr>().ok()?.to_canonical();
+    Some(match address {
+        ip if ip.is_loopback() => "this_pc",
+        std::net::IpAddr::V4(ip) => match ip.octets() {
+            [26, ..] => "radmin",
+            [100, 64..=127, ..] => "tailscale",
+            _ if ip.is_private() || ip.is_link_local() => "local_network",
+            _ => "internet",
+        },
+        std::net::IpAddr::V6(ip) if ip.is_unique_local() || ip.is_unicast_link_local() => {
+            "local_network"
+        }
+        std::net::IpAddr::V6(_) => "internet",
+    })
+}
+
 /// One live gateway snapshot, without node identities or addresses.
 /// Registration here means wire validation, not scheduler/provider readiness.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -136,6 +153,7 @@ struct Inner {
     workloads: Arc<workloads::Registry>,
     report_workers: Arc<report_workers::ReportWorkers>,
     report_bytes: Arc<tokio::sync::Semaphore>,
+    traffic: crate::traffic::Meter,
     nonces: Mutex<HashMap<(String, String), Instant>>,
     events: broadcast::Sender<NodeEvent>,
     accept_task: Mutex<Option<GatewayTask>>,
@@ -345,6 +363,7 @@ impl NodeServer {
                 workloads: Arc::default(),
                 report_workers: report_workers::ReportWorkers::new(MAX_REPORT_WORKERS),
                 report_bytes: Arc::new(tokio::sync::Semaphore::new(MAX_QUEUED_REPORT_BYTES)),
+                traffic: Default::default(),
                 nonces: Mutex::new(HashMap::new()),
                 events,
                 accept_task: Mutex::new(None),
@@ -674,6 +693,22 @@ impl NodeServer {
             .iter()
             .map(|(id, connection)| (id.clone(), connection.info.clone()))
             .collect()
+    }
+
+    /// What was sent and received since this was last asked.
+    pub fn take_traffic(&self) -> crate::traffic::Counts {
+        self.inner.traffic.take()
+    }
+
+    /// How an eef node is connected, without its address: `this_pc`,
+    /// `connect_helper`, `local_network`, `radmin`, `tailscale` or `internet`.
+    pub async fn way(&self, node_id: &str) -> Option<&'static str> {
+        let connections = self.inner.connections.read().await;
+        let connection = connections.get(node_id)?;
+        if connection.through_helper {
+            return Some("connect_helper");
+        }
+        way(&connection.info.source_ip)
     }
 
     pub async fn registered_nodes(&self) -> HashMap<String, ConnectionInfo> {
@@ -2089,8 +2124,12 @@ impl NodeServer {
             _ = close.notified() => Err(anyhow::anyhow!("this eef node's sign-in was removed or replaced")),
             result = self.serve_session(&node_id, session_id, &crypto, &mut reader) => result,
             result = async {
+                use tokio::io::AsyncWriteExt;
                 while let Some(message) = receive.recv().await {
-                    write_message(&crypto, &mut writer, &message).await?;
+                    let line = crate::protocol::encode_line(&crypto, &message)?;
+                    writer.write_all(&line).await?;
+                    writer.flush().await?;
+                    self.inner.traffic.sent(&node_id, &message, line.len());
                 }
                 Ok(())
             } => result,
@@ -2304,7 +2343,13 @@ impl NodeServer {
         let mut interpretation_capabilities = Vec::<String>::new();
         let mut registered = false;
         let mut receipt_offer: Option<crate::registration::Offer> = None;
-        while let Some(mut message) = read_message(crypto, reader).await? {
+        while let Some(line) =
+            crate::protocol::read_wire_line(reader, crate::protocol::MAX_WIRE_LINE).await?
+        {
+            let mut message = crate::protocol::decode_line(crypto, &line)?;
+            let traffic = &self.inner.traffic;
+            traffic.received(authenticated_id, &message, line.len());
+            drop(line);
             match message.get("type").and_then(Value::as_str) {
                 Some("register") => {
                     require_node_id(&message, authenticated_id)?;

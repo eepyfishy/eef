@@ -57,7 +57,7 @@ const api = {
   '/api/commands/invites': () => invited({}),
   '/api/commands/credentials': () => ({applied_policy: signIn}),
   '/api/commands/nodes': () => ({schema_version: 1, runtime_id: 'r', nodes: [
-    {node_id: 'node-a', trust: 'owner_controlled', busy: true, busy_reasons: ['gpu_in_use'], link: {grade: 'good', rtt_ms: 12, jitter_ms: 2, loss_percent: 0}},
+    {node_id: 'node-a', trust: 'owner_controlled', busy: true, busy_reasons: ['gpu_in_use'], link: {grade: 'good', rtt_ms: 12, jitter_ms: 2, loss_percent: 0}, way: 'radmin', traffic: {per_second: {sent: 125000, received: 125000}, today: {sent: 1e6, received: 2e6, uses: {models: {sent: 1e6, received: 2e6}}}, month: {sent: 4e8, received: 8e8, uses: {chat: {sent: 0, received: 1e8}, models: {sent: 4e8, received: 7e8}}}, speed: {way: 'connect_helper', at_ms: Date.now() - 60000, ping_ms: 12, to_node_mbit: 160.2, from_node_mbit: 5.5, bytes_used: 9}}},
     {node_id: 'node-b', trust: 'owner_controlled', busy: false, link: {grade: 'good', rtt_ms: 1, jitter_ms: 0, loss_percent: 0}}, {node_id: 'node-c', trust: trustC, busy: false}]}),
   '/api/commands/graphs': () => ({runtime_id: 'r', report_type: 'coordinator_job_graphs', graphs: [
     {graph_id: 'movie-night', status: 'running', created_ms: T0 - 600e3, approved_ms: T0 - 590e3, updated_ms: T0 - 5e3, parts: [
@@ -167,6 +167,7 @@ const replies = {
   '/api/v1/settings/bypass': ({enabled}) => bypass = {...bypass, enabled, restart_needed: false},
   '/api/commands/chat/file': text => ({file: `upload-${text}`}),
   '/api/commands/invites': inviteReply,
+  '/api/diagnostics/speed': () => ({success: true, speed: {way: 'radmin', at_ms: Date.now(), ping_ms: 12, to_node_mbit: 17, from_node_mbit: 12, bytes_used: 9}}),
   // The coordinator answers for a PC that asks the person there first.
   '/api/commands/node/busy': () => ({type: 'response', success: true, data: {success: false, prompt_required: true}}),
   '/api/commands/nodes': ({command}) => { trustC = command.owned ? 'owner_controlled' : 'borrowed'; return api['/api/commands/nodes'](); },
@@ -223,11 +224,11 @@ function serve(prefix, routes) {
     // The eef node also answers /chat (the tray's Chat item) with the page.
     const after = Number(url.searchParams.get('after_seq') ?? 0);
     const path = prefix === '/' && url.pathname === '/chat' ? '/' : url.pathname;
-    const file = path.startsWith(prefix) && path.slice(prefix.length).match(/^(|index\.html|app\.js|app\.css|icon\.svg)$/);
+    const file = path.startsWith(prefix) && path.slice(prefix.length).match(/^(|index\.html|app\.js|lib\.js|app\.css|icon\.svg)$/);
     if (file) {
       const name = file[1] || 'index.html';
       response.writeHead(200, {'content-type': types[name.split('.').pop()] ?? 'text/plain', 'content-security-policy': policy});
-      response.end(readFileSync(new URL(name, moduleDir)));
+      response.end(readFileSync(new URL(name, prefix === '/app/eef.workbench/' ? new URL('../eef.workbench/', moduleDir) : moduleDir)));
       return;
     }
     if (['POST', 'PUT'].includes(request.method) && replies[url.pathname]) {
@@ -258,6 +259,7 @@ function serve(prefix, routes) {
 }
 const server = await serve('/app/eef.dashboard/', api);
 const nodeServer = await serve('/', nodeApi);
+const benchServer = await serve('/app/eef.workbench/', api);
 const base = `http://127.0.0.1:${server.address().port}`;
 const nodeBase = `http://127.0.0.1:${nodeServer.address().port}`;
 
@@ -836,11 +838,35 @@ try {
   onBackup = false;
   noErrors();
   socket.close();
+  // The newer dashboard: data use and speed on its Network page.
+  ({cdp, run, socket} = await open(`http://127.0.0.1:${benchServer.address().port}/app/eef.workbench/#network`));
+  const says = text => until(() => run(`document.querySelector('main, #view, body').textContent.includes(${JSON.stringify(text)})`), `"${text}"`);
+  for (const text of ['2 Mbit/s', '3.0 MB', '1.2 GB', 'eve and AI models', 'Radmin VPN', '160 Mbit/s', '5.5 Mbit/s', ', by iroh']) await says(text);
+  await until(() => run(`(() => { const i = document.getElementById('intro'); return !i || i.hidden || !i.getClientRects().length || getComputedStyle(i).visibility === 'hidden' || getComputedStyle(i).opacity === '0'; })()`), 'the start animation to end', 30_000);
+  await run(`document.querySelector('[data-do="speed"][data-id="node-a"]').scrollIntoView({block: 'center'})`);
+  await cdp('Emulation.setDeviceMetricsOverride', {width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false});
+  await picture('bench-network');
+  await cdp('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: true});
+  await sleep(300);
+  await run(`document.querySelector('[data-do="speed"][data-id="node-a"]').scrollIntoView({block: 'center'})`);
+  await picture('bench-network-phone');
+  assert.equal(await run(`Boolean(document.querySelector('[data-do="speed"][data-id="node-c"]'))`), false, 'no test for an offline node');
+  await run(`document.querySelector('[data-do="speed"][data-id="node-a"]').click()`);
+  await until(() => posts.some(([path, b]) => path === '/api/diagnostics/speed' && b.node_id === 'node-a'), 'the speed test to start');
+  await says('17 Mbit/s to it, 12 Mbit/s from it, ping 12 ms.');
+  await until(() => run(`document.querySelector('[data-do="speed"][data-id="node-a"]').textContent === 'Test speed'`), 'the button to be ready again');
+  await run(`location.hash = '#nodes/node-a'`);
+  await says('Data use this month');
+  await cdp('Emulation.setDeviceMetricsOverride', {width: 1400, height: 1700, deviceScaleFactor: 1, mobile: false});
+  await picture('bench-node');
+  noErrors();
+  socket.close();
   console.log(`Dashboard refresh passed: focus, text and caret kept over ${statusCalls} coordinator and ${nodeCalls} eef node refreshes; all eef node pages build`);
 } finally {
   chrome.kill();
   server.close();
   nodeServer.close();
+  benchServer.close();
   await sleep(300);
   try { rmSync(profile, {recursive: true, force: true}); } catch { /* Chrome may still hold files */ }
 }

@@ -1,8 +1,8 @@
 // eef workbench: a dashboard module. It uses only the public API, like any
 // other client. PAGES and BLOCKS are the only lists of what it shows, and
 // other modules' pages and blocks join them (docs/MODULE-PAGES.md).
-import {MAIN, $, LOGO, LOGO_MIDDLE, MAP_WIDTH, ago, answerText, beakLine, busyWord, chartRuns, chatList, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, jobTitle, paramsText, differs, inherited, jobState, limitOf, linePath, mayDiffers, mayInherit, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
-  moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, partOf, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, standsBy, store, stored, svg, toast, tookText, useOf, words, commandDiffers, commandInherit, commandsOf} from './lib.js';
+import {MAIN, $, LOGO, LOGO_MIDDLE, MAP_WIDTH, WAYS, ago, answerText, beakLine, busyWord, chartRuns, chatList, dataText, diskText, flockGroups, forget, get, gib, h, isNotice, jobBad, jobTitle, paramsText, differs, inherited, jobState, limitOf, linePath, mayDiffers, mayInherit, linkWord, listed, mapHeight, mapSpots, matchItems, modulePlan,
+  moduleOn, moduleViews, morph, morphChildren, moveIn, niceTop, parseRoute, partOf, percent, placedOn, plural, post, presetWith, readLayout, routeTo, roleId, send, speedText, standsBy, store, stored, svg, toast, tookText, useOf, usesOf, words, commandDiffers, commandInherit, commandsOf} from './lib.js';
 
 const SPAN_MS = 15 * 60 * 1000, REFRESH_MS = 2000;
 const state = {status: null, nodes: null, graphs: [], ui: null, groups: null, ratings: null, catalogue: null, feed: [], eventSeq: null, updates: null,
@@ -116,10 +116,11 @@ const BLOCKS = {
   hardware: {title: 'About this node', places: ['node'], width: 3, build: d => { const t = d.telemetry ?? {}, s = d.specs ?? {}, busy = state.updating === d.node_id; return h('div', {class: 'stack'}, facts([['System', words(s.platform).replace(/^./, c => c.toUpperCase())], ['Processor', s.cpu_name?.trim() ? `${s.cpu_name.trim()}, ${s.cpu_cores} threads` : null], ['Graphics', (t.gpus?.gpus ?? []).map(g => g.name).join(', ') || s.gpu_model],
     ['Memory', t.ram_total_bytes ? `${gib(t.ram_used_bytes)} of ${gib(t.ram_total_bytes)}` : null], ['Disk free', diskText(t)], ['Displays', (t.displays ?? []).map(x => `${x.bounds?.width}×${x.bounds?.height}`).join(', ')], ['Link', linkText(d)], ['Strength', strength(d.node_id)], ['eefn version', t.version], ['Bypass everything', t.bypass === true ? 'on' : t.bypass === false ? 'off' : null], ['Online since', d.connected && d.connected_since_ms ? when(d.connected_since_ms) : null]]),
     d.connected ? h('div', null, btn(busy ? 'Updating…' : behind(d) ? `Update to ${behind(d)}` : 'Look for an update', 'node-update', {'data-id': d.node_id, 'data-version': behind(d), disabled: Boolean(state.updating)})) : null); }},
+  data: {title: 'Data use this month', places: ['node'], width: 3, build: d => { const list = usesOf(about(d.node_id).traffic?.month); return list.length ? facts(list.map(([use, b]) => [use, dataText(b)])) : none('Nothing yet.'); }},
   limits: {title: 'When it counts as in use', places: ['node'], width: 3, build: d => limits(d)},
   nodeModels: {title: 'Models here', places: ['node'], width: 3, build: d => { const list = (state.status?.models ?? []).filter(m => m.node_id === d.node_id); return list.length ? facts(list.map(m => [m.model_id, m.status === 'loaded' ? 'loaded' : 'on disk'])) : none('None. Add one on the node itself, on its Models page.'); }},
 };
-const USUAL = {home: ['waiting', 'nodes', 'jobs'], node: ['use', 'hardware', 'offers', 'working', 'nodeModels', 'limits']};
+const USUAL = {home: ['waiting', 'nodes', 'jobs'], node: ['use', 'hardware', 'offers', 'working', 'data', 'nodeModels', 'limits']};
 const CAN = {'llm.infer': 'Run text models', 'vlm.analyze': 'Understand pictures', filesystem: 'Files', 'process.exec': 'Run programs', 'application.control': 'Control apps', launch_application: 'Open apps', 'http.request': 'Web requests', 'stt.transcribe': 'Speech to text',
   'network.wol': 'Wake other nodes', 'audio.capture': 'Microphone', 'audio.play': 'Speakers', 'tts.speak': 'Speak', 'camera.capture': 'Camera', 'screen.capture': 'Screen', 'input.control': 'Mouse and keyboard', 'notify.show': 'Show notices', 'chat.message': 'Chat', 'system.info': 'Node information', 'system.ping': 'Check that it answers', 'pipeline.run': 'Run steps'};
 // eef's own modules by a plain name; others by the last part of their id.
@@ -283,9 +284,23 @@ function networkPage() {
       const l = about(d.node_id).link, ms = v => d.connected && Number.isFinite(v) ? `${v} ms` : '–', q = linkWord(l, d.connected);
       return h('tr', {'data-key': d.node_id, class: d.connected ? null : 'away'}, rowLink(nodeLink(d.node_id), d.name), h('td', {class: q === 'Poor' ? 'warn' : null}, q), h('td', null, ms(l?.rtt_ms)), h('td', null, ms(l?.rtt_p95_ms)), h('td', null, ms(l?.jitter_ms)), h('td', null, l && d.connected ? `${l.loss_percent}%` : '–'), placed ? h('td', null, d.network?.advertised_address ?? 'not reported') : null);
     }))) : null,
+    all.some(d => about(d.node_id).traffic) ? section('Data use', table(['Node', 'Now', 'Today', 'This month', 'Mostly'], all.filter(d => about(d.node_id).traffic).map(d => {
+      const t = about(d.node_id).traffic, sum = p => p.sent + p.received, now = sum(t.per_second);
+      return h('tr', {'data-key': d.node_id, class: d.connected ? null : 'away'}, rowLink(nodeLink(d.node_id), d.name), h('td', null, now ? speedText(now * 8 / 1e6) : 'idle'), h('td', null, dataText(sum(t.today))), h('td', null, dataText(sum(t.month))), h('td', null, usesOf(t.month)[0]?.[0] ?? '–'));
+    })), h('p', {class: 'soft small'}, 'What eef itself sent and received. Other programs are not counted.')) : null,
+    others.length ? section('Speed', table(['Node', 'Connected by', 'To it', 'From it', 'Measured', ''], others.map(d => {
+      const a = about(d.node_id), s = a.traffic?.speed;
+      return h('tr', {'data-key': d.node_id, class: d.connected ? null : 'away'}, rowLink(nodeLink(d.node_id), d.name), h('td', null, WAYS[a.way] ?? '–'), h('td', null, s ? speedText(s.to_node_mbit) : '–'), h('td', null, s ? speedText(s.from_node_mbit) : '–'),
+        h('td', null, s ? `${ago(s.at_ms, Date.now())}${s.way !== a.way && a.way ? `, by ${WAYS[s.way] ?? s.way}` : ''}` : 'not yet'), h('td', null, d.connected ? btn(state.testing === d.node_id ? 'Testing…' : 'Test speed', 'speed', {'data-id': d.node_id, disabled: Boolean(state.testing), title: 'Sends up to 12 MB'}, 'slim') : null));
+    }))) : null,
     h('div', {class: 'columns'}, section('Joining and leaving', feed(state.feed.filter(e => e[2] === 'link').slice(-6).reverse())), section('This coordinator', coordinatorFacts())));
 }
 const coordinatorFacts = () => { const c = state.status?.coordinator ?? {}, up = state.status?.world?.uptime; return facts([['Runs on', c.pc], ['State', words(c.state)], ['Version', state.status?.version], ['Nodes connected', c.connected_nodes], ['Running since', Number.isFinite(up) ? when(Date.now() - up * 1000) : null]]); };
+ACT.speed = async el => {
+  state.testing = el.dataset.id; render();
+  try { const {speed: s} = await post('/api/diagnostics/speed', {node_id: el.dataset.id}); toast(`${speedText(s.to_node_mbit)} to it, ${speedText(s.from_node_mbit)} from it, ping ${pingText(s.ping_ms)}.`); state.nodes = await get('/api/commands/nodes'); }
+  finally { state.testing = null; render(); }
+};
 // Opens the Settings page of the eef node on the PC where it is clicked.
 ACT['copy-link'] = async () => { await navigator.clipboard.writeText(`${location.protocol}//127.0.0.1:51336/#settings?invite=${$('code').value.replace(/\s+/g, '').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`); toast('Copied. It works on a PC that has eef.'); };
 ACT.copy = async el => { await navigator.clipboard.writeText($('code').value); toast('Copied.'); };

@@ -194,6 +194,7 @@ mod strict_answer;
 pub mod submission;
 pub mod takeover_key;
 pub mod tls;
+pub mod traffic;
 pub mod updater;
 pub mod vision_result_inspection;
 pub mod vision_sources;

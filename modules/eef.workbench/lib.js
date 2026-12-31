@@ -139,6 +139,13 @@ export const LOGO = {
   eyes: ['M83.4 122.5a34.7 34.7 0 1 0-69.4 0a34.7 34.7 0 1 0 69.4 0', 'M172.6 122.5a34.7 34.7 0 1 1 69.4 0a34.7 34.7 0 1 1-69.4 0'],
 };
 export const LOGO_MIDDLE = 'M83.4 122.5H106L128 157.2L150 122.5H172.6';
+// Data used, in the units people know from their phone.
+export const dataText = b => { let i = 0; b = b || 0; while (b >= 1000 && i < 4) { b /= 1000; i++; } return `${i && b < 10 ? b.toFixed(1) : Math.round(b)} ${['B', 'KB', 'MB', 'GB', 'TB'][i]}`; };
+export const speedText = mbit => `${mbit < 10 ? Math.round(mbit * 10) / 10 : Math.round(mbit)} Mbit/s`;
+export const WAYS = {this_pc: 'On this PC', connect_helper: 'iroh', local_network: 'Local network', radmin: 'Radmin VPN', tailscale: 'Tailscale', internet: 'Internet'};
+export const USES = {models: 'eve and AI models', media: 'Camera, screen and sound', chat: 'Chat and files', modules: 'Modules', speed_test: 'Speed tests', other: 'Everything else'};
+// What used data, the most first.
+export const usesOf = part => Object.entries(part?.uses ?? {}).map(([use, b]) => [USES[use] ?? words(use), b.sent + b.received]).filter(u => u[1] > 0).sort((a, b) => b[1] - a[1]);
 export const linkWord = (link, connected) => !connected ? 'Offline' : {good: 'Good', degraded: 'OK', bad: 'Poor'}[link?.grade] ?? 'Not measured';
 export const isNotice = g => String(g?.graph_id ?? '').startsWith('notice-');
 export const placedOn = p => p.placed_on || p.node_id;

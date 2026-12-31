@@ -89,6 +89,12 @@ fn probe_samples() -> usize {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpeedRequest {
+    node_id: String,
+}
+
+#[derive(Deserialize)]
 struct InvokeRequest {
     capability: String,
     #[serde(default = "run")]
@@ -297,6 +303,7 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         )
         .route("/api/commands/requests/abandon", post(request_abandon))
         .route("/api/diagnostics/probe", post(diagnostic_probe))
+        .route("/api/diagnostics/speed", post(diagnostic_speed))
         .route("/api/commands/models", get(model_inventory))
         .route("/api/commands/models/route", get(model_route_preview))
         .route("/api/commands/node/restart", post(node_restart))
@@ -680,6 +687,12 @@ async fn diagnostic_probe(
             .diagnostic_probe(&request.node_id, request.samples)
             .await?,
     ))
+}
+async fn diagnostic_speed(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<SpeedRequest>,
+) -> ApiResult<Value> {
+    Ok(Json(runtime.node_speed(&request.node_id).await?))
 }
 async fn status(State(runtime): State<Arc<Runtime>>) -> Json<Value> {
     Json(runtime.summary().await)

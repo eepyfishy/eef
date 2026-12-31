@@ -961,6 +961,16 @@
       "contract": "shape_only"
     },
     {
+      "operation": "diagnostic_speed",
+      "method": "POST",
+      "path": "/api/diagnostics/speed",
+      "about": "Test how fast the connection to a PC is",
+      "needs": "see",
+      "request": "schemas/object.json",
+      "response": "schemas/object.json",
+      "contract": "shape_only"
+    },
+    {
       "operation": "firmware_generate",
       "method": "POST",
       "path": "/api/firmware/generate",

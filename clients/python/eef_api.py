@@ -405,6 +405,10 @@ class EefClient:
         """POST /api/diagnostics/probe (shape only)."""
         return self._call("POST", "/api/diagnostics/probe", query=None, body=body)
 
+    def diagnostic_speed(self, body):
+        """POST /api/diagnostics/speed (shape only)."""
+        return self._call("POST", "/api/diagnostics/speed", query=None, body=body)
+
     def firmware_generate(self, body):
         """POST /api/firmware/generate (shape only)."""
         return self._call("POST", "/api/firmware/generate", query=None, body=body)
