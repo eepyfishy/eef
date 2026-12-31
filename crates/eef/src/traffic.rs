@@ -128,7 +128,7 @@ impl Store {
         };
         let written = serde_json::to_vec(&saved)
             .map_err(anyhow::Error::from)
-            .and_then(|text| eefn::atomic_file::write(&self.path, &text));
+            .and_then(|text| Ok(eefn::atomic_file::write(&self.path, &text)?));
         if written.is_err() {
             self.state.lock().unwrap_or_else(|p| p.into_inner()).changed = true;
         }
