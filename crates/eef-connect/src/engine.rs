@@ -40,7 +40,8 @@ const KEEP_CLIENT: Duration = Duration::from_secs(15);
 /// Some routers close a way for good if a packet from outside comes before one
 /// from inside, until about 30 seconds passed without any. So after this many
 /// tries PCs stop dialing at will: in each round both are quiet, then one goes
-/// first and the other follows. Who goes first changes every round.
+/// first and the other follows. Who goes first changes every round, except while
+/// a PC joins: it was first already, since the host only learns of it later.
 const FREE_TRIES: u32 = 2;
 const ROUND: Duration = Duration::from_secs(65);
 const QUIET: Duration = Duration::from_secs(40);
@@ -615,9 +616,9 @@ async fn supervise(shared: Arc<Shared>) {
 /// How long this side may dial now, or how long it has to wait. Goes by the
 /// clock, since the PCs cannot reach each other yet. The clocks may be up to
 /// ten seconds apart; two real PCs were six.
-fn turn(role: Role, now_ms: u64) -> std::result::Result<Duration, Duration> {
+fn turn(role: Role, joining: bool, now_ms: u64) -> std::result::Result<Duration, Duration> {
     let round = ROUND.as_millis() as u64;
-    let host_first = (now_ms / round).is_multiple_of(2);
+    let host_first = joining || (now_ms / round).is_multiple_of(2);
     let at = Duration::from_millis(now_ms % round);
     let from = if (role == Role::Host) == host_first {
         QUIET
@@ -707,11 +708,15 @@ async fn keep(shared: Arc<Shared>, peer: Peer) {
         // A host learns the guest's key only when the invite is used.
         let known = shared.peer(&peer.name);
         let id = known.as_ref().and_then(|known| known.id);
+        // An invite runs out; a PC that joined does not.
+        let joining = known
+            .as_ref()
+            .is_some_and(|known| known.expires_ms.is_some());
         let target = known.and_then(|known| shared.dial_target(id?, &known));
         if let Some(target) = target {
             let mut limit = STEP;
             if failed_tries >= FREE_TRIES && needs_turns(&target) {
-                match turn(peer.role, now_ms()) {
+                match turn(peer.role, joining, now_ms()) {
                     Ok(left) => limit = limit.min(left),
                     Err(wait) => {
                         // The other side may still come in, or name new addresses.
@@ -1297,7 +1302,7 @@ mod tests {
         for start in [0, round] {
             let begins = |role| {
                 (0..round)
-                    .find(|at| turn(role, start + at).is_ok())
+                    .find(|at| turn(role, false, start + at).is_ok())
                     .unwrap()
             };
             let (host, guest) = (begins(Role::Host), begins(Role::Guest));
@@ -1306,9 +1311,12 @@ mod tests {
             assert_eq!(host.abs_diff(guest), HEAD_START.as_millis() as u64);
             assert_eq!(host < guest, start == 0);
             // Nothing is sent once the round is over.
-            let left = turn(Role::Host, start + 60_000).unwrap();
+            let left = turn(Role::Host, false, start + 60_000).unwrap();
             assert_eq!(left, Duration::from_secs(5));
-            assert!(turn(Role::Guest, start + round - 1).is_err());
+            assert!(turn(Role::Guest, false, start + round - 1).is_err());
+            // While joining, the host is first in every round.
+            assert!(turn(Role::Host, true, start + 40_000).is_ok());
+            assert!(turn(Role::Guest, true, start + 40_000).is_err());
         }
     }
 

@@ -69,8 +69,9 @@ try the ordinary addresses first and the helper last.
    close a way when a packet from outside arrives before one from inside, and
    open it again only after 30 seconds without any packet. So in rounds of 65
    seconds both are quiet for 40, then one goes first and the other follows 10
-   seconds later. Who goes first changes every round. This goes by the PCs'
-   clocks, which may be 10 seconds apart, and helps only if both helpers are 0.4.2 or newer.
+   seconds later. Who goes first changes every round, but
+   while a PC joins it is always the coordinator's. This goes by the PCs'
+   clocks, which may be 10 seconds apart, and helps only if both helpers are 0.4.3 or newer.
 
 | PC A | PC B | Direct path |
 |---|---|---|
