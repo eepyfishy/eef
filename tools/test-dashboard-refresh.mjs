@@ -34,7 +34,7 @@ const part = (part_id, placed_on, state, from, to, depends_on = []) => ({part_id
   attempts: from ? 1 : 0, windows: 0, moves: 0, timeline: {windows: [], moves: [], attempts: from ? [{node_id: placed_on, started_ms: T0 - from * 1000, finished_ms: to === null ? null : T0 - to * 1000, outcome: to === null ? null : 'succeeded'}] : []}});
 function status() {
   statusCalls += 1;
-  return {version: '0.5.0-test', coordinator: {id: 'coordinator', pc: 'Desk', state: 'active', connected_nodes: 2}, world: {uptime: 7200,
+  return {version: '0.5.0-test', coordinator: {id: 'coordinator', pc: 'Desk', state: 'active', connected_nodes: 2, firewall_blocks: true}, world: {uptime: 7200,
     devices: [device('node-a', true, 0.2 + statusCalls % 10 / 100, 8 + statusCalls), device('node-b', true, 0.6, 32), device('node-c', false)], active_tasks: []},
     models: [{node_id: 'node-b', model_id: 'gemma4:latest', backend: 'llamacpp', status: 'loaded'}, {node_id: 'node-a', model_id: 'gemma4:latest', backend: 'ollama', status: 'unloaded'}]};
 }
@@ -855,6 +855,10 @@ try {
   await until(() => posts.some(([path, b]) => path === '/api/diagnostics/speed' && b.node_id === 'node-a'), 'the speed test to start');
   await says('17 Mbit/s to it, 12 Mbit/s from it, ping 12 ms.');
   await until(() => run(`document.querySelector('[data-do="speed"][data-id="node-a"]').textContent === 'Test speed'`), 'the button to be ready again');
+  await run(`location.hash = '#home'`);
+  await says('The firewall on Desk blocks eef');
+  await run(`document.querySelector('[data-key="firewall"] summary').click()`);
+  await picture('bench-home');
   await run(`location.hash = '#nodes/node-a'`);
   await says('Data use this month');
   await cdp('Emulation.setDeviceMetricsOverride', {width: 1400, height: 1700, deviceScaleFactor: 1, mobile: false});

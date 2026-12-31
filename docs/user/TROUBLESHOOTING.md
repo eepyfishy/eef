@@ -24,8 +24,9 @@ there, start eef from the Start menu. If it says that eef needs attention, choos
    [new invite](INSTALLATION.md#another-pc) and use that.
 
 A different network, a VPN or a firewall rule for an older copy of eef are the
-usual reasons. Windows Firewall asks about the exact program file; see
-[firewall](../WINDOWS-FIREWALL.md).
+usual reasons. Windows Firewall asks about the exact program file. Whoever closes
+that question blocks eef; Home then says **Windows keeps other PCs out** and how to
+allow it. See [firewall](../WINDOWS-FIREWALL.md).
 
 ## An action is refused
 

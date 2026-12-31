@@ -46,6 +46,7 @@ mod download_receipts;
 pub mod engine;
 pub mod enrollment;
 pub mod execution_boundary;
+pub mod firewall;
 pub mod firmware;
 #[cfg(windows)]
 mod frozen_helpers;

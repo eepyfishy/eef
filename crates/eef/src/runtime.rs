@@ -3209,6 +3209,16 @@ impl Runtime {
         )
     }
 
+    /// Windows Firewall keeps other PCs out, though eef is open to them.
+    fn firewall_blocks(&self) -> bool {
+        let host = self.config.string("node.host", "0.0.0.0");
+        let only_here = host == "localhost"
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        !only_here && eefn::firewall::blocks_this_program()
+    }
+
     pub async fn summary(&self) -> Value {
         let connected_nodes = self.node_server.connected_nodes().await.len();
         let update = self.update.state().await;
@@ -3228,6 +3238,7 @@ impl Runtime {
                 "state": if connected_nodes > 0 { "active" } else { "waiting_for_node" },
                 "connected_nodes": connected_nodes,
                 "pc": eefn::setup::hostname(),
+                "firewall_blocks": self.firewall_blocks(),
                 "epoch": self.node_server.coordinator_epoch().map(|(_, epoch)| epoch),
                 "epoch_seen": self.node_server.coordinator_epoch_seen(),
                 "follows": self.follow.load().ok().flatten().map(|main| main.coordinator_id),
