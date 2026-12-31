@@ -42,9 +42,9 @@ const KEEP_CLIENT: Duration = Duration::from_secs(15);
 /// tries PCs stop dialing at will: in each round both are quiet, then one goes
 /// first and the other follows. Who goes first changes every round.
 const FREE_TRIES: u32 = 2;
-const ROUND: Duration = Duration::from_secs(50);
-const QUIET: Duration = Duration::from_secs(35);
-const HEAD_START: Duration = Duration::from_secs(4);
+const ROUND: Duration = Duration::from_secs(65);
+const QUIET: Duration = Duration::from_secs(40);
+const HEAD_START: Duration = Duration::from_secs(10);
 const PUBLISH_EVERY: Duration = Duration::from_secs(30 * 60);
 /// eef cannot tell PCs apart behind the helper, so each gets its own limit.
 const TUNNELS_PER_PEER: usize = 8;
@@ -613,7 +613,8 @@ async fn supervise(shared: Arc<Shared>) {
 }
 
 /// How long this side may dial now, or how long it has to wait. Goes by the
-/// clock, which both PCs share closely enough: they cannot reach each other yet.
+/// clock, since the PCs cannot reach each other yet. The clocks may be up to
+/// ten seconds apart; two real PCs were six.
 fn turn(role: Role, now_ms: u64) -> std::result::Result<Duration, Duration> {
     let round = ROUND.as_millis() as u64;
     let host_first = (now_ms / round).is_multiple_of(2);
@@ -637,10 +638,12 @@ fn turn(role: Role, now_ms: u64) -> std::result::Result<Duration, Duration> {
 /// lets iroh find the way itself.
 fn needs_turns(target: &EndpointAddr) -> bool {
     target.relay_urls().next().is_none()
-        && target.ip_addrs().any(|address| match address.ip().to_canonical() {
-            IpAddr::V4(ip) => !ip.is_private() && !ip.is_loopback() && !ip.is_link_local(),
-            IpAddr::V6(_) => false,
-        })
+        && target
+            .ip_addrs()
+            .any(|address| match address.ip().to_canonical() {
+                IpAddr::V4(ip) => !ip.is_private() && !ip.is_loopback() && !ip.is_link_local(),
+                IpAddr::V6(_) => false,
+            })
 }
 
 /// Dials one PC until a path exists, then watches it.
@@ -1206,7 +1209,7 @@ async fn look(shared: Arc<Shared>, mut ready: JoinSet<Result<Client>>) {
                 }),
             }
         }
-        // A PC that uses an invite gives up after two minutes, so while one is
+        // A PC that uses an invite gives up after three minutes, so while one is
         // open, for however long, it is looked for more often than that.
         let invited = peers
             .iter()
@@ -1292,14 +1295,20 @@ mod tests {
     fn one_side_goes_first_after_both_were_quiet() {
         let round = ROUND.as_millis() as u64;
         for start in [0, round] {
-            let begins = |role| (0..round).find(|at| turn(role, start + at).is_ok()).unwrap();
+            let begins = |role| {
+                (0..round)
+                    .find(|at| turn(role, start + at).is_ok())
+                    .unwrap()
+            };
             let (host, guest) = (begins(Role::Host), begins(Role::Guest));
-            assert!(host.min(guest) >= 33_000, "routers forget after 30 seconds");
+            // Quiet for 30 seconds, and in the right order, with clocks ten apart.
+            assert!(host.min(guest) >= 40_000);
             assert_eq!(host.abs_diff(guest), HEAD_START.as_millis() as u64);
             assert_eq!(host < guest, start == 0);
             // Nothing is sent once the round is over.
-            let left = turn(Role::Host, start + 40_000).unwrap();
-            assert_eq!(left, Duration::from_secs(10));
+            let left = turn(Role::Host, start + 60_000).unwrap();
+            assert_eq!(left, Duration::from_secs(5));
+            assert!(turn(Role::Guest, start + round - 1).is_err());
         }
     }
 
@@ -1310,8 +1319,8 @@ mod tests {
         assert!(needs_turns(&to("203.0.113.5:9999")));
         assert!(!needs_turns(&to("192.168.1.5:9999")));
         assert!(!needs_turns(&to("[2001:db8::1]:9999")));
-        let relayed = to("203.0.113.5:9999")
-            .with_relay_url("https://relay.example.com".parse().unwrap());
+        let relayed =
+            to("203.0.113.5:9999").with_relay_url("https://relay.example.com".parse().unwrap());
         assert!(!needs_turns(&relayed));
     }
 

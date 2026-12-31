@@ -16,8 +16,8 @@ const RETRY: Duration = Duration::from_secs(30);
 /// How often an open invite for several PCs is looked after.
 const LOOK: Duration = Duration::from_secs(60);
 /// A PC that found the way with such an invite but has not joined within this
-/// time makes room for the next. eefn itself gives up after two minutes.
-const ROOM: Duration = Duration::from_secs(150);
+/// time makes room for the next. eefn itself gives up after three minutes.
+const ROOM: Duration = Duration::from_secs(210);
 
 /// How the helper should treat one invite.
 #[derive(Clone, PartialEq, Eq)]

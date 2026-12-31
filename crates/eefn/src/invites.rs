@@ -410,7 +410,7 @@ pub async fn redeem(invitation: &Invitation, request: &JoinRequest) -> Result<St
 }
 
 /// How long the connect helper may take to find the coordinator.
-const HELPER_WAIT: Duration = Duration::from_secs(120);
+const HELPER_WAIT: Duration = Duration::from_secs(180);
 
 /// Joining through the connect helper on this PC.
 struct HelperJoin {

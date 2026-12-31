@@ -35,7 +35,7 @@ and stays off through updates. PCs that joined only through it can't reach the
 coordinator then.
 
 Joining tries the invite's addresses and the helper at once and keeps the first
-that answers. It gives up on the helper after two minutes. Later connections
+that answers. It gives up on the helper after three minutes. Later connections
 try the ordinary addresses first and the helper last.
 
 ## What eef and eefn do
@@ -67,10 +67,10 @@ try the ordinary addresses first and the helper last.
    its router and firewall for the other's.
 5. If two tries fail, they take turns. Some routers, measured on a public Wi-Fi,
    close a way when a packet from outside arrives before one from inside, and
-   open it again only after 30 seconds without any packet. So in rounds of 50
-   seconds both are quiet for 35, then one goes first and the other follows 4
+   open it again only after 30 seconds without any packet. So in rounds of 65
+   seconds both are quiet for 40, then one goes first and the other follows 10
    seconds later. Who goes first changes every round. This goes by the PCs'
-   clocks, and helps only if both helpers are 0.4.2 or newer.
+   clocks, which may be 10 seconds apart, and helps only if both helpers are 0.4.2 or newer.
 
 | PC A | PC B | Direct path |
 |---|---|---|
@@ -93,7 +93,7 @@ traffic, but it sees both IP addresses.
   With an invite for several, the PC that joined moves to a place and pair
   secret of its own (`confirm --own`), made on both sides from its credential,
   and the invite's place waits for the next. A PC that took the place but did
-  not join within two and a half minutes loses it. While such an invite is open,
+  not join within three and a half minutes loses it. While such an invite is open,
   the helper stays awake and looks for new PCs about once a minute.
 - A joined PC is dropped when its invite expires, unless eef confirms on both
   sides that its own pairing succeeded (`confirm`).
