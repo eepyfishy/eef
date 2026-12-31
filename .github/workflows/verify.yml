@@ -16,6 +16,8 @@ concurrency:
 
 env:
   EEF_CI_RUST: '1.98.1'
+  # These tests follow the processes they start (eefn::one_place).
+  EEF_STAY_IN_PLACE: '1'
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'

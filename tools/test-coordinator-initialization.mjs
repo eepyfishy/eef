@@ -12,6 +12,8 @@ const scratch=await mkdtemp(join(root,'.validation/first-run-')),children=[],lin
 const cleanup=[];let result;
 const cwd=join(scratch,"unrelated working directory 'owner'");await mkdir(cwd);
 const env={...process.env,EEF_NODE_PSK:'',APPDATA:join(scratch,'appdata'),EEF_DISCOVERY_DIR:join(scratch,'discovery'),
+ // The processes started here are the ones that are watched.
+ EEF_STAY_IN_PLACE:'1',
  RUST_LOG:'eef=info,eefn=info,eefn::startup=debug',
  HTTP_PROXY:'',HTTPS_PROXY:'',ALL_PROXY:'',NO_PROXY:'127.0.0.1,localhost,::1',
  http_proxy:'',https_proxy:'',all_proxy:'',no_proxy:'127.0.0.1,localhost,::1',NODE_USE_ENV_PROXY:'0',

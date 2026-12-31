@@ -16,12 +16,13 @@ use std::path::{Path, PathBuf};
 
 /// The installation folder of a program that may be running from a version the
 /// updater put under `versions`. The settings are in the installation folder;
-/// a version folder only has the ones its package began with.
+/// a version folder only has the ones its package began with. An eef that other
+/// PCs reach runs a copy from `module-programs`.
 pub fn installation_folder(directory: &std::path::Path, executable: &str) -> std::path::PathBuf {
     let versions = directory.ancestors().skip(1).take(2).find(|folder| {
-        folder
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case("versions"))
+        folder.file_name().is_some_and(|name| {
+            name.eq_ignore_ascii_case("versions") || name.eq_ignore_ascii_case("module-programs")
+        })
     });
     let root = versions.and_then(std::path::Path::parent);
     match root {
