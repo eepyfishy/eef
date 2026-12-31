@@ -122,6 +122,8 @@ pub struct Options {
     pub lookup: Lookup,
     /// Answers speed measurements. Only the connection check turns this on.
     pub measure: bool,
+    /// Only this address of this PC is used. For the check, to test without a VPN.
+    pub from: Option<Ipv4Addr>,
 }
 
 type Places = Option<(EndpointId, Vec<SocketAddr>, Option<String>)>;
@@ -234,7 +236,7 @@ impl Engine {
                     _ => None,
                 },
             };
-            match bind(&state).await {
+            match bind(&state, options.from).await {
                 Ok(endpoint) => break (mapped, endpoint),
                 Err(error) if tries == 3 => return Err(error),
                 // Another program has the port, or Windows set it aside.
@@ -305,7 +307,7 @@ impl Engine {
     }
 }
 
-async fn bind(state: &State) -> Result<Endpoint> {
+async fn bind(state: &State, from: Option<Ipv4Addr>) -> Result<Endpoint> {
     let relay = match &state.relay {
         Relay::Off => RelayMode::Disabled,
         Relay::Public => RelayMode::Default,
@@ -314,19 +316,22 @@ async fn bind(state: &State) -> Result<Endpoint> {
     let mut last = None;
     // The lookup client may need a moment to let go of the port.
     for _ in 0..20 {
-        let attempt = Endpoint::builder(presets::Minimal)
+        let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(state.secret_key())
             .alpns(vec![ALPN.to_vec()])
             .relay_mode(relay.clone())
             .clear_ip_transports()
-            .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, state.port)))?
-            .bind_addr_with_opts(
+            .bind_addr(SocketAddr::from((
+                from.unwrap_or(Ipv4Addr::UNSPECIFIED),
+                state.port,
+            )))?;
+        if from.is_none() {
+            builder = builder.bind_addr_with_opts(
                 SocketAddr::from((Ipv6Addr::UNSPECIFIED, state.port)),
                 BindOpts::default().set_is_required(false),
-            )?
-            .bind()
-            .await;
-        match attempt {
+            )?;
+        }
+        match builder.bind().await {
             Ok(endpoint) => return Ok(endpoint),
             Err(error) => last = Some(error),
         }
@@ -1329,6 +1334,7 @@ mod tests {
             target: None,
             lookup,
             measure: false,
+            from: None,
         })
         .await
         .unwrap();

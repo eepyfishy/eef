@@ -131,12 +131,18 @@ enum Side {
         /// Allow iroh's free relays, which see both PCs' IP addresses.
         #[arg(long)]
         public_relay: bool,
+        /// Use only this IPv4 address of this PC, for example to leave out a VPN.
+        #[arg(long)]
+        from: Option<std::net::Ipv4Addr>,
     },
     /// Join a check with the other PC's code.
     Join {
         code: String,
         #[arg(long)]
         public_relay: bool,
+        /// Use only this IPv4 address of this PC, for example to leave out a VPN.
+        #[arg(long)]
+        from: Option<std::net::Ipv4Addr>,
         #[arg(long, default_value_t = 180)]
         seconds: u64,
     },
@@ -150,10 +156,10 @@ async fn main() -> Result<()> {
     };
     match cli.command {
         Command::Check {
-            side: Side::Start { public_relay },
+            side: Side::Start { public_relay, from },
         } => {
             eprintln!("Getting ready...");
-            check::host(public_relay, lookup, |code| {
+            check::host(public_relay, from, lookup, |code| {
                 println!("{code}");
                 eprintln!(
                     "Give this code to the other PC. It works for 20 minutes. Press Ctrl+C to stop."
@@ -167,11 +173,18 @@ async fn main() -> Result<()> {
                 Side::Join {
                     code,
                     public_relay,
+                    from,
                     seconds,
                 },
         } => {
-            let result =
-                check::guest(&code, public_relay, lookup, Duration::from_secs(seconds)).await?;
+            let result = check::guest(
+                &code,
+                public_relay,
+                from,
+                lookup,
+                Duration::from_secs(seconds),
+            )
+            .await?;
             println!("Connected: yes");
             println!(
                 "Path: {}",
@@ -220,6 +233,7 @@ async fn main() -> Result<()> {
                     target,
                     lookup: lookup.clone(),
                     measure: false,
+                    from: None,
                 })
                 .await?;
                 let unused = engine::wait_until_unused(&store, UNUSED);

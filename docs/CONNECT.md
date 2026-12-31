@@ -148,3 +148,5 @@ lines say how to put the two PCs behind simulated routers.
 `eef-connect check start` prints a code, and `eef-connect check join CODE` on
 the other PC reports whether they connect, how, and how fast. It exchanges
 pings and filler bytes only, gives no access to either PC, and writes no files.
+With a VPN on, it may connect through that. `--from ADDRESS` uses only that
+address of this PC, for example the one of its Wi-Fi.

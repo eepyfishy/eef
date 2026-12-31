@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use iroh::{EndpointId, endpoint::Connection};
 use std::{
+    net::Ipv4Addr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -54,17 +55,23 @@ fn decode(code: &str) -> Result<(EndpointId, [u8; 32], u64)> {
     ))
 }
 
-fn engine_options(state: State, lookup: Lookup) -> Options {
+fn engine_options(state: State, lookup: Lookup, from: Option<Ipv4Addr>) -> Options {
     Options {
         store: Store::Memory(Arc::new(Mutex::new(state))),
         target: None,
         lookup,
         measure: true,
+        from,
     }
 }
 
 /// Prints a code, waits for the other PC, and answers its measurements.
-pub async fn host(relay: bool, lookup: Lookup, code: impl FnOnce(&str)) -> Result<()> {
+pub async fn host(
+    relay: bool,
+    from: Option<Ipv4Addr>,
+    lookup: Lookup,
+    code: impl FnOnce(&str),
+) -> Result<()> {
     let mut state = state(relay);
     let secret: [u8; 32] = rand::random();
     let expires_ms = now_ms() + LIFE.as_millis() as u64;
@@ -78,7 +85,7 @@ pub async fn host(relay: bool, lookup: Lookup, code: impl FnOnce(&str)) -> Resul
         hints: vec![],
         listen: None,
     })?;
-    let (engine, mut events) = Engine::start(engine_options(state, lookup)).await?;
+    let (engine, mut events) = Engine::start(engine_options(state, lookup, from)).await?;
     code(&encode(&id, &secret, expires_ms));
     let mut connected = false;
     let result = tokio::time::timeout(LIFE, async {
@@ -106,7 +113,13 @@ pub struct Outcome {
     pub download_mbit: f64,
 }
 
-pub async fn guest(code: &str, relay: bool, lookup: Lookup, limit: Duration) -> Result<Outcome> {
+pub async fn guest(
+    code: &str,
+    relay: bool,
+    from: Option<Ipv4Addr>,
+    lookup: Lookup,
+    limit: Duration,
+) -> Result<Outcome> {
     let (id, secret, expires_ms) = decode(code)?;
     if now_ms() >= expires_ms {
         bail!("this check code has run out; ask for a new one");
@@ -123,7 +136,7 @@ pub async fn guest(code: &str, relay: bool, lookup: Lookup, limit: Duration) -> 
         listen: None,
     })?;
     let started = Instant::now();
-    let (engine, mut events) = Engine::start(engine_options(state, lookup)).await?;
+    let (engine, mut events) = Engine::start(engine_options(state, lookup, from)).await?;
     let outcome = tokio::time::timeout(limit, async {
         while let Some(event) = events.recv().await {
             show(&event);

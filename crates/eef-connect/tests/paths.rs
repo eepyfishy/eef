@@ -105,6 +105,7 @@ async fn start(
         target,
         lookup: lookup.clone(),
         measure: false,
+        from: None,
     })
     .await
     .unwrap()
@@ -374,10 +375,15 @@ async fn a_check_measures_and_gives_no_access() {
     let (send, receive) = tokio::sync::oneshot::channel();
     let host = tokio::spawn({
         let lookup = lookup.clone();
-        async move { check::host(false, lookup, |code| send.send(code.to_owned()).unwrap()).await }
+        async move {
+            check::host(false, None, lookup, |code| {
+                send.send(code.to_owned()).unwrap()
+            })
+            .await
+        }
     });
     let code = receive.await.unwrap();
-    let outcome = check::guest(&code, false, lookup, Duration::from_secs(60))
+    let outcome = check::guest(&code, false, None, lookup, Duration::from_secs(60))
         .await
         .unwrap();
     assert!(outcome.download_mbit > 1.0 && outcome.upload_mbit > 1.0);
