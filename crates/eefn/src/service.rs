@@ -697,7 +697,7 @@ impl NodeService {
     }
 
     pub fn set_startup(&self, enabled: bool) -> Result<crate::StartupStatus> {
-        let current = std::env::current_exe()?;
+        let current = crate::one_place::own_executable()?;
         let stable = crate::updater::installation_root(&current)?.join("eefn.exe");
         let executable = if stable.is_file() { stable } else { current };
         crate::set_startup(
@@ -794,7 +794,7 @@ impl NodeService {
 
     pub async fn apply_update(&self) -> Result<Value> {
         let url = self.update_feed()?;
-        let root = crate::updater::installation_root(std::env::current_exe()?)?;
+        let root = crate::updater::installation_root(crate::one_place::own_executable()?)?;
         let check = self.observe_update_feed(url.as_deref()).await?;
         let result = crate::updater::apply_followed(
             url.as_deref(),

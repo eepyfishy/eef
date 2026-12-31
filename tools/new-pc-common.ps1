@@ -42,6 +42,12 @@ function Uninstall([string]$Name, [switch]$Everything) {
     Wait-Until "$Name is no longer among the installed apps" { -not (Test-Path -LiteralPath "$apps\$Name") } | Out-Null
 }
 function Running([string]$Folder) { @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($Folder + '\', 'OrdinalIgnoreCase') }) }
+# Windows Firewall knows a program by its path and asks again for a new one.
+function Check-One-Place {
+    $one = Join-Path $places.eef 'module-programs\eef\eef.exe'
+    Check 'eef runs from its one place' (@(Get-Process eef).Path -contains $one)
+    Check 'and only that listens to other PCs' (@(Get-NetTCPConnection -State Listen -LocalPort 51335 | ForEach-Object { (Get-Process -Id $_.OwningProcess).Path } | Sort-Object -Unique) -join ',' -eq $one)
+}
 function Status([int]$Port) { Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/status" -TimeoutSec 5 }
 function Refused([string]$Uri, [hashtable]$Headers = @{}) {
     try { $null = Invoke-WebRequest -Uri $Uri -Headers $Headers -UseBasicParsing; 0 } catch { [int]$_.Exception.Response.StatusCode }

@@ -77,6 +77,7 @@ try {
     Install 'eef-installer.exe' -Update
     Wait-Until 'the updated coordinator runs again' { (Get-Process eef -ErrorAction SilentlyContinue | Where-Object Id -NotIn $running) -and (Status 51334).world } | Out-Null
     Wait-Until 'and the node is back' { Joined } | Out-Null
+    Check-One-Place
     Show-Entries 'after'
     Check 'the Start menu has both, once' (@(Get-ChildItem -LiteralPath $menu -Filter '*.lnk').Count -eq 2)
 

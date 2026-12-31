@@ -235,13 +235,13 @@ fn load_all(config: &Path, shipped: Option<&Path>) -> Result<Vec<(PathBuf, Resul
 }
 
 fn shipped_index() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = crate::one_place::own_executable().ok()?;
     Some(exe.with_file_name(SHIPPED_INDEX))
 }
 
 /// The keys shipped beside the running eefn; none yet means no official index.
 pub fn shipped_keys() -> Keys {
-    std::env::current_exe()
+    crate::one_place::own_executable()
         .ok()
         .and_then(|exe| std::fs::read(exe.with_file_name(KEYS_FILE)).ok())
         .and_then(|bytes| serde_json::from_slice::<Keys>(&bytes).ok())

@@ -20,7 +20,15 @@ function Ask([string]$Program, [string[]]$Command, [switch]$Refused) {
     if ($LASTEXITCODE) { throw "$Program $Command ended with $LASTEXITCODE" }
     $said | ConvertFrom-Json
 }
-function Runs-New([string]$Program) { Get-Process $Program -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "*\versions\$Version\*" } }
+# Where what runs belongs to: eef runs a copy from one place, which says of what.
+function Runs-From([string]$Program) {
+    foreach ($process in Get-Process $Program -ErrorAction SilentlyContinue) {
+        $from = Join-Path (Split-Path -Parent $process.Path) 'from.txt'
+        if ($process.Path -notlike '*\module-programs\*') { $process.Path }
+        elseif (Test-Path -LiteralPath $from) { Join-Path $places[$Program] (Get-Content -Raw -LiteralPath $from).Trim() }
+    }
+}
+function Runs-New([string]$Program) { Runs-From $Program | Where-Object { $_ -like "*\versions\$Version\*" } }
 try {
     Install 'eef-installer.exe'
     Wait-Until 'the coordinator answers' { (Status 51334).world } | Out-Null
@@ -56,7 +64,7 @@ try {
     $before = (Get-Content -Raw -LiteralPath (Join-Path $places.eef 'bundle.json') | ConvertFrom-Json).version
     $back = Ask eef @('update', 'back')
     Check "back to $before" ($back.version -eq $before -and $back.restarted)
-    Wait-Until 'and runs it' { (Get-Process eef -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $places.eef 'eef.exe') }) -and -not (Runs-New eef) } | Out-Null
+    Wait-Until 'and runs it' { (Runs-From eef | Where-Object { $_ -eq (Join-Path $places.eef 'eef.exe') }) -and -not (Runs-New eef) } | Out-Null
     $old = Wait-Until 'the node is connected to the earlier one' { Joined }
     Check 'as the same node there too' ($old.node_id -eq $first.node_id)
     $new = Join-Path $places.eef "versions\$Version\eef.exe"
@@ -65,6 +73,8 @@ try {
     Check "and to $Version again" (($said | ConvertFrom-Json).version -eq $Version)
     Wait-Until 'which runs' { Runs-New eef } | Out-Null
     Wait-Until 'with its node' { Joined } | Out-Null
+    # Only from this version on; an older one published for a trial has none.
+    if (Test-Path -LiteralPath (Join-Path $places.eef 'module-programs\eef\from.txt')) { Check-One-Place }
     Write-Host "Updated by its name to ${Version}: passed"
     # The last command was meant to be refused.
     $global:LASTEXITCODE = 0

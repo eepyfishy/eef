@@ -20,6 +20,7 @@ try {
     Wait-Until 'the coordinator answers there instead' { (Status 51334).world } | Out-Null
     Check 'the node keeps its own address' ((Invoke-RestMethod -Uri 'http://127.0.0.1:51336/api/ui').role -eq 'device')
     $first = Wait-Until 'the node joined by itself' { Joined }
+    Check-One-Place
     Check 'the node is named after the PC' ($first.name -eq $env:COMPUTERNAME)
     $here = 'http://127.0.0.1:51334/this-node'
     Check 'the dashboard of the network shows this node' ((Invoke-RestMethod -Uri "$here/api/ui").role -eq 'device')

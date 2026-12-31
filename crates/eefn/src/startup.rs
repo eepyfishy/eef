@@ -103,7 +103,7 @@ pub fn renew_tray(program: &str, install: &Path, config: &Path) {
     let Some(role) = TrayRole::from_product(program).filter(|_| cfg!(windows)) else {
         return;
     };
-    let Ok(executable) = std::env::current_exe() else {
+    let Ok(executable) = crate::one_place::own_executable() else {
         return;
     };
     let Some(tray) = updated_tray(install, &executable, config) else {

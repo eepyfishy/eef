@@ -11,7 +11,7 @@ pub struct RuntimeLayout {
 }
 impl RuntimeLayout {
     pub fn current() -> Result<Self> {
-        Self::from_executable(std::env::current_exe()?)
+        Self::from_executable(crate::one_place::own_executable()?)
     }
     pub fn from_executable(executable: impl AsRef<Path>) -> Result<Self> {
         let executable = executable.as_ref().canonicalize()?;
@@ -31,6 +31,9 @@ impl RuntimeLayout {
             bundle,
             managed,
         })
+    }
+    pub fn is_managed(&self) -> bool {
+        self.managed
     }
     /// Mutable default settings belong to the installation, including first run
     /// when they do not exist yet. An explicit non-default path stays explicit.

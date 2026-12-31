@@ -3444,7 +3444,7 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
         ..
     } = command
     {
-        let install = eefn::updater::installation_root(std::env::current_exe()?)?;
+        let install = eefn::updater::installation_root(eefn::one_place::own_executable()?)?;
         let version = eefn::updater::rollback_for(&install, "eef")?;
         // Only what runs already needs to hear it; otherwise the next start
         // takes that version.
@@ -5429,7 +5429,7 @@ fn main() -> Result<()> {
 
 fn eef_main() -> Result<()> {
     eefn::service_log::init("eef=info,eefn=info,tower_http=info");
-    let executable = std::env::current_exe()?;
+    let executable = eefn::one_place::own_executable()?;
     let install_root = eefn::updater::installation_root(&executable)?;
     let parsed = Args::try_parse();
     let service = parsed.as_ref().is_ok_and(|args| args.command.is_none());
@@ -5863,8 +5863,24 @@ async fn run_application(
     }
     eefn::startup::renew_tray("eef", &install_root, &args.config);
     let mut handoff = false;
+    let mut place = None;
     loop {
         let config = eef::config::Config::load(Some(&args.config))?;
+        // Other PCs connect to it: always from the same place, or Windows
+        // Firewall asks again after every update.
+        if eefn::one_place::wanted(
+            &install_root,
+            &args.config,
+            &config.string("node.host", "0.0.0.0"),
+        ) {
+            match eefn::one_place::prepare(&install_root, "eef", &executable) {
+                Ok(copy) => {
+                    place = Some(copy);
+                    break;
+                }
+                Err(error) => tracing::warn!(%error, "eef runs from its own folder"),
+            }
+        }
         let host = args
             .host
             .clone()
@@ -5965,6 +5981,9 @@ async fn run_application(
         }
     }
     drop(_instance);
+    if let Some(place) = place {
+        eefn::one_place::start(&place, &executable)?;
+    }
     if handoff {
         eefn::updater::handoff_if_selected(&install_root, eef::VERSION, "eef")?;
     }

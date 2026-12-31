@@ -119,7 +119,7 @@ const NODE_FOLDERS: &[&str] = &[
     "shipped-modules",
     "tools",
 ];
-const COORDINATOR_FOLDERS: &[&str] = &["config", "data"];
+const COORDINATOR_FOLDERS: &[&str] = &["config", "data", "module-programs"];
 /// Names of files, also with something after them, such as `.bak`.
 const DATA_FILES: &[&str] = &[
     ".package-repair-plans.json",

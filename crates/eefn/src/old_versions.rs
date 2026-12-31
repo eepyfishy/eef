@@ -28,10 +28,11 @@ struct File {
 }
 
 pub fn execute(action: Action, program: &str) -> Result<Value> {
-    let running = std::env::current_exe()?;
+    let running = crate::one_place::own_executable()?;
     let install = crate::updater::installation_root(&running)?;
     let mut used = programs();
     used.push(running);
+    used.extend(crate::one_place::in_use(&install, "eef"));
     run(action, &install.canonicalize()?, program, &used)
 }
 

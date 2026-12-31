@@ -1532,7 +1532,7 @@ async fn startup_set(
     State(runtime): State<Arc<Runtime>>,
     Json(request): Json<StartupRequest>,
 ) -> ApiResult<Value> {
-    let current = std::env::current_exe().map_err(anyhow::Error::from)?;
+    let current = eefn::one_place::own_executable()?;
     let root = eefn::updater::installation_root(&current)?;
     let stable = root.join("eef.exe");
     let executable = if stable.is_file() { stable } else { current };

@@ -787,7 +787,7 @@ impl Runtime {
                 .map(str::to_owned),
             UpdatePolicy::parse(&config.string("update.policy", "prompt"))?,
             Duration::from_secs(config.u64("update.check_interval_seconds", 21_600)),
-            eefn::updater::installation_root(std::env::current_exe()?)?,
+            eefn::updater::installation_root(eefn::one_place::own_executable()?)?,
             config.source().map(Path::to_path_buf),
         );
 

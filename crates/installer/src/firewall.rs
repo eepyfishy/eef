@@ -21,10 +21,14 @@ struct Program {
 /// PC, so they get no rule.
 fn programs(install_dir: &Path, product: &Product) -> Vec<Program> {
     match product.directory {
-        "eef" => vec![Program {
-            path: install_dir.join("eef.exe"),
-            protocols: &["TCP"],
-        }],
+        // It runs from the second one (eefn::one_place), whatever its version,
+        // and from the first only where that is not possible.
+        "eef" => ["eef.exe", "module-programs\\eef\\eef.exe"]
+            .map(|path| Program {
+                path: install_dir.join(path),
+                protocols: &["TCP"],
+            })
+            .into(),
         _ => vec![Program {
             path: install_dir.join("module-programs\\eef.connect\\eef-connect.exe"),
             protocols: &["UDP"],
@@ -260,24 +264,31 @@ mod tests {
     #[test]
     fn rules_name_one_program_and_stay_on_private_networks() {
         let folder = Path::new("C:\\some folder\\eef");
-        for (name, file, protocol) in [
-            ("eef", "C:\\some folder\\eef\\eef.exe", "protocol=TCP"),
+        for (name, at, file, protocol) in [
+            ("eef", 0, "C:\\some folder\\eef\\eef.exe", "protocol=TCP"),
+            (
+                "eef",
+                1,
+                "C:\\some folder\\eef\\module-programs\\eef\\eef.exe",
+                "protocol=TCP",
+            ),
             (
                 "eefn",
+                0,
                 "C:\\some folder\\eef\\module-programs\\eef.connect\\eef-connect.exe",
                 "protocol=UDP",
             ),
         ] {
             let programs = programs(folder, super::super::product(name).unwrap());
-            assert_eq!(programs.len(), 1);
-            let all = commands(&programs[0], Change::Allow);
+            assert_eq!(programs.len(), if name == "eef" { 2 } else { 1 });
+            let all = commands(&programs[at], Change::Allow);
             assert_eq!(all.len(), 2);
             assert_eq!(all[0][0], "delete");
             for expected in [format!("program={file}"), protocol.into()] {
                 assert!(all[1].contains(&expected), "{expected}");
             }
             assert!(all[1].contains(&"profile=private".to_owned()));
-            assert_eq!(commands(&programs[0], Change::Remove), all[..1]);
+            assert_eq!(commands(&programs[at], Change::Remove), all[..1]);
         }
     }
 

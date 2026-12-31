@@ -102,7 +102,7 @@ impl From<&updater::ExplicitUpdate> for RepairRequest {
 }
 
 pub async fn execute_local(args: &RepairArgs, program: &str) -> Result<serde_json::Value> {
-    let executable = std::env::current_exe()?;
+    let executable = crate::one_place::own_executable()?;
     let install = updater::installation_root(&executable)?;
     if args.check || args.approve.is_some() {
         return crate::repair_sources::execute(args, &install, &executable, program).await;

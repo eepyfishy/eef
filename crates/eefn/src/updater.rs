@@ -742,7 +742,7 @@ async fn install_manifest<G>(
                 &install,
                 current_version,
                 program,
-                &std::env::current_exe()?,
+                &crate::one_place::own_executable()?,
             )?
             .is_some()
         {
@@ -962,7 +962,7 @@ fn selected_handoff_command(
         install_dir,
         current_version,
         program,
-        &std::env::current_exe()?,
+        &crate::one_place::own_executable()?,
     )?
     else {
         return Ok(None);
@@ -990,7 +990,7 @@ pub fn restart_required(install: &Path, current_version: &str, program: &str) ->
         install,
         current_version,
         program,
-        &std::env::current_exe()?,
+        &crate::one_place::own_executable()?,
     )?
     .is_some())
 }

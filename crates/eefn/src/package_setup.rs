@@ -68,7 +68,7 @@ pub struct Context {
 }
 impl Context {
     pub fn current(program: &str) -> Result<Self> {
-        Self::for_executable(std::env::current_exe()?, program, crate::VERSION)
+        Self::for_executable(crate::one_place::own_executable()?, program, crate::VERSION)
     }
     pub fn for_executable(
         executable: impl AsRef<Path>,
