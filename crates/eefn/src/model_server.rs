@@ -117,6 +117,9 @@ impl ModelSlot {
             if let Some(context) = info.context_length {
                 value["context_length"] = json!(context);
             }
+            if let Some(tools) = info.tools {
+                value["tools"] = json!(tools);
+            }
         }
         Ok(value)
     }

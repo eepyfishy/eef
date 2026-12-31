@@ -52,6 +52,11 @@ Windows CI downloads the pinned llama.cpp CPU build and a 1 MiB GGUF
 the GGUF header, checks the backend report, starts llama-server with it and
 asks for a short completion.
 
+Each model also says whether it was made to use tools (`tools`), read from the
+chat template in its file. Without a template that is unknown, and it is not
+said. It is a hint, not a test: a small model may be made for tools and still
+choose the wrong one.
+
 ## A models folder
 
 `models.llamacpp.folder` names a folder of GGUF files (relative to the

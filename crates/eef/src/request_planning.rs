@@ -1891,6 +1891,7 @@ pub(crate) mod tests {
             node_id: "owner".into(),
             status: crate::model::ModelStatus::Unloaded,
             size_bytes: 0,
+            tools: None,
             model_metadata: None,
             owned_load: None,
             owned_decode: None,

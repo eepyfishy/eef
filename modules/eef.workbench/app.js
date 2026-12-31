@@ -389,7 +389,7 @@ ACT.clear = el => { state[el.dataset.kind].clear(); render(); };
 const plan = (kind, body) => state[kind].size ? h('div', {class: 'plan', 'data-key': 'plan'}, h('div', null, body), btn('Clear', 'clear', {'data-kind': kind}), btn('Apply', `apply-${kind}`, {}, 'main')) : null;
 function modelsPage() {
   const all = state.status?.models ?? [], ids = [...new Set(all.map(m => m.model_id))].sort();
-  return h('div', {class: 'page'}, ids.length ? grid('models', 'Model', ids.map(id => { const m = all.find(x => x.model_id === id); return {id, about: [m.size_bytes ? gib(m.size_bytes) : null, m.backend === 'llamacpp' ? 'llama.cpp' : words(m.backend)].filter(Boolean).join(', ')}; }), (r, d) => {
+  return h('div', {class: 'page'}, ids.length ? grid('models', 'Model', ids.map(id => { const m = all.find(x => x.model_id === id); return {id, about: [m.size_bytes ? gib(m.size_bytes) : null, m.backend === 'llamacpp' ? 'llama.cpp' : words(m.backend), m.tools === true ? 'made for tools' : m.tools === false ? 'not made for tools' : null].filter(Boolean).join(', ')}; }), (r, d) => {
     const m = all.find(x => x.node_id === d.node_id && x.model_id === r.id);
     if (!m) return {text: 'not here'};
     const on = m.status === 'loaded';

@@ -29,6 +29,9 @@ pub struct GgufInfo {
     pub layers: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parameters: Option<u64>,
+    /// Whether its chat template was made for tools. Unknown without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<bool>,
     pub size_bytes: u64,
 }
 
@@ -262,6 +265,11 @@ pub fn parse(source: impl Read) -> Result<GgufInfo> {
         match reader.value(kind)? {
             Scalar::Text(text) if key == "general.name" => info.name = Some(text),
             Scalar::Text(text) if key == "general.architecture" => info.architecture = Some(text),
+            // The template names the tools it was given; a model without that
+            // may still use some, but was not made for it.
+            Scalar::Text(text) if key == "tokenizer.chat_template" => {
+                info.tools = Some(text.contains("tools") || text.contains("tool_call"));
+            }
             Scalar::Int(value) => {
                 ints.insert(key, value);
             }
@@ -336,6 +344,20 @@ mod tests {
         assert_eq!(info.quantization.as_deref(), Some("Q4_K_M"));
         assert_eq!(info.context_length, Some(4096));
         assert_eq!(info.layers, Some(22));
+    }
+
+    #[test]
+    fn the_chat_template_tells_whether_it_was_made_for_tools() {
+        let tools = |template: Option<&str>| {
+            let entry = template.map(|t| ("tokenizer.chat_template", 8, string_value(t)));
+            parse(&header(entry.as_slice())[..]).unwrap().tools
+        };
+        assert_eq!(
+            tools(Some("{% if tools %}{{ tools }}{% endif %}")),
+            Some(true)
+        );
+        assert_eq!(tools(Some("{{ messages[0].content }}")), Some(false));
+        assert_eq!(tools(None), None);
     }
 
     #[test]

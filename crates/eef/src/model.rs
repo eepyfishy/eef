@@ -47,6 +47,9 @@ pub struct ModelSpec {
     pub status: ModelStatus,
     #[serde(default)]
     pub size_bytes: u64,
+    /// Whether it was made to use tools, when its file says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<bool>,
     #[serde(default)]
     pub model_metadata: Option<eefn::model_metadata::ModelMetadata>,
     #[serde(skip)]
@@ -253,6 +256,7 @@ impl ModelRegistry {
                     .and_then(Value::as_u64)
                     .filter(|size| *size <= 1 << 40)
                     .unwrap_or(0),
+                tools: entry.get("tools").and_then(Value::as_bool),
                 model_metadata: Some(metadata),
                 owned_load: advertised.last_successful_owned_load,
                 owned_decode: advertised.last_successful_owned_decode,
@@ -1247,6 +1251,7 @@ mod tests {
                 node_id: node.into(),
                 status,
                 size_bytes: 0,
+                tools: None,
                 model_metadata: None,
                 owned_load: None,
                 owned_decode: None,
@@ -1522,6 +1527,7 @@ mod tests {
                 node_id: node.into(),
                 status: ModelStatus::Unloaded,
                 size_bytes: 0,
+                tools: None,
                 model_metadata: None,
                 owned_load: None,
                 owned_decode: None,
