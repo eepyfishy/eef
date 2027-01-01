@@ -289,26 +289,30 @@ impl NodeClient {
     /// Sign in to these backup coordinators, in this order, while the main
     /// cannot be used. Call this last: each gets a copy of these settings.
     pub fn with_backups(mut self, backups: &[crate::backup::Backup]) -> Result<Self> {
+        // A network that was handed over has its main and its backups at each
+        // other's places, also after several times.
+        let main = self.config.endpoints.iter().map(|e| e.address.clone());
+        let others = backups.iter().map(|backup| backup.address.clone());
+        let places: Vec<String> = main.chain(others).collect();
         self.backups = backups
             .iter()
-            .map(|backup| self.for_backup(backup))
+            .map(|backup| self.for_backup(backup, &places))
             .collect::<Result<_>>()?;
         Ok(self)
     }
 
     /// The same eef node, for another coordinator.
-    fn for_backup(&self, backup: &crate::backup::Backup) -> Result<Self> {
+    fn for_backup(&self, backup: &crate::backup::Backup, places: &[String]) -> Result<Self> {
         let mut config = self.config.clone();
         config.auth_mode = crate::authentication::AuthMode::NodeCredential;
         config.psk = backup.psk.clone();
         config.coordinator_certificate = Some(backup.coordinator_certificate.clone());
-        // The main may have been handed over to it: then the two changed places.
-        let places = self.config.endpoints.iter().map(|e| &e.address);
-        let places = places.filter(|address| **address != backup.address);
-        config.endpoints = std::iter::once(&backup.address)
-            .chain(places)
-            .map(|address| CoordinatorEndpoint::new(address, 0))
-            .collect();
+        config.endpoints = vec![CoordinatorEndpoint::new(&backup.address, 0)];
+        for place in places {
+            if config.endpoints.iter().all(|known| known.address != *place) {
+                config.endpoints.push(CoordinatorEndpoint::new(place, 0));
+            }
+        }
         let mut client = Self::new(config, self.engine.clone())?;
         client.is_backup = true;
         client.registration_runtime = self.registration_runtime.clone();
@@ -727,8 +731,10 @@ impl NodeClient {
     async fn main_is_back(&self) {
         loop {
             sleep(MAIN_CHECK).await;
-            let ways = self.endpoints().into_iter().chain(self.through_backups());
-            for endpoint in &ways.collect::<Vec<_>>() {
+            let mut ways = self.endpoints();
+            self.where_it_may_be(&mut ways);
+            ways.extend(self.through_backups());
+            for endpoint in &ways {
                 match timeout(Duration::from_secs(10), self.ask(endpoint)).await {
                     Ok(Ok((true, _))) => return,
                     Ok(Ok(_)) => {}
