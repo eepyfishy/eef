@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 pub const SETUP: &str = "backup.setup";
 /// A look at what the main shows, for a backup that may see it.
 pub const VIEW: &str = "backup.view";
+/// A step of handing the network over to that backup.
+pub const HANDOVER: &str = "backup.handover";
 /// Where this node's own API takes the question, from this account only.
 pub const COMMAND_PATH: &str = "/api/commands/backup-setup";
 
@@ -24,6 +26,9 @@ pub struct Command {
     /// One read-only address of the main's API, instead of its setup.
     #[serde(default)]
     pub view: Option<String>,
+    /// Passed on as it is: what matters in it is locked.
+    #[serde(default)]
+    pub handover: Option<Value>,
 }
 
 /// Where this node reaches the main now, so that the backup beside it can pass
@@ -51,6 +56,12 @@ pub async fn ask(service: &NodeService, command: &Command) -> Result<Value> {
         let view = submit(service, VIEW, asks).await?;
         return Ok(json!({"schema_version":1,"network":network,"view":view}));
     }
+    if let Some(step) = &command.handover {
+        let mut asks = asks;
+        asks["handover"] = step.clone();
+        let handover = submit(service, HANDOVER, asks).await?;
+        return Ok(json!({"schema_version":1,"network":network,"handover":handover}));
+    }
     let setup = submit(service, SETUP, asks).await?;
     anyhow::ensure!(
         self::network(service).as_ref() == Some(&network),
@@ -66,8 +77,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_node_may_send_both_questions() {
-        for kind in [SETUP, VIEW] {
+    fn a_node_may_send_each_question() {
+        for kind in [SETUP, VIEW, HANDOVER] {
             assert!(crate::submission::KINDS.contains(&kind), "{kind}");
         }
     }

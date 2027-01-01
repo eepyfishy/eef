@@ -426,6 +426,7 @@ pub fn router_with_ui(runtime: Arc<Runtime>, ui_enabled: bool) -> Router {
         )
         .route("/api/coordinator/takeover-copy", get(takeover_copy))
         .route("/api/coordinator/main-view", get(main_view))
+        .route("/api/coordinator/handover", post(handover))
         .route(
             "/api/coordinator/become-main",
             post(become_main).layer(axum::extract::DefaultBodyLimit::max(
@@ -2142,6 +2143,22 @@ async fn become_main(
         runtime.request_restart();
     }
     Ok(Json(result))
+}
+
+/// Hand this network over to a backup, or take it there (crate::handover).
+async fn handover(
+    State(runtime): State<Arc<Runtime>>,
+    Json(request): Json<crate::handover::HandoverRequest>,
+) -> ApiResult<Value> {
+    // It goes on when whoever asked is gone: the other PC may have given way.
+    let done = tokio::spawn(async move {
+        let result = runtime.handover(&request).await?;
+        if result["applied"] == true {
+            runtime.request_restart();
+        }
+        anyhow::Ok(result)
+    });
+    Ok(Json(done.await.map_err(anyhow::Error::from)??))
 }
 
 /// This coordinator's setup, read-only, for the owner to keep on a standby

@@ -391,6 +391,19 @@ enum CoordinatorCommand {
     SeeMain {
         address: String,
     },
+    /// Hand this network over to a backup while both PCs run. Say --to here,
+    /// then --accept on that PC. This PC becomes the backup.
+    Handover {
+        /// The eef node on the backup's PC.
+        #[arg(long, group = "what")]
+        to: Option<String>,
+        /// Take the offer back.
+        #[arg(long, group = "what")]
+        cancel: bool,
+        /// On the backup's PC: become the main.
+        #[arg(long, group = "what")]
+        accept: bool,
+    },
     /// Make this PC the main coordinator. Reads the takeover key from standard
     /// input and shows what it found; --yes does it.
     BecomeMain {
@@ -4895,6 +4908,15 @@ async fn run_command(args: &Args, command: &Command) -> Result<serde_json::Value
             client
                 .get(format!("{base}/api/coordinator/main-view"))
                 .query(&[("address", address)])
+                .send()
+                .await?
+        }
+        Command::Coordinator {
+            command: CoordinatorCommand::Handover { to, cancel, accept },
+        } => {
+            client
+                .post(format!("{base}/api/coordinator/handover"))
+                .json(&json!({"schema_version":1,"to":to,"cancel":cancel,"accept":accept}))
                 .send()
                 .await?
         }

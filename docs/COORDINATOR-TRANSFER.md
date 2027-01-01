@@ -73,11 +73,34 @@ command, never in a log, and never sent to another node.
 
 ## Handing over
 
-For now: make a key, use it at the other PC, and make a new key there.
+While both PCs run nobody types a key. The other PC needs a coordinator that is a
+backup of this one.
 
-Later the same without the key: the main sends the locked copy and its key once, sealed
-for the one node the owner picked, after a question at both PCs. The old main
-stops first, so there are never two.
+1. On the main: Settings, This coordinator, **Transfer** beside the backup, or
+   `eef coordinator handover --to <node>`. The offer ends after 15 minutes, and
+   `--cancel` takes it back.
+2. On the backup within a minute: **Take it**, or
+   `eef coordinator handover --accept`.
+
+The two coordinators swap who they are. What happens after the second yes:
+
+- The backup makes a key for this one time and sends only its public half,
+  through the eef node on its PC. The main checks that the offer was for that
+  node and that coordinator, and answers with its part, locked with it.
+- The backup opens and checks it against the certificate it follows, and sends
+  back what it was until now, locked the same way for the main.
+- The main becomes that backup and restarts. A few seconds later the other PC
+  becomes the main, at a higher epoch. So there are never two.
+- If an answer is lost after that point, the new main goes on. The old one steps
+  aside when a node tells it of the higher epoch.
+
+Nodes that have the backup find both by themselves. A node that does not needs
+the new address, unless it comes in through the connect helper. That helper must
+then be on at the new PC too, or the main refuses. Both PCs keep what they were
+in `data/before-main-…`.
+
+The backup of the main has to run the same version of eef. A takeover key goes
+on working with copies the new main makes.
 
 Handing over to someone else gives them the network, not the PCs in it: nodes that
 were yours become borrowed there, and each keeps its own permissions. They cannot
@@ -86,4 +109,5 @@ be asked for more than a borrowed node can.
 ## Still open
 
 - Finding it in the local network, for a node that knows only the old address.
-- Automations and who joined with which invite do not move.
+- Jobs, automations, approvals and who joined with which invite do not move. The
+  page says so before the first yes.

@@ -676,6 +676,17 @@ impl Client {
         .await
     }
 
+    /// POST /api/coordinator/handover
+    pub async fn handover(&self, body: &Value) -> Result<Value, Error> {
+        self.call(
+            reqwest::Method::POST,
+            "/api/coordinator/handover".to_owned(),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
     /// POST /api/coordinator/become-main
     pub async fn become_main(&self, body: &Value) -> Result<Value, Error> {
         self.call(

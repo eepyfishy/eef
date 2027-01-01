@@ -70,6 +70,7 @@ pub const KINDS: &[&str] = &[
     crate::store_sync::GIVE,
     crate::backup_setup::SETUP,
     crate::backup_setup::VIEW,
+    crate::backup_setup::HANDOVER,
     crate::model_lending::LOOK,
     crate::model_lending::ASK,
     crate::model_lending::GIVE,
@@ -174,6 +175,7 @@ impl SubmissionMailbox {
             crate::store_sync::GIVE,
             crate::model_lending::ASK,
             crate::model_lending::GIVE,
+            crate::backup_setup::HANDOVER,
         ];
         let limit = if kind == crate::model_lending::ASK && payload["pictures"] == true {
             crate::model_lending::MAX_PICTURE_QUESTION

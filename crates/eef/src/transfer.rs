@@ -20,9 +20,9 @@ const EVERY: Duration = Duration::from_secs(60);
 /// What is inside a locked copy. SECRET.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Identity {
+pub(crate) struct Identity {
     schema_version: u32,
-    setup: Setup,
+    pub(crate) setup: Setup,
     /// Its certificate with the key, and the credential of each node.
     authentication: Value,
     /// Only when nodes on other PCs still sign in with it.
@@ -34,7 +34,7 @@ struct Identity {
 }
 
 impl Identity {
-    fn read(bytes: &[u8], own_id: &str) -> Result<(Self, AuthenticationPolicy)> {
+    pub(crate) fn read(bytes: &[u8], own_id: &str) -> Result<(Self, AuthenticationPolicy)> {
         // Its own message could quote a secret.
         let identity: Self = serde_json::from_slice(bytes)
             .map_err(|_| anyhow::anyhow!("the copy needs another version of eef here"))?;
@@ -100,7 +100,9 @@ pub struct Transfer {
     folder: PathBuf,
     /// Hash of what the newest copy holds, so an unchanged one is kept.
     held: Mutex<Option<[u8; 32]>>,
-    busy: tokio::sync::Mutex<()>,
+    pub(crate) busy: tokio::sync::Mutex<()>,
+    /// Without a key, while both PCs run (crate::handover).
+    pub(crate) handover: crate::handover::Handover,
 }
 
 fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
@@ -133,6 +135,7 @@ impl Transfer {
             folder,
             held: Mutex::default(),
             busy: tokio::sync::Mutex::new(()),
+            handover: Default::default(),
         }
     }
     fn key(&self) -> PathBuf {
@@ -185,6 +188,16 @@ impl Transfer {
         }
     }
 
+    /// The public half of the owner's key, if there is one.
+    pub(crate) fn key_public(&self) -> Result<Option<String>> {
+        Ok(read::<KeyRecord>(&self.key())?.map(|key| key.public))
+    }
+
+    pub(crate) fn forget_key(&self) -> Result<()> {
+        remove(&self.key())?;
+        remove(&self.own_copy())
+    }
+
     pub fn status(&self) -> Result<Value> {
         let key: Option<KeyRecord> = read(&self.key())?;
         let about = |copy: Option<Locked>| {
@@ -198,20 +211,19 @@ impl Transfer {
             "key_made_ms":key.as_ref().map(|key| key.made_ms),
             "copy":about(self.copy()?),
             "mains_copy":about(read(&self.mains_copy())?),
-            "moved_away":self.moved_away(),
+            "moved_away":self.moved_away(),"handover":self.handover.status(),
             "note":"The takeover key is shown once, when it is made. Whoever has it and a copy can make another PC the main coordinator."}))
     }
 }
 
 impl Runtime {
     /// Everything that makes this coordinator the main.
-    async fn identity(&self, public: &str) -> Result<Identity> {
+    pub(crate) async fn identity(&self, public: &str) -> Result<Identity> {
         let policy = self.node_server.authentication_policy();
-        let helper =
-            match tokio::task::spawn_blocking(eefn::connect_helper::Helper::on_this_pc).await? {
-                Some(helper) => Some(helper.export().await?),
-                None => None,
-            };
+        let helper = match Self::own_helper().await? {
+            Some(helper) => Some(helper.export().await?),
+            None => None,
+        };
         let open_to_others = policy.allow_legacy && !policy.legacy_this_pc_only;
         Ok(Identity {
             schema_version: 1,
@@ -253,8 +265,7 @@ impl Runtime {
         );
         if !request.on {
             let _busy = self.transfer.busy.lock().await;
-            remove(&self.transfer.key())?;
-            remove(&self.transfer.own_copy())?;
+            self.transfer.forget_key()?;
             return self.transfer.status();
         }
         ensure!(
@@ -309,54 +320,68 @@ impl Runtime {
         if !request.apply {
             return Ok(found);
         }
+        let (epoch, before) = self.be_main(&identity, policy).await?;
+        found["applied"] = json!(true);
+        found["epoch"] = json!(epoch);
+        found["kept_before"] = json!(before);
+        Ok(found)
+    }
+
+    pub(crate) async fn own_helper() -> Result<Option<eefn::connect_helper::Helper>> {
+        Ok(tokio::task::spawn_blocking(eefn::connect_helper::Helper::on_this_pc).await?)
+    }
+
+    /// Whether a PC joined this coordinator through the connect helper.
+    pub(crate) async fn reached_through_helper(&self) -> Result<bool> {
+        Ok(match Self::own_helper().await? {
+            Some(helper) => helper.places().await?.iter().any(|p| p.role == "host"),
+            None => false,
+        })
+    }
+
+    /// What this one is now, to put back by hand.
+    pub(crate) async fn keep_what_it_was(&self) -> Result<PathBuf> {
         let source = self
             .config
             .source()
-            .context("no configuration path was supplied at startup")?
-            .to_owned();
+            .context("no configuration path was supplied at startup")?;
         let now = eefn::protocol::now_ms();
-        let helper = tokio::task::spawn_blocking(eefn::connect_helper::Helper::on_this_pc).await?;
-
-        // What this one was, to put back by hand.
         let before = self.transfer.folder.join(format!("before-main-{now}"));
         std::fs::create_dir_all(&before)?;
-        std::fs::copy(&source, before.join("config.yaml"))?;
+        std::fs::copy(source, before.join("config.yaml"))?;
         write(&before.join("epoch.json"), &self.epoch.load()?)?;
-        if let Some(helper) = &helper {
+        if let Some(helper) = Self::own_helper().await? {
             write(&before.join("connect-helper.json"), &helper.export().await?)?;
         }
+        Ok(before)
+    }
 
-        // Every step can be repeated. Who this is comes last, so that until
-        // then it stays what it was.
-        self.stop_following().await?;
-        if let (Some(helper), Some(moved)) = (&helper, &identity.helper) {
-            helper.import(moved).await?;
-            let places: Vec<_> = helper
-                .places()
-                .await?
-                .into_iter()
-                .filter(|place| place.role == "host")
-                .filter_map(|place| {
-                    Some(Place {
-                        name: place.name,
-                        id: place.id?,
-                    })
+    pub(crate) async fn take_helper(&self, identity: &Identity) -> Result<()> {
+        let (Some(helper), Some(moved)) = (Self::own_helper().await?, &identity.helper) else {
+            return Ok(());
+        };
+        helper.import(moved).await?;
+        let places: Vec<_> = helper
+            .places()
+            .await?
+            .into_iter()
+            .filter(|place| place.role == "host")
+            .filter_map(|place| {
+                Some(Place {
+                    name: place.name,
+                    id: place.id?,
                 })
-                .collect();
-            write(&self.transfer.places_file(), &places)?;
-        }
-        self.copy_setup(setup).await?;
-        write(
-            &self.transfer.key(),
-            &KeyRecord {
-                schema_version: 1,
-                public: identity.takeover_public.clone(),
-                made_ms: now,
-            },
-        )?;
-        let own = self.epoch.load()?.epoch;
-        let seen = self.node_server.coordinator_epoch_seen().max(setup.epoch);
-        let record = self.epoch.take_over(own, seen, now)?;
+            })
+            .collect();
+        write(&self.transfer.places_file(), &places)
+    }
+
+    /// Who this is, from the next start on.
+    pub(crate) fn take_settings(
+        &self,
+        identity: &Identity,
+        policy: AuthenticationPolicy,
+    ) -> Result<()> {
         self.config.edit_for_restart(|value| {
             // How this PC's own node signs in stays, unless others use the key.
             let mut policy = policy;
@@ -373,15 +398,42 @@ impl Runtime {
             if !value["coordinator"].is_object() {
                 value["coordinator"] = json!({});
             }
-            value["coordinator"]["id"] = json!(setup.coordinator_id);
+            value["coordinator"]["id"] = json!(identity.setup.coordinator_id);
             Ok(((), true))
-        })?;
+        })
+    }
+
+    /// Be the main coordinator of this identity after the next start. Its epoch
+    /// and where what this one was is kept.
+    pub(crate) async fn be_main(
+        &self,
+        identity: &Identity,
+        policy: AuthenticationPolicy,
+    ) -> Result<(u64, PathBuf)> {
+        let setup = &identity.setup;
+        let before = self.keep_what_it_was().await?;
+        // Every step can be repeated. Who this is comes last, so that until
+        // then it stays what it was.
+        self.stop_following().await?;
+        self.take_helper(identity).await?;
+        self.copy_setup(setup).await?;
+        let now = eefn::protocol::now_ms();
+        // Handed over by a main whose owner never made a key, there is none.
+        if !identity.takeover_public.is_empty() {
+            let key = KeyRecord {
+                schema_version: 1,
+                public: identity.takeover_public.clone(),
+                made_ms: now,
+            };
+            write(&self.transfer.key(), &key)?;
+        }
+        let own = self.epoch.load()?.epoch;
+        let seen = self.node_server.coordinator_epoch_seen().max(setup.epoch);
+        let record = self.epoch.take_over(own, seen, now)?;
+        self.take_settings(identity, policy)?;
         self.transfer.set_moved_away(false)?;
         self.transfer.keep_mains(None)?;
-        found["applied"] = json!(true);
-        found["epoch"] = json!(record.epoch);
-        found["kept_before"] = json!(before);
-        Ok(found)
+        Ok((record.epoch, before))
     }
 
     /// Nodes of the owner said that this same coordinator runs elsewhere at a
@@ -412,6 +464,9 @@ impl Runtime {
                 let Some(runtime) = runtime.upgrade() else {
                     break;
                 };
+                if let Err(error) = runtime.give_way().await {
+                    tracing::warn!(%error, "this PC did not become a backup");
+                }
                 if let Err(error) = runtime.step_aside().await {
                     tracing::warn!(%error, "could not note that this coordinator moved");
                 }

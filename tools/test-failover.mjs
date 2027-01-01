@@ -461,6 +461,56 @@ try {
   await kill(main.process);
   await main.start();
   assert.equal((await about(main)).moved_away, true, 'also after a restart');
+  await kill(main.process);
+
+  step('handing over while both run, without a key');
+  // At its new place, the main is the process called backup here. The other PC
+  // starts again as a backup of it, beside b.
+  const third = await newCoordinator('third');
+  await third.start();
+  for (const node of nodes) {
+    const code = await third.eef('credentials', 'provision', '--node', node.id, '--address', `127.0.0.1:${third.gateway}`);
+    await writeFile(join(node.folder, 'third.json'), JSON.stringify(code));
+    await third.eef('nodes', 'trust', '--node', node.id, '--owned');
+  }
+  const thirdWas = (await third.eef('diagnostics')).runtime_id;
+  await third.eef('restart');
+  await until(async () => (await third.eef('diagnostics')).runtime_id !== thirdWas, 'third restarts');
+  for (const node of nodes) await cli('eefn', node.config, ['connection', 'add-backup', '--code-file', join(node.folder, 'third.json')]);
+  await until(async () => await uses(backup) && (await a.connection()).backup !== true, 'a is on the main');
+  await until(async () => (await third.eef('coordinator', 'follow-main', '--on')).on, 'third keeps the setup of the main');
+  const fails = async (coordinator, ...args) => {
+    const child = launch('eef', ['--config', coordinator.config, '--json', 'coordinator', 'handover', ...args]);
+    assert.notEqual(await child.result, 0, args.join(' '));
+    return child.errors + child.out;
+  };
+  await fails(third, '--accept');
+  await fails(backup, '--to', 'nobody');
+  const [{node_id: beside}] = (await backup.eef('coordinator', 'backups')).backups.filter(x => x.coordinator_id === 'third');
+  await backup.eef('coordinator', 'handover', '--to', beside);
+  assert.equal((await backup.eef('coordinator', 'handover', '--cancel')).offer, null);
+  await fails(third, '--accept');
+  await backup.eef('coordinator', 'handover', '--to', beside);
+  await third.eef('coordinator', 'follow-main', '--on');
+  assert.equal((await third.eef('status')).coordinator.offered.main, 'main');
+  const keyMade = (await about(backup)).on;
+  const runs = async coordinator => (await get(coordinator.api + '/api/diagnostics')).runtime_id;
+  const before = [await runs(backup), await runs(third)];
+  const started = Date.now();
+  assert.equal((await third.eef('coordinator', 'handover', '--accept')).coordinator_id, 'main');
+  await until(async () => await runs(third) !== before[1] && await runs(backup) !== before[0], 'both restart');
+  assert.deepEqual([(await third.epoch()).coordinator_id, (await backup.epoch()).coordinator_id], ['main', 'third']);
+  await until(async () => await uses(third) && (await a.connection()).backup !== true, 'a follows the main', 90000);
+  observed.handed_over_ms = Date.now() - started;
+  assert.equal((await about(third)).on, keyMade, 'the key of the owner goes along');
+  assert.equal((await about(backup)).moved_away, false);
+  // The old main is a backup like any other now.
+  await until(async () => (await backup.eef('coordinator', 'follow-main', '--on')).on, 'it follows the new main');
+  await until(async () => (await third.eef('coordinator', 'backups')).backups.some(x => x.coordinator_id === 'third' && x.on), 'the main lists it');
+  await kill(third.process);
+  observed.old_main_stands_in_ms = await until(async () => await uses(backup) && (await a.connection()).backup === true, 'the old main stands in', 90000);
+  await third.start();
+  await until(() => uses(third), 'and hands back');
   passed = true;
   console.log('Failover passed: ' + JSON.stringify(observed));
 } catch (error) {

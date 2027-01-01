@@ -2535,6 +2535,7 @@ impl Runtime {
             && !kind.starts_with("lend.")
             && kind != eefn::backup_setup::SETUP
             && kind != eefn::backup_setup::VIEW
+            && kind != eefn::backup_setup::HANDOVER
             && kind != eefn::submission::LOG
             && kind != eefn::leaving::LEAVING
             && kind != eefn::module_link::NODES
@@ -3018,6 +3019,10 @@ impl Runtime {
             eefn::backup_setup::SETUP => {
                 self.backup_setup(node_id, credential_transport, &message["payload"])
             }
+            eefn::backup_setup::HANDOVER => {
+                self.handover_submission(node_id, credential_transport, &message["payload"])
+                    .await
+            }
             eefn::backup_setup::VIEW => {
                 self.backup_view(node_id, credential_transport, &message["payload"])
                     .await
@@ -3286,6 +3291,7 @@ impl Runtime {
                 "connected_nodes": connected_nodes,
                 "pc": eefn::setup::hostname(),
                 "firewall_blocks": self.firewall_blocks(),
+                "offered": self.transfer.handover.offered(),
                 "epoch": self.node_server.coordinator_epoch().map(|(_, epoch)| epoch),
                 "epoch_seen": self.node_server.coordinator_epoch_seen(),
                 "follows": self.follow.load().ok().flatten().map(|main| main.coordinator_id),

@@ -302,7 +302,13 @@ impl NodeClient {
         config.auth_mode = crate::authentication::AuthMode::NodeCredential;
         config.psk = backup.psk.clone();
         config.coordinator_certificate = Some(backup.coordinator_certificate.clone());
-        config.endpoints = vec![CoordinatorEndpoint::new(&backup.address, 0)];
+        // The main may have been handed over to it: then the two changed places.
+        let places = self.config.endpoints.iter().map(|e| &e.address);
+        let places = places.filter(|address| **address != backup.address);
+        config.endpoints = std::iter::once(&backup.address)
+            .chain(places)
+            .map(|address| CoordinatorEndpoint::new(address, 0))
+            .collect();
         let mut client = Self::new(config, self.engine.clone())?;
         client.is_backup = true;
         client.registration_runtime = self.registration_runtime.clone();

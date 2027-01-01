@@ -183,6 +183,26 @@ impl Backups {
         self.write(&saved)
     }
 
+    /// The backup beside this eef node, when it asked within the last minutes.
+    pub fn in_touch(&self, node: &str, now_ms: u64) -> Result<Option<String>> {
+        let asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
+        let recent = asked
+            .get(node)
+            .is_some_and(|at| now_ms.saturating_sub(*at) < 3 * 60_000);
+        let backups = self.read()?.backups;
+        let found = backups.into_iter().find(|entry| entry.node_id == node);
+        Ok(found.filter(|_| recent).map(|entry| entry.coordinator_id))
+    }
+
+    /// This coordinator is not the main any more.
+    pub(crate) fn forget(&self) -> Result<()> {
+        let _guard = self.asked.lock().unwrap_or_else(|p| p.into_inner());
+        self.write(&Saved {
+            schema_version: 1,
+            backups: Vec::new(),
+        })
+    }
+
     /// Whether the owner lets this backup see what this coordinator shows.
     pub fn may_see(&self, node: &str, coordinator: &str) -> Result<bool> {
         Ok(self

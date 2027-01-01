@@ -8,7 +8,7 @@
 //! signs in to the backup only with what the backup gave it.
 use crate::node_trust::{Reason, Trust};
 use crate::runtime::Runtime;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +40,10 @@ pub struct Setup {
     /// What only the owner's takeover key opens (crate::transfer).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub takeover_copy: Option<eefn::takeover_key::Locked>,
+    /// Until when the main wants to hand over to the backup that asks
+    /// (crate::handover).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offered_until_ms: Option<u64>,
 }
 
 /// Whether a backup may stand in, and its priority among the backups. The
@@ -160,6 +164,11 @@ impl Follow {
         Ok(())
     }
 
+    /// This coordinator was the main and is a backup from its next start on.
+    pub(crate) fn start(&self, following: &Following) -> Result<()> {
+        self.save(Some(following))
+    }
+
     fn note(&self, result: &Result<()>) {
         let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
         match result {
@@ -202,20 +211,27 @@ async fn ask(own_id: &str) -> Result<(String, Setup, Option<String>)> {
 impl Runtime {
     /// The main's side: its setup, only for the owner's own nodes, and only
     /// over their own credentials.
+    pub(crate) fn only_own_nodes(&self, node: &str, credential_transport: bool) -> Result<()> {
+        let policy = self.node_server.authentication_policy();
+        let trust = self.registry.node_trust().trust(node);
+        ensure!(
+            credential_transport
+                && matches!(policy.credentials.get(node), Some(Some(_)))
+                && trust == Trust::OwnerControlled,
+            "the setup of this network is only for the owner's own eef nodes"
+        );
+        Ok(())
+    }
+
     pub(crate) fn backup_setup(
         &self,
         node: &str,
         credential_transport: bool,
         payload: &Value,
     ) -> Result<Value> {
+        self.only_own_nodes(node, credential_transport)?;
         let policy = self.node_server.authentication_policy();
         let trust = self.registry.node_trust();
-        if !(credential_transport
-            && matches!(policy.credentials.get(node), Some(Some(_)))
-            && trust.trust(node) == Trust::OwnerControlled)
-        {
-            bail!("the setup of this network is only for the owner's own eef nodes")
-        }
         // A backup from before this could be chosen does not say its id.
         let standing = match payload["coordinator_id"].as_str() {
             Some(id) => {
@@ -234,6 +250,10 @@ impl Runtime {
         };
         let mut setup = self.setup(&policy, standing)?;
         setup.takeover_copy = self.transfer.copy()?;
+        if let Some(id) = payload["coordinator_id"].as_str() {
+            let now = eefn::protocol::now_ms();
+            setup.offered_until_ms = self.transfer.handover.until(node, id, now);
+        }
         Ok(json!(setup))
     }
 
@@ -264,6 +284,7 @@ impl Runtime {
             module_commands: self.module_commands.copy()?,
             standing,
             takeover_copy: None,
+            offered_until_ms: None,
         })
     }
 
@@ -301,6 +322,9 @@ impl Runtime {
             self.node_server.set_pass_on(address.filter(|_| pass_on));
             self.stand(setup.standing);
             self.transfer.keep_mains(setup.takeover_copy.as_ref())?;
+            self.transfer
+                .handover
+                .set_offered(&setup.coordinator_id, setup.offered_until_ms);
             let result = self.copy_setup(&setup).await;
             self.node_server.note_coordinator_epoch(setup.epoch);
             self.follow.note(&result);
@@ -367,6 +391,9 @@ impl Runtime {
             }
             self.stand(setup.standing);
             self.transfer.keep_mains(setup.takeover_copy.as_ref())?;
+            self.transfer
+                .handover
+                .set_offered(&setup.coordinator_id, setup.offered_until_ms);
             self.copy_setup(&setup).await
         }
         .await;
@@ -480,6 +507,7 @@ mod tests {
                 see: false,
             }),
             takeover_copy: None,
+            offered_until_ms: None,
         }
     }
 
