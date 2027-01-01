@@ -53,8 +53,13 @@ function inviteReply({schema_version, expected_runtime_id, command}) {
   return invited({created, code: inviteCode});
 }
 const inviteCode = btoa(JSON.stringify({schema_version: 3, invite_id: 'i-1', secret: 's'}));
+// Handing over: an offer on the main, or one from the main on a backup.
+let offer = null, offered = null;
 const api = {
   '/api/status': status,
+  '/api/coordinator/backups': () => ({backups: [{node_id: 'node-a', coordinator_id: 'second', on: true, see: false, place: 1, asked_ms: Date.now() - 20000}]}),
+  '/api/coordinator/follow-main': () => offered ? {on: true, main: 'Desk', problem: null, copied_ms: Date.now() - 9000} : {on: false, problem: null},
+  '/api/coordinator/takeover-key': () => ({on: false, copy: null, mains_copy: null, moved_away: false, handover: {offer, offered}}),
   '/api/commands/invites': () => invited({}),
   '/api/commands/credentials': () => ({applied_policy: signIn}),
   '/api/commands/nodes': () => ({schema_version: 1, runtime_id: 'r', nodes: [
@@ -172,6 +177,7 @@ const replies = {
   // The coordinator answers for a PC that asks the person there first.
   '/api/commands/node/busy': () => ({type: 'response', success: true, data: {success: false, prompt_required: true}}),
   '/api/commands/nodes': ({command}) => { trustC = command.owned ? 'owner_controlled' : 'borrowed'; return api['/api/commands/nodes'](); },
+  '/api/coordinator/handover': ({to, accept}) => { offer = to ? {node_id: to, until_ms: Date.now() + 9e5} : null; if (accept) offered = null; return {offer, offered}; },
   '/api/network/pause': ({paused}) => { nodePaused = paused; return {success: true}; },
   '/api/commands/connection/join': () => ({success: true, report_type: 'node_joined'}),
 };
@@ -860,6 +866,25 @@ try {
   await says('The firewall on Desk blocks eef');
   await run(`document.querySelector('[data-key="firewall"] summary').click()`);
   await picture('bench-home');
+  // Handing the network over: asked here, then taken on the other PC.
+  await run(`window.confirm = text => { window.askedFor = text; return true; }; location.hash = '#settings/general'`);
+  await until(() => run(`Boolean(document.querySelector('[data-do="handover"][data-id="node-a"]'))`), 'the transfer button');
+  await picture('bench-transfer');
+  await run(`document.querySelector('[data-do="handover"]').click()`);
+  await says('Say yes there now');
+  assert(await run(`window.askedFor.includes('do not. Nodes')`), 'it says what does not move');
+  assert(posts.some(([path, b]) => path === '/api/coordinator/handover' && b.to === 'node-a'));
+  await run(`document.querySelector('[data-do="handover"]:not([data-id])').click()`);
+  await until(() => run(`Boolean(document.querySelector('[data-do="handover"][data-id="node-a"]'))`), 'the offer to end');
+  offered = {main: 'Desk', until_ms: Date.now() + 9e5};
+  await run(`location.hash = '#home'`);
+  await sleep(300);
+  await run(`location.hash = '#settings/general'`);
+  await says('Desk wants to hand this network over');
+  await picture('bench-take');
+  await run(`document.querySelector('[data-do="take"]').click()`);
+  await until(() => posts.some(([path, b]) => path === '/api/coordinator/handover' && b.accept === true), 'the yes to be sent');
+  offered = null;
   await run(`location.hash = '#nodes/node-c'`);
   await says('Offline. Last heard 2 h ago, with:');
   await says('12%');
