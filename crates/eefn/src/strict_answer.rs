@@ -35,6 +35,19 @@ pub(crate) async fn ask(
     let Some(prompt) = written["prompt"].as_str() else {
         return Ok(None);
     };
+    if let Some(steady) = steady(chat, prompt) {
+        // Only to save time, so the answer does not depend on it.
+        let first =
+            json!({"prompt": steady, "n_predict": 0, "cache_prompt": true, "stream": false});
+        let first = http
+            .post(format!("{base}/completion"))
+            .timeout(timeout)
+            .json(&crate::generation_payload::Payload(&first))
+            .send();
+        if let Ok(read) = first.await {
+            let _ = crate::model_manager::bounded_json(read).await;
+        }
+    }
     let ask = after(chat, prompt);
     let answer = http
         .post(format!("{base}/completion"))
@@ -50,6 +63,24 @@ pub(crate) async fn ask(
 fn only_text(chat: &Value) -> bool {
     let messages = chat["messages"].as_array();
     messages.is_some_and(|all| all.iter().all(|message| message["content"].is_string()))
+}
+
+/// What stands before the newest message, when that one is long. Some models
+/// can only go back to a place the server kept, and in a chat written out it
+/// keeps only one shortly before the end. Read on its own first, the steady
+/// part is kept too, and the next question does not have to read it again.
+fn steady<'a>(chat: &Value, prompt: &'a str) -> Option<&'a str> {
+    /// Shorter than this is read quickly anyway, in bytes.
+    const LONG: usize = 6000;
+    /// So much at the end the server goes back over by itself.
+    const NEAR: usize = 1400;
+    let newest = chat["messages"].as_array()?.last()?["content"].as_str()?;
+    let newest = newest.trim();
+    if newest.is_empty() {
+        return None;
+    }
+    let at = prompt.rfind(newest)?;
+    (at >= LONG && prompt.len() - at >= NEAR).then(|| &prompt[..at])
 }
 
 /// The same question and settings, with the chat written out.
@@ -139,6 +170,51 @@ mod tests {
             crate::model_response::normalize(&cut, backend).unwrap()["completion_complete"],
             false
         );
+    }
+
+    #[tokio::test]
+    async fn the_steady_part_is_read_first_when_the_newest_is_long() {
+        use std::sync::{Arc, Mutex};
+        let rules = "rule ".repeat(2000);
+        let newest = "figure ".repeat(300);
+        let written = format!("<system>{rules}<user>{}<model>", newest.trim());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (prompt, asks) = (written.clone(), seen.clone());
+        let app = Router::new()
+            .route(
+                "/apply-template",
+                post(move || {
+                    let prompt = prompt.clone();
+                    async move { Json(json!({"prompt": prompt})) }
+                }),
+            )
+            .route(
+                "/completion",
+                post(move |Json(ask): Json<Value>| {
+                    asks.lock().unwrap().push(ask);
+                    async { Json(json!({"content": "{}", "stop_type": "eos"})) }
+                }),
+            );
+        let base = server(app).await;
+        let mut chat = chat();
+        chat["messages"] = json!([{"role": "system", "content": rules},
+            {"role": "user", "content": newest}]);
+        assert!(asked(&base, &chat).await.is_some());
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            assert_eq!(seen[0]["n_predict"], 0);
+            let first = seen[0]["prompt"].as_str().unwrap();
+            assert!(first.ends_with("<user>") && written.starts_with(first));
+            assert_eq!(seen[1]["prompt"], json!(written));
+        }
+        // A short one the server finds by itself, and a short chat is quick.
+        for (rules, newest) in [(&*rules, "hi"), ("be kind", &*newest)] {
+            chat["messages"] = json!([{"role": "system", "content": rules},
+                {"role": "user", "content": newest}]);
+            let written = format!("<system>{rules}<user>{newest}<model>");
+            assert!(steady(&chat, &written).is_none());
+        }
     }
 
     #[tokio::test]
