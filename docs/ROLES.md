@@ -35,7 +35,9 @@ groups.
   each request from that PC by itself, for whatever it asks, as long as every
   part runs on a PC marked as the owner's. Work on a borrowed or unmarked PC
   still asks. Each approval has the limits and the journal entry of a standing
-  grant, with `role` as its basis, and is checked again before it starts.
+  grant, with `role` as its basis, and is checked again before it starts. The PC that asked starts
+  it: `eefn requests plan <id> --approval` shows the digest that `eefn requests
+  execute` needs.
 
 - For `ask_models`, `ask` means as the people at both PCs chose, and `no` goes before
   their choice. `allow` covers only models on PCs marked as the owner's, and only

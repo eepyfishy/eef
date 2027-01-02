@@ -321,6 +321,11 @@ pub fn read_input(path: &std::path::Path) -> Result<PlanInput> {
 pub enum PlanningCommand {
     Inspect {
         id: String,
+        /// Also give the check value of the approval, with which this node can
+        /// start the plan. Left out when false: older coordinators know no such
+        /// field, and older nodes refuse a view that has it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        approval: bool,
     },
     Compile {
         id: String,
@@ -330,15 +335,14 @@ pub enum PlanningCommand {
     },
     /// Explicitly compile the retained concrete input under its original receipt.
     /// This is not receipt inspection, owner approval or execution.
-    CompileSaved {
-        id: String,
-        expected_revision: u64,
-    },
+    CompileSaved { id: String, expected_revision: u64 },
 }
 impl PlanningCommand {
     pub fn id(&self) -> &str {
         match self {
-            Self::Inspect { id } | Self::Compile { id, .. } | Self::CompileSaved { id, .. } => id,
+            Self::Inspect { id, .. } | Self::Compile { id, .. } | Self::CompileSaved { id, .. } => {
+                id
+            }
         }
     }
     pub fn mutates(&self) -> bool {
@@ -416,6 +420,9 @@ pub struct PlanningView {
     pub planning_operation_id: Option<String>,
     pub source_revision: Option<u64>,
     pub plan_sha256: Option<String>,
+    /// Only when asked for, and only while there is an approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preparation: Option<crate::request_preparation::PreparationSource>,
     pub bindings: Vec<PlannedBinding>,
@@ -459,6 +466,19 @@ pub fn confirmed(value: &Value, node: &str, receipt: &str, command: &PlanningCom
                 | "abandoned"
         )
         || !serde_json::to_vec(&view).is_ok_and(|b| b.len() <= 1024 * 1024)
+    {
+        return false;
+    }
+    let asked = matches!(command, PlanningCommand::Inspect { approval: true, .. });
+    let digest = |s: &String| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    if view
+        .approval_sha256
+        .as_ref()
+        .is_some_and(|s| !asked || view.plan_sha256.is_none() || !digest(s))
     {
         return false;
     }
@@ -878,7 +898,24 @@ mod tests {
         assert!(!confirmed(&reused, "owner", &receipt, &changed));
         let inspect = PlanningCommand::Inspect {
             id: command.id().into(),
+            approval: false,
         };
+        // The approval's check value: only when asked for, and a whole one.
+        let asks = PlanningCommand::Inspect {
+            id: command.id().into(),
+            approval: true,
+        };
+        assert!(!json!(inspect).as_object().unwrap().contains_key("approval"));
+        let mut approved = view.clone();
+        approved["reused"] = json!(false);
+        approved["status"] = json!("approved");
+        approved["revision"] = json!(3);
+        assert!(confirmed(&approved, "owner", &receipt, &asks));
+        approved["approval_sha256"] = json!("a".repeat(64));
+        assert!(confirmed(&approved, "owner", &receipt, &asks));
+        assert!(!confirmed(&approved, "owner", &receipt, &inspect));
+        approved["approval_sha256"] = json!("a".repeat(63));
+        assert!(!confirmed(&approved, "owner", &receipt, &asks));
         let mut review = view.clone();
         review["revision"] = json!(1);
         review["status"] = json!("review");

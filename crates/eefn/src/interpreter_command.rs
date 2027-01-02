@@ -253,7 +253,8 @@ pub fn confirmed(value: &Value, node: &str, command: &Command) -> bool {
                     node,
                     &command.operation_id,
                     &crate::request_planning::PlanningCommand::Inspect {
-                        id: command.id.clone()
+                        id: command.id.clone(),
+                        approval: false
                     }
                 ),
                 "Interpreter source view differs"

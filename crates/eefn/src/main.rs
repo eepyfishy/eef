@@ -3843,11 +3843,14 @@ async fn execute_command(args: &Args, command: &Commands) -> Result<serde_json::
                 eefn::request_preview::InputAction::Workflow { command },
             ) => execute_input_policy_command(args, command).await,
             eefn::request_preview::RequestAction::Planning(
-                eefn::request_preview::PlanningAction::Plan { id },
+                eefn::request_preview::PlanningAction::Plan { id, approval },
             ) => {
                 execute_node_planning_command(
                     args,
-                    eefn::request_planning::PlanningCommand::Inspect { id: id.clone() },
+                    eefn::request_planning::PlanningCommand::Inspect {
+                        id: id.clone(),
+                        approval: *approval,
+                    },
                 )
                 .await
             }

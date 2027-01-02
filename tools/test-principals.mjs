@@ -128,6 +128,13 @@ try{
  await a(['requests','submit','--text','Read the selected executor system information.','--template','system_info','--node',executor.id,'--operation-id',randomUUID()]);
  const plain=(await sg(['show'])).recent_auto_grants.find(g=>!known.has(g.plan_id));
  assert(plain,'a request without a signature gets the yes of its PC\'s role');assert.equal(plain.principal_id,'');assert.equal(await status(plain.plan_id),'approved');
+ // A PC the role trusts starts its own work by itself: it reads the approval, then executes.
+ const shown=await a(['requests','plan',plain.plan_id]);assert.equal(shown.result.approval_sha256,undefined,'only when asked for');
+ const mine=(await a(['requests','submit','--text','Read it again.','--template','system_info','--node',executor.id,'--operation-id',randomUUID()])).result.plan.id;
+ const ready=(await a(['requests','plan',mine,'--approval'])).result;assert.match(ready.approval_sha256,/^[0-9a-f]{64}$/);
+ await a(['requests','execute',mine,'--revision',String(ready.revision),'--approval-digest',ready.approval_sha256]);
+ await until(async()=>['completed','failed','interrupted'].includes(await status(mine)),'work started by the PC that asked');
+ assert.equal(await status(mine),'completed','a trusted PC needs nobody at the coordinator');
  const waiting=await ask();assert.equal(waiting.auto_grant.granted,true);
  const taken=await role(['take','trusted','--node',origin.id]);
  assert.deepEqual([...taken.withdrawn_plans].sort(),[plain.plan_id,waiting.plan.id].sort(),'losing the role cancels what had not started');

@@ -147,7 +147,12 @@ pub enum PlanningAction {
         operation_id: Option<String>,
     },
     /// Inspect this origin's retained concrete plan without contacting an executor.
-    Plan { id: String },
+    Plan {
+        id: String,
+        /// Also show the approval digest, which requests execute needs.
+        #[arg(long)]
+        approval: bool,
+    },
     /// Explicitly compile an exact saved concrete request without recreating JSON; never execute.
     CompileSaved {
         id: String,
@@ -478,7 +483,7 @@ impl NodeService {
             report["runtime_id"] = json!(binding.runtime_id);
             if generation.borrow_and_update().as_ref() != Some(&binding.runtime_id) {return Err("runtime_changed");}
             let inspection_id = uuid::Uuid::new_v4().to_string();
-            let inspect = PlanningCommand::Inspect {id: command.id.clone()};
+            let inspect = PlanningCommand::Inspect {id: command.id.clone(), approval: false};
             let source = tokio::select! {
                 biased;
                 _ = generation.changed() => return Err("runtime_changed"),

@@ -389,6 +389,7 @@ pub fn confirmed_checkpoint(value: &Value, node: &str, checkpoint: &PreparationC
     inspection["reused"] = json!(false);
     let command = crate::request_planning::PlanningCommand::Inspect {
         id: checkpoint.source.evidence.job_id.clone(),
+        approval: false,
     };
     if !crate::request_planning::confirmed(&inspection, node, &checkpoint.operation_id, &command) {
         return false;
@@ -639,6 +640,7 @@ pub fn confirmed(report: &Value, node: &str, command: &PrepareCommand) -> bool {
                 receipt,
                 &crate::request_planning::PlanningCommand::Inspect {
                     id: command.id.clone(),
+                    approval: false,
                 },
             )
             && view.revision > command.expected_revision

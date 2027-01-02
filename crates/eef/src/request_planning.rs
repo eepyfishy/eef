@@ -963,7 +963,7 @@ impl crate::Runtime {
         command.validate()?;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         let owner_command = match &command {
-            NodeCommand::Inspect { id } => PlanningCommand::Inspect { id: id.clone() },
+            NodeCommand::Inspect { id, .. } => PlanningCommand::Inspect { id: id.clone() },
             NodeCommand::CompileSaved {
                 id,
                 expected_revision,
@@ -1034,7 +1034,12 @@ impl crate::Runtime {
             .await?;
         let plan: Plan = serde_json::from_value(result["plan"].clone())?;
         crate::jobs::validate_retained_review(&plan)?;
-        let value = self.node_planning_view(&plan, context, result["reused"] == true)?;
+        let mut value = self.node_planning_view(&plan, context, result["reused"] == true)?;
+        if let (NodeCommand::Inspect { approval: true, .. }, Some(approval)) =
+            (&command, &plan.approval)
+        {
+            value["approval_sha256"] = json!(approval.approval_sha256);
+        }
         if !eefn::request_planning::confirmed(
             &value,
             context.origin_node(),
@@ -1079,6 +1084,7 @@ impl crate::Runtime {
             planning_operation_id: planning.map(|p| p.operation_id.clone()),
             source_revision: planning.map(|p| p.source_revision),
             plan_sha256: planning.map(|p| p.plan_sha256.clone()),
+            approval_sha256: None,
             preparation: planning.and_then(|p| p.preparation.clone()),
             bindings: planning
                 .map(|p| serde_json::from_value(json!(p.bindings)))
